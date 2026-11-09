@@ -57,6 +57,7 @@ import { integrationConnectionsView } from "../storage/settings.js";
 import { AudioArtifactNotFoundError,readSessionAudioArtifact,readSessionAudioArtifactWaveform } from "../storage/audio-artifacts.js";
 import { listAudioJobs } from "../storage/audio-jobs.js";
 import { hasSessionMidiContent } from "../storage/midi-artifacts.js";
+import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { searchSessions } from "./session/session-search.js";
 import {
   throwIfAborted,
@@ -2812,7 +2813,8 @@ export async function createAgentRuntime(
               : (await loadSessionEventSummary(storageDirectory,current.id)).hasEvents;
             if (hasEvents) return undefined;
             if (storageDirectory !== undefined && (await listAudioJobs(storageDirectory, current.id)).length) return undefined;
-            if (await hasSessionMidiContent(storageDirectory, current.id)) return undefined;
+            if (await hasSessionMidiContent(storageDirectory, current.id) ||
+                await hasSessionToolContent(storageDirectory, current.id)) return undefined;
             const attachments = await listPendingSessionAttachments(
               storageDirectory,
               current.id,

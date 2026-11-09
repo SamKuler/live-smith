@@ -378,6 +378,8 @@ src/
     device-parameter-artifacts.ts
       Immutable parameter snapshots, durable application baselines and small
       per-parameter progress records, with Session-owned cleanup.
+    tool-artifacts.ts
+      交互式工具版本、精确版本预设和独立运行回执。会话目录只读取摘要。
     audio-artifacts.ts, audio-storage-budget.ts
       Immutable Plugin audio, shared exact audio reads and the aggregate budget
       across Plugin files and provider-job assets.
@@ -1230,6 +1232,26 @@ retries. All positions are quarter-note beats; tempo, meter and controller event
 are retained only in the source artifact and never materialize Set mutations.
 
 ### Saved artifacts, versions and lineage
+
+#### 交互式工具存储
+
+`tools/contracts.ts` 定义工具名称、说明、HTML、同步算法源码、输入类型、参数
+Schema 和默认值。定义序列化后上限为 1 MiB，HTML 和源码各限 512 KiB。
+定义字节按摘要保存在私有媒体存储中，版本元数据独立保存，目录读取无需加载正文。
+同一工具组最多保存 256 个版本。修订创建新版本并保留精确父版本。
+
+`tools/parameters.ts` 接收根类型为 `object` 的有界 JSON Schema，每个节点声明一个
+类型。可用关键字包括 `type`、`properties`、`required`、`additionalProperties`、
+`items`、`enum`、`const`、`minimum`、`maximum`、`exclusiveMinimum`、
+`exclusiveMaximum`、`multipleOf`、`minLength`、`maxLength`、`minItems`、
+`maxItems`、`title`、`description` 和 `default`。Schema 上限为 16 KiB、12 层和
+512 个节点，参数对象上限为 64 KiB。定义中的默认参数须满足整个 Schema，
+节点上的 `default` 作为注解保留。
+
+预设保存具体版本的参数与种子。运行回执保存具体版本、算法协议版本、算法源码、
+定义摘要、历史输入引用、实际输入和输出的音符快照、参数、种子和固定输出 MIDI ID。
+每条回执以单条 SQLite 记录提交，摘要位于记录开头，便于恢复时扫描待完成回执。
+完成操作只更新状态。会话用量统计及删除清理包括工具版本、预设和运行回执。
 
 #### Parameter snapshots
 
@@ -2806,8 +2828,8 @@ a scope or choosing New Session does not persist an untouched empty Session.
 The storage module shares these transient records across dialogs for the same
 canonical storage directory. Session reads include them, so Approval mode, model
 selection, Skills, attachments, and Send keep using the same ID. An explicit
-metadata change, archive/restore, or the first event, attachment, or MIDI
-artifact write persists that Session under the existing storage transaction.
+metadata change, archive/restore, or the first event, attachment, MIDI artifact,
+or interactive tool write persists that Session under the existing storage transaction.
 Unrelated transient records
 are never included in the write. A confirmed saved record supersedes its
 in-memory reservation, including after an uncertain commit. The persisted
@@ -2823,7 +2845,7 @@ win the same find-or-create race. New Session reuses the current candidate first
 then the newest matching candidate, only when its current state is
 pristine: blank title, no origin/archive marker, no model choice or creative
 brief, no non-default Approval mode, unrestricted Edit Scope, no active Skills, no events, no
-attachments, audio jobs, MIDI content, and no active or queued send. Content absence is
+attachments, audio jobs, MIDI or interactive tool content, and no active or queued send. Content absence is
 rechecked under the candidate's Session mutation fence, and the final decision
 rejects any Session operation queued behind that check. Approval and Edit Scope
 writes share a separate

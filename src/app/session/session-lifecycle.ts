@@ -13,6 +13,7 @@ import {
 } from "../../storage/midi-artifacts.js";
 import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js";
 import { deleteSession, listSessions } from "../../storage/sessions.js";
+import { deleteSessionToolArtifacts, listSessionToolArtifactDirectoryIds } from "../../storage/tool-artifacts.js";
 import { ChatBridgeCommandOutcomeUnknownError } from "../chat/chat-bridge.js";
 import type { SessionStateInvalidation } from "./session-state-events.js";
 
@@ -41,6 +42,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
     await deleteSessionPluginAudioArtifacts(storageDirectory, sessionId);
     await deleteSessionMidiArtifacts(storageDirectory, sessionId);
     await deleteSessionDeviceParameters(storageDirectory, sessionId);
+    await deleteSessionToolArtifacts(storageDirectory, sessionId);
   };
 
   const remove = async (
@@ -111,6 +113,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
       ...await listSessionPluginAudioDirectoryIds(storageDirectory),
       ...await listSessionMidiArtifactDirectoryIds(storageDirectory),
       ...await listSessionDeviceParameterDirectoryIds(storageDirectory),
+      ...await listSessionToolArtifactDirectoryIds(storageDirectory),
       ...await listSessionAttachmentDirectoryIds(
         storageDirectory,
       ),

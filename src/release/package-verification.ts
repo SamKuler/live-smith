@@ -6,6 +6,7 @@ import { parsePluginPackageManifest } from "../plugins/manifest.js";
 
 const REQUIRED_THIRD_PARTY_NOTICE_MARKERS = [
   "Third-Party Notices for Live Smith",
+  "`@cfworker/json-schema`",
   "`quickjs-emscripten-core`",
   "`@jitl/quickjs-singlefile-cjs-release-sync`",
   "`@jitl/quickjs-ffi-types`",

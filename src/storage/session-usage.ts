@@ -6,6 +6,7 @@ import { mediaDirectory, mediaObjectPath } from "./media-files.js";
 import { withStorageTransaction } from "./persistence.js";
 import { listSessionsInTransaction } from "./sessions.js";
 import { readStoredText, withStorageDatabase } from "./sqlite.js";
+import { TOOL_ARTIFACT_ROOT } from "./tool-artifacts.js";
 
 export type SessionStorageUsage = { available: false } | {
   available: true;
@@ -16,6 +17,7 @@ export type SessionStorageUsage = { available: false } | {
 const sessionTrees = new Set([
   "live-smith-attachments", "live-smith-audio", "live-smith-audio-artifacts",
   "live-smith-midi", "live-smith-device-parameters",
+  TOOL_ARTIFACT_ROOT,
 ]);
 
 // These keys follow the associated-data boundary in Session lifecycle deletion.
