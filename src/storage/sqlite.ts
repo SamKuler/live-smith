@@ -472,7 +472,7 @@ export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Ar
     await collectMedia(directory,old?[String(old)]:[]);
   });
 }
-export async function writeStoredJson(directory:string,key:string,value:unknown,options:{createOnly?:boolean}={}):Promise<void> {
+export async function writeStoredJson(directory:string,key:string,value:unknown,options:{createOnly?:boolean;assertCurrent?():void}={}):Promise<void> {
   const json=JSON.stringify(value,null,2);if(json===undefined)throw new TypeError("Storage value is not JSON serializable.");
   return writeStoredBytes(directory,key,Buffer.from(json),options);
 }
@@ -487,13 +487,16 @@ export async function removeStoredEntry(directory:string,key:string,assertCurren
     await collectMedia(directory,old?[String(old)]:[]);return removed;
   });
 }
-export async function removeStoredTree(directory:string,prefix:string):Promise<number> {
+export async function removeStoredTree(directory:string,prefix:string,assertCurrent?:()=>void):Promise<number> {
   const key=keyOf(directory,prefix);
   return mutate(directory,async()=>{
     const old=await withStorageDatabase(directory,db=>db.prepare("SELECT DISTINCT media_object FROM entries WHERE preserved=0 AND media_object IS NOT NULL AND (path=? OR (path>=? AND path<?))")
       .all(key,`${key}/`,`${key}0`).map(row=>String(row.media_object)));
-    const removed=await withStorageDatabase(directory,db=>transaction(db,()=>Number(db.prepare("DELETE FROM entries WHERE preserved=0 AND (path=? OR (path>=? AND path<?))")
-      .run(key, `${key}/`, `${key}0`).changes)));
+    const removed=await withStorageDatabase(directory,db=>transaction(db,()=>{
+      assertCurrent?.();
+      return Number(db.prepare("DELETE FROM entries WHERE preserved=0 AND (path=? OR (path>=? AND path<?))")
+        .run(key, `${key}/`, `${key}0`).changes);
+    }));
     await collectMedia(directory,old);return removed;
   });
 }

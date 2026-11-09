@@ -55,11 +55,11 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
     const { bytes } = validateInteractiveMidi(receipt.output, true);
     const artifact = await interactiveStorage(() => publishToolMidiArtifact(input.storageDirectory, input.sessionId, {
       id: receipt.outputMidiId, toolArtifactId: receipt.toolArtifactId, runId: receipt.id, label: receipt.outputLabel, bytes,
-      signal: createHostAbortController().signal, assertCurrent: input.assertLiveSetCurrent,
+      signal: createHostAbortController().signal, assertCurrent: input.assertLiveSetCurrent, projectKey: input.projectKey,
     }));
     // A committed MIDI remains saved even if its request is stopped before receipt completion.
     let receiptStatus: "pending" | "completed" = "completed";
-    try { await completeToolRunReceipt(input.storageDirectory, input.sessionId, receipt.id); }
+    try { await completeToolRunReceipt(input.storageDirectory, input.sessionId, receipt.id, { projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent }); }
     catch { receiptStatus = "pending"; }
     return { artifact, runId: receipt.id, receiptStatus };
   };
@@ -115,7 +115,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
           id: captured.resultId, toolArtifactId: input.toolArtifactId, parameters: captured.parameters, seed: captured.seed,
           ...(captured.inputArtifactId ? { inputSource: { kind: "artifact", id: captured.inputArtifactId } as const } : {}),
           input: captured.input, output: captured.output, outputMidiId: captured.outputMidiId, outputLabel: captured.label,
-          signal,
+          signal, projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent,
         }), signal);
         return publish(receipt);
       });

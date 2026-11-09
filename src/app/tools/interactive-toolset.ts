@@ -45,6 +45,7 @@ export function createInteractiveToolset(input: InteractiveToolAuthority & { act
           if (input.revisionOf && value.revisionOf !== undefined && input.revisionOf !== value.revisionOf) throw new Error("This request is bound to the user's selected tool revision.");
           const definition = parseToolDefinition(value.definition);
           const artifact = await interactiveStorage(() => saveToolArtifact(input.storageDirectory, input.sessionId, { definition, actor: input.actor,
+            projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent,
             ...(input.revisionOf || value.revisionOf ? { revisionOf: input.revisionOf ?? String(value.revisionOf) } : {}), ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
           return { content: JSON.stringify({ artifacts: [toolArtifactView(artifact)] }), artifacts: [{ kind: "tool", id: artifact.id }] };
         }

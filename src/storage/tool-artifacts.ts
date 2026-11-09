@@ -43,11 +43,10 @@ export interface ToolArtifact {
   byteLength: number;
 }
 
-export interface SaveToolArtifactInput {
+export interface SaveToolArtifactInput extends ToolMutation {
   definition: ToolDefinition;
   actor: ToolActor;
   revisionOf?: string;
-  signal?: AbortSignal;
 }
 
 export interface ToolPresetSummary {
@@ -63,14 +62,14 @@ export interface ToolPreset extends ToolPresetSummary {
   seed: number;
 }
 
-interface ToolPresetMutation {
-  /** Recheck the owning window and Live Set immediately before the SQLite mutation. */
+interface ToolMutation {
+  /** Recheck the operation and Live Set immediately before the SQLite mutation. */
   assertCurrent?(): void;
   projectKey?: string;
   signal?: AbortSignal;
 }
 
-export interface SaveToolPresetInput extends ToolPresetMutation {
+export interface SaveToolPresetInput extends ToolMutation {
   id?: string;
   name: string;
   parameters: JsonObject;
@@ -101,7 +100,7 @@ export interface ToolRunReceipt extends ToolRunReceiptSummary {
   output: ToolMidiSnapshot;
 }
 
-export interface SaveToolRunReceiptInput {
+export interface SaveToolRunReceiptInput extends ToolMutation {
   id: string;
   toolArtifactId: string;
   parameters: JsonObject;
@@ -111,7 +110,6 @@ export interface SaveToolRunReceiptInput {
   output: ToolMidiSnapshot;
   outputMidiId: string;
   outputLabel: string;
-  signal?: AbortSignal;
 }
 
 export class ToolArtifactStorageError extends Error {
@@ -138,7 +136,7 @@ export async function saveToolArtifact(
   const sha256 = hash(bytes);
   return withStorageTransaction(directory, async transaction => {
     throwIfAborted(signal);
-    await requireSession(directory, sessionId, true);
+    await requireSession(directory, sessionId, true, input.projectKey);
     const records = await readArtifactCatalog(directory, sessionId);
     const id = createStorageId("tool");
     if (revisionOf !== undefined && !records.some(record => record.id === revisionOf)) {
@@ -159,7 +157,10 @@ export async function saveToolArtifact(
     await writeStoredBytes(directory, contentKey, bytes, { createOnly: true, storage: "file" });
     try {
       throwIfAborted(signal);
-      await writeStoredJson(directory, artifactKey(root, id), artifact, { createOnly: true });
+      await writeStoredJson(directory, artifactKey(root, id), artifact, { createOnly: true, assertCurrent: () => {
+        throwIfAborted(signal);
+        input.assertCurrent?.();
+      } });
     } catch (error) {
       if (!isStorageCommitOutcomeUnknownError(error)) await removeStoredEntry(directory, contentKey).catch(() => {});
       throw error;
@@ -249,7 +250,7 @@ export async function deleteToolPreset(
   sessionId: string,
   toolArtifactId: string,
   presetId: string,
-  options: ToolPresetMutation = {},
+  options: ToolMutation = {},
 ): Promise<boolean> {
   const key = presetKey(sessionId, toolArtifactId, presetId);
   return withStorageTransaction(directory, async () => {
@@ -305,7 +306,7 @@ export async function saveToolRunReceipt(directory: string, sessionId: string, r
   };
   return withStorageTransaction(directory, async () => {
     throwIfAborted(signal);
-    await requireSession(directory, sessionId, true);
+    await requireSession(directory, sessionId, true, request.projectKey);
     const existing = await readRunRecord(directory, sessionId, id);
     if (existing) {
       if (existing.toolArtifactId !== toolArtifactId || existing.outputMidiId !== outputMidiId ||
@@ -323,22 +324,27 @@ export async function saveToolRunReceipt(directory: string, sessionId: string, r
       ...runValues, parameters: parseToolParameters(definition.parametersSchema, runValues.parameters), toolVersion: artifact.version,
       definitionSha256: artifact.sha256, protocolVersion: 1 as const, source: definition.source,
     };
-    throwIfAborted(signal);
-    await writeRecord(directory, key, header, snapshot, true);
+    await writeRecord(directory, key, header, snapshot, true, () => {
+      throwIfAborted(signal);
+      request.assertCurrent?.();
+    });
     return { ...header, ...snapshot };
   });
 }
 
-export async function completeToolRunReceipt(directory: string, sessionId: string, id: string): Promise<ToolRunReceipt> {
+export async function completeToolRunReceipt(directory: string, sessionId: string, id: string, options: ToolMutation = {}): Promise<ToolRunReceipt> {
   const key = runKey(sessionId, id);
   return withStorageTransaction(directory, async () => {
-    await requireSession(directory, sessionId, true);
+    await requireSession(directory, sessionId, true, options.projectKey);
     const existing = await readRunRecord(directory, sessionId, id);
     if (!existing) throw new ToolArtifactStorageError();
     if (existing.status === "completed") return existing;
     const { id: runId, toolArtifactId, outputMidiId, outputLabel, createdAt, status: _status, ...snapshot } = existing;
     const header: ToolRunReceiptSummary = { id: runId, toolArtifactId, outputMidiId, outputLabel, status: "completed", createdAt };
-    await writeRecord(directory, key, header, snapshot, false);
+    await writeRecord(directory, key, header, snapshot, false, () => {
+      throwIfAborted(options.signal);
+      options.assertCurrent?.();
+    });
     return { ...header, ...snapshot };
   });
 }
@@ -377,7 +383,7 @@ export async function listRetainedToolPresets(directory: string, root: string, t
 export async function cloneToolMaterial(
   transaction: StorageTransactionContext, directory: string, sessionId: string,
   input: { artifact: ToolArtifact; presetCount: number; source: LibraryImportSource; keys: { definition: string; presets: string };
-    signal: AbortSignal; assertCurrent(): Promise<void> },
+    signal: AbortSignal; assertCurrent(): Promise<void>; assertPublicationCurrent(): void },
 ): Promise<ToolArtifact> {
   requireActiveStorageTransaction(transaction, directory);
   await requireSession(directory, sessionId, true);
@@ -418,7 +424,7 @@ export async function cloneToolMaterial(
   }, async () => {
     await removeStoredTree(directory, presetRoot(sessionId, id));
     await removeStoredEntry(directory, targetKey);
-  });
+  }, input.assertPublicationCurrent);
   return artifact;
 }
 

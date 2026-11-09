@@ -76,11 +76,11 @@ export async function retainMaterialReference(
 
 /** Publish one owner after its references; an uncertain commit is reconciled by the next exact retry. */
 export async function publishMaterialOwner(
-  directory: string, metadataKey: string, metadata: unknown, prepare: () => Promise<void>, rollback: () => Promise<unknown>,
+  directory: string, metadataKey: string, metadata: unknown, prepare: () => Promise<void>, rollback: () => Promise<unknown>, assertCurrent: () => void,
 ): Promise<void> {
   try {
     await prepare();
-    await writeStoredJson(directory, metadataKey, metadata, { createOnly: true });
+    await writeStoredJson(directory, metadataKey, metadata, { createOnly: true, assertCurrent });
   } catch (error) {
     if (!isStorageCommitOutcomeUnknownError(error)) {
       try {

@@ -340,7 +340,7 @@ function pickAudioMedia({ byteLength, sha256, mediaType, durationSeconds, sample
 
 export async function cloneAudioMaterial(
   transaction: StorageTransactionContext, storageDirectory: string, sessionId: string,
-  input: { media: AudioMaterialMedia; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void> },
+  input: { media: AudioMaterialMedia; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void>; assertPublicationCurrent(): void },
 ): Promise<PortableAudioArtifact> {
   requireActiveStorageTransaction(transaction, storageDirectory);
   await requireAudioSession(storageDirectory, sessionId, transaction);
@@ -366,7 +366,7 @@ export async function cloneAudioMaterial(
   await publishMaterialOwner(storageDirectory, path.join(directory.directory, `${id}.artifact.json`), artifact, async () => {
     await retainMaterialReference(storageDirectory, input.key, targetKey, artifact, input.signal, input.assertCurrent);
     await input.assertCurrent();
-  }, () => removeStoredEntry(storageDirectory, targetKey));
+  }, () => removeStoredEntry(storageDirectory, targetKey), input.assertPublicationCurrent);
   return artifact;
 }
 

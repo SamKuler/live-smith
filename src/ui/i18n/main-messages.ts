@@ -54,7 +54,7 @@ export const mainMessages: Record<string, string> = {
   "Preset name": "预设名称",
   "Preset": "预设",
   "Input MIDI": "输入 MIDI",
-  "Continue in chat": "继续对话",
+  "Continue in chat": "在聊天中继续",
   "Version": "版本",
   "Use Export instead if needed.": "也可以使用导出。",
   "Disable in all Sessions": "在所有会话中禁用",

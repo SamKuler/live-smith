@@ -1,3 +1,4 @@
+import { canonicalStorageDirectory } from "../../storage/scope.js";
 import { subscribeGlobalSettingsChanges } from "../chat/global-settings-events.js";
 import type { ExtensionContext } from '@ableton-extensions/sdk';
 import { acquireInteractiveToolRunner } from './interactive-runner.js';
@@ -26,8 +27,8 @@ function createInteractiveWindows(context: Api, dependencies: { nativeHost?: Nat
   const native = dependencies.nativeHost ?? createNativeChatHost({ ...(context.environment.tempDirectory ? { temporaryDirectory: context.environment.tempDirectory } : {}) });
   return {
     async open(sessionId: string, toolArtifactId: string) {
-      const storageDirectory = context.environment.storageDirectory;
-      if (!storageDirectory) throw new Error('Tool storage is unavailable.');
+      if (!context.environment.storageDirectory) throw new Error('Tool storage is unavailable.');
+      const storageDirectory = await canonicalStorageDirectory(context.environment.storageDirectory);
       const assertLiveSetCurrent = createLiveSetGuard(context), projectKey = projectKeyForContext(context);
       const settings = await loadAgentSettings(storageDirectory);
       const lease = acquireInteractiveToolRunner(context, context.environment.tempDirectory);

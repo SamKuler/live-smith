@@ -13,7 +13,7 @@ import { isSafePluginId } from "../plugins/contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { isMissingFileError } from "./errors.js";
 import { createStorageId, isSafeStorageId, requireSafeStorageId } from "./id.js";
-import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
+import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
 import { isLibraryImportSource, materialIdentity, publishMaterialOwner, retainMaterialReference, type LibraryImportSource } from "./material-reference.js";
 import { listStoredChildren, readStoredBytes, storedEntry, storedTreeExists, removeStoredEntry, removeStoredTree, writeStoredBytes, writeStoredJson } from "./sqlite.js";
 import { listSessions, persistTransientSessionInTransaction } from "./sessions.js";
@@ -179,11 +179,11 @@ export async function saveMidiArtifact(
 /** A run receipt reserves this identity before publication; retries must match its content. */
 export async function publishToolMidiArtifact(
   storageDirectory: string, sessionId: string,
-  input: { id: string; toolArtifactId: string; runId: string; label: string; bytes: Uint8Array; signal: AbortSignal; assertCurrent(): void },
+  input: { id: string; toolArtifactId: string; runId: string; label: string; bytes: Uint8Array; signal: AbortSignal; assertCurrent(): void; projectKey?: string },
 ): Promise<MidiArtifact> {
   requireSafeStorageId(input.id, "MIDI artifact ID");
   return publishMidiArtifact(storageDirectory, sessionId, { source: { kind: "tool", toolArtifactId: input.toolArtifactId, runId: input.runId },
-    serverId: "host", toolName: "run_interactive_tool", label: input.label, bytes: input.bytes, signal: input.signal }, input.id, input.assertCurrent);
+    serverId: "host", toolName: "run_interactive_tool", label: input.label, bytes: input.bytes, signal: input.signal }, input.id, input.assertCurrent, input.projectKey);
 }
 
 /** Check known capacity before a run receipt accepts a new output. The publisher checks again. */
@@ -211,7 +211,7 @@ async function assertPublicationCapacity(
 }
 
 async function publishMidiArtifact(
-  storageDirectory: string | undefined, sessionId: string, input: Parameters<typeof saveMidiArtifact>[2], fixedId?: string, assertCurrent?: () => void,
+  storageDirectory: string | undefined, sessionId: string, input: Parameters<typeof saveMidiArtifact>[2], fixedId?: string, assertCurrent?: () => void, projectKey?: string,
 ): Promise<MidiArtifact> {
   if (!storageDirectory || !path.isAbsolute(storageDirectory)) throw new MidiArtifactStorageError();
   requireSafeStorageId(sessionId, "Session ID");
@@ -242,7 +242,7 @@ async function publishMidiArtifact(
   };
   return withStorageTransaction(storageDirectory, async (transaction) => {
     throwIfAborted(input.signal);
-    await requireSession(storageDirectory, sessionId);
+    await requireSession(storageDirectory, sessionId, projectKey);
     assertCurrent?.();
     await persistTransientSessionInTransaction(transaction, storageDirectory, sessionId);
     const directory = await bindSessionDirectory(storageDirectory, sessionId, true);
@@ -279,14 +279,16 @@ async function publishMidiArtifact(
       await writeStoredBytes(storageDirectory, blobPath(directory!, artifact.id), bytes, { createOnly: true, storage: "file" });
     }
     try {
-      throwIfAborted(input.signal);
-      assertCurrent?.();
+      await writeStoredJson(storageDirectory, metadataPath(directory!, artifact.id), artifact, { createOnly: true, assertCurrent: () => {
+        throwIfAborted(input.signal);
+        assertCurrent?.();
+      } });
     } catch (error) {
-      // Metadata has not been attempted, so this newly written blob has no published owner.
-      await removeStoredEntry(storageDirectory, blobPath(directory!, artifact.id)).catch(() => {});
+      if (!isStorageCommitOutcomeUnknownError(error)) {
+        await removeStoredEntry(storageDirectory, blobPath(directory!, artifact.id)).catch(() => {});
+      }
       throw error;
     }
-    await writeStoredJson(storageDirectory, metadataPath(directory!, artifact.id), artifact, { createOnly: true });
     return cloneArtifact(artifact);
   });
 }
@@ -383,7 +385,7 @@ export async function readRetainedMidiMaterial(
 
 export async function cloneMidiMaterial(
   transaction: StorageTransactionContext, storageDirectory: string, sessionId: string,
-  input: { artifact: MidiArtifact; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void> },
+  input: { artifact: MidiArtifact; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void>; assertPublicationCurrent(): void },
 ): Promise<MidiArtifact> {
   requireActiveStorageTransaction(transaction, storageDirectory);
   const id = `midi_${materialIdentity([sessionId, input.source.entryId])}`;
@@ -406,7 +408,7 @@ export async function cloneMidiMaterial(
   await publishMaterialOwner(storageDirectory, metadataPath(directory, id), artifact, async () => {
     await retainMaterialReference(storageDirectory, input.key, targetKey, artifact, input.signal, input.assertCurrent);
     await input.assertCurrent();
-  }, () => removeStoredEntry(storageDirectory, targetKey));
+  }, () => removeStoredEntry(storageDirectory, targetKey), input.assertPublicationCurrent);
   return cloneArtifact(artifact);
 }
 
@@ -591,8 +593,8 @@ async function readPrivateFile(storageDirectory: string, target: string, maximum
   return new Uint8Array(bytes);
 }
 
-async function requireSession(storageDirectory: string, sessionId: string): Promise<void> {
-  if (!(await listSessions(storageDirectory)).some((session) => session.id === sessionId)) {
+async function requireSession(storageDirectory: string, sessionId: string, projectKey?: string): Promise<void> {
+  if (!(await listSessions(storageDirectory, projectKey)).some((session) => session.id === sessionId && (projectKey === undefined || !session.archivedAt))) {
     throw new MidiArtifactStorageError("The owning Session does not exist.");
   }
 }

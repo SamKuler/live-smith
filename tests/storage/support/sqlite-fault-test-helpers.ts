@@ -51,3 +51,19 @@ export function interceptStoredWrites(t: TestContext, hooks: {
   });
   return () => { committed.mock.restore(); written.mock.restore(); prepared.mock.restore(); };
 }
+
+/** Run once during asynchronous mutation setup, before the final SQLite transaction. */
+export function interceptStoredMutationSetup(t: TestContext, match: (key: string) => boolean, effect: () => void) {
+  let fired = false;
+  const hooks = (["get", "all"] as const).map(method => {
+    const original = StatementSync.prototype[method];
+    return t.mock.method(StatementSync.prototype, method, function(this: StatementSync, ...args: unknown[]) {
+      if (!fired && /^SELECT (DISTINCT )?media_object FROM entries WHERE /u.test(this.sourceSQL) && match(String(args[0]))) {
+        fired = true;
+        effect();
+      }
+      return Reflect.apply(original, this, args);
+    });
+  });
+  return { fired: () => fired, restore: () => hooks.forEach(hook => hook.mock.restore()) };
+}

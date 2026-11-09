@@ -176,7 +176,10 @@ export async function saveLibraryMaterial(directory: string, input: {
       }
       if (!isMaterialOrigin(record.origin)) throw new MaterialLibraryError();
       await assertSource();
-      await writeStoredJson(directory, meta, record, { createOnly: true });
+      await writeStoredJson(directory, meta, record, { createOnly: true, assertCurrent: () => {
+        throwIfAborted(signal);
+        assertCurrent();
+      } });
     } catch (error) {
       if (!isStorageCommitOutcomeUnknownError(error)) {
         try { if (!await storedEntry(directory, meta)) await removeStoredTree(directory, root(key)); }
@@ -258,7 +261,7 @@ export async function deleteLibraryMaterial(directory: string, id: string, asser
     const current = await readRecord(directory, key);
     assertCurrent();
     if (!current || current.id !== id) return false;
-    await removeStoredTree(directory, root(key));
+    await removeStoredTree(directory, root(key), assertCurrent);
     return true;
   });
 }
@@ -280,7 +283,10 @@ export async function cloneLibraryMaterial(directory: string, input: {
     };
     await assertCurrent();
     const source: LibraryImportSource = { kind: "library", entryId: id, origin: record.origin };
-    const common = { source, label: record.label, key: content, signal, assertCurrent };
+    const common = { source, label: record.label, key: content, signal, assertCurrent, assertPublicationCurrent: () => {
+      throwIfAborted(signal);
+      input.assertCurrent();
+    } };
     const copied = record.kind === "midi"
       ? await cloneMidiMaterial(transaction, directory, sessionId, { ...common, artifact: record.artifact })
       : record.kind === "audio"

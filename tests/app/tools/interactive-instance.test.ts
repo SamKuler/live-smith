@@ -1,3 +1,5 @@
+import { createInteractiveToolset } from "../../../src/app/tools/interactive-toolset.js";
+import { listStoredEntries } from "../../../src/storage/sqlite.js";
 import { sessionMutationFence } from "../../../src/app/session/session-fences.js";
 import { sessionMutationFenceKey } from "../../../src/app/session/session-mutation-fence.js";
 import { midiBytes, event, endTrack } from "../../attachments/support/midi-test-helpers.js";
@@ -10,11 +12,11 @@ import { createInteractiveToolInstance } from "../../../src/app/tools/interactiv
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { listMidiArtifacts, readMidiArtifact, saveMidiArtifact, publishToolMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createSession, deleteSession } from "../../../src/storage/sessions.js";
-import { saveToolArtifact, listToolRunReceipts, readToolRunReceipt, saveToolRunReceipt } from "../../../src/storage/tool-artifacts.js";
+import { saveToolArtifact, listToolArtifacts, listToolRunReceipts, readToolRunReceipt, saveToolRunReceipt } from "../../../src/storage/tool-artifacts.js";
 import { StorageCommitOutcomeUnknownError } from "../../../src/storage/persistence.js";
 import type { ToolDefinition } from "../../../src/tools/contracts.js";
 import { toolAlgorithmFixture } from "../../runtime/support/tool-algorithm-harness.js";
-import { interceptStoredWrites } from "../../storage/support/sqlite-fault-test-helpers.js";
+import { interceptStoredMutationSetup, interceptStoredWrites } from "../../storage/support/sqlite-fault-test-helpers.js";
 import type { InteractiveAlgorithmRunner } from "../../../src/app/tools/interactive-runner.js";
 import { writeStandardMidi } from "../../../src/attachments/midi-writer.js";
 
@@ -284,4 +286,66 @@ test("full MIDI capacity rejects a new save before accepting its receipt while e
   assert.deepEqual(await listToolRunReceipts(h.directory, h.session.id), before);
   assert.equal((await h.instance.recover(first.resultId)).artifact.id, accepted.artifact.id);
   assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 64);
+});
+
+for (const change of ["Stop", "close", "Set"] as const) {
+  test(`${change} during pending receipt setup prevents durable acceptance`, async t => {
+    const h = await setup(t, { run: async () => output });
+    const preview = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
+    let stopped: Promise<void> | undefined;
+    const hook = interceptStoredMutationSetup(t, key => key.includes("/runs/"), () => {
+      if (change === "Set") h.invalidate();
+      else stopped = change === "Stop" ? h.instance.stop() : h.instance.close();
+    });
+    try { await assert.rejects(h.instance.save(preview.resultId)); }
+    finally { hook.restore(); }
+    await stopped;
+    assert.equal(hook.fired(), true);
+    assert.deepEqual(await listToolRunReceipts(h.directory, h.session.id), []);
+    assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
+  });
+}
+
+test("Set invalidation during accepted MIDI metadata setup leaves only its pending receipt and cleans unpublished bytes", async t => {
+  const h = await setup(t, { run: async () => output });
+  const preview = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
+  const hook = interceptStoredMutationSetup(t, key => key.endsWith(".midi.json"), h.invalidate);
+  try { await assert.rejects(h.instance.save(preview.resultId)); }
+  finally { hook.restore(); }
+  assert.equal(hook.fired(), true);
+  assert.equal((await readToolRunReceipt(h.directory, h.session.id, preview.resultId)).status, "pending");
+  assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
+  assert.deepEqual(await listStoredEntries(h.directory, "live-smith-midi"), []);
+});
+
+test("Set invalidation during receipt completion preserves committed MIDI and pending recovery status", async t => {
+  const h = await setup(t, { run: async () => output });
+  const preview = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
+  let hook: ReturnType<typeof interceptStoredMutationSetup> | undefined;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (writes.some(write => write.key.endsWith(".midi.json"))) {
+      hook = interceptStoredMutationSetup(t, key => key.includes("/runs/"), h.invalidate);
+    }
+  } });
+  let saved;
+  try { saved = await h.instance.save(preview.resultId); }
+  finally { hook?.restore(); restore(); }
+  assert.equal(hook?.fired(), true);
+  assert.equal(saved.receiptStatus, "pending");
+  assert.equal((await readToolRunReceipt(h.directory, h.session.id, preview.resultId)).status, "pending");
+  assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 1);
+});
+
+test("model tool authoring rechecks Set authority at metadata publication and cleans unpublished definitions", async t => {
+  const h = await setup(t, { run: async () => output });
+  const before = await listStoredEntries(h.directory, "live-smith-tool-artifacts");
+  const toolset = createInteractiveToolset({ ...h.authority, actor: { kind: "model", profileId: "profile", model: "model" } });
+  const hook = interceptStoredMutationSetup(t, key => key.includes("/versions/"), h.invalidate);
+  let result;
+  try { result = await toolset.callTool({ id: "save", name: "save_interactive_tool", arguments: JSON.stringify({ definition: definition() }) }); }
+  finally { hook.restore(); }
+  assert.equal(hook.fired(), true);
+  assert.equal(result.failed, true);
+  assert.equal((await listToolArtifacts(h.directory, h.session.id)).length, 1);
+  assert.deepEqual(await listStoredEntries(h.directory, "live-smith-tool-artifacts"), before);
 });

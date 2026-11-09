@@ -28,7 +28,7 @@ import type { ToolDefinition } from "../../src/tools/contracts.js";
 import { midiBytes, noteTrack } from "../attachments/support/midi-test-helpers.js";
 import { toolAlgorithmFixture } from "../runtime/support/tool-algorithm-harness.js";
 import { audioStorageHarness, generationJobCases, sessionInput, waveBytes } from "./support/audio-storage-test-helpers.js";
-import { interceptStoredWrites } from "./support/sqlite-fault-test-helpers.js";
+import { interceptStoredMutationSetup, interceptStoredWrites } from "./support/sqlite-fault-test-helpers.js";
 
 const actor = { kind: "model", profileId: "profile", model: "model" } as const;
 const plugin = { pluginId: "local-render", serverId: "local", toolName: "render", label: "Rendered take" };
@@ -310,3 +310,38 @@ test("a new favorite captures current presets while exact retry leaves prior own
   assert.equal(secondPreset!.name, "Source edit");
   assert.equal((await readToolPreset(h.storage, h.destination.id, copy.id, copied!.id)).name, "Owned edit");
 });
+
+for (const kind of ["midi", "audio", "tool"] as const) {
+  test(`${kind} library publication rechecks authority after SQLite setup and retains independent source content`, async t => {
+    const h = await setup(t);
+    const artifact = kind === "midi" ? await h.saveMidi()
+      : kind === "audio" ? await savePluginAudioArtifact(h.storage, h.session.id, { ...plugin, bytes: waveBytes(), format: "wav", signal: h.signal })
+        : await saveToolArtifact(h.storage, h.session.id, { definition, actor });
+    let current = true;
+    const guard = () => { if (!current) throw new Error("Set changed"); };
+    let before = await listStoredEntries(h.storage, "");
+    let hook = interceptStoredMutationSetup(t, key => key.startsWith(MATERIAL_LIBRARY_ROOT) && key.endsWith(".json"), () => { current = false; });
+    try { await assert.rejects(saveLibraryMaterial(h.storage, { sessionId: h.session.id, artifact: { kind, id: artifact.id }, signal: h.signal, assertCurrent: guard })); }
+    finally { hook.restore(); }
+    assert.equal(hook.fired(), true);
+    assert.deepEqual((await h.list()).entries, []);
+    assert.deepEqual(await listStoredEntries(h.storage, ""), before);
+    current = true;
+    const favorite = await h.favorite({ kind, id: artifact.id });
+    before = await listStoredEntries(h.storage, MATERIAL_LIBRARY_ROOT);
+    hook = interceptStoredMutationSetup(t, key => key.includes(h.destination.id) && (key.endsWith(".midi.json") || key.endsWith(".artifact.json") || key.includes("/versions/")), () => { current = false; });
+    try { await assert.rejects(h.use(favorite.id, h.destination.id, guard)); }
+    finally { hook.restore(); }
+    assert.equal(hook.fired(), true);
+    assert.deepEqual(await listStoredEntries(h.storage, MATERIAL_LIBRARY_ROOT), before);
+    assert.deepEqual((await listStoredEntries(h.storage, "")).filter(entry => entry.key.includes(h.destination.id)), []);
+    await inspectLibraryMaterial(h.storage, favorite.id, h.signal);
+    current = true;
+    hook = interceptStoredMutationSetup(t, key => key.startsWith(MATERIAL_LIBRARY_ROOT), () => { current = false; });
+    try { await assert.rejects(deleteLibraryMaterial(h.storage, favorite.id, guard)); }
+    finally { hook.restore(); }
+    assert.equal(hook.fired(), true);
+    assert.deepEqual(await listStoredEntries(h.storage, MATERIAL_LIBRARY_ROOT), before);
+    await inspectLibraryMaterial(h.storage, favorite.id, h.signal);
+  });
+}
