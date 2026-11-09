@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 import { interactiveWindowFixture } from '../../app/tools/support/window-fixture.js';
 import { waitForCondition as wait } from '../support/chat-dialog.test-harness.js';
 import type { InteractiveToolUiSdk } from '../../../src/tools/author-contract.js';
+import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
@@ -45,6 +46,63 @@ test('real tool document uses events for preview, preserves input focus across s
   assert.deepEqual(errors, []);
 });
 
+test('the preset picker creates, updates, applies and removes exact snapshots through real window storage', async t => {
+  const { fixture, dom, button, errors } = await setup(t, true);
+  const field = <T extends HTMLElement>(id: string) => dom.window.document.getElementById(id) as T;
+  const preset = field<HTMLSelectElement>('preset');
+  const name = field<HTMLInputElement>('presetName');
+  const seed = field<HTMLInputElement>('seed');
+  const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+    element.value = value;
+    element.dispatchEvent(new dom.window.Event('change'));
+  };
+  const remove = button('removePreset');
+  assert.equal(preset.options[0]?.textContent, '新建预设');
+  assert.equal(remove.hidden, true);
+  name.value = 'Swing';
+  button('savePreset').click();
+  await waitForCondition(() => preset.value !== '');
+  const id = preset.value;
+  assert.equal(remove.hidden, false);
+  assert.equal(remove.textContent, '移除预设');
+
+  button('run').click();
+  await waitForCondition(() => !button('save').disabled);
+  const result = fixture.state.snapshot().result;
+  change(seed, '81');
+  await waitForCondition(() => fixture.state.snapshot().seed === 81);
+  name.value = 'Heavy swing';
+  button('savePreset').click();
+  await waitForCondition(() => preset.selectedOptions[0]?.textContent === 'Heavy swing');
+  assert.equal(preset.value, id);
+  const saved = await listToolPresets(fixture.directory, fixture.session.id, fixture.tool.id);
+  assert.deepEqual(saved.map(item => [item.id, item.name]), [[id, 'Heavy swing']]);
+  assert.equal((await readToolPreset(fixture.directory, fixture.session.id, fixture.tool.id, id)).seed, 81);
+
+  change(preset, '');
+  assert.equal(name.value, '');
+  assert.equal(remove.hidden, true);
+  name.value = 'Other groove';
+  change(seed, '19');
+  await waitForCondition(() => fixture.state.snapshot().seed === 19);
+  button('savePreset').click();
+  await waitForCondition(() => preset.value !== '' && preset.value !== id);
+  const otherId = preset.value;
+  change(preset, id);
+  await waitForCondition(() => fixture.state.snapshot().seed === 81 && !remove.disabled);
+  assert.equal(name.value, 'Heavy swing');
+
+  remove.focus(); remove.click();
+  await waitForCondition(() => ![...preset.options].some(option => option.value === id));
+  assert.equal(preset.value, '');
+  assert.equal(remove.hidden, true);
+  assert.equal(dom.window.document.activeElement, preset);
+  assert.deepEqual(fixture.state.snapshot().result, result);
+  assert.equal(fixture.state.snapshot().seed, 81);
+  assert.deepEqual((await listToolPresets(fixture.directory, fixture.session.id, fixture.tool.id)).map(item => item.id), [otherId]);
+  assert.deepEqual(errors, []);
+});
+
 test('generated SDK requests reach only its current frame, preserves snapshots, and reports script errors without disabling host controls', async t => {
   const { fixture, dom, button } = await setup(t);
   const frame = dom.window.document.getElementById('generated') as HTMLIFrameElement;
@@ -58,6 +116,9 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   const ready = await sdk.ready(); assert.equal(ready.tool.id, fixture.tool.id); assert.equal(Object.isFrozen(sdk), true);
   const copy = sdk.getState(); copy.seed = 98; assert.equal(sdk.getState().seed, 0);
   await sdk.setParameters(ready.parameters, 45);
+  const preset = await sdk.savePreset('Before edit');
+  assert.equal((await sdk.savePreset('After edit', preset.id)).id, preset.id);
+  assert.deepEqual(Array.from(await sdk.listPresets(), ({ id, name }) => [id, name]), [[preset.id, 'After edit']]);
   const result = await sdk.run(); assert.equal(result.seed, 45);
   await sdk.setParameters(ready.parameters, 46); assert.equal(sdk.getState().result!.seed, 45);
   assert.match(dom.window.document.getElementById('status')!.textContent!, /previous preview/);

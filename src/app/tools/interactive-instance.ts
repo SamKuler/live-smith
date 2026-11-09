@@ -45,8 +45,8 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
   let saving: { resultId: string; controller: AbortController; done: Promise<InteractiveSavedResult> } | undefined;
   const assertOpen = () => { if (closed) throw new Error("This tool instance is closed."); };
   const stop = async () => { ++epoch; result = undefined; active?.controller.abort(); saving?.controller.abort(); await active?.done.catch(() => {}); };
-  const withFence = <T>(operation: () => Promise<T>): Promise<T> => input.sessionFenceOwned ? operation()
-    : sessionMutationFence.run(sessionMutationFenceKey(input.storageDirectory, input.sessionId), operation);
+  const withFence = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> => input.sessionFenceOwned ? operation()
+    : sessionMutationFence.run(sessionMutationFenceKey(input.storageDirectory, input.sessionId), signal, operation);
   const publish = async (receipt: ToolRunReceipt): Promise<InteractiveSavedResult> => {
     // A confirmed durable receipt accepts Save. Stop affects later previews; accepted publication
     // retains its Session fence and verifies the actual Set/Session independently of request cancellation.
@@ -107,7 +107,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
       const { bytes } = validateInteractiveMidi(captured.output, true);
       const controller = createHostAbortController();
       const signal = input.signal ? combineHostAbortSignals([input.signal, controller.signal]) : controller.signal;
-      const done = withFence(async () => {
+      const done = withFence(signal, async () => {
         assertOpen();
         await assertInteractiveToolAuthority({ ...input, signal });
         await interactiveStorage(() => assertToolMidiPublicationCapacity(input.storageDirectory, input.sessionId, captured.outputMidiId, bytes.byteLength), signal);
@@ -128,7 +128,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
       if (saving) return saving.resultId === runId ? saving.done : Promise.reject(new Error("Another result is being saved."));
       const controller = createHostAbortController();
       const signal = input.signal ? combineHostAbortSignals([input.signal, controller.signal]) : controller.signal;
-      const done = withFence(async () => {
+      const done = withFence(signal, async () => {
         assertOpen();
         await assertInteractiveToolAuthority({ ...input, signal });
         const receipt = await interactiveStorage(() => readToolRunReceipt(input.storageDirectory, input.sessionId, runId), signal);

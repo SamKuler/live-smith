@@ -63,14 +63,18 @@ export interface ToolPreset extends ToolPresetSummary {
   seed: number;
 }
 
-export interface SaveToolPresetInput {
-  /** Recheck the owning window and Live Set immediately before preset publication. */
+interface ToolPresetMutation {
+  /** Recheck the owning window and Live Set immediately before the SQLite mutation. */
   assertCurrent?(): void;
+  projectKey?: string;
+  signal?: AbortSignal;
+}
+
+export interface SaveToolPresetInput extends ToolPresetMutation {
   id?: string;
   name: string;
   parameters: JsonObject;
   seed: number;
-  signal?: AbortSignal;
 }
 
 /** Historical identity; the receipt owns the note snapshot independently. */
@@ -223,7 +227,7 @@ export async function saveToolPreset(
   const parameters = snapshotToolParameters(input.parameters);
   return withStorageTransaction(directory, async () => {
     throwIfAborted(signal);
-    await requireSession(directory, sessionId, true);
+    await requireSession(directory, sessionId, true, input.projectKey);
     const { definition } = await readToolArtifactRecord(directory, sessionId, toolArtifactId);
     const previous = id === undefined ? undefined : await readPresetRecord(directory, sessionId, toolArtifactId, id);
     const now = new Date().toISOString();
@@ -232,9 +236,10 @@ export async function saveToolPreset(
       createdAt: previous?.createdAt ?? now, updatedAt: now,
     };
     const snapshot = { parameters: parseToolParameters(definition.parametersSchema, parameters), seed };
-    throwIfAborted(signal);
-    input.assertCurrent?.();
-    await writeRecord(directory, key, header, snapshot, previous === undefined);
+    await writeRecord(directory, key, header, snapshot, previous === undefined, () => {
+      throwIfAborted(signal);
+      input.assertCurrent?.();
+    });
     return { ...header, ...snapshot };
   });
 }
@@ -244,15 +249,17 @@ export async function deleteToolPreset(
   sessionId: string,
   toolArtifactId: string,
   presetId: string,
-  signal?: AbortSignal,
+  options: ToolPresetMutation = {},
 ): Promise<boolean> {
   const key = presetKey(sessionId, toolArtifactId, presetId);
   return withStorageTransaction(directory, async () => {
-    throwIfAborted(signal);
-    await requireSession(directory, sessionId, true);
+    throwIfAborted(options.signal);
+    await requireSession(directory, sessionId, true, options.projectKey);
     await readArtifactMetadata(directory, sessionId, toolArtifactId);
-    throwIfAborted(signal);
-    return removeStoredEntry(directory, key);
+    return removeStoredEntry(directory, key, () => {
+      throwIfAborted(options.signal);
+      options.assertCurrent?.();
+    });
   });
 }
 
@@ -437,10 +444,10 @@ function requireDirectory(directory: string | undefined): asserts directory is s
   if (!directory || !isAbsolute(directory)) throw new ToolArtifactStorageError("Interactive tool storage is unavailable.");
 }
 
-async function requireSession(directory: string, sessionId: string, writable = false): Promise<void> {
+async function requireSession(directory: string, sessionId: string, writable = false, projectKey?: string): Promise<void> {
   requireDirectory(directory);
   requireSafeStorageId(sessionId, "Session ID");
-  const session = (await listSessions(directory)).find(entry => entry.id === sessionId);
+  const session = (await listSessions(directory, projectKey)).find(entry => entry.id === sessionId);
   if (!session || writable && session.archivedAt) {
     throw new ToolArtifactStorageError("The owning Session is unavailable for interactive tools.");
   }
@@ -552,10 +559,10 @@ function parseStoredJson(bytes: Buffer): unknown {
 
 // The small first line is the listing header. Header and snapshot are
 // published together in one SQLite record, including the initial pending state.
-function writeRecord(directory: string, key: string, header: object, snapshot: object, createOnly: boolean): Promise<void> {
+function writeRecord(directory: string, key: string, header: object, snapshot: object, createOnly: boolean, assertCurrent?: () => void): Promise<void> {
   const prefix = Buffer.from(JSON.stringify(header) + "\n");
   if (prefix.length > maximumHeaderBytes) throw new ToolArtifactStorageError();
-  return writeStoredBytes(directory, key, Buffer.concat([prefix, Buffer.from(JSON.stringify(snapshot))]), { createOnly });
+  return writeStoredBytes(directory, key, Buffer.concat([prefix, Buffer.from(JSON.stringify(snapshot))]), { createOnly, ...(assertCurrent ? { assertCurrent } : {}) });
 }
 
 function splitRecord(bytes: Buffer): number {

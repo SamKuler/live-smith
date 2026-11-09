@@ -2,7 +2,8 @@ import type { ToolDocumentConfiguration } from '../interactive-tool-document.js'
 import type { InteractiveToolState } from '../../tools/author-contract.js';
 import { createMidiPianoRoll } from './midi-piano-roll.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
-type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: { id: string; name: string }[]; runs: { id: string; createdAt: string; saved: boolean; outputMidiId: string }[] };
+type Preset = { id: string; name: string };
+type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean; outputMidiId: string }[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
@@ -15,6 +16,11 @@ const pending = new Map<string, { resolve(value: unknown): void; reject(error: E
 const socket = new WebSocket(`${location.origin.replace('http:', 'ws:')}/channel?token=${encodeURIComponent(config.token)}`);
 const frameOrigin = new window.URL(config.sandboxUrl).origin;
 let frame = get<HTMLIFrameElement>('generated');
+const presetPicker = get<HTMLSelectElement>('preset');
+const presetName = get<HTMLInputElement>('presetName');
+const savePreset = get<HTMLButtonElement>('savePreset');
+const removePreset = get<HTMLButtonElement>('removePreset');
+let presetBusy = false;
 const t = (text: string, values?: Record<string, string>) => localization.t(text, values);
 const piano = createMidiPianoRoll({ id: 'tool-midi-preview', label: () => t('MIDI preview') });
 get('preview').append(piano.element); piano.element.hidden = true;
@@ -35,7 +41,8 @@ function render(next: InteractiveToolState) {
   frame.title = t('Interactive MIDI tool');
   get<HTMLSelectElement>('input').title = next.input?.label ?? t('Choose MIDI');
   get<HTMLSelectElement>('version').title = `${next.tool.name} · v${next.tool.version.number}`;
-  for (const [id, text] of [['input', 'Choose MIDI'], ['preset', 'Choose preset'], ['runs', 'Choose saved run']]) { const empty = get<HTMLSelectElement>(id!).querySelector('option[value=""]'); if (empty) empty.textContent = t(text!); }
+  for (const [id, text] of [['input', 'Choose MIDI'], ['preset', 'New preset'], ['runs', 'Choose saved run']]) { const empty = get<HTMLSelectElement>(id!).querySelector('option[value=""]'); if (empty) empty.textContent = t(text!); }
+  renderPresetControls();
   get('toolName').textContent = next.tool.name; document.title = `${next.tool.name} — Live Smith`;
   const run = get<HTMLButtonElement>('run'); run.textContent = t(next.status === 'running' ? 'Stop' : 'Run'); run.disabled = next.status === 'saving'; run.classList.toggle('stop', next.status === 'running');
   run.classList.toggle('primary', !next.result || Boolean(next.result.saved)); run.classList.toggle('secondary', Boolean(next.result && !next.result.saved));
@@ -58,11 +65,40 @@ function choices(id: string, items: { id: string; label: string }[], value = '',
   const select = get<HTMLSelectElement>(id); const options = empty ? [{ id: '', label: t(empty) }, ...items] : items;
   select.replaceChildren(...options.map(item => { const option = document.createElement('option'); option.value = item.id; option.textContent = item.label; option.title = item.label; return option; })); select.value = value;
 }
+function renderPresetControls() {
+  const selected = Boolean(presetPicker.value);
+  const enabled = page?.state.tool.id === state?.tool.id && socket.readyState === 1 && !presetBusy;
+  presetPicker.disabled = savePreset.disabled = removePreset.disabled = !enabled;
+  savePreset.textContent = t(selected ? 'Update preset' : 'Save preset');
+  removePreset.hidden = !selected;
+}
+function presetChoices(selected: string) {
+  const presets = page!.presets;
+  const id = presets.some(item => item.id === selected) ? selected : '';
+  choices('preset', presets.map(item => ({ id: item.id, label: item.name })), id, 'New preset');
+  renderPresetControls();
+}
+function rememberPreset(saved: Preset, selected: string) {
+  const { id, name } = saved;
+  page!.presets = [...page!.presets.filter(item => item.id !== id), { id, name }]
+    .sort((left, right) => left.name.localeCompare(right.name, state?.locale) || left.id.localeCompare(right.id));
+  presetChoices(selected);
+}
+async function withPresetControls(operation: (source: string, isCurrent: () => boolean) => Promise<unknown>) {
+  const source = state!.tool.id;
+  const isCurrent = () => state?.tool.id === source && page?.state.tool.id === source;
+  presetBusy = true;
+  renderPresetControls();
+  try { await operation(source, isCurrent); }
+  finally { presetBusy = false; renderPresetControls(); }
+}
 function loadPage(value: Page, reload: boolean) {
+  if (!reload && value.state.tool.id !== state?.tool.id) return;
   page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state);
   choices('version', value.versions.map(item => ({ id: item.id, label: `${item.name} · v${item.version}` })), value.state.tool.id);
   choices('input', value.inputs, value.state.input?.ref.id ?? '', 'Choose MIDI'); get('inputField').hidden = value.inputKind !== 'midi';
-  choices('preset', value.presets.map(item => ({ id: item.id, label: item.name })), '', 'Choose preset');
+  presetChoices(reload ? '' : presetPicker.value);
+  if (reload) presetName.value = '';
   choices('runs', value.runs.map(item => ({ id: item.id, label: `${new Date(item.createdAt).toLocaleString(value.state.locale)} · ${t(item.saved ? 'Saved' : 'Save needs confirmation')}` })), '', 'Choose saved run');
   get('savedResults').hidden = value.runs.length === 0; get<HTMLButtonElement>('restore').disabled = true;
   if (reload) reloadFrame();
@@ -96,7 +132,14 @@ window.addEventListener('message', event => {
   const method = message.method.startsWith('tool/') ? message.method.slice(5) : '';
   const generation = frameGeneration;
   if (!allowed.includes(method)) { post({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: t('Unknown tool operation.') } }); return; }
-  void call(method, message.params).then(result => { if (method === 'save') { const saved = result as { artifactRef: string; runId: string }; result = { artifactRef: saved.artifactRef, runId: saved.runId }; } if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, result }); }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } }); });
+  const toolId = state.tool.id;
+  const params = method === 'savePreset' ? { ...message.params, toolArtifactId: toolId } : message.params;
+  void call(method, params).then(result => {
+    if (generation !== frameGeneration) return;
+    if (method === 'save') { const saved = result as { artifactRef: string; runId: string }; result = { artifactRef: saved.artifactRef, runId: saved.runId }; }
+    if (method === 'savePreset' && state?.tool.id === toolId && page?.state.tool.id === toolId) rememberPreset(result as Preset, presetPicker.value);
+    post({ jsonrpc: '2.0', id: message.id, result });
+  }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } }); });
 });
 socket.addEventListener('open', () => act(async () => { loadPage(await call<Page>('state'), true); }));
 socket.addEventListener('message', event => {
@@ -106,15 +149,39 @@ socket.addEventListener('message', event => {
   if (message.outcomeUnknown && typeof message.runId === 'string') { unresolvedRunId = message.runId; get('recover').hidden = false; }
   if (message.error) entry.reject(new Error(message.error)); else entry.resolve(message.result);
 });
-socket.addEventListener('close', () => { for (const entry of pending.values()) entry.reject(new Error('This tool window has disconnected. Reopen it from the artifact library.')); pending.clear(); get<HTMLButtonElement>('run').disabled = true; get<HTMLButtonElement>('save').disabled = true; error('This tool window has disconnected. Reopen it from the artifact library.'); });
+socket.addEventListener('close', () => { for (const entry of pending.values()) entry.reject(new Error('This tool window has disconnected. Reopen it from the artifact library.')); pending.clear(); get<HTMLButtonElement>('run').disabled = true; get<HTMLButtonElement>('save').disabled = true; renderPresetControls(); error('This tool window has disconnected. Reopen it from the artifact library.'); });
 get('seed').addEventListener('change', () => act(async () => { const field = get<HTMLInputElement>('seed'); if (!field.value || !field.checkValidity()) throw new Error('Enter a whole-number seed from 0 to 4294967295.'); await call('parameters', { parameters: state!.parameters, seed: Number(field.value) }); }));
 get('newSeed').addEventListener('click', () => act(() => call('parameters', { parameters: state!.parameters, seed: window.crypto.getRandomValues(new Uint32Array(1))[0] })));
 get('run').addEventListener('click', () => act(() => call(state?.status === 'running' ? 'stop' : 'run')));
 get('save').addEventListener('click', () => act(async () => { if (state?.result) await call('save', { resultId: state.result.resultId }); loadPage(await call<Page>('state'), false); }));
 get('input').addEventListener('change', () => act(() => call('input', { id: get<HTMLSelectElement>('input').value || null })));
 get('version').addEventListener('change', () => act(async () => { loadPage(await call<Page>('version', { id: get<HTMLSelectElement>('version').value }), true); }));
-get('preset').addEventListener('change', () => act(() => call('applyPreset', { id: get<HTMLSelectElement>('preset').value })));
-get('savePreset').addEventListener('click', () => act(async () => { await call('savePreset', { name: get<HTMLInputElement>('presetName').value }); loadPage(await call<Page>('state'), false); }));
+presetPicker.addEventListener('change', () => act(async () => {
+  const selected = page?.presets.find(preset => preset.id === presetPicker.value);
+  presetName.value = selected?.name ?? '';
+  renderPresetControls();
+  if (selected) await withPresetControls(() => call('applyPreset', { id: selected.id }));
+}));
+savePreset.addEventListener('click', () => act(() => withPresetControls(async (toolArtifactId, isCurrent) => {
+  const id = presetPicker.value;
+  const name = presetName.value;
+  if (!name.trim()) throw new Error('Enter a preset name.');
+  const saved = await call<Preset>('savePreset', { toolArtifactId, name, ...(id ? { id } : {}) });
+  if (isCurrent()) rememberPreset(saved, saved.id);
+})));
+removePreset.addEventListener('click', () => {
+  const hadFocus = document.activeElement === removePreset;
+  act(() => withPresetControls(async (toolArtifactId, isCurrent) => {
+    const id = presetPicker.value;
+    await call('removePreset', { toolArtifactId, id });
+    if (!isCurrent()) return;
+    page!.presets = page!.presets.filter(item => item.id !== id);
+    presetName.value = '';
+    presetChoices('');
+  }).then(() => {
+    if (hadFocus && removePreset.hidden && (document.activeElement === removePreset || document.activeElement === document.body)) presetPicker.focus();
+  }));
+});
 get('reload').addEventListener('click', reloadFrame);
 get('revise').addEventListener('click', () => act(() => call('revise')));
 get('recover').addEventListener('click', () => act(async () => { if (!unresolvedRunId) return; await call('recover', { runId: unresolvedRunId }); loadPage(await call<Page>('state'), false); }));

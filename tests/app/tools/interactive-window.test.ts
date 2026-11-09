@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { interactiveWindowFixture } from './support/window-fixture.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { listMidiArtifacts } from '../../../src/storage/midi-artifacts.js';
-import { deleteSession } from '../../../src/storage/sessions.js';
+import { deleteSession, restoreSession } from '../../../src/storage/sessions.js';
+import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
+import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { parseCommandInput } from '../../../src/app/chat/chat-bridge-http.js';
 
 async function connect(url: string, instanceId: string) {
@@ -26,7 +29,7 @@ test('window state runs actual QuickJS, saves exact snapshots once, presets bind
   await assert.rejects(h.state.operate('parameters', { parameters, seed: -1 }));
   await h.state.operate('parameters', { parameters: first.state.parameters, seed: 123 });
   assert.equal(h.state.snapshot().result?.seed, 0);
-  const preset = await h.state.operate('savePreset', { name: 'Rhythm' }) as { id: string };
+  const preset = await h.state.operate('savePreset', { toolArtifactId: h.tool.id, name: 'Rhythm' }) as { id: string };
   const saved = await h.state.operate('save', { resultId: result.resultId }) as { artifactRef: string };
   assert.equal((await h.state.operate('save', { resultId: result.resultId }) as typeof saved).artifactRef, saved.artifactRef);
   assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 2);
@@ -34,9 +37,96 @@ test('window state runs actual QuickJS, saves exact snapshots once, presets bind
   assert.equal(second.snapshot().seed, 0);
   await second.operate('applyPreset', { id: preset.id }); assert.equal(second.snapshot().seed, 123);
   await assert.rejects(second.operate('save', { resultId: result.resultId }));
-  await second.operate('version', { id: first.versions.find(version => version.id !== h.tool.id)!.id });
+  const nextId = first.versions.find(version => version.id !== h.tool.id)!.id;
+  await second.operate('version', { id: nextId });
   await assert.rejects(second.operate('applyPreset', { id: preset.id }));
+  await assert.rejects(second.operate('savePreset', { toolArtifactId: h.tool.id, name: 'Old page' }), /Tool source changed/);
+  await assert.rejects(second.operate('savePreset', { toolArtifactId: nextId, id: preset.id, name: 'Other version' }));
+  await assert.rejects(second.operate('removePreset', { toolArtifactId: h.tool.id, id: preset.id }), /Tool source changed/);
+  assert.deepEqual(await listToolPresets(h.directory, h.session.id, nextId), []);
+  assert.equal((await readToolPreset(h.directory, h.session.id, h.tool.id, preset.id)).name, 'Rhythm');
   assert.equal(h.state.snapshot().tool.id, h.tool.id);
+});
+
+for (const change of ['Set', 'window close'] as const) {
+  test(`preset mutation rechecks ${change} after SQLite setup and before changing the record`, async t => {
+    const h = await interactiveWindowFixture(t);
+    const toolArtifactId = h.tool.id;
+    const preset = await h.state.operate('savePreset', { toolArtifactId, name: 'Original' }) as { id: string };
+    const original = await readToolPreset(h.directory, h.session.id, toolArtifactId, preset.id);
+    const prepare = DatabaseSync.prototype.prepare;
+    let invalidated = false;
+    let closed: Promise<void> | undefined;
+    const hook = t.mock.method(DatabaseSync.prototype, 'prepare', function (this: DatabaseSync, sql: string) {
+      if (!invalidated && sql.startsWith('SELECT media_object FROM entries WHERE path=?')) {
+        invalidated = true;
+        if (change === 'Set') h.invalidate(); else closed = h.state.close();
+      }
+      return prepare.call(this, sql);
+    });
+    try {
+      const operation = change === 'Set'
+        ? h.state.operate('savePreset', { toolArtifactId, id: preset.id, name: 'Changed' })
+        : h.state.operate('removePreset', { toolArtifactId, id: preset.id });
+      await assert.rejects(operation);
+      assert.equal(invalidated, true);
+      await closed;
+    } finally { hook.mock.restore(); }
+    assert.deepEqual(await readToolPreset(h.directory, h.session.id, toolArtifactId, preset.id), original);
+  });
+}
+
+test('switching versions invalidates an update waiting behind storage work', async t => {
+  const h = await interactiveWindowFixture(t);
+  let onAuthorityCheck = () => {};
+  const state = await createInteractiveWindowState({ ...h.options, changed() {}, assertLiveSetCurrent: () => onAuthorityCheck() });
+  t.after(() => state.close());
+  const toolArtifactId = h.tool.id;
+  const nextId = (await state.page()).versions.find(item => item.id !== toolArtifactId)!.id;
+  const preset = await state.operate('savePreset', { toolArtifactId, name: 'Original' }) as { id: string };
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const owner = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; });
+  await held.promise;
+  let checked = 0;
+  const admitted = Promise.withResolvers<void>();
+  onAuthorityCheck = () => { if (++checked === 2) admitted.resolve(); };
+  const rejected = assert.rejects(state.operate('savePreset', { toolArtifactId, id: preset.id, name: 'Late edit' }));
+  const changing = Promise.withResolvers<void>();
+  let switched: Promise<unknown> | undefined;
+  try {
+    await admitted.promise;
+    checked = 0;
+    onAuthorityCheck = () => { if (++checked === 3) changing.resolve(); };
+    switched = state.operate('version', { id: nextId });
+    // The third check belongs to the transition after it has invalidated the old source.
+    await changing.promise;
+  } finally { release.resolve(); await owner; }
+  await rejected;
+  await switched;
+  assert.equal(state.snapshot().tool.id, nextId);
+  assert.equal((await readToolPreset(h.directory, h.session.id, toolArtifactId, preset.id)).name, 'Original');
+});
+
+test('a preset update admitted before Session reassignment cannot mutate its new Set', async t => {
+  const h = await interactiveWindowFixture(t);
+  let onAuthorityCheck = () => {};
+  const state = await createInteractiveWindowState({ ...h.options, changed() {}, assertLiveSetCurrent: () => onAuthorityCheck() });
+  t.after(() => state.close());
+  const toolArtifactId = h.tool.id;
+  const preset = await state.operate('savePreset', { toolArtifactId, name: 'Original' }) as { id: string };
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const owner = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; });
+  await held.promise;
+  const reassigned = restoreSession(h.directory, h.session.id, { projectKey: 'other-set', scope: h.session.scope });
+  let checked = 0;
+  const admitted = Promise.withResolvers<void>();
+  onAuthorityCheck = () => { if (++checked === 2) admitted.resolve(); };
+  const rejected = assert.rejects(state.operate('savePreset', { toolArtifactId, id: preset.id, name: 'Late edit' }), /owning Session/);
+  try { await admitted.promise; }
+  finally { release.resolve(); await owner; }
+  await reassigned;
+  await rejected;
+  assert.equal((await readToolPreset(h.directory, h.session.id, toolArtifactId, preset.id)).name, 'Original');
 });
 
 test('scoped bridge validates HTTP authorization, socket origin, unknown fields and closes resources on disconnect', async t => {

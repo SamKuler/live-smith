@@ -97,6 +97,19 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 检查工程仍可读取引用的音频。带未保存草稿关闭窗口时，检查取消确认后草稿仍可编辑。
 实际投放由 AppKit 和 Live 处理，需在宿主中验证。
 
+### 交互式 MIDI 工具验证
+
+`src/tools/author-contract.ts` 是模型作者提示与窗口 SDK 类型的共同入口。
+`generate({ input, parameters, seed })` 同步返回音符和拍点组成的 JSON 快照。算法源码与
+作者 HTML 分别执行，作者页面通过 `window.LiveSmithTool` 读取状态和发起操作。
+`savePreset(name)` 新建预设，`savePreset(name, id)` 更新当前修订的既有预设。
+完整的隔离、参数与持久化边界见[架构文档](ARCHITECTURE.md#交互式-midi-工具)。
+
+本地测试包含独立运行器、真实 SQLite 存储、模型工具调用、浏览器脚本和受限消息桥。
+`tests/ui/tools/fixtures/` 提供测试用的步进鼓机、和弦生成器和 MIDI 变换器定义。
+检查窗口布局时使用实际浏览器，检查 macOS 原生关闭与 MIDI 拖出时使用 Ableton Live
+宿主。窗口测试使用测试 Session；实际拖出前准备独立测试工程。
+
 ### MCP 服务验证
 
 对外 MCP 使用官方 Server 与 Node Adapter，官方 Client 用于互操作验证；
@@ -449,8 +462,9 @@ npm start -- --storage-directory /absolute/path/to/live-smith-data
 The later CLI option overrides the development default. Other launch methods
 use the storage directory supplied by the Ableton host. When the host supplies
 no directory, settings and Session metadata remain in process memory until the
-host exits. OAuth credentials, installed Plugins, MIDI/audio artifacts, and
-device parameter snapshots require persistent storage.
+host exits. OAuth credentials, installed Plugins, MIDI/audio artifacts,
+interactive tools, Material Library favorites and device parameter snapshots
+require persistent storage.
 
 持久化数据由 `live-smith.sqlite3` 和 `live-smith-media/` 共同保存。数据库包含
 Profiles、Integration Connections、Session 元数据与事件、模型缓存、凭据、参数
@@ -477,6 +491,8 @@ FAT32 不满足当前媒体文件发布要求。此要求针对私有存储目�
 数据库逻辑键沿用原来的相对路径，例如 `live-smith-settings.json`、
 `oauth/credentials.json`、`suno-session-<serviceId>.json`、
 `live-smith-midi/<sessionId>/` 和 `live-smith-device-parameters/<sessionId>/`。
+交互式工具的版本、预设与运行回执使用 `live-smith-tool-artifacts/<sessionId>/`，
+跨 Session 收藏使用 `live-smith-material-library/`。
 这些键继续支持原有 ID、格式版本和跨记录引用。各域的存储边界见
 [持久化契约](ARCHITECTURE.md#durable-local-storage)。
 

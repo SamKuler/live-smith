@@ -10,7 +10,7 @@ import { createInteractiveToolInstance } from "../../../src/app/tools/interactiv
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { listMidiArtifacts, readMidiArtifact, saveMidiArtifact, publishToolMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createSession, deleteSession } from "../../../src/storage/sessions.js";
-import { saveToolArtifact, listToolRunReceipts, readToolRunReceipt } from "../../../src/storage/tool-artifacts.js";
+import { saveToolArtifact, listToolRunReceipts, readToolRunReceipt, saveToolRunReceipt } from "../../../src/storage/tool-artifacts.js";
 import { StorageCommitOutcomeUnknownError } from "../../../src/storage/persistence.js";
 import type { ToolDefinition } from "../../../src/tools/contracts.js";
 import { toolAlgorithmFixture } from "../../runtime/support/tool-algorithm-harness.js";
@@ -197,11 +197,39 @@ test("Stop before receipt admission cancels a queued save without publishing any
   const result = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const held = sessionMutationFence.run(sessionMutationFenceKey(h.directory, h.session.id), () => gate);
+  const key = sessionMutationFenceKey(h.directory, h.session.id);
+  const held = sessionMutationFence.run(key, () => gate);
   const pending = h.instance.save(result.resultId); const rejected = assert.rejects(pending);
-  await h.instance.stop(); release(); await held; await rejected;
-  assert.deepEqual(await listToolRunReceipts(h.directory, h.session.id), []);
-  assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
+  try {
+    assert.equal(sessionMutationFence.queuedOrActiveCount(key), 2);
+    await h.instance.stop();
+    assert.equal(sessionMutationFence.queuedOrActiveCount(key), 1);
+    await rejected;
+    assert.deepEqual(await listToolRunReceipts(h.directory, h.session.id), []);
+    assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
+  } finally { release(); await held; await rejected; }
+});
+
+test("closing an instance cancels queued recovery before the unrelated Session owner finishes", async t => {
+  const h = await setup(t);
+  const result = await h.instance.preview({ parameters: { pitch: 60 }, seed: 0 });
+  const receipt = await saveToolRunReceipt(h.directory, h.session.id, {
+    id: result.resultId, toolArtifactId: h.tool.id, parameters: result.parameters, seed: result.seed,
+    input: null, output: result.output, outputMidiId: "midi_recover_queued", outputLabel: "Queued",
+  });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const key = sessionMutationFenceKey(h.directory, h.session.id);
+  const held = sessionMutationFence.run(key, () => gate);
+  const rejected = assert.rejects(h.instance.recover(receipt.id));
+  const closing = h.instance.close();
+  try {
+    assert.equal(sessionMutationFence.queuedOrActiveCount(key), 1);
+    await closing;
+    await rejected;
+    assert.equal((await readToolRunReceipt(h.directory, h.session.id, receipt.id)).status, "pending");
+    assert.deepEqual(await listMidiArtifacts(h.directory, h.session.id), []);
+  } finally { release(); await held; await closing; await rejected; }
 });
 
 test("Set change between MIDI bytes and metadata prevents publication and leaves a recoverable pending run", async t => {

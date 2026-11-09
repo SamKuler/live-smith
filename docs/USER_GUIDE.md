@@ -201,7 +201,9 @@ runnable definition and its presets.
 **Use in this chat** adds a Session-owned v1 and opens its artifact details.
 For a tool, it also opens the copied tool. Using the same favorite again in the
 same chat selects its existing copy. The copy can have its own versions and
-preset edits. You can remove a favorite from its Library detail or toggle it
+preset edits. Later edits to the source presets and later tool versions leave
+the favorite's captured presets and version intact. You can remove a favorite
+from its Library detail or toggle it
 off from the source version. Library items survive deletion of their source
 chat, and Session copies survive removal of the favorite. To bring copied
 MIDI into Live, use **Import into Live** and follow the Session's Edit Scope
@@ -381,26 +383,37 @@ interface, algorithm, parameter schema and defaults as an immutable version. Sel
 creating** on a tool to request a revision of that exact version. The model can inspect its full
 source in chunks, repair an algorithm error, and save the next version.
 
-Choose **Artifacts → Tools**, select a version and choose **Open tool**. Each tool has an
-independent window with its own input, parameters, seed and presets. **Run** creates a preview;
-**Save MIDI** saves the displayed result. Editing parameters keeps that preview visible until
-the next run. **New seed** prepares another variation. Presets belong to the selected version.
-Saved results can be reopened from the collapsed **Saved results** section, then exported or
-dragged to a DAW from a supported native window.
+Choose **Artifacts → This chat → Tools**, select a version and choose **Open tool**.
+Each window has its own input, parameters, seed and preview. For a transformer,
+choose a saved MIDI artifact from the same Session under **Input MIDI**. The
+tool works with notes and beat timing, and the original file keeps its other
+MIDI events. **New seed** prepares another variation.
 
-Closing the source chat leaves the tool available. Closing a tool stops its pending preview;
-a save already accepted by storage finishes. System browser preference opens a browser tab;
-other modes use a separate native window where supported, with a browser fallback. **Continue
-in chat** selects the exact tool source for revision. Interface errors offer **Reload interface**;
-the trusted run and save controls remain available. System close exits an unresponsive native
-tool, and closing its tab exits a browser tool.
+**Run** creates a temporary preview. Editing parameters keeps the last preview
+visible until you run again. **Save MIDI** saves the displayed preview as a MIDI
+artifact in the Session. **Saved results** lets you reopen earlier saved output
+from the selected tool version. If a save needs confirmation, choose **Finish
+saving result** to recover that output. Saved MIDI can be exported, attached,
+imported into Live or dragged from a supported native window. An explicit run
+requested through the model also saves a MIDI artifact with its tool version
+shown as the source.
 
-An explicit model tool run saves a separate MIDI artifact with its tool version provenance.
-The resulting MIDI uses the existing preview, export, attachment and import workflows.
-MIDI transformers read an exact saved MIDI artifact from the same Session and preserve the
-original file. Inputs and outputs contain notes and beat timing; other MIDI events remain in
-the original file. A storage confirmation error retains its run identifier so the same save
-can be recovered before another output is generated.
+To keep the current parameters and seed, select **New preset**, enter a name
+and choose **Save preset**. Selecting an existing preset applies its settings.
+Use **Update preset** to save edits to that selection, including a new name.
+**Remove preset** deletes the selected preset and keeps the current controls
+and preview. Presets belong to the selected version. To take a tool and its
+presets to another Session, use **Save to Library**, then **Use in this chat**
+from the destination Session's Material Library.
+
+Closing the source chat leaves the tool window available in its owning Session
+and Live Set. Closing a tool stops its preview and any save still waiting for
+admission. A save accepted by storage can finish if its Session and Set remain
+available. **System browser** opens tools in browser tabs. Other preferences
+use a separate native window on supported macOS versions, with a browser
+fallback on Windows. Use the system close button or close the browser tab to
+exit an unresponsive tool. **Reload interface** is available after an
+interface error. **Continue in chat** selects the exact tool version to revise.
 
 ## Audio services
 
@@ -865,7 +878,9 @@ composer.
   点击返回可回到原设置位置。
   删除前显示所选会话预计可释放的文件空间，确认后删除聊天及其关联附件和产物。
   共享文件仅在全部引用移除后回收；会话大小含聊天记录与文件，共享文件在每个引用它的
-  会话中各显示一次。数据库实际占用还包含索引及空闲页，删除记录后可使用下方的释放操作回收。
+  会话中各显示一次。交互式工具的版本、预设和运行记录归当前会话管理。素材库收藏保留独立
+  引用，删除来源会话后仍可使用。数据库实际占用还包含索引及空闲页，删除记录后可使用
+  下方的释放操作回收。
 - **旧备份 → 清理（Old backups → Clean up）** 永久删除已核实迁移来源且保持原样的旧版数据
   文件和旧 SQLite 备份。确认框显示文件数量与大小。迁移后新增或改动的旧格式文件、
   当前聊天和媒体继续保留。

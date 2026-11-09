@@ -8,6 +8,7 @@
 .tool-window label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .tool-window select, .tool-window input { max-width: 220px; min-width: 100px; height: 32px; }
 .tool-controls { margin-bottom: 16px; }
+.tool-preset-actions { display: flex; gap: 8px; }
 .tool-author iframe { width: 100%; height: 240px; display: block; border: 0; background: var(--color-canvas); }
 .tool-ui-status { min-height: 44px; justify-content: flex-end; }
 .tool-ui-status span { flex: 1; color: var(--color-danger); }

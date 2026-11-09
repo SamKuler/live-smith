@@ -454,7 +454,9 @@ export async function readStoredBytes(directory:string,key:string):Promise<Buffe
   } finally {await reader.close();}
 }
 export async function readStoredText(directory:string,key:string):Promise<string> {return (await readStoredBytes(directory,key)).toString("utf8");}
-export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:{createOnly?:boolean;storage?:"file"}={}):Promise<void> {
+export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:{
+  createOnly?: boolean;
+} & ({ storage?: undefined; assertCurrent?(): void } | { storage: "file" }) = {}):Promise<void> {
   if (options.storage === "file") {
     const writer=await createStoredFileWriter(directory,{expectedByteLength:bytes.byteLength});
     try { await writer.append(bytes); await writer.publish(key,options); } finally { await writer.abort(); }
@@ -463,7 +465,10 @@ export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Ar
   const normalized=keyOf(directory,key);
   await mutate(directory,async()=>{
     const old=await withStorageDatabase(directory,db=>db.prepare("SELECT media_object FROM entries WHERE path=?").get(normalized)?.media_object);
-    await withStorageDatabase(directory,db=>transaction(db,()=>insertEntry(db,normalized,bytes,options.createOnly===true)));
+    await withStorageDatabase(directory, db => transaction(db, () => {
+      options.assertCurrent?.();
+      insertEntry(db, normalized, bytes, options.createOnly === true);
+    }));
     await collectMedia(directory,old?[String(old)]:[]);
   });
 }
@@ -471,11 +476,14 @@ export async function writeStoredJson(directory:string,key:string,value:unknown,
   const json=JSON.stringify(value,null,2);if(json===undefined)throw new TypeError("Storage value is not JSON serializable.");
   return writeStoredBytes(directory,key,Buffer.from(json),options);
 }
-export async function removeStoredEntry(directory:string,key:string):Promise<boolean> {
+export async function removeStoredEntry(directory:string,key:string,assertCurrent?:()=>void):Promise<boolean> {
   const normalized=keyOf(directory,key);
   return mutate(directory,async()=>{
     const old=await withStorageDatabase(directory,db=>db.prepare("SELECT media_object FROM entries WHERE path=? AND preserved=0").get(normalized)?.media_object);
-    const removed=await withStorageDatabase(directory,db=>transaction(db,()=>Number(db.prepare("DELETE FROM entries WHERE path=? AND preserved=0").run(normalized).changes)>0));
+    const removed = await withStorageDatabase(directory, db => transaction(db, () => {
+      assertCurrent?.();
+      return Number(db.prepare("DELETE FROM entries WHERE path=? AND preserved=0").run(normalized).changes) > 0;
+    }));
     await collectMedia(directory,old?[String(old)]:[]);return removed;
   });
 }

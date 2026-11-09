@@ -2,7 +2,7 @@ import { createHostAbortController } from "../../runtime/host.js";
 import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js";
 import { assertInteractiveToolAuthority, createInteractiveToolInstance, type InteractiveToolAuthority } from './interactive-instance.js';
 import type { InteractiveAlgorithmRunner } from './interactive-runner.js';
-import { listToolArtifacts, listToolPresets, listToolRunReceipts, readToolPreset, readToolRunReceipt, saveToolPreset } from '../../storage/tool-artifacts.js';
+import { deleteToolPreset, listToolArtifacts, listToolPresets, listToolRunReceipts, readToolPreset, readToolRunReceipt, saveToolPreset } from '../../storage/tool-artifacts.js';
 import { listMidiArtifacts, readMidiArtifact } from '../../storage/midi-artifacts.js';
 import { hasExactKeys, isToolSeed } from '../../tools/contracts.js';
 import { parseToolParameters, snapshotToolParameters } from '../../tools/parameters.js';
@@ -22,7 +22,8 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
 }) {
   let instance = await createInteractiveToolInstance(options);
   const groupId = instance.artifact.version.groupId;
-  let generation = 0, closed = false, transitioning = false;
+  let generation = 0, closed = false;
+  let transitioning: 'stop' | 'input' | 'version' | undefined;
   const lifetime = createHostAbortController();
   let uiLanguage = options.uiLanguage ?? options.locale;
   let unresolvedRunId: string | undefined;
@@ -64,6 +65,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     updateLanguage(language: 'system' | 'en' | 'zh-CN') { if (uiLanguage !== language) { uiLanguage = language; notify(); } },
     async page() { await check(); const admitted = generation; const listing = await catalog(); if (admitted !== generation) throw new Error("Source changed."); return { ...(unresolvedRunId ? { unresolvedRunId } : {}), uiLanguage, state: snapshot(), html: instance.definition.html, inputKind: instance.definition.inputKind, ...listing }; },
     async operate(method: string, params: unknown): Promise<unknown> {
+      const source = instance;
       await check();
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid operation.');
       const p = params as Record<string, unknown>;
@@ -78,7 +80,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       }
       if (method === 'stop' || method === 'input' || method === 'version') {
         exact(method === 'stop' ? [] : ['id']);
-        transitioning = true;
+        transitioning = method;
         try {
         const admitted = ++generation; await instance.stop(); await check(); if (admitted !== generation) throw new Error('Operation replaced.'); delete state.result; delete state.error; state.status = 'idle';
         if (method === 'input') await input(p.id, admitted);
@@ -91,7 +93,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           await instance.close(); if (admitted !== generation || closed) { await next.close(); throw new Error('Version replaced.'); } instance = next; state = initial(); unresolvedRunId = undefined;
         }
         notify(); return method === 'version' ? await this.page() : snapshot();
-        } finally { transitioning = false; notify(); }
+        } finally { transitioning = undefined; notify(); }
       }
       if (method === 'run') {
         exact([]); const current = ++generation; state.status = 'running'; delete state.result; delete state.error; notify();
@@ -114,13 +116,33 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           return { ...result, receiptStatus: saved.receiptStatus };
         } catch (error) { if (!closed && current === generation) { state.status = 'error'; if (isStorageCommitOutcomeUnknownError(error)) unresolvedRunId = id; notify(); } if (isStorageCommitOutcomeUnknownError(error)) throw new InteractiveSaveUnknownError(id); throw error; }
       }
-      if (method === 'presets') { exact([]); return (await catalog()).presets; }
-      if (method === 'savePreset') {
-        exact(['name']); if (!isArtifactLabel(p.name)) throw new Error('Enter a preset name.');
-        const admitted = generation;
-        const preset = await interactiveStorage(() => saveToolPreset(options.storageDirectory, options.sessionId, instance.artifact.id, { name: p.name as string, parameters: state.parameters, seed: state.seed, signal: lifetime.signal,
-          assertCurrent() { options.assertLiveSetCurrent(); if (closed || admitted !== generation) throw new Error('Tool source changed.'); } }));
-        await check(); return preset;
+      if (method === 'presets') {
+        exact([]);
+        const presets = await interactiveStorage(() => listToolPresets(options.storageDirectory, options.sessionId, source.artifact.id));
+        await check(); if (source !== instance || transitioning === 'version') throw new Error('Tool source changed.');
+        return presets;
+      }
+      if (method === 'savePreset' || method === 'removePreset') {
+        const { toolArtifactId, id, name } = p;
+        exact(method === 'removePreset' ? ['toolArtifactId', 'id'] : id === undefined ? ['toolArtifactId', 'name'] : ['toolArtifactId', 'name', 'id']);
+        if (toolArtifactId !== instance.artifact.id || source !== instance) throw new Error('Tool source changed.');
+        const authority = {
+          projectKey: options.projectKey,
+          signal: lifetime.signal,
+          assertCurrent() {
+            if (closed || source !== instance || transitioning === 'version') throw new Error('Tool source changed.');
+            options.assertLiveSetCurrent();
+          },
+        };
+        if (method === 'removePreset') {
+          if (!isSafeStorageId(id)) throw new Error('Invalid preset.');
+          return interactiveStorage(() => deleteToolPreset(options.storageDirectory, options.sessionId, toolArtifactId, id, authority), lifetime.signal);
+        }
+        if (!isArtifactLabel(name)) throw new Error('Enter a preset name.');
+        if (id !== undefined && !isSafeStorageId(id)) throw new Error('Invalid preset.');
+        return interactiveStorage(() => saveToolPreset(options.storageDirectory, options.sessionId, toolArtifactId, {
+          ...authority, name, parameters: state.parameters, seed: state.seed, ...(id === undefined ? {} : { id }),
+        }), lifetime.signal);
       }
       if (method === 'applyPreset') {
         exact(['id']); if (!isSafeStorageId(p.id)) throw new Error('Invalid preset.');

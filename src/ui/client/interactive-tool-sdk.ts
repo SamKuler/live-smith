@@ -38,7 +38,7 @@ const sdk: InteractiveToolUiSdk = {
   stop: async () => { await call('stop'); },
   save: resultId => call('save', { resultId }) as ReturnType<InteractiveToolUiSdk['save']>,
   listPresets: () => call('presets') as ReturnType<InteractiveToolUiSdk['listPresets']>,
-  savePreset: name => call('savePreset', { name }) as ReturnType<InteractiveToolUiSdk['savePreset']>,
+  savePreset: (name, id) => call('savePreset', { name, ...(id === undefined ? {} : { id }) }) as ReturnType<InteractiveToolUiSdk['savePreset']>,
   applyPreset: id => call('applyPreset', { id }) as ReturnType<InteractiveToolUiSdk['applyPreset']>,
   onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
 };

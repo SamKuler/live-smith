@@ -14,18 +14,23 @@ seed 与 Session MIDI 输入，独占结果 ID；后续预览等待旧算法进�
 至少含一个音符。
 
 预览只保留在实例内。保存先以预分配 MIDI ID 写入运行回执，再发布 MIDI，最后更新
-完成状态。已确认的持久回执代表接受保存，此后 Stop/关闭继续完成已接受的发布；
+完成状态。Stop 或关闭会从 Session mutation fence 移除尚未接纳的保存或恢复请求。
+已确认的持久回执代表接受保存，此后 Stop 或关闭仍会等待该发布完成；
 实际 Session 与 Set 权限仍在 Session mutation fence 和最终元数据写入处检查。
 未知提交结果保留 run ID，显式恢复核对同一回执、MIDI 摘要及工具来源，避免重复文件。
 MIDI 已发布而回执完成写入失败时返回已保存文件与 pending 状态。
 
 Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立工具实例共同
-使用两个执行名额。独立请求测试可以注入 runner；未注册 activation 的调用使用
+使用两个执行名额。每次执行启动独立的 Node 子进程，在 QuickJS 中进行同步 JSON
+计算。算法的内存上限为 64 MiB，执行上限为 2 秒，输入和输出各限 8 MiB，外层进程
+截止时间为 5 秒。独立请求测试可以注入 runner；未注册 activation 的调用使用
 请求自有的惰性 runner，并在请求关闭时 dispose。SDK 没有 activation shutdown 回调，
 共享 runner 的最终清理由进程退出钩子承担。工具源码和 HTML 通过精确读取获得，目录
 只携带描述、版本与来源。文件导出、附件和原生拖拽入口仅接受音频与 MIDI。
 
 独立窗口由 activation 的 `interactive-windows.ts` 管理，关闭来源聊天保留工具窗口。
+macOS 支持独立原生窗口，Windows 使用系统浏览器。该运行路径按需产生 MIDI 音符快照，
+Live 时钟同步和实时 MIDI 流在当前合同之外。
 `interactive-window-state.ts` 拥有各窗口的参数、输入、精确修订和结果；
 `interactive-window-bridge.ts` 为每个窗口提供独立 token、实例 ID 和单个 WebSocket。
 首个页面连接有启动期限；已建立连接断开即关闭实例、沙箱和服务器。已接受保存仍按
@@ -33,8 +38,12 @@ Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立�
 
 可信 `/tool` 文档复用 UI token、i18n、钢琴卷帘和已保存 MIDI 拖出组件。生成 HTML
 通过现有 Plugin App sandbox 的独立 loopback origin 和 opaque `allow-scripts` iframe
-加载；该注册使用固定无网络 CSP。窗口只接纳当前 frame 的固定 SDK 方法，预设绑定精确
-修订，输入由宿主选择，源码作为 srcdoc 数据传递。SDK 使用 JSON 状态和结果引用；
+加载；该注册使用固定无网络 CSP。窗口只接纳当前 frame 的固定 SDK 方法，输入由宿主
+从同一 Session 的已保存 MIDI 产物中选择，源码作为 srcdoc 数据传递。SDK 使用 JSON
+状态和结果引用，公开接口由 `tools/author-contract.ts` 定义。预设创建与更新使用
+`savePreset(name, id?)`，有 ID 时更新该精确修订中的已有记录。可信窗口另提供移除预设。
+预设变更在存储串行区间内验证可写 Session 和版本，SQLite 实际变更前再次检查窗口生命
+周期、来源与 Live Set。预设快照保存当前参数和 seed，已显示结果保留运行时快照。
 宿主错误、运行回执恢复与界面重载由可信文档显示。
 
 原生启动协议区分 `chat` 与 `tool` 固定文档角色，校验原始 origin、路径及 token。
@@ -1317,7 +1326,8 @@ Schema 和默认值。定义序列化后上限为 1 MiB，HTML 和源码各限 5
 512 个节点，参数对象上限为 64 KiB。定义中的默认参数须满足整个 Schema，
 节点上的 `default` 作为注解保留。
 
-预设保存具体版本的参数与种子。运行回执保存具体版本、算法协议版本、算法源码、
+预设保存具体版本的参数与种子。素材库收藏保留当时的预设快照，复制到目的 Session 后
+可独立编辑。运行回执保存具体版本、算法协议版本、算法源码、
 定义摘要、历史输入引用、实际输入和输出的音符快照、参数、种子和固定输出 MIDI ID。
 每条回执以单条 SQLite 记录提交，摘要位于记录开头，便于恢复时扫描待完成回执。
 完成操作只更新状态。会话用量统计及删除清理包括工具版本、预设和运行回执。

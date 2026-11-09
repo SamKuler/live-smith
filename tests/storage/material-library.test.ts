@@ -10,7 +10,7 @@ import { readSessionArtifact } from "../../src/app/session/session-artifacts.js"
 import { createSessionLifecycle } from "../../src/app/session/session-lifecycle.js";
 import { sessionMutationFence } from "../../src/app/session/session-fences.js";
 import { sessionMutationFenceKey } from "../../src/app/session/session-mutation-fence.js";
-import { createInteractiveToolInstance } from "../../src/app/tools/interactive-instance.js";
+import { createInteractiveWindowState } from "../../src/app/tools/interactive-window-state.js";
 import { readSessionAudioArtifact, savePluginAudioArtifact, sessionAudioArtifactExport } from "../../src/storage/audio-artifacts.js";
 import { listAudioJobs } from "../../src/storage/audio-jobs.js";
 import {
@@ -161,13 +161,19 @@ test("exact favorites survive source deletion, deduplicate files, and publish in
   assert.ok(afterRemove.available && afterRemove.media.length >= 4 && afterRemove.media.every(media => !media.retained));
   await assert.rejects(h.use(savedTool.id), /unavailable/);
   const runtime = (await toolAlgorithmFixture(t)).runtime;
-  const instance = await createInteractiveToolInstance({ storageDirectory: h.storage, sessionId: h.destination.id,
-    projectKey: h.destination.projectKey, toolArtifactId: copiedToolId, runner: runtime, assertLiveSetCurrent: assertCurrent });
-  t.after(() => instance.close());
-  const result = await instance.preview({ parameters, seed });
+  const window = await createInteractiveWindowState({ storageDirectory: h.storage, sessionId: h.destination.id,
+    projectKey: h.destination.projectKey, toolArtifactId: copiedToolId, runner: runtime, assertLiveSetCurrent: assertCurrent, locale: "en", changed() {} });
+  t.after(() => window.close());
+  assert.equal((await window.page()).presets[0]?.id, presetHeader!.id);
+  await window.operate("applyPreset", { id: presetHeader!.id });
+  await window.operate("run", {});
+  const result = window.snapshot().result!;
   assert.equal(result.output.tracks[0]!.notes[0]!.pitch, 76);
-  assert.equal((await instance.save(result.resultId)).artifact.source?.kind, "tool");
-  await instance.close();
+  const saved = await window.operate("save", { resultId: result.resultId }) as { artifactRef: string };
+  const output = await readMidiArtifact(h.storage, h.destination.id, saved.artifactRef);
+  assert.equal(output.parsed.notes[0]?.pitch, 76);
+  assert.deepEqual(output.artifact.source, { kind: "tool", toolArtifactId: copiedToolId, runId: result.resultId });
+  await window.close();
   assert.equal(await h.lifecycle.remove(h.destination.id, h.signal, () => {}), true);
   assert.deepEqual(await readdir(await mediaDirectory(h.storage)), []);
   assert.deepEqual(await listStoredEntries(h.storage, MATERIAL_LIBRARY_ROOT), []);

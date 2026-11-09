@@ -5,6 +5,7 @@ import { handleAgentRequest, type AgentModelTurnRequester } from "../../../src/a
 import { runtimeProfileForSavedProfile } from "../../../src/app/model/model-request.js";
 import { listSessionArtifacts, selectSessionArtifact } from "../../../src/app/session/session-artifacts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
+import { cloneLibraryMaterial, saveLibraryMaterial } from "../../../src/storage/material-library.js";
 import { listMidiArtifacts, readMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createSession } from "../../../src/storage/sessions.js";
 import { readToolArtifact, listToolArtifacts, readToolRunReceipt } from "../../../src/storage/tool-artifacts.js";
@@ -31,10 +32,10 @@ async function setup(t: test.TestContext) {
   const baseline = { ...song };
   const context = { application: { song }, environment: { storageDirectory: directory, tempDirectory: directory } } as never;
   const input = { storageDirectory: directory, sessionId: session.id, signal, projectKey: "project" };
-  const run = (request: AgentModelTurnRequester) => handleAgentRequest(context, directory,
+  const run = (request: AgentModelTurnRequester, destinationId = session.id) => handleAgentRequest(context, directory,
     { presentation: liveContextPresentationFixture("Set"), summary: "Set", target: {}, scope: session.scope }, "Create and repair a MIDI tool.",
     runtimeProfileForSavedProfile({ id: "profile", name: "Profile", defaultModel: "model", connection: { kind: "direct-api", apiFamily: "openai", apiMode: "chat-completions", baseUrl: "https://example.test/v1", apiKey: "test-key" }, models: [{ model: "model", parameters: { maxOutputTokens: 4096, reasoning: { mode: "default" } }, advanced: {} }] }),
-    "project", session.id, { signal, algorithmRunner: runtime, onDelta() {}, onProgress() {}, onSessionEvent() {},
+    "project", destinationId, { signal, algorithmRunner: runtime, onDelta() {}, onProgress() {}, onSessionEvent() {},
       confirmActions: async () => assert.fail("Tool creation does not request Live approval"),
       withActionExecutionLock: async () => assert.fail("Tool execution does not mutate Live") }, request);
   return { directory, session, input, run, assertUnchanged: () => assert.deepEqual(song, baseline) };
@@ -72,6 +73,22 @@ test("model creates, inspects, runs real QuickJS, repairs an algorithm error int
   assert.equal(JSON.stringify(summary).includes(definition.html), false);
   assert.equal(summary.generation, undefined, "creation call arguments contain source and stay in exact history rather than catalog snapshots");
   assert.ok((await loadSessionEvents(h.directory, h.session.id)).some(event => event.artifacts?.some(ref => ref.kind === "tool")));
+
+  const { projectKey, signal } = h.input;
+  const assertCurrent = () => {};
+  const favorite = await saveLibraryMaterial(h.directory, { ...h.input, artifact: { kind: "tool", id: v2 }, assertCurrent });
+  const destination = await createSession(h.directory, { title: "Reuse", projectKey, scope: h.session.scope, editScopes: [] });
+  const copied = await cloneLibraryMaterial(h.directory, { id: favorite.id, sessionId: destination.id, projectKey, signal, assertCurrent });
+  let importedMidi = "";
+  await h.run(async request => {
+    const message = request.agentMessages.at(-1);
+    if (message?.role !== "tool") return call("run_interactive_tool", { artifactRef: copied.id, parameters: { pitch: 72 }, seed: 1 });
+    importedMidi = JSON.parse(modelMessageText(message)).artifacts[0].artifactRef;
+    return done();
+  }, destination.id);
+  const imported = await readMidiArtifact(h.directory, destination.id, importedMidi);
+  assert.equal(imported.parsed.notes[0]?.pitch, 72);
+  assert.equal(imported.artifact.source?.kind === "tool" && imported.artifact.source.toolArtifactId, copied.id);
   h.assertUnchanged();
 });
 
