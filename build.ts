@@ -7,6 +7,7 @@ import * as vm from "node:vm";
 import ts from "typescript";
 
 import { buildClientScript } from "./scripts/build-client-script.js";
+import { buildToolRunnerScript } from "./scripts/build-tool-runner.js";
 import { buildDocumentParserScript } from "./scripts/build-document-parser.js";
 import { compileUiStyles } from "./scripts/build-ui-styles.js";
 import { readNativeChatCapsule } from "./scripts/build-native-chat.js";
@@ -26,6 +27,7 @@ const markdownRendererScript = await buildClientScript("src/ui/client/markdown-r
 const pluginAppsScript = await buildClientScript("src/ui/client/plugin-apps.ts", production);
 const audioParametersScript = await buildClientScript("src/ui/client/audio-parameters.ts", production);
 const bridgeContractsScript = await buildClientScript("src/ui/client/bridge-contracts.ts", production);
+const toolRunnerScript = await buildToolRunnerScript(production);
 const documentParserScript = await buildDocumentParserScript(production);
 const chatStyles = await compileUiStyles("src/ui/styles/chat.css", production);
 const resultStyles = await compileUiStyles("src/ui/styles/result.css", production);
@@ -52,6 +54,7 @@ const buildResult = await esbuild.build({
     __LIVE_SMITH_PLUGIN_APPS_SCRIPT__: JSON.stringify(pluginAppsScript),
     __LIVE_SMITH_AUDIO_PARAMETERS_SCRIPT__: JSON.stringify(audioParametersScript),
     __LIVE_SMITH_BRIDGE_CONTRACTS_SCRIPT__: JSON.stringify(bridgeContractsScript),
+    __LIVE_SMITH_TOOL_RUNNER_SCRIPT__: JSON.stringify(toolRunnerScript),
     __LIVE_SMITH_DOCUMENT_PARSER_SCRIPT__: JSON.stringify(documentParserScript),
     __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(chatStyles),
     __LIVE_SMITH_RESULT_STYLES__: JSON.stringify(resultStyles),
@@ -167,6 +170,7 @@ function verifySourceRuntimeBoundaries(sourceDirectory: string): void {
     "src/runtime/system-proxy.ts",
     "src/runtime/suno-human-verification.ts",
     "src/runtime/native-chat-window.ts",
+    "src/runtime/tool-algorithm.ts",
   ].map(path.normalize));
   for (const file of sourceFiles(sourceDirectory)) {
     if (file.endsWith(".test.ts")) continue;
