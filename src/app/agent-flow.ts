@@ -372,29 +372,32 @@ export async function createAgentRuntime(
     ? undefined
     : await canonicalStorageDirectory(context.environment.storageDirectory);
   assertLiveSetCurrent();
+  const exportStorageFailure = (signal: AbortSignal): never => {
+    throwIfAborted(signal); assertLiveSetCurrent();
+    throw new Error("The export copy could not be prepared. Check the saved artifact, free disk space and folder permissions, then retry.");
+  };
   const authorizedArtifactExport = async (input: NativeDragInput, signal: AbortSignal) => {
     assertLiveSetCurrent(); throwIfAborted(signal);
     if (hostMode !== "native" || !storageDirectory || (input.artifact.kind !== "midi" && input.artifact.kind !== "audio")) throw new Error("Native file dragging is unavailable.");
-    const session = (await listSessions(storageDirectory, projectKey)).find(entry => entry.id === input.sessionId && !entry.archivedAt);
+    const sessions = await listSessions(storageDirectory, projectKey).catch(() => exportStorageFailure(signal));
+    const session = sessions.find(entry => entry.id === input.sessionId && !entry.archivedAt);
     if (!session) throw new Error("The artifact Session is unavailable in this Live Set.");
-    const file = input.artifact.kind === "midi"
-      ? await midiArtifactExport(storageDirectory, input.sessionId, input.artifact.id)
-      : await sessionAudioArtifactExport(storageDirectory, input.sessionId, input.artifact.id);
+    const file = await (input.artifact.kind === "midi"
+      ? midiArtifactExport(storageDirectory, input.sessionId, input.artifact.id)
+      : sessionAudioArtifactExport(storageDirectory, input.sessionId, input.artifact.id)
+    ).catch(() => exportStorageFailure(signal));
     assertLiveSetCurrent(); throwIfAborted(signal);
     return file;
   };
   const authorizeArtifactClaim = async (input: NativeDragInput, signal: AbortSignal): Promise<void> => { await authorizedArtifactExport(input, signal); };
   const prepareArtifactExport = async (input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> => {
-    try {
-      const file = await authorizedArtifactExport(input, signal);
-      const copy = await materializeArtifactExport(storageDirectory!, file, signal);
-      try { assertLiveSetCurrent(); throwIfAborted(signal); }
-      catch (error) { await copy.discard(); throw error; }
-      return copy;
-    } catch {
-      throwIfAborted(signal);
-      throw new Error("The export copy could not be prepared. Check the saved artifact, free disk space and folder permissions, then retry.");
+    const file = await authorizedArtifactExport(input, signal);
+    const copy = await materializeArtifactExport(storageDirectory!, file, signal).catch(() => exportStorageFailure(signal));
+    try { assertLiveSetCurrent(); throwIfAborted(signal); }
+    catch (error) {
+      try { await copy.discard(); } finally { throw error; }
     }
+    return copy;
   };
   const providerFetch = providerFetchForStorage(storageDirectory);
   const sunoSessions = new SunoSessionManager(storageDirectory,

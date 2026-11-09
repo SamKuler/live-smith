@@ -66,3 +66,37 @@ test("tool source refs cannot enter native file export even when an artifact ID 
   await assert.rejects(runtime.prepareArtifactExport({ sessionId: state.activeSessionId, artifact: { kind: "tool", id: midi.id } }, new AbortController().signal), /unavailable/);
   await assert.rejects(fs.stat(path.join(storage, "live-smith-exports")));
 });
+
+test("native prepare and claim sanitize storage read failures without exposing their causes", async t => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { storage, runtime, state } = await fixture(t);
+  const input: NativeDragInput = { sessionId: state.activeSessionId, artifact: { kind: "midi", id: "midi_fixture" } };
+  const fault = t.mock.method(DatabaseSync.prototype, "prepare", () => { throw new Error(`Read denied: ${storage}/private-read-canary`, { cause: new Error("private cause") }); });
+  try {
+    for (const operation of [runtime.prepareArtifactExport, runtime.authorizeArtifactClaim]) {
+      await assert.rejects(operation(input, new AbortController().signal), error => {
+        assert.match(String(error), /export copy could not be prepared/);
+        assert.equal(String(error).includes(storage), false);
+        assert.equal(String(error).includes("private-read-canary"), false);
+        assert.equal((error as Error).cause, undefined);
+        return true;
+      });
+    }
+  } finally { fault.mock.restore(); }
+});
+
+test("Set drift after materialization keeps its domain error and discards the unpublished copy", async t => {
+  const { existsSync, readdirSync } = await import("node:fs");
+  const { storage, runtime, state, song } = await fixture(t);
+  const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase",
+    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
+  const exports = path.join(storage, "live-smith-exports");
+  let changed = false;
+  Object.defineProperty(song.handle, "id", { get() {
+    if (!changed && existsSync(exports) && readdirSync(exports).some(directory => readdirSync(path.join(exports, directory)).length > 0)) changed = true;
+    return changed ? 2n : 1n;
+  } });
+  await assert.rejects(runtime.prepareArtifactExport({ sessionId: state.activeSessionId, artifact: { kind: "midi", id: midi.id } }, new AbortController().signal), /Live Set changed/);
+  assert.equal(changed, true);
+  assert.deepEqual(await fs.readdir(exports), []);
+});
