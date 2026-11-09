@@ -171,3 +171,13 @@ test("user cancellation before native readiness completes cleanup before reporti
   assert.equal(p.child.killed, true);
   await assert.rejects(fs.stat(executable));
 });
+
+test("native protocol refuses tool source references before invoking file preparation", async () => {
+  const p = processFixture(); let prepared = 0;
+  const host = createNativeChatHost({ platform: "darwin", osRelease: "23.0.0", capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const window = await host.open({ url, prepareArtifact: async () => { prepared++; return { filePath: "/private/tmp/unused.mid", discard: async () => {} }; } });
+  p.send({ type: "prepare", id: "tool-source", sessionId: input.sessionId, artifact: { kind: "tool", id: "tool-one" } });
+  await delay(10);
+  assert.equal(prepared, 0); assert.equal(p.child.killed, true);
+  await window.closed;
+});

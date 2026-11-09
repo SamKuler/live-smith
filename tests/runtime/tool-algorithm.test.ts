@@ -1,33 +1,17 @@
+import { toolAlgorithmFixture } from "./support/tool-algorithm-harness.js";
 import assert from "node:assert/strict";
-import { before, test } from "node:test";
-import { mkdtemp, readdir, rm, writeFile, readFile, chmod } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { test } from "node:test";
+import { readdir, rm, readFile, chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { platform } from "node:process";
 import { runInNewContext } from "node:vm";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
-import { build } from "esbuild";
-import { buildToolRunnerScript } from "../../scripts/build-tool-runner.js";
-import type { ToolAlgorithmRuntime, ToolAlgorithmRequest, ToolAlgorithmJson } from "../../src/runtime/tool-algorithm.js";
+import type { ToolAlgorithmRequest, ToolAlgorithmJson } from "../../src/runtime/tool-algorithm.js";
 
-let runner: string;
-before(async () => { runner = await buildToolRunnerScript(true); });
 
-async function fixture(t: { after(fn: () => Promise<void>): void }, script?: string) {
-  const directory = await mkdtemp(join(tmpdir(), "tool-algorithm-test-"));
-  const stage = join(directory, "staging");
-  const { mkdir } = await import("node:fs/promises");
-  await mkdir(stage);
-  const bundle = await build({ entryPoints: ["src/runtime/tool-algorithm.ts"], bundle: true, platform: "node", format: "cjs", write: false,
-    define: { __LIVE_SMITH_TOOL_RUNNER_SCRIPT__: JSON.stringify(script ?? runner) }, logLevel: "silent" });
-  const file = join(directory, "runtime.cjs");
-  await writeFile(file, bundle.outputFiles[0]!.contents);
-  const { createToolAlgorithmRuntime } = createRequire(import.meta.url)(file) as { createToolAlgorithmRuntime(options: { temporaryDirectory: string }): ToolAlgorithmRuntime };
-  const runtime = createToolAlgorithmRuntime({ temporaryDirectory: stage });
-  t.after(async () => { await runtime.dispose(); await rm(directory, { force: true, recursive: true }); });
-  return { runtime, stage, file };
-}
+const fixture = toolAlgorithmFixture;
+
 const request = (source: string, extra: Partial<ToolAlgorithmRequest> = {}): ToolAlgorithmRequest => ({ source, input: null, parameters: {}, seed: 123, ...extra });
 const code = (expected: string) => (error: unknown): boolean => {
   assert.equal((error as { code?: string }).code, expected);

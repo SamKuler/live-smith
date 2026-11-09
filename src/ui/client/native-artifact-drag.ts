@@ -35,7 +35,10 @@ function createController(): NativeDragController {
   let active: { binding: Binding; key: string; x: number; y: number; moved: boolean; started: boolean; id: string } | undefined;
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
   const post = (message: unknown) => browser.webkit!.messageHandlers!.nativeDrag!.postMessage(message);
-  const usable = (binding: Binding) => binding.button.isConnected && !binding.button.matches(":disabled") ? binding.read() : undefined;
+  const usable = (binding: Binding) => {
+    const input = binding.button.isConnected && !binding.button.matches(":disabled") ? binding.read() : undefined;
+    return input && (input.artifact.kind === "midi" || input.artifact.kind === "audio") ? input : undefined;
+  };
   function render(binding: Binding) {
     const input = binding.read();
     const key = input ? keyFor(input) : undefined;

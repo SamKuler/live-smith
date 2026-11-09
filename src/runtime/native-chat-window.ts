@@ -97,7 +97,7 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
           if (value.type === "ready" && Object.keys(value).length === 1 && !ready) {
             ready = true; clearTimeout(deadline); resolve({ close: fail, closed: closedPromise }); return;
           }
-          if (value.type === "prepare" && requestId(value.id) && isSafeStorageId(value.sessionId) && isArtifactRef(value.artifact) && value.artifact.kind !== "device-parameters") {
+          if (value.type === "prepare" && requestId(value.id) && isSafeStorageId(value.sessionId) && isArtifactRef(value.artifact) && (value.artifact.kind === "midi" || value.artifact.kind === "audio")) {
             const id = value.id;
             const key = `${value.sessionId}:${artifactKey(value.artifact)}`;
             let entry = entries.get(key);

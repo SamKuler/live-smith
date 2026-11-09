@@ -23,7 +23,7 @@ export function isSessionArtifactDetail(value: unknown): value is SessionArtifac
 }
 export function isSessionArtifacts(value: unknown): value is SessionArtifacts {
   return record(value) && text(value.sessionId, 128) && Array.isArray(value.artifacts) && value.artifacts.length <= 24 &&
-    (value.kind === undefined || typeof value.kind === "string" && ["audio", "midi", "device-parameters"].includes(value.kind)) &&
+    (value.kind === undefined || typeof value.kind === "string" && ["audio", "midi", "device-parameters", "tool"].includes(value.kind)) &&
     (value.query === undefined || text(value.query, MAX_SEARCH_QUERY_LENGTH) && value.query.length > 0 && normalizeSearchQuery(value.query) === value.query) &&
     finite(value.total) && finite(value.offset) && finite(value.unavailableCount) &&
     (value.continuation === undefined || isArtifactRef(value.continuation)) && value.artifacts.every((artifact) => isSessionArtifact(artifact, MAX_MIDI_ARTIFACT_OVERVIEW_NOTES));
@@ -56,7 +56,9 @@ function isSessionArtifact(artifact: unknown, maximumMidiNotes: number): artifac
       text(artifact.generation.callEventId, 128) && text(artifact.generation.resultEventId, 128) &&
       (artifact.generation.requestEventId === undefined || text(artifact.generation.requestEventId, 128)) &&
       text(artifact.generation.parameters, 4000) && typeof artifact.generation.parametersTruncated === "boolean") &&
-    (ref.kind === "device-parameters" ? record(artifact.deviceParameters) && isDeviceParameterTarget(artifact.deviceParameters.target) &&
+    (artifact.toolRun === undefined || record(artifact.toolRun) && isArtifactRef({ kind: "tool", id: artifact.toolRun.toolArtifactId }) && text(artifact.toolRun.runId, 128)) &&
+    (ref.kind === "tool" ? record(artifact.tool) && text(artifact.tool.description, 4096) && ["none", "midi"].includes(String(artifact.tool.inputKind))
+      : ref.kind === "device-parameters" ? record(artifact.deviceParameters) && isDeviceParameterTarget(artifact.deviceParameters.target) &&
       ["captured", "model", "mcp"].includes(String(artifact.deviceParameters.source)) && Number.isSafeInteger(artifact.deviceParameters.parameterCount) &&
       Number(artifact.deviceParameters.parameterCount) > 0 && Number(artifact.deviceParameters.parameterCount) <= MAX_DEVICE_PARAMETERS &&
       (artifact.deviceParameters.parameters === undefined || isDeviceParameterSnapshot({ target: artifact.deviceParameters.target, parameters: artifact.deviceParameters.parameters }) &&

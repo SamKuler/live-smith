@@ -1,3 +1,5 @@
+import { acquireInteractiveToolRunner, type InteractiveAlgorithmRunner } from "./interactive-runner.js";
+import { createInteractiveToolset, interactiveTools } from "./interactive-toolset.js";
 import type { ToolActor } from "../../agent/tool-actor.js";
 import { liveSmithTools } from "../../agent/tool-definitions.js";
 import { midiArtifactImportActionSchema } from "../../plugins/artifacts.js";
@@ -13,17 +15,19 @@ export function sessionNativeTools(storageAvailable: boolean, readArrangementAud
   return [...liveSmithTools({ readArrangementAudio,
     ...(storageAvailable ? { additionalActionSchemas: [midiArtifactImportActionSchema] } : {}) }),
     creativeBriefProposalTool,
-    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...parameterArtifactTools] : [])];
+    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...parameterArtifactTools, ...interactiveTools] : [])];
 }
 
 /** Owns the same host-executable toolsets for internal and external callers. */
 export async function createSessionToolRuntime(input: {
   actor: ToolActor;
+  algorithmRunner?: InteractiveAlgorithmRunner;
   projectKey: string;
   creativeBrief: string;
   plugins: Omit<Parameters<typeof createRequestPluginTools>[0], "onAudioArtifacts">;
   audio: Omit<Parameters<typeof createRequestAudioTools>[0], "hasPluginAudioOutputs">;
 }) {
+  const algorithm = acquireInteractiveToolRunner(input.audio.context, input.plugins.temporaryDirectory, input.algorithmRunner);
   let audio: Awaited<ReturnType<typeof createRequestAudioTools>>;
   const plugins = await createRequestPluginTools({ ...input.plugins, onAudioArtifacts: (artifacts) => audio.registerArtifacts(artifacts) });
   try {
@@ -32,7 +36,8 @@ export async function createSessionToolRuntime(input: {
     const native = new ToolRegistry([
       { id: "live-smith.creative-brief", tools: () => [creativeBriefProposalTool],
         callTool: async (call) => proposeCreativeBrief(call.arguments, input.creativeBrief) },
-      ...(storageDirectory ? [createSessionArtifactToolset({ storageDirectory, sessionId, signal }),
+      ...(storageDirectory ? [createInteractiveToolset({ storageDirectory, sessionId, signal, actor: input.actor, projectKey: input.projectKey, assertLiveSetCurrent, runner: algorithm.runner,
+        ...(artifactSource?.kind === "tool" ? { revisionOf: artifactSource.id } : {}) }), createSessionArtifactToolset({ storageDirectory, sessionId, signal }),
         createMidiArtifactAuthoringToolset({ storageDirectory, sessionId, signal, actor: input.actor,
           ...(artifactSource?.kind === "midi" ? { revisionOf: artifactSource.id } : {}) }),
         createParameterArtifactToolset({ context, storageDirectory, sessionId, signal, target, assertLiveSetCurrent,
@@ -46,7 +51,7 @@ export async function createSessionToolRuntime(input: {
         return [...sessionNativeTools(Boolean(storageDirectory), readArrangementAudio),
           ...audio.toolsets.flatMap((toolset) => toolset.tools()), ...plugins.tools()];
       },
-      close: () => externalTools.close(),
+      close: async () => { try { await externalTools.close(); } finally { await algorithm.close(); } },
     };
-  } catch (error) { await plugins.close(); throw error; }
+  } catch (error) { await plugins.close(); await algorithm.close(); throw error; }
 }

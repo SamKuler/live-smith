@@ -1200,3 +1200,19 @@ test("an asynchronously resolved approval preserves focus on the visible artifac
     assert.equal(h.document.getElementById('chatPage')!.hidden, true); assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test("tool artifact can be selected as a revision source while file transfer controls stay unavailable", async () => {
+  const tool: SessionArtifact = { ref: { kind: "tool", id: "tool-one" }, label: "Arpeggiator", createdAt: "2026-10-03T00:00:00Z",
+    sourceLabel: "Interactive MIDI tool", tool: { description: "A phrase generator", inputKind: "midi" } };
+  const s = await setup(false, [tool]); const { h } = s;
+  try {
+    await s.open(); h.document.querySelector<HTMLButtonElement>(".artifact-open")!.click(); await h.settle();
+    const texts = [...h.document.querySelectorAll<HTMLButtonElement>("#artifactLibrary button")].map(button => button.textContent);
+    assert.ok(texts.includes("Continue creating"));
+    assert.equal(texts.includes("Export"), false); assert.equal(texts.includes("Attach to message"), false);
+    action(h, "Continue creating"); await h.settle();
+    const selected = commandCalls(h).map(call => call.body as { kind: string; selection?: unknown }).find(call => call.kind === "select_artifact");
+    assert.deepEqual(selected?.selection, { action: "continue", candidate: { kind: "tool", id: "tool-one" } });
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

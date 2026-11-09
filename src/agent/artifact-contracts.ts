@@ -4,7 +4,7 @@ import type { SessionEvent } from "../storage/events.js";
 /** Artifact lists carry an overview; opening an artifact reads its complete notes. */
 export const MAX_MIDI_ARTIFACT_OVERVIEW_NOTES = 256;
 
-export interface ArtifactRef { kind: "midi" | "audio" | "device-parameters"; id: string }
+export interface ArtifactRef { kind: "midi" | "audio" | "device-parameters" | "tool"; id: string }
 export type ArtifactPluginSource =
   | { pluginId: string; connectionId?: never }
   | { connectionId: string; pluginId?: never };
@@ -75,7 +75,7 @@ const isArtifactId = (value: unknown): value is string => typeof value === "stri
 export function isArtifactRef(value: unknown): value is ArtifactRef {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
-  return Object.keys(record).length === 2 && (record.kind === "midi" || record.kind === "audio" || record.kind === "device-parameters") &&
+  return Object.keys(record).length === 2 && (record.kind === "midi" || record.kind === "audio" || record.kind === "device-parameters" || record.kind === "tool") &&
     isArtifactId(record.id);
 }
 
@@ -125,5 +125,5 @@ export function pendingArtifactParentFromEvents(events: readonly ArtifactHistory
 }
 
 export function artifactSourceInstructions(artifact: ArtifactRef | undefined): string {
-  return artifact ? `The user selected this saved Session artifact as the source for this request: ${JSON.stringify(artifact)}. Preserve its provenance when generating variations. Read it through the admitted artifact/audio tools; selecting a source does not authorize a paid tool call or Live mutation.` : "";
+  return artifact ? `The user selected this saved Session artifact as the source for this request: ${JSON.stringify(artifact)}. Preserve its provenance when generating variations. Read it through the admitted artifact/audio tools (inspect_interactive_tool for tool source); selecting a source does not authorize a paid tool call or Live mutation.` : "";
 }

@@ -1,3 +1,4 @@
+import type { InteractiveAlgorithmRunner } from "./tools/interactive-runner.js";
 import { createToolScope } from "./tools/tool-scope.js";
 import { appendAgentLoopTraceEvent } from "./tools/tool-events.js";
 import { createSessionToolRuntime } from "./tools/tool-runtime.js";
@@ -269,6 +270,7 @@ export async function handleAgentRequest(
   const requestAttachmentQuota = prepared.attachmentQuota;
   let requestDocumentTextCharacters = prepared.documentTextCharacters;
   const toolRuntime = await createSessionToolRuntime({
+    ...(callbacks.algorithmRunner ? { algorithmRunner: callbacks.algorithmRunner } : {}),
     actor: { kind: "model", profileId: runtimeProfile.profile.id, model: runtimeProfile.model.model },
     projectKey, creativeBrief: session.creativeBrief ?? "",
     plugins: {
@@ -869,6 +871,7 @@ function attachmentQuotaItem(ref: SessionAttachmentRef): AttachmentQuotaItem {
 }
 
 interface AgentRequestCallbacks {
+  algorithmRunner?: InteractiveAlgorithmRunner;
   withGenerationAuthorization?: AudioProcessingContext["withGenerationAuthorization"];
   withPluginAuthorization?: PluginExecutionAuthorization;
   /** Test seam for the external service; no service config is accepted in /send. */

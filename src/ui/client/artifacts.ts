@@ -77,7 +77,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   content.addEventListener("keydown", (event) => { if (event.key === "Escape" && workspace.classList.contains("catalog-open")) { event.preventDefault(); event.stopPropagation(); showCatalog(false); chooser.focus(); } });
   const filters = element("div", "artifact-filters"); filters.setAttribute("role", "group");
   bindings.attribute(filters, "aria-label", () => t("Artifact type"));
-  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"]] as const) {
+  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["tool", "Tools"]] as const) {
     const filter = element("button", "secondary", () => t(title)); filter.type = "button"; filter.dataset.artifactKind = value;
     filter.setAttribute("aria-pressed", String(value === ""));
     filter.addEventListener("click", () => {
@@ -260,17 +260,19 @@ function createArtifactLibraryView(deps: Dependencies) {
       const importRecord = element("section", "artifact-import-record");
       importRecord.append(element("h3", "", () => t("Last import")));
       const importSummary = element("p", "field-hint"); importRecord.append(importSummary);
-      if (artifact.ref.kind !== "device-parameters") card.append(importRecord);
+      if (artifact.ref.kind === "midi" || artifact.ref.kind === "audio") card.append(importRecord);
       const transfers = actions;
       transfers.append(button("Attach to message", () => { void transfer("attach_artifact", artifact); }),
         button("Export", () => { void transfer("export_artifact", artifact); }));
-      const drag = artifact.ref.kind === "device-parameters" ? undefined : createNativeArtifactDragButton(() => current()
+      const drag = artifact.ref.kind !== "midi" && artifact.ref.kind !== "audio" ? undefined : createNativeArtifactDragButton(() => current()
         ? { sessionId: sessionId!, artifact: artifact.ref } : undefined);
       if (drag) transfers.append(drag);
       for (const button of transfers.querySelectorAll<HTMLButtonElement>("button:not([data-artifact-write])")) button.dataset.artifactTransfer = "";
-      if (artifact.ref.kind === "device-parameters") for (const button of transfers.querySelectorAll("[data-artifact-transfer]")) button.remove();
+      if (artifact.ref.kind !== "midi" && artifact.ref.kind !== "audio") for (const button of transfers.querySelectorAll("[data-artifact-transfer]")) button.remove();
       const parameterView = artifact.ref.kind === "device-parameters" ? createParameterArtifactView(parameterDependencies(sessionId!), artifact) : undefined;
       if (parameterView) card.append(parameterView.element);
+      if (artifact.tool) card.append(element("p", "field-hint", artifact.tool.description));
+      if (artifact.toolRun) card.append(element("p", "field-hint", () => t("Run: {id}", { id: artifact.toolRun!.runId })));
       let diff: ReturnType<typeof createMidiArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
       if (artifact.audio) {
@@ -448,13 +450,13 @@ function createArtifactLibraryView(deps: Dependencies) {
       const versions = head.versions ?? [];
       const name = head.version?.groupLabel ?? head.label;
       expand.replaceChildren(element("strong", "artifact-work-name", name), element("span", "artifact-work-meta", () =>
-        `${t(head.ref.kind === "device-parameters" ? "Parameters" : head.ref.kind === "midi" ? "MIDI" : "Audio")} · ${t("{count} versions", { count: String(head.versions?.length ?? 1) })}`));
+        `${t(head.ref.kind === "tool" ? "Tools" : head.ref.kind === "device-parameters" ? "Parameters" : head.ref.kind === "midi" ? "MIDI" : "Audio")} · ${t("{count} versions", { count: String(head.versions?.length ?? 1) })}`));
       if (head.deviceParameters) expand.append(element("span", "artifact-work-target", `${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}`));
       expand.setAttribute("aria-label", name); expand.setAttribute("aria-current", String(opened));
       expand.setAttribute("aria-expanded", String(opened)); body.hidden = !opened;
       if (!opened) return;
       bindings.text(title, name);
-      bindings.text(description, () => head.deviceParameters ? `${t("Parameters")} · ${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}` : t(head.ref.kind === "midi" ? "MIDI" : "Audio"));
+      bindings.text(description, () => head.deviceParameters ? `${t("Parameters")} · ${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}` : t(head.ref.kind === "tool" ? "Tools" : head.ref.kind === "midi" ? "MIDI" : "Audio"));
       const selectedId = versionRead ? version.value : artifact.ref.id;
       const previousOptions = [...version.options].map((option) => `${option.value}:${option.textContent}`).join("\n");
       const entries = versions.map((entry) => ({ value: entry.id, text: `v${entry.number} · ${entry.label}${head.primary?.id === entry.id ? ` · ${t("Default")}` : ""}` }));

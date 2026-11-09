@@ -34,7 +34,7 @@ function artifacts(result: Record<string, unknown>): Artifact[] {
   return Array.isArray(entries) ? entries.filter((entry): entry is Artifact => record(entry) &&
     isArtifactRef({ kind: entry.kind, id: entry.artifactRef }) && typeof entry.label === "string" &&
     (entry.kind === "midi" ? Number.isFinite(entry.noteCount) && Number.isFinite(entry.durationBeats)
-      : Number.isFinite(entry.durationSeconds) && (entry.mediaType === "audio/wav" || entry.mediaType === "audio/mpeg"))) : [];
+      : entry.kind === "audio" && Number.isFinite(entry.durationSeconds) && (entry.mediaType === "audio/wav" || entry.mediaType === "audio/mpeg"))) : [];
 }
 
 function createPluginResults(deps: Dependencies): PluginResultActions {

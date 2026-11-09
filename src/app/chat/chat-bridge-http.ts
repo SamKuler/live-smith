@@ -1316,7 +1316,7 @@ export function parseCommandInput(value: unknown): ChatBridgeCommandInput {
   }
   if (kind === "export_artifact" || kind === "attach_artifact") {
     assertOnlyInputKeys(input, ["kind", "sessionId", "artifact"], `${kind} command`);
-    if (!isSafeStorageId(input.sessionId) || !isArtifactRef(input.artifact) || input.artifact.kind === "device-parameters") {
+    if (!isSafeStorageId(input.sessionId) || !isArtifactRef(input.artifact) || (input.artifact.kind !== "midi" && input.artifact.kind !== "audio")) {
       throw new ChatBridgeRequestValidationError("Choose a saved artifact in this Session.");
     }
     return { kind, sessionId: input.sessionId, artifact: input.artifact };

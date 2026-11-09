@@ -31,7 +31,7 @@ export async function listMcpResources(directory: string, client: McpServerClien
   await requireMcpSession(directory, client);
   const catalog = await readSessionArtifactCatalog({ storageDirectory: directory, sessionId: client.sessionId, signal, includeHostMidi: true });
   return { resources: [
-    ...catalog.artifacts.map(artifact => ({ uri: mcpResourceUri(client.sessionId, artifact.ref.kind, artifact.ref.id), name: artifact.label,
+    ...catalog.artifacts.filter(artifact => artifact.ref.kind !== "tool").map(artifact => ({ uri: mcpResourceUri(client.sessionId, artifact.ref.kind, artifact.ref.id), name: artifact.label,
       mimeType: artifact.ref.kind === "midi" ? "audio/midi" : artifact.ref.kind === "audio" ? artifact.audio!.mediaType : "application/json" })),
     ...(await listSessionAttachments(directory, client.sessionId)).map(attachment => ({ uri: mcpResourceUri(client.sessionId, "attachment", attachment.id), name: attachment.fileName, mimeType: attachment.mediaType })),
   ] };

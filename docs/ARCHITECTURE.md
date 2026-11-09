@@ -1,5 +1,30 @@
 # Live Smith Architecture
 
+## 交互式 MIDI 工具
+
+`src/tools/` 定义不可变工具正文、参数 Schema、音符快照和 UI SDK 作者契约。
+`src/app/tools/interactive-toolset.ts` 将创建、分块检查和显式运行保存接入 Session
+原生工具目录，模型与 MCP 使用相同执行入口。创建者保留实际模型或 MCP 身份；
+修订建立新的工具版本，选择的源版本约束本次修订。
+
+`interactive-instance.ts` 绑定 Session、Live Set 和精确工具版本。预览接纳时复制参数、
+seed 与 Session MIDI 输入，独占结果 ID；后续预览等待旧算法进程退出后再启动。
+输入从已校验 MIDI 解析结果投影为音符快照，保留重叠与原始时值，原文件字节独立保存。
+输出复用 MIDI writer 的音域、时序、数量与同音重叠规则。预览可以为空，永久 MIDI
+至少含一个音符。
+
+预览只保留在实例内。保存先以预分配 MIDI ID 写入运行回执，再发布 MIDI，最后更新
+完成状态。已确认的持久回执代表接受保存，此后 Stop/关闭继续完成已接受的发布；
+实际 Session 与 Set 权限仍在 Session mutation fence 和最终元数据写入处检查。
+未知提交结果保留 run ID，显式恢复核对同一回执、MIDI 摘要及工具来源，避免重复文件。
+MIDI 已发布而回执完成写入失败时返回已保存文件与 pending 状态。
+
+Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立工具实例共同
+使用两个执行名额。独立请求测试可以注入 runner；未注册 activation 的调用使用
+请求自有的惰性 runner，并在请求关闭时 dispose。SDK 没有 activation shutdown 回调，
+共享 runner 的最终清理由进程退出钩子承担。工具源码和 HTML 通过精确读取获得，目录
+只携带描述、版本与来源。文件导出、附件和原生拖拽入口仅接受音频与 MIDI。
+
 ## 对外 MCP 执行边界
 
 `src/app/mcp/` 将本机 Streamable HTTP 请求适配到 Session 工具运行环境。

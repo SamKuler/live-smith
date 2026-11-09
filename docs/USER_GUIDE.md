@@ -165,7 +165,7 @@ its result or input parameters; long details scroll inside the card.
 ## Artifacts and versions
 
 **Artifacts** collects this Session's saved MIDI, downloaded service audio,
-Plugin WAV/MP3 results and device parameter snapshots. Other supported
+Plugin WAV/MP3 results, device parameter snapshots and interactive MIDI tools. Other supported
 file formats remain chat attachments. Each entry represents a piece of work and
 holds its versions. The Artifacts shortcut opens the Session summary in the
 Inspector. It shows the first catalogue page, its displayed/total count, and any
@@ -356,6 +356,20 @@ other capture methods. Display labels are shown as supplied by Live, while
 comparisons and edits use raw numeric values. A snapshot can hold up to 4,096
 parameters and 4 MiB. Capture succeeds with the complete snapshot or reports
 that a limit was exceeded.
+
+### Interactive MIDI tools
+
+Ask the model to create a reusable MIDI generator or transformer. Each saved tool keeps its
+interface, algorithm, parameter schema and defaults as an immutable version. Select **Continue
+creating** on a tool to request a revision of that exact version. The model can inspect its full
+source in chunks, repair an algorithm error, and save the next version.
+
+An explicit tool run saves a separate MIDI artifact with the tool version and run identifier.
+The resulting MIDI uses the existing preview, export, attachment and import workflows.
+MIDI transformers read an exact saved MIDI artifact from the same Session and preserve the
+original file. Inputs and outputs contain notes and beat timing; other MIDI events remain in
+the original file. A storage confirmation error retains its run identifier so the same save
+can be recovered before another output is generated.
 
 ## Audio services
 

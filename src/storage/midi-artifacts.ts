@@ -5,7 +5,7 @@ import type { NoteDescription } from "@ableton-extensions/sdk";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
 import * as path from "node:path";
-import { TextDecoder } from "node:util";
+import { TextDecoder, isDeepStrictEqual } from "node:util";
 
 import { AttachmentProcessingError } from "../attachments/contracts.js";
 import { parseStandardMidi } from "../attachments/midi.js";
@@ -43,6 +43,7 @@ export function midiArtifactVersion(artifact: MidiArtifact): MidiArtifactVersion
 
 export type MidiArtifactHostSource =
   | ToolActor
+  | { kind: "tool"; toolArtifactId: string; runId: string }
   | { kind: "host"; operation: "live-midi-context" | "midi-conditioning-context" };
 
 export type MidiArtifactSource =
@@ -170,6 +171,46 @@ export async function saveMidiArtifact(
     groupWith?: string;
   },
 ): Promise<MidiArtifact> {
+  return publishMidiArtifact(storageDirectory, sessionId, input);
+}
+
+/** A run receipt reserves this identity before publication; retries must match its content. */
+export async function publishToolMidiArtifact(
+  storageDirectory: string, sessionId: string,
+  input: { id: string; toolArtifactId: string; runId: string; label: string; bytes: Uint8Array; signal: AbortSignal; assertCurrent(): void },
+): Promise<MidiArtifact> {
+  requireSafeStorageId(input.id, "MIDI artifact ID");
+  return publishMidiArtifact(storageDirectory, sessionId, { source: { kind: "tool", toolArtifactId: input.toolArtifactId, runId: input.runId },
+    serverId: "host", toolName: "run_interactive_tool", label: input.label, bytes: input.bytes, signal: input.signal }, input.id, input.assertCurrent);
+}
+
+/** Check known capacity before a run receipt accepts a new output. The publisher checks again. */
+export async function assertToolMidiPublicationCapacity(
+  storageDirectory: string, sessionId: string, outputMidiId: string, byteLength: number,
+): Promise<void> {
+  requireSafeStorageId(sessionId, "Session ID"); requireSafeStorageId(outputMidiId, "MIDI artifact ID");
+  return withStorageTransaction(storageDirectory, async () => {
+    await requireSession(storageDirectory, sessionId);
+    const directory = await bindSessionDirectory(storageDirectory, sessionId, true);
+    const entries = await readArtifacts(directory!);
+    if (entries.records.some(entry => entry.id === outputMidiId)) return;
+    await assertPublicationCapacity(directory!, entries, byteLength, outputMidiId);
+  });
+}
+
+async function assertPublicationCapacity(
+  directory: DirectoryBinding, entries: MidiArtifactListing, byteLength: number, fixedId?: string,
+): Promise<void> {
+  const addedBytes = fixedId && await storedEntry(directory.storageDirectory, blobPath(directory, fixedId)) ? 0 : byteLength;
+  if (entries.artifacts.length + entries.unavailableCount >= MAX_MIDI_ARTIFACTS_PER_SESSION ||
+      await storedMidiBytes(directory) + addedBytes > MAX_MIDI_SESSION_BYTES) {
+    throw new MidiArtifactStorageError("This Session has reached its MIDI artifact storage limit.");
+  }
+}
+
+async function publishMidiArtifact(
+  storageDirectory: string | undefined, sessionId: string, input: Parameters<typeof saveMidiArtifact>[2], fixedId?: string, assertCurrent?: () => void,
+): Promise<MidiArtifact> {
   if (!storageDirectory || !path.isAbsolute(storageDirectory)) throw new MidiArtifactStorageError();
   requireSafeStorageId(sessionId, "Session ID");
   if (!validArtifactSource(input) || !ownerIdPattern.test(input.serverId) ||
@@ -182,7 +223,7 @@ export async function saveMidiArtifact(
   const bytes = new Uint8Array(input.bytes);
   const parsed = parseMidiArtifact(bytes, input.signal);
   const artifact: MidiArtifact = {
-    id: createStorageId("midi"),
+    id: fixedId ?? createStorageId("midi"),
     sessionId,
     ...(input.source ? { source: { ...input.source } } : input.pluginId === undefined ? { connectionId: input.connectionId } : { pluginId: input.pluginId }),
     serverId: input.serverId,
@@ -200,9 +241,29 @@ export async function saveMidiArtifact(
   return withStorageTransaction(storageDirectory, async (transaction) => {
     throwIfAborted(input.signal);
     await requireSession(storageDirectory, sessionId);
+    assertCurrent?.();
     await persistTransientSessionInTransaction(transaction, storageDirectory, sessionId);
     const directory = await bindSessionDirectory(storageDirectory, sessionId, true);
     const entries = await readArtifacts(directory!);
+    if (fixedId) {
+      const existing = entries.records.find(entry => entry.id === fixedId);
+      const previousBytes = await storedEntry(storageDirectory, blobPath(directory!, fixedId));
+      if (existing) {
+        if (existing.sha256 !== artifact.sha256 || existing.byteLength !== artifact.byteLength || existing.label !== artifact.label ||
+            existing.serverId !== artifact.serverId || existing.toolName !== artifact.toolName || !isDeepStrictEqual(existing.source, artifact.source)) {
+          throw new MidiArtifactStorageError("The reserved MIDI identity has different content or provenance.");
+        }
+        const saved = await readMidiArtifact(storageDirectory, sessionId, fixedId);
+        assertCurrent?.();
+        return saved.artifact;
+      }
+      if (previousBytes) {
+        const previous = await readStoredBytes(storageDirectory, blobPath(directory!, fixedId));
+        if (createHash("sha256").update(previous).digest("hex") !== artifact.sha256) {
+          throw new MidiArtifactStorageError("The reserved MIDI identity has different bytes.");
+        }
+      }
+    }
     for (const ref of [input.revisionOf, input.groupWith]) {
       if (ref && !entries.artifacts.some((entry) => entry.id === ref)) {
         throw new MidiArtifactStorageError("The source MIDI version is unavailable in this Session.");
@@ -210,14 +271,14 @@ export async function saveMidiArtifact(
     }
     try { artifact.version = allocateArtifactVersion(artifact.id, entries.records, input); }
     catch (error) { throw new MidiArtifactStorageError(error instanceof Error ? error.message : undefined); }
-    if (entries.artifacts.length + entries.unavailableCount >= MAX_MIDI_ARTIFACTS_PER_SESSION ||
-        await storedMidiBytes(directory!) + bytes.byteLength > MAX_MIDI_SESSION_BYTES) {
-      throw new MidiArtifactStorageError("This Session has reached its MIDI artifact storage limit.");
-    }
+    await assertPublicationCapacity(directory!, entries, bytes.byteLength, fixedId);
     throwIfAborted(input.signal);
-    await writeStoredBytes(storageDirectory, blobPath(directory!, artifact.id), bytes, { createOnly: true, storage: "file" });
+    if (!fixedId || !await storedEntry(storageDirectory, blobPath(directory!, fixedId))) {
+      await writeStoredBytes(storageDirectory, blobPath(directory!, artifact.id), bytes, { createOnly: true, storage: "file" });
+    }
     try {
       throwIfAborted(input.signal);
+      assertCurrent?.();
     } catch (error) {
       // Metadata has not been attempted, so this newly written blob has no published owner.
       await removeStoredEntry(storageDirectory, blobPath(directory!, artifact.id)).catch(() => {});
@@ -445,6 +506,7 @@ function validArtifactSource(value: { pluginId?: unknown; connectionId?: unknown
   if (value.source !== undefined) {
     if (value.pluginId !== undefined || value.connectionId !== undefined || !plainRecord(value.source)) return false;
     const source = value.source;
+    if (source.kind === "tool") return Object.keys(source).length === 3 && isSafeStorageId(source.toolArtifactId) && isSafeStorageId(source.runId);
     return source.kind === "host"
       ? Object.keys(source).length === 2 && ["live-midi-context", "midi-conditioning-context"].includes(String(source.operation))
       : isMcpToolActor(source) || source.kind === "model" && Object.keys(source).length === 3 && isSafeStorageId(source.profileId) &&

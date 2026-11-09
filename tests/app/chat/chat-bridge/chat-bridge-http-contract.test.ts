@@ -742,3 +742,12 @@ function rawHttpStatus(origin: string, lines: string[]): Promise<number> {
     });
   });
 }
+
+test("artifact file commands reject tool source references and retain source-selection admission", async () => {
+  const { parseCommandInput } = await import("../../../../src/app/chat/chat-bridge-http.js");
+  for (const kind of ["attach_artifact", "export_artifact"]) {
+    assert.throws(() => parseCommandInput({ kind, sessionId: "session-one", artifact: { kind: "tool", id: "tool-one" } }));
+  }
+  const selection = { kind: "select_artifact", sessionId: "session-one", selection: { action: "continue", candidate: { kind: "tool", id: "tool-one" } } };
+  assert.deepEqual(parseCommandInput(selection), selection);
+});

@@ -396,3 +396,11 @@ test("saved Plugin audio exposes exact-file transfers without a MIDI import acti
     assert.equal(jsonCalls(h, '/send').length, 0); assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test("a tool reference with audio-shaped metadata cannot gain file transfer actions", async () => {
+  const { h } = await fixture(false, { artifacts: [{ kind: "tool", artifactRef: "tool-one", label: "Tool", durationSeconds: 1, mediaType: "audio/wav" }] });
+  try {
+    assert.equal(h.document.querySelectorAll(".plugin-result-file").length, 0);
+    assert.deepEqual(commandCalls(h), []); assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

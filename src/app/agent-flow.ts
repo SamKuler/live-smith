@@ -364,7 +364,7 @@ export async function createAgentRuntime(
   assertLiveSetCurrent();
   const prepareArtifactExport = async (input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> => {
     assertLiveSetCurrent();
-    if (hostMode !== "native" || !storageDirectory || input.artifact.kind === "device-parameters") throw new Error("Native file dragging is unavailable.");
+    if (hostMode !== "native" || !storageDirectory || (input.artifact.kind !== "midi" && input.artifact.kind !== "audio")) throw new Error("Native file dragging is unavailable.");
     const session = (await listSessions(storageDirectory, projectKey)).find(entry => entry.id === input.sessionId && !entry.archivedAt);
     if (!session) throw new Error("The artifact Session is unavailable in this Live Set.");
     try {
@@ -2439,7 +2439,7 @@ export async function createAgentRuntime(
 
     if (commandInput.kind === "export_artifact" || commandInput.kind === "attach_artifact") {
       const { sessionId, artifact } = commandInput;
-      if (artifact.kind === "device-parameters") throw new Error("Device parameter versions are opened and applied from Artifacts.");
+      if (artifact.kind !== "midi" && artifact.kind !== "audio") throw new Error("Only audio and MIDI artifacts support file transfer.");
       await attachmentSession(sessionId);
       if (commandInput.kind === "attach_artifact") {
         const file = artifact.kind === "midi"

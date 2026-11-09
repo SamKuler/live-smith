@@ -1,3 +1,4 @@
+import { initializeInteractiveToolRunner } from "./app/tools/interactive-runner.js";
 import { createWindowHostController } from "./app/window-hosts.js";
 import {
   initialize,
@@ -22,6 +23,7 @@ type Api = ExtensionContext<"1.0.0">;
 
 export function activate(activation: ActivationContext) {
   const context = initialize(activation, "1.0.0");
+  if (context.environment.tempDirectory) initializeInteractiveToolRunner(context, context.environment.tempDirectory);
   const liveMutationQueue = new LiveMutationQueue();
   const storageDirectory = context.environment.storageDirectory;
   const mcpService = storageDirectory ? createMcpService({ context, storageDirectory, liveMutationQueue,

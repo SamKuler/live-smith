@@ -2301,7 +2301,7 @@ export async function createChatBridge(
         const input = await readRequestBody(request) as Record<string, unknown>;
         if (!input || typeof input !== "object" || Array.isArray(input) ||
             Object.keys(input).some((key) => !["sessionId", "offset", "query", "kind"].includes(key)) || !isSafeStorageId(input.sessionId) ||
-            input.kind !== undefined && (typeof input.kind !== "string" || !["audio", "midi", "device-parameters"].includes(input.kind)) ||
+            input.kind !== undefined && (typeof input.kind !== "string" || !["audio", "midi", "device-parameters", "tool"].includes(input.kind)) ||
             input.query !== undefined && (typeof input.query !== "string" || input.query.length > MAX_SEARCH_QUERY_LENGTH) ||
             input.offset !== undefined && (!Number.isSafeInteger(input.offset) || (input.offset as number) < 0)) {
           throw new ChatBridgeRequestValidationError("Choose a Session artifact page.");

@@ -58,3 +58,11 @@ test("native drag checks project ownership and Set identity and keeps copy failu
   song.handle.id = 2n;
   await assert.rejects(runtime.prepareArtifactExport(input, new AbortController().signal), /Live Set changed/);
 });
+
+test("tool source refs cannot enter native file export even when an artifact ID belongs to MIDI", async t => {
+  const { storage, runtime, state } = await fixture(t);
+  const midi = await saveMidiArtifact(storage, state.activeSessionId, { pluginId: "fixture", serverId: "fixture", toolName: "phrase", label: "Phrase",
+    bytes: writeStandardMidi({ durationBeats: 4, tracks: [{ name: "Lead", channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }), signal: new AbortController().signal });
+  await assert.rejects(runtime.prepareArtifactExport({ sessionId: state.activeSessionId, artifact: { kind: "tool", id: midi.id } }, new AbortController().signal), /unavailable/);
+  await assert.rejects(fs.stat(path.join(storage, "live-smith-exports")));
+});

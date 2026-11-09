@@ -13,7 +13,7 @@ export const sessionArtifactTools = [{
   type: "function",
   function: {
     name: "list_session_artifacts",
-    description: "List Session-owned MIDI, audio and device-parameter artifacts, including saved outputs whose tool result was not confirmed. Each work marks its primary or newest readable version with defaultForWork; exact artifactRef requests preserve that version. MIDI bytes are verified and unavailable files produce a warning; audio bytes are verified when consumed. Read MIDI with inspect_midi_artifact and parameter snapshots with inspect_device_parameter_artifact. Use create_midi_clip_from_artifact with a listed partId or explicit mergeParts to import MIDI. Parameter snapshots are compared and applied through their Artifact card. Listing does not run a Plugin or change Live.",
+    description: "List Session-owned MIDI, audio, device-parameter and interactive tool artifacts, including saved outputs whose tool result was not confirmed. Each work marks its primary or newest readable version with defaultForWork; exact artifactRef requests preserve that version. MIDI bytes are verified and unavailable files produce a warning; audio bytes are verified when consumed. Read MIDI with inspect_midi_artifact and parameter snapshots with inspect_device_parameter_artifact. Use create_midi_clip_from_artifact with a listed partId or explicit mergeParts to import MIDI. Parameter snapshots are compared and applied through their Artifact card. Listing does not run a Plugin or change Live.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
 }, {
@@ -62,6 +62,12 @@ export function createSessionArtifactToolset(
         const current: { artifact: SessionArtifact; view: Record<string, unknown>; revision: string }[] = [];
         for (const artifact of catalog.artifacts) {
           throwIfAborted(input.signal);
+          if (artifact.ref.kind === "tool") {
+            const { groupLabel: _groupLabel, ...version } = artifact.version!;
+            current.push({ artifact, revision: artifact.ref.id, view: { kind: "tool", artifactRef: artifact.ref.id,
+              label: artifact.label, createdAt: artifact.createdAt, version, ...artifact.tool } });
+            continue;
+          }
           if (artifact.ref.kind === "device-parameters") {
             const saved = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, artifact.ref.id);
             current.push({ artifact, revision: saved.id, view: parameterArtifactView(saved) });

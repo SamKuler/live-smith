@@ -76,7 +76,7 @@ export function createArtifactSummary(deps: Dependencies) {
         row = { element, update(value) {
           selected = value; element.dataset.artifactRef = value.ref.id;
           bindings.text(name, value.version?.groupLabel ?? value.label);
-          bindings.text(metadata, () => `${t(value.ref.kind === "device-parameters" ? "Parameters" : value.ref.kind === "midi" ? "MIDI" : "Audio")}${value.version ? ` · v${value.version.number}` : ""}`);
+          bindings.text(metadata, () => `${t(value.ref.kind === "tool" ? "Tools" : value.ref.kind === "device-parameters" ? "Parameters" : value.ref.kind === "midi" ? "MIDI" : "Audio")}${value.version ? ` · v${value.version.number}` : ""}`);
           const record = value.history?.[0];
           outcome.hidden = !record;
           bindings.text(outcome, () => {
