@@ -164,14 +164,14 @@ its result or input parameters; long details scroll inside the card.
 
 ## Artifacts and versions
 
-**Artifacts** collects this Session's saved MIDI, downloaded service audio,
-Plugin WAV/MP3 results, device parameter snapshots and interactive MIDI tools. Other supported
+**Artifacts → This chat** collects the Session's saved MIDI, downloaded service
+audio, Plugin WAV/MP3 results, device parameter snapshots and interactive MIDI tools. Other supported
 file formats remain chat attachments. Each entry represents a piece of work and
 holds its versions. The Artifacts shortcut opens the Session summary in the
 Inspector. It shows the first catalogue page, its displayed/total count, and any
 available last operation with that operation's own version. Select a row to open
 the exact displayed version in the standalone detail page. **Open artifact library**
-opens the complete library with its search and type filters cleared. The Session
+opens the artifact workspace with its search and type filters cleared. The Session
 list keeps its existing collapse control, and the Inspector remains available over the
 current main page. Narrow artifact pages initially collapse Sessions; its header
 control opens the Session list over the page. Both side panels retain the page's
@@ -190,6 +190,23 @@ version you have selected.
 this Session's complete saved catalog. Results are grouped and paginated after
 matching; opening a match selects its matching version. Clear the search to
 return to the full catalog. Type filters combine with search across the complete catalog before pagination. Searching does not call a model or audio provider.
+
+Select **Save to Library** in a MIDI, audio or tool version to keep that exact
+version in **Material Library** across chats and Live Sets. A tool favorite
+includes the presets saved to that version at the time. Open the Library to
+search by name, filter by type and preview a saved item. MIDI and audio
+favorites preserve the original files and their origin. Tool favorites keep a
+runnable definition and its presets.
+
+**Use in this chat** adds a Session-owned v1 and opens its artifact details.
+For a tool, it also opens the copied tool. Using the same favorite again in the
+same chat selects its existing copy. The copy can have its own versions and
+preset edits. You can remove a favorite from its Library detail or toggle it
+off from the source version. Library items survive deletion of their source
+chat, and Session copies survive removal of the favorite. To bring copied
+MIDI into Live, use **Import into Live** and follow the Session's Edit Scope
+and approval settings. Device parameter snapshots stay in their Session's
+target-bound workflow.
 
 Alternative results from the built-in generators are grouped together when
 they have compatible output types. Revisions keep their source information

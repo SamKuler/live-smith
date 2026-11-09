@@ -12,7 +12,8 @@ import {
 } from "../tools/contracts.js";
 import { isPlainJsonObject, parseToolParameters, snapshotToolJsonObject, snapshotToolParameters, TOOL_PARAMETER_LIMITS } from "../tools/parameters.js";
 import { createStorageId, isSafeStorageId, requireSafeStorageId } from "./id.js";
-import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from "./persistence.js";
+import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
+import { isLibraryImportSource, materialIdentity, publishMaterialOwner, retainMaterialReference, type LibraryImportSource } from "./material-reference.js";
 import { listSessions, persistTransientSessionInTransaction } from "./sessions.js";
 import {
   listStoredChildren, openStoredRangeReader, readStoredBytes, removeStoredEntry, removeStoredTree, storedEntry,
@@ -37,6 +38,7 @@ export interface ToolArtifact {
   createdAt: string;
   version: ArtifactVersion;
   actor: ToolActor;
+  librarySource?: LibraryImportSource;
   sha256: string;
   byteLength: number;
 }
@@ -334,6 +336,85 @@ export async function completeToolRunReceipt(directory: string, sessionId: strin
   });
 }
 
+export async function retainToolMaterial(
+  transaction: StorageTransactionContext, directory: string, sessionId: string, toolId: string,
+  keys: { definition: string; presets: string }, signal: AbortSignal,
+): Promise<{ artifact: ToolArtifact; presetCount: number }> {
+  requireActiveStorageTransaction(transaction, directory);
+  await requireSession(directory, sessionId);
+  const { artifact, definition } = await readToolArtifactRecord(directory, sessionId, toolId);
+  await retainMaterialReference(directory, definitionKey(sessionRoot(sessionId), toolId), keys.definition, artifact, signal, async () => {
+    if (!isDeepStrictEqual(await readArtifactMetadata(directory, sessionId, toolId), artifact)) throw new ToolArtifactStorageError();
+  });
+  const ids = await childRecordIds(directory, presetRoot(sessionId, toolId), ".jsonl");
+  for (const id of ids) {
+    throwIfAborted(signal);
+    const { parameters, seed, ...header } = await readPresetRecord(directory, sessionId, toolId, id);
+    await writeRecord(directory, `${keys.presets}/${id}.jsonl`, header,
+      { parameters: parseToolParameters(definition.parametersSchema, parameters), seed }, true);
+  }
+  return { artifact, presetCount: ids.length };
+}
+
+export async function listRetainedToolPresets(directory: string, root: string, toolId: string, limit: number): Promise<ToolPresetSummary[]> {
+  const ids = await childRecordIds(directory, root, ".jsonl");
+  const results: ToolPresetSummary[] = [];
+  for (const id of ids.slice(0, limit)) {
+    const header = await readRecordHeader(directory, `${root}/${id}.jsonl`);
+    if (!isPresetSummary(header, toolId, id)) throw new ToolArtifactStorageError();
+    results.push(header);
+  }
+  return results.sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
+}
+
+export async function cloneToolMaterial(
+  transaction: StorageTransactionContext, directory: string, sessionId: string,
+  input: { artifact: ToolArtifact; presetCount: number; source: LibraryImportSource; keys: { definition: string; presets: string };
+    signal: AbortSignal; assertCurrent(): Promise<void> },
+): Promise<ToolArtifact> {
+  requireActiveStorageTransaction(transaction, directory);
+  await requireSession(directory, sessionId, true);
+  const root = sessionRoot(sessionId);
+  const id = `tool_${materialIdentity([sessionId, input.source.entryId])}`;
+  const metadataKey = artifactKey(root, id);
+  if (await storedEntry(directory, metadataKey)) {
+    const { artifact } = await readToolArtifactRecord(directory, sessionId, id);
+    if (!isDeepStrictEqual(artifact.librarySource, input.source) || artifact.sha256 !== input.artifact.sha256 ||
+        artifact.version.number !== 1) throw new ToolArtifactStorageError();
+    await input.assertCurrent();
+    return artifact;
+  }
+  const original = input.artifact;
+  if (!isArtifact(original, original.sessionId, original.id)) throw new ToolArtifactStorageError();
+  const definition = await readToolDefinitionRecord(directory, input.keys.definition, original);
+  const artifact: ToolArtifact = { id, sessionId, label: original.label, description: original.description, inputKind: original.inputKind,
+    actor: original.actor, librarySource: input.source, sha256: original.sha256, byteLength: original.byteLength,
+    createdAt: new Date().toISOString(), version: allocateArtifactVersion(id, [], {}) };
+  await persistTransientSessionInTransaction(transaction, directory, sessionId);
+  const targetKey = definitionKey(root, id);
+  await publishMaterialOwner(directory, metadataKey, artifact, async () => {
+    await retainMaterialReference(directory, input.keys.definition, targetKey, artifact, input.signal, input.assertCurrent);
+    const ids = await childRecordIds(directory, input.keys.presets, ".jsonl");
+    if (ids.length !== input.presetCount) throw new ToolArtifactStorageError();
+    for (const sourceId of ids) {
+      throwIfAborted(input.signal);
+      const preset = await readPresetRecordAt(directory, `${input.keys.presets}/${sourceId}.jsonl`, original.id, sourceId);
+      const presetId = `preset_${materialIdentity([id, sourceId])}`;
+      const header = { id: presetId, toolArtifactId: id, name: preset.name, createdAt: preset.createdAt, updatedAt: preset.updatedAt };
+      const snapshot = { parameters: parseToolParameters(definition.parametersSchema, preset.parameters), seed: preset.seed };
+      const key = presetKey(sessionId, id, presetId);
+      if (await storedEntry(directory, key)) {
+        if (!isDeepStrictEqual(await readPresetRecord(directory, sessionId, id, presetId), { ...header, ...snapshot })) throw new ToolArtifactStorageError();
+      } else await writeRecord(directory, key, header, snapshot, true);
+    }
+    await input.assertCurrent();
+  }, async () => {
+    await removeStoredTree(directory, presetRoot(sessionId, id));
+    await removeStoredEntry(directory, targetKey);
+  });
+  return artifact;
+}
+
 /** Usable from an existing Session storage snapshot transaction. */
 export async function hasSessionToolContent(directory: string | undefined, sessionId: string): Promise<boolean> {
   return directory !== undefined && storedTreeExists(directory, sessionRoot(sessionId));
@@ -418,7 +499,11 @@ async function readToolArtifactRecord(
   toolArtifactId: string,
 ): Promise<{ artifact: ToolArtifact; definition: ToolDefinition }> {
   const artifact = await readArtifactMetadata(directory, sessionId, toolArtifactId);
-  const key = definitionKey(sessionRoot(sessionId), toolArtifactId);
+  const definition = await readToolDefinitionRecord(directory, definitionKey(sessionRoot(sessionId), toolArtifactId), artifact);
+  return { artifact, definition };
+}
+
+async function readToolDefinitionRecord(directory: string, key: string, artifact: ToolArtifact): Promise<ToolDefinition> {
   const bytes = await readRecordBytes(directory, key, artifact.byteLength);
   if (!bytes || bytes.length !== artifact.byteLength || hash(bytes) !== artifact.sha256) throw new ToolArtifactStorageError();
   let definition: ToolDefinition;
@@ -427,12 +512,13 @@ async function readToolArtifactRecord(
   if (definition.name !== artifact.label || definition.description !== artifact.description || definition.inputKind !== artifact.inputKind) {
     throw new ToolArtifactStorageError();
   }
-  return { artifact, definition };
+  return definition;
 }
 
 function isArtifact(value: unknown, sessionId: string, id: string): value is ToolArtifact {
   return isPlainJsonObject(value) &&
-    hasExactKeys(value, ["id", "sessionId", "label", "description", "inputKind", "createdAt", "version", "actor", "sha256", "byteLength"]) &&
+    hasExactKeys(value, ["id", "sessionId", "label", "description", "inputKind", "createdAt", "version", "actor", "sha256", "byteLength", ...(Object.hasOwn(value, "librarySource") ? ["librarySource"] : [])]) &&
+    (value.librarySource === undefined || isLibraryImportSource(value.librarySource)) &&
     value.id === id && value.sessionId === sessionId && isArtifactLabel(value.label) && isToolDescription(value.description) &&
     isToolInputKind(value.inputKind) && isDate(value.createdAt) && isArtifactVersion(value.version, id) && isToolActor(value.actor) &&
     isDigest(value.sha256) && typeof value.byteLength === "number" && Number.isSafeInteger(value.byteLength) &&
@@ -495,7 +581,11 @@ function isPresetSummary(value: unknown, toolArtifactId: string, id: string): va
 }
 
 async function readPresetRecord(directory: string, sessionId: string, toolArtifactId: string, id: string): Promise<ToolPreset> {
-  const bytes = await readRecordBytes(directory, presetKey(sessionId, toolArtifactId, id), maximumPresetBytes);
+  return readPresetRecordAt(directory, presetKey(sessionId, toolArtifactId, id), toolArtifactId, id);
+}
+
+async function readPresetRecordAt(directory: string, key: string, toolArtifactId: string, id: string): Promise<ToolPreset> {
+  const bytes = await readRecordBytes(directory, key, maximumPresetBytes);
   if (!bytes) throw new ToolArtifactStorageError("That preset is unavailable for this tool version.");
   const split = splitRecord(bytes);
   const header = parseStoredJson(bytes.subarray(0, split));

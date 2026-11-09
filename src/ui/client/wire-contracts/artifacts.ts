@@ -63,20 +63,27 @@ function isSessionArtifact(artifact: unknown, maximumMidiNotes: number): artifac
       Number(artifact.deviceParameters.parameterCount) > 0 && Number(artifact.deviceParameters.parameterCount) <= MAX_DEVICE_PARAMETERS &&
       (artifact.deviceParameters.parameters === undefined || isDeviceParameterSnapshot({ target: artifact.deviceParameters.target, parameters: artifact.deviceParameters.parameters }) &&
         (artifact.deviceParameters.parameters as unknown[]).length === artifact.deviceParameters.parameterCount)
-      : ref.kind === "audio" ? record(artifact.audio) && finite(artifact.audio.durationSeconds) && artifact.audio.durationSeconds > 0 && artifact.audio.durationSeconds <= MAX_AUDIO_ASSET_DURATION_SECONDS &&
-      finite(artifact.audio.byteLength) && Number.isSafeInteger(artifact.audio.byteLength) && artifact.audio.byteLength > 0 && artifact.audio.byteLength <= MAX_AUDIO_ASSET_BYTES &&
-      Number.isInteger(artifact.audio.sampleRate) && (artifact.audio.mediaType === "audio/mpeg"
-        ? [16_000, 22_050, 24_000, 32_000, 44_100, 48_000].includes(Number(artifact.audio.sampleRate))
-        : Number(artifact.audio.sampleRate) >= 8_000 && Number(artifact.audio.sampleRate) <= 192_000) &&
-      Number.isInteger(artifact.audio.channels) && Number(artifact.audio.channels) >= 1 && Number(artifact.audio.channels) <= (artifact.audio.mediaType === "audio/mpeg" ? 2 : 8) &&
-      (artifact.audio.jobId === undefined || text(artifact.audio.jobId, 128)) &&
-      ["audio/wav", "audio/mpeg"].includes(artifact.audio.mediaType as string)
-      : record(artifact.midi) && finite(artifact.midi.durationBeats) && artifact.midi.durationBeats > 0 && finite(artifact.midi.noteCount) &&
-        Number.isSafeInteger(artifact.midi.noteCount) && artifact.midi.noteCount <= MAX_SOURCE_NOTES &&
-        finite(artifact.midi.omittedNoteCount) && Number.isSafeInteger(artifact.midi.omittedNoteCount) && Array.isArray(artifact.midi.parts) && artifact.midi.parts.length <= 512 &&
-        artifact.midi.parts.every((part) => record(part) && text(part.id, 64) && finite(part.sourceTrackIndex) && finite(part.channel) &&
+      : ref.kind === "audio" ? isArtifactAudioMetadata(artifact.audio) : isArtifactMidiPreview(artifact.midi, maximumMidiNotes));
+}
+
+export function isArtifactAudioMetadata(value: unknown): value is NonNullable<SessionArtifact["audio"]> {
+  return record(value) && finite(value.durationSeconds) && value.durationSeconds > 0 && value.durationSeconds <= MAX_AUDIO_ASSET_DURATION_SECONDS &&
+      finite(value.byteLength) && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 && value.byteLength <= MAX_AUDIO_ASSET_BYTES &&
+      Number.isInteger(value.sampleRate) && (value.mediaType === "audio/mpeg"
+        ? [16_000, 22_050, 24_000, 32_000, 44_100, 48_000].includes(Number(value.sampleRate))
+        : Number(value.sampleRate) >= 8_000 && Number(value.sampleRate) <= 192_000) &&
+      Number.isInteger(value.channels) && Number(value.channels) >= 1 && Number(value.channels) <= (value.mediaType === "audio/mpeg" ? 2 : 8) &&
+      (value.jobId === undefined || text(value.jobId, 128)) &&
+      ["audio/wav", "audio/mpeg"].includes(value.mediaType as string);
+}
+
+export function isArtifactMidiPreview(value: unknown, maximumMidiNotes = MAX_SOURCE_NOTES): value is NonNullable<SessionArtifact["midi"]> {
+  return record(value) && finite(value.durationBeats) && value.durationBeats > 0 && finite(value.noteCount) &&
+        Number.isSafeInteger(value.noteCount) && value.noteCount <= MAX_SOURCE_NOTES &&
+        finite(value.omittedNoteCount) && Number.isSafeInteger(value.omittedNoteCount) && Array.isArray(value.parts) && value.parts.length <= 512 &&
+        value.parts.every((part) => record(part) && text(part.id, 64) && finite(part.sourceTrackIndex) && finite(part.channel) &&
           finite(part.durationBeats) && finite(part.noteCount) && (part.sourceTrackName === undefined || text(part.sourceTrackName, 120))) &&
-        Array.isArray(artifact.midi.notes) && artifact.midi.notes.length <= maximumMidiNotes &&
-        artifact.midi.noteCount === artifact.midi.notes.length + artifact.midi.omittedNoteCount && artifact.midi.notes.every((note) => previewNote(note) &&
-          (artifact.midi as { parts: { id: string }[] }).parts.some((part) => part.id === note.partId)));
+        Array.isArray(value.notes) && value.notes.length <= maximumMidiNotes &&
+        value.noteCount === value.notes.length + value.omittedNoteCount && value.notes.every((note) => previewNote(note) &&
+          (value as { parts: { id: string }[] }).parts.some((part) => part.id === note.partId));
 }

@@ -389,6 +389,9 @@
         };
         const artifactLibrary = factories.createArtifactLibrary({
           openTool: input => bridgeClient.runCommand("open_tool", input),
+          materialLibrary: bridgeClient.materialLibrary,
+          libraryAudioUrl: (sessionId, id) => bridgeConfig.baseUrl + "/library-audio/" + encodeURIComponent(id) +
+            "?token=" + encodeURIComponent(bridgeConfig.token) + "&sessionId=" + encodeURIComponent(sessionId),
           transfer: transferArtifact,
           getState, read: bridgeClient.readSessionArtifacts, readArtifact: bridgeClient.readSessionArtifact,
           readMidiArtifactDiff: bridgeClient.readMidiArtifactDiff, readMidiPartPreview: bridgeClient.readMidiPartPreview,

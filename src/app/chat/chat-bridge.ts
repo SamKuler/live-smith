@@ -1,3 +1,5 @@
+import { isMaterialLibraryRequest, type MaterialLibraryRequest } from "../session/material-library-contracts.js";
+import type { MaterialLibraryResponse } from "../session/material-library-view.js";
 import { createEventStreamClient } from "./event-stream-client.js";
 import { createWebSocketStream, WebSocketServer } from "ws";
 import type { ChatCommandActivity } from "../../ui/chat-state.js";
@@ -409,6 +411,9 @@ export interface ChatBridgeOptions {
   readSessionEvents?(input: { sessionId: string; before?: number; after?: number; historyId?: string; anchorEventId?: string; afterEventId?: string }, signal: AbortSignal): Promise<unknown>;
   handleAttachmentStreamUpload?(input: { sessionId: string; fileName: string; claimedMediaType?: string; chunks: AsyncIterable<Uint8Array>; expectedByteLength?: number }, signal: AbortSignal): Promise<ChatDialogState>;
   searchSessions?(input: SessionSearchInput, signal: AbortSignal): Promise<SessionSearchResult>;
+  materialLibrary?(input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse>;
+  readLibraryAudio?(sessionId: string, id: string, signal: AbortSignal): Promise<SessionFileExport>;
+  readLibraryWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionArtifacts?(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal: AbortSignal): Promise<unknown>;
   readDeviceParameters?(input: ParameterArtifactRead, signal: AbortSignal): Promise<unknown>;
   readSessionArtifact?(input: { sessionId: string; artifact: ArtifactRef }, signal: AbortSignal): Promise<SessionArtifactDetail>;
@@ -1691,6 +1696,7 @@ export async function createChatBridge(
         "/view-session",
         "/midi-import-preview",
         "/session-artifacts",
+        "/material-library",
         "/session-events",
         "/send-receipt",
         "/session-search",
@@ -1823,6 +1829,28 @@ export async function createChatBridge(
           "X-Content-Type-Options": "nosniff",
         });
         response.end(request.method === "HEAD" ? undefined : Buffer.from(file.bytes));
+        return;
+      }
+
+      if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/library-audio/")) {
+        assertExactQueryParameters(url, ["token", "sessionId", "waveform"], "Library audio request");
+        const id = url.pathname.slice("/library-audio/".length);
+        const sessionId = url.searchParams.get("sessionId");
+        const waveform = url.searchParams.get("waveform");
+        if (!isSafeStorageId(id) || !isSafeStorageId(sessionId) || url.searchParams.getAll("sessionId").length !== 1 ||
+            url.searchParams.getAll("waveform").length > 1 || waveform !== null && (waveform !== "1" || request.method !== "GET")) {
+          throw new ChatBridgeRequestValidationError("Library audio request is invalid.");
+        }
+        const signal = beginReadOnlyBuild(response, handlerTerminal);
+        if (waveform) {
+          if (!options.readLibraryWaveform) { response.writeHead(404).end("Not found"); return; }
+          const result = await options.readLibraryWaveform(sessionId, id, signal);
+          if (!closing && !response.destroyed) sendJson(response, result ?? null);
+        } else {
+          if (!options.readLibraryAudio) { response.writeHead(404).end("Not found"); return; }
+          const file = await options.readLibraryAudio(sessionId, id, signal);
+          if (!closing && !response.destroyed) await sendStoredMediaResponse(response, file, request.headers.range, signal, request.method === "HEAD");
+        }
         return;
       }
 
@@ -2233,6 +2261,21 @@ export async function createChatBridge(
           throw new ChatBridgeRequestValidationError("Session event page is invalid.");
         }
         const result = await options.readSessionEvents(input as { sessionId: string; before?: number; after?: number; historyId?: string; anchorEventId?: string; afterEventId?: string }, beginReadOnlyBuild(response, handlerTerminal));
+        if (!closing && !response.destroyed) sendJson(response, result);
+        return;
+      }
+
+      if (request.method === "POST" && url.pathname === "/material-library") {
+        if (!options.materialLibrary) { request.resume(); response.writeHead(404).end("Not found"); return; }
+        assertExactQueryParameters(url, ["token"], "Material Library request");
+        assertJsonContentType(request);
+        const input = await readRequestBody(request);
+        if (!isMaterialLibraryRequest(input)) throw new ChatBridgeRequestValidationError("Material Library request is invalid.");
+        if (input.action === "favorite" || input.action === "remove" || input.action === "use") {
+          inFlightMutationHandlers.add(handlerTerminal);
+          mutationViews.set(handlerTerminal, viewId ?? "");
+        }
+        const result = await options.materialLibrary(input, beginReadOnlyBuild(response, handlerTerminal));
         if (!closing && !response.destroyed) sendJson(response, result);
         return;
       }

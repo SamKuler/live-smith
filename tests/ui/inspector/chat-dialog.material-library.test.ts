@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { URL } from "node:url";
+import type { MaterialLibraryRequest } from "../../../src/app/session/material-library-contracts.js";
+import type { SessionArtifact } from "../../../src/app/session/session-artifacts.js";
+import type { MaterialSummary } from "../../../src/storage/material-library.js";
+import { commandCalls, createDialogHarness, stateFixture, waitForCondition } from "../support/chat-dialog.test-harness.js";
+
+const date = "2026-10-03T00:00:00.000Z";
+const origin = { sessionId: "deleted-chat", artifactId: "original", version: 1, createdAt: date, sourceLabel: "Interactive MIDI tool" };
+const id = (seed: string) => `material_${seed.repeat(64)}_snapshot`;
+const note = { partId: "track-0-channel-1", pitch: 60, startTime: 0, duration: 1, velocity: 90 };
+const midi: NonNullable<SessionArtifact["midi"]> = { durationBeats: 1, noteCount: 1, notes: [note], omittedNoteCount: 0,
+  parts: [{ id: note.partId, sourceTrackIndex: 0, channel: 1, durationBeats: 1, noteCount: 1 }] };
+const saved: SessionArtifact = { ref: { kind: "midi", id: "midi-a" }, label: "Lead line", createdAt: date,
+  sourceLabel: "Interactive MIDI tool", version: { number: 1, groupId: "midi-a", groupLabel: "Lead line" }, midi };
+const midiMaterial: MaterialSummary = { id: id("a"), kind: "midi", label: saved.label, version: 1, savedAt: date,
+  origin, midi: { noteCount: 1, durationBeats: 1 } };
+const toolMaterial: MaterialSummary = { id: id("b"), kind: "tool", label: "Chord tool", version: 2, savedAt: date,
+  origin: { ...origin, version: 2 }, tool: { description: "Builds harmony from MIDI.", inputKind: "midi", presetCount: 1 } };
+const audioMaterial: MaterialSummary = { id: id("c"), kind: "audio", label: "Studio recording", version: 1, savedAt: date,
+  origin: { ...origin, sourceLabel: "Plugin-generated audio" },
+  audio: { byteLength: 8000, durationSeconds: 1, sampleRate: 8000, channels: 1, mediaType: "audio/wav" } };
+const copiedMidi: SessionArtifact = { ...saved, ref: { kind: "midi", id: "midi-copied" }, sourceLabel: "Material Library",
+  version: { groupId: "midi-copied", groupLabel: saved.label, number: 1 } };
+const copiedTool: SessionArtifact = { ref: { kind: "tool", id: "tool-copied" }, label: toolMaterial.label, createdAt: date,
+  sourceLabel: "Material Library", version: { groupId: "tool-copied", groupLabel: toolMaterial.label, number: 1 },
+  tool: { description: "Builds harmony from MIDI.", inputKind: "midi" } };
+
+async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" = "en") {
+  const state = stateFixture();
+  state.openSettingsOnLoad = false;
+  state.settings.uiLanguage = language;
+  const h = await createDialogHarness(state);
+  const requests: MaterialLibraryRequest[] = [];
+  const ownedReads: string[] = [];
+  const waveforms: string[] = [];
+  let available = [...initial];
+  let owned = [saved];
+  const original = h.window.fetch;
+  const reply = (value: unknown) => ({ ok: true, json: async () => value });
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (target: string, init?: RequestInit) => {
+    const url = new URL(String(target));
+    if (url.pathname === "/session-artifacts") {
+      const input = JSON.parse(String(init?.body));
+      return reply({ ...input, artifacts: owned, total: owned.length, unavailableCount: 0 });
+    }
+    if (url.pathname === "/session-artifact") {
+      const input = JSON.parse(String(init?.body));
+      ownedReads.push(input.artifact.id);
+      return reply({ sessionId: input.sessionId, artifact: owned.find(artifact => artifact.ref.id === input.artifact.id) });
+    }
+    if (url.pathname.startsWith("/library-audio/")) {
+      waveforms.push(url.pathname);
+      return reply({ peaks: [0.5, 0.8], durationSeconds: 1 });
+    }
+    if (url.pathname !== "/material-library") return original(target, init);
+    const input = JSON.parse(String(init?.body)) as MaterialLibraryRequest;
+    requests.push(input);
+    const base = { sessionId: input.sessionId };
+    switch (input.action) {
+      case "status":
+        return reply({ ...base, ...(input.artifact.id === saved.ref.id && available.some(entry => entry.id === midiMaterial.id) ? { favoriteId: midiMaterial.id } : {}) });
+      case "favorite":
+        available = [...available, midiMaterial];
+        return reply({ ...base, favoriteId: midiMaterial.id });
+      case "list": {
+        const filtered = available.filter(entry => (!input.kind || entry.kind === input.kind) &&
+          (!input.query || entry.label.toLowerCase().includes(input.query.toLowerCase())));
+        const { offset, query, kind } = input;
+        return reply({ ...base, page: { offset, query, kind, total: filtered.length, entries: filtered.slice(offset, offset + 24) } });
+      }
+      case "inspect": {
+        const entry = available.find(entry => entry.id === input.id)!;
+        return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
+      }
+      case "use": {
+        const artifact = input.id === toolMaterial.id ? copiedTool : copiedMidi;
+        owned = [...owned, artifact];
+        return reply({ ...base, artifact: artifact.ref });
+      }
+      case "remove":
+        available = available.filter(entry => entry.id !== input.id);
+        return reply({ ...base, removed: true });
+    }
+  } });
+  h.click("#artifactsShortcut"); h.click("#openArtifactsButton");
+  const button = (label: string) => [...h.document.querySelectorAll<HTMLButtonElement>("#artifactLibrary button")]
+    .find(node => node.textContent === label && !node.hidden);
+  const click = (label: string) => { const target = button(label); assert.ok(target, label); target.click(); };
+  const detail = () => h.document.querySelector(".artifact-detail")!;
+  const waitButton = (label: string) => waitForCondition(() => Boolean(button(label) && !button(label)?.disabled), label);
+  return { h, state, requests, ownedReads, waveforms, button, click, detail, waitButton };
+}
+
+test("favorite the visible version, preview retained MIDI without copying, and open the Session-owned copy", async () => {
+  const { h, requests, click, waitButton, detail, ownedReads } = await setup();
+  try {
+    await waitButton("Save to Library");
+    click("Save to Library");
+    await waitButton("Remove from Library");
+    assert.deepEqual(requests.find(entry => entry.action === "favorite"), { action: "favorite", sessionId: "session-1", artifact: saved.ref });
+    click("Material Library");
+    await waitButton("Use in this chat");
+    assert.match(detail().textContent!, /Lead line/u);
+    assert.ok(detail().querySelector("[aria-label='Saved MIDI note preview']"));
+    assert.deepEqual(ownedReads, []);
+    assert.equal(requests.filter(entry => entry.action === "use").length, 0);
+
+    const useButton = [...detail().querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Use in this chat")!;
+    useButton.click(); useButton.click();
+    await waitButton("Import into Live");
+    assert.deepEqual(requests.filter(entry => entry.action === "use"), [{ action: "use", sessionId: "session-1", id: midiMaterial.id }]);
+    assert.deepEqual(ownedReads, ["midi-copied"]);
+    assert.match(detail().textContent!, /Export/u);
+    assert.equal(commandCalls(h).length, 0);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("Library filters and search bind audio and tool previews to the selected favorite and remove only that entry", async () => {
+  const { h, requests, click, waitButton, detail, waveforms } = await setup([audioMaterial, toolMaterial], "zh-CN");
+  try {
+    await waitButton("收藏到素材库");
+    click("素材库");
+    await waitButton("用于当前对话");
+    const audio = detail().querySelector<HTMLAudioElement>("audio");
+    assert.ok(audio);
+    assert.equal(new URL(audio.src).pathname, `/library-audio/${audioMaterial.id}`);
+    await waitForCondition(() => waveforms.length === 1, "Expected the retained WAV waveform request");
+    assert.equal(detail().textContent?.includes("移出素材库"), true);
+    click("移出素材库");
+    await waitForCondition(() => detail().textContent?.includes("Chord tool"), "Expected the remaining tool");
+    await waitButton("用于当前对话");
+    assert.match(detail().textContent!, /Wide voicings/u);
+    assert.deepEqual(requests.flatMap(entry => entry.action === "remove" ? [entry.id] : []), [audioMaterial.id]);
+    h.click('[data-artifact-kind="tool"]');
+    h.input("#artifactSearch", "  Chord  ");
+    await waitForCondition(() => requests.some(entry => entry.action === "list" && entry.kind === "tool" && entry.query === "Chord"), "Expected combined tool and search filters");
+    await waitButton("用于当前对话");
+    click("用于当前对话");
+    await waitForCondition(() => commandCalls(h).some(call => (call.body as { kind?: string; toolArtifactId?: string }).kind === "open_tool" &&
+      (call.body as { toolArtifactId?: string }).toolArtifactId === copiedTool.ref.id), "Expected the copied tool to open");
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("switching language keeps the selected Library row's authored name and localizes its type beside the exact version", async () => {
+  const { h, state, click, waitButton } = await setup([toolMaterial]);
+  try {
+    await waitButton("Save to Library");
+    click("Material Library");
+    await waitButton("Use in this chat");
+    const selectedRow = () => h.document.querySelector<HTMLButtonElement>('#artifactCatalog button[aria-current="true"]');
+    assert.match(selectedRow()?.textContent ?? "", /Chord tool.*Tools · v2/u);
+
+    h.emitServerEvent({ type: "global_settings_changed", defaultFollowUpBehavior: state.settings.defaultFollowUpBehavior,
+      defaultFollowUpBehaviorRevision: state.settings.defaultFollowUpBehaviorRevision, showContextUsage: state.settings.showContextUsage,
+      contextUsageVisibilityRevision: state.settings.contextUsageVisibilityRevision, uiLanguage: "zh-CN", uiLanguageRevision: "1",
+      commandId: "material-library-language" });
+    await waitButton("用于当前对话");
+
+    assert.match(selectedRow()?.textContent ?? "", /Chord tool.*工具 · v2/u);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

@@ -1,3 +1,4 @@
+import { retainMaterialReference } from "./material-reference.js";
 import { createHash } from "node:crypto";
 import { audioArtifactFileName, readStoredWaveform, openVerifiedStoredStream, type SessionFileExport } from "./file-export.js";
 import * as path from "node:path";
@@ -9,7 +10,7 @@ import {
 } from "../audio-services/contracts.js";
 import { allocateArtifactVersion, artifactVersion } from "../agent/artifact-contracts.js";
 import { audioOutputDescriptor, audioArtifactOutputDescriptor, audioOutputsCanShareWork } from "../audio-services/audio-output.js";
-import { listPluginAudioArtifactRecords } from "./audio-artifacts.js";
+import { listSavedAudioArtifactRecords } from "./audio-artifacts.js";
 import { storedSessionAudioBytes } from "./audio-storage-budget.js";
 import { cloneJsonValue } from "../model/json-clone.js";
 import { throwIfAborted } from "../runtime/host.js";
@@ -53,7 +54,7 @@ export async function saveAudioAsset(
     if (!audioJobOwnsAssetRole(job, role)) throw new AudioStorageError("The audio output is not part of this job.");
     const directory = (await bindAudioDirectory(storageDirectory, sessionId))!;
     const [audioRecords, pluginRecords] = await Promise.all([
-      listAudioAssetRecords(storageDirectory, sessionId), listPluginAudioArtifactRecords(storageDirectory, sessionId),
+      listAudioAssetRecords(storageDirectory, sessionId), listSavedAudioArtifactRecords(storageDirectory, sessionId),
     ]);
     const records = [...audioRecords, ...pluginRecords];
     const selected = job.artifactSource?.kind === "audio" ? records.find((entry) => entry.id === job.artifactSource!.id) : undefined;
@@ -149,18 +150,33 @@ export async function readExpectedAudioAsset(
   return result.bytes;
 }
 
-export async function audioAssetExport(storageDirectory: string, sessionId: string, expected: AudioAsset): Promise<SessionFileExport> {
+async function audioAssetReference(storageDirectory: string, sessionId: string, expected: AudioAsset) {
   requireAudioStorage(storageDirectory, sessionId); requireSafeStorageId(expected.id, "Audio asset ID");
   await requireAudioSession(storageDirectory, sessionId);
   const directory = await bindAudioDirectory(storageDirectory, sessionId);
   if (!directory || !isDeepStrictEqual(await readAudioAssetRecord(directory, sessionId, expected.id), expected)) throw new AudioStorageError();
+  return { key: path.join(directory.directory, `${expected.id}.audio`), assertCurrent: async () => {
+    if (!audioJobOwnsAssetRole(await loadAudioJob(storageDirectory, sessionId, expected.jobId), expected.role) ||
+      !isDeepStrictEqual(await readAudioAssetRecord(directory, sessionId, expected.id), expected)) throw new AudioStorageError();
+  } };
+}
+
+export async function audioAssetExport(storageDirectory: string, sessionId: string, expected: AudioAsset): Promise<SessionFileExport> {
+  const reference = await audioAssetReference(storageDirectory, sessionId, expected);
   return { fileName: audioArtifactFileName(expected), mediaType: expected.mediaType, byteLength: expected.byteLength,
-    open: (signal, range) => openVerifiedStoredStream({ storageDirectory, ...(range ? { range } : {}), key: path.join(directory.directory, `${expected.id}.audio`), byteLength: expected.byteLength, sha256: expected.sha256, signal,
-      assertCurrent: async () => {
-        if (!audioJobOwnsAssetRole(await loadAudioJob(storageDirectory, sessionId, expected.jobId), expected.role) ||
-          !isDeepStrictEqual(await readAudioAssetRecord(directory, sessionId, expected.id), expected)) throw new AudioStorageError();
-      } }),
+    open: (signal, range) => openVerifiedStoredStream({ storageDirectory, ...reference, ...(range ? { range } : {}), byteLength: expected.byteLength, sha256: expected.sha256, signal }),
   };
+}
+
+export async function retainAudioJobOutput(
+  storageDirectory: string, sessionId: string, expected: AudioAsset, targetKey: string, signal: AbortSignal,
+): Promise<void> {
+  const { key, assertCurrent } = await audioAssetReference(storageDirectory, sessionId, expected);
+  await retainMaterialReference(storageDirectory, key, targetKey, expected, signal, async () => {
+    await assertCurrent();
+    const job = await loadAudioJob(storageDirectory, sessionId, expected.jobId);
+    if (expected.role === "source" || !job.outputAssets.some(asset => isDeepStrictEqual(asset, expected))) throw new AudioStorageError();
+  });
 }
 
 export async function audioAssetWaveform(storageDirectory: string, sessionId: string, expected: AudioAsset, signal?: AbortSignal) {

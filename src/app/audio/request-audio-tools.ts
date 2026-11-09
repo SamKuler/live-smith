@@ -17,7 +17,7 @@ import type { ModelToolCall } from "../../model/contracts.js";
 import { createBuiltInAudioToolsets } from "../../plugins/builtins/audio-toolsets.js";
 import { builtInAudioPluginById } from "../../plugins/builtins/index.js";
 import { ToolRegistry } from "../../plugins/registry.js";
-import { listPluginAudioArtifacts, readSessionAudioArtifact, readExpectedSessionAudioArtifact, type SessionAudioArtifact } from "../../storage/audio-artifacts.js";
+import { listSavedAudioArtifacts, readSessionAudioArtifact, readExpectedSessionAudioArtifact, type SessionAudioArtifact } from "../../storage/audio-artifacts.js";
 import { loadSessionEvents } from "../../storage/events.js";
 import { listAudioJobs } from "../../storage/audio-jobs.js";
 import { readSessionAttachment, readSessionAttachmentBytes, type AudioSessionAttachmentRef } from "../../storage/attachments.js";
@@ -96,7 +96,7 @@ export async function createRequestAudioTools(input: {
     await input.onAssets(values);
   };
   await registerAssets(audioAssetsFromJobs(jobs));
-  await registerAssets(await listPluginAudioArtifacts(input.storageDirectory, input.sessionId));
+  await registerAssets(await listSavedAudioArtifacts(input.storageDirectory, input.sessionId));
   const temporaryDirectory = input.context.environment?.tempDirectory;
   const processing: AudioProcessingContext = {
     storageDirectory: input.storageDirectory, sessionId: input.sessionId,

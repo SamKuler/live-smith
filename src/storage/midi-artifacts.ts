@@ -13,7 +13,8 @@ import { isSafePluginId } from "../plugins/contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { isMissingFileError } from "./errors.js";
 import { createStorageId, isSafeStorageId, requireSafeStorageId } from "./id.js";
-import { withStorageTransaction } from "./persistence.js";
+import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
+import { isLibraryImportSource, materialIdentity, publishMaterialOwner, retainMaterialReference, type LibraryImportSource } from "./material-reference.js";
 import { listStoredChildren, readStoredBytes, storedEntry, storedTreeExists, removeStoredEntry, removeStoredTree, writeStoredBytes, writeStoredJson } from "./sqlite.js";
 import { listSessions, persistTransientSessionInTransaction } from "./sessions.js";
 
@@ -43,6 +44,7 @@ export function midiArtifactVersion(artifact: MidiArtifact): MidiArtifactVersion
 
 export type MidiArtifactHostSource =
   | ToolActor
+  | LibraryImportSource
   | { kind: "tool"; toolArtifactId: string; runId: string }
   | { kind: "host"; operation: "live-midi-context" | "midi-conditioning-context" };
 
@@ -341,13 +343,71 @@ export async function readMidiArtifact(
     throw new MidiArtifactStorageError();
   }
   const parsed = parseMidiArtifact(bytes, signal);
-  if (parsed.format !== artifact.format || parsed.trackCount !== artifact.trackCount ||
-      parsed.ticksPerQuarterNote !== artifact.ticksPerQuarterNote || parsed.notes.length !== artifact.noteCount ||
-      parsed.durationBeats !== artifact.durationBeats) throw new MidiArtifactStorageError();
+  assertMidiMetadata(parsed, artifact);
   if (JSON.stringify(await readMetadata(directory, artifactId)) !== JSON.stringify(artifact)) {
     throw new MidiArtifactStorageError();
   }
   return { artifact: cloneArtifact(artifact), bytes, parsed };
+}
+
+function assertMidiMetadata(parsed: ParsedMidiArtifact, artifact: MidiArtifact): void {
+  if (parsed.format !== artifact.format || parsed.trackCount !== artifact.trackCount ||
+      parsed.ticksPerQuarterNote !== artifact.ticksPerQuarterNote || parsed.notes.length !== artifact.noteCount ||
+      parsed.durationBeats !== artifact.durationBeats) throw new MidiArtifactStorageError();
+}
+
+export async function retainMidiMaterial(
+  transaction: StorageTransactionContext, storageDirectory: string, sessionId: string, id: string, targetKey: string, signal: AbortSignal,
+): Promise<MidiArtifact> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  const { artifact } = await readMidiArtifact(storageDirectory, sessionId, id, signal);
+  const directory = (await bindSessionDirectory(storageDirectory, sessionId))!;
+  await retainMaterialReference(storageDirectory, blobPath(directory, id), targetKey, artifact, signal, async () => {
+    if (!isDeepStrictEqual(await readMetadata(directory, id), artifact)) throw new MidiArtifactStorageError();
+  });
+  return artifact;
+}
+
+export async function readRetainedMidiMaterial(
+  directory: string, key: string, source: MidiArtifact, signal: AbortSignal,
+): Promise<ParsedMidiArtifact> {
+  const artifact = decodeArtifact(source);
+  const bytes = await readPrivateFile(directory, key, artifact.byteLength, signal);
+  if (bytes.length !== artifact.byteLength || createHash("sha256").update(bytes).digest("hex") !== artifact.sha256) {
+    throw new MidiArtifactStorageError();
+  }
+  const parsed = parseMidiArtifact(bytes, signal);
+  assertMidiMetadata(parsed, artifact);
+  return parsed;
+}
+
+export async function cloneMidiMaterial(
+  transaction: StorageTransactionContext, storageDirectory: string, sessionId: string,
+  input: { artifact: MidiArtifact; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void> },
+): Promise<MidiArtifact> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  const id = `midi_${materialIdentity([sessionId, input.source.entryId])}`;
+  const directory = (await bindSessionDirectory(storageDirectory, sessionId, true))!;
+  const existing = await readMetadata(directory, id);
+  if (existing) {
+    if (!isDeepStrictEqual(existing.source, input.source) || existing.sha256 !== input.artifact.sha256 ||
+        existing.label !== input.label || existing.sessionId !== sessionId || midiArtifactVersion(existing).number !== 1) throw new MidiArtifactStorageError();
+    await input.assertCurrent();
+    return (await readMidiArtifact(storageDirectory, sessionId, id, input.signal)).artifact;
+  }
+  const { format, trackCount, ticksPerQuarterNote, noteCount, durationBeats, byteLength, sha256 } = decodeArtifact(input.artifact);
+  const entries = await readArtifacts(directory);
+  await assertPublicationCapacity(directory, entries, byteLength, id);
+  const artifact: MidiArtifact = { id, sessionId, label: input.label, source: input.source,
+    serverId: "host", toolName: "use_library_material", format, trackCount, ticksPerQuarterNote, noteCount, durationBeats,
+    byteLength, sha256, createdAt: new Date().toISOString(), version: allocateArtifactVersion(id, [], {}) };
+  await persistTransientSessionInTransaction(transaction, storageDirectory, sessionId);
+  const targetKey = blobPath(directory, id);
+  await publishMaterialOwner(storageDirectory, metadataPath(directory, id), artifact, async () => {
+    await retainMaterialReference(storageDirectory, input.key, targetKey, artifact, input.signal, input.assertCurrent);
+    await input.assertCurrent();
+  }, () => removeStoredEntry(storageDirectory, targetKey));
+  return cloneArtifact(artifact);
 }
 
 export function midiArtifactFileName(artifact: MidiArtifact): string {
@@ -475,7 +535,9 @@ async function readMetadata(directory: DirectoryBinding, id: string): Promise<Mi
   try { bytes = await readPrivateFile(directory.storageDirectory, metadataPath(directory, id), MAX_MIDI_METADATA_BYTES); }
   catch (error) { if (isMissingFileError(error)) return undefined; throw error; }
   try {
-    return decodeArtifact(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    const artifact = decodeArtifact(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+    if (artifact.id !== id) throw new MidiArtifactStorageError();
+    return artifact;
   } catch (error) {
     if (error instanceof MidiArtifactStorageError) throw error;
     throw new MidiArtifactStorageError();
@@ -506,6 +568,7 @@ function validArtifactSource(value: { pluginId?: unknown; connectionId?: unknown
   if (value.source !== undefined) {
     if (value.pluginId !== undefined || value.connectionId !== undefined || !plainRecord(value.source)) return false;
     const source = value.source;
+    if (source.kind === "library") return isLibraryImportSource(source);
     if (source.kind === "tool") return Object.keys(source).length === 3 && isSafeStorageId(source.toolArtifactId) && isSafeStorageId(source.runId);
     return source.kind === "host"
       ? Object.keys(source).length === 2 && ["live-midi-context", "midi-conditioning-context"].includes(String(source.operation))

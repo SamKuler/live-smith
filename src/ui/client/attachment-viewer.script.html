@@ -114,7 +114,7 @@
         return { element, media, dispose: () => disposeInlineMedia(preview) };
       }
 
-      function createArtifactAudioPlayer(sessionId, descriptor, sourceUrl) {
+      function createArtifactAudioPlayer(sessionId, descriptor, sourceUrl, { waveformEnabled = true } = {}) {
         const player = createAudioPlayer(sessionId, descriptor, sourceUrl);
         const { element, media } = player;
         element.classList.add("artifact-audio-player"); media.preload = "metadata";
@@ -130,7 +130,8 @@
         volume.addEventListener("input", () => { media.volume = Number(volume.value); }); volumeLabel.append(volumeText, volume);
         const loopLabel = document.createElement("label"); const loopText = document.createElement("span"); const loop = document.createElement("input"); loop.type = "checkbox";
         loop.addEventListener("change", () => { media.loop = loop.checked; }); loopLabel.append(loop, loopText); options.append(volumeLabel, loopLabel);
-        element.prepend(waveform, status, retry); element.append(options);
+        if (waveformEnabled) element.prepend(waveform, status, retry);
+        element.append(options);
         let disposed = false, suspended = false, loaded = false, reading = null, failed = false;
         const refreshLocale = () => {
           waveform.setAttribute("aria-label", t("Audio waveform")); volumeText.textContent = t("Volume"); loopText.textContent = t("Loop");
@@ -142,7 +143,7 @@
           if (reading) { reading.controller.abort(); if (reading.context) void reading.context.close().catch(() => {}); reading = null; }
         };
         async function load() {
-          if (disposed || suspended || loaded || reading) return;
+          if (!waveformEnabled || disposed || suspended || loaded || reading) return;
           const view = { sessionId, controller: new window.AbortController(), context: null, decoded: null,
             isCurrent: () => !disposed && !suspended && reading === view };
           reading = view; failed = false; status.hidden = false; retry.hidden = true; refreshLocale();

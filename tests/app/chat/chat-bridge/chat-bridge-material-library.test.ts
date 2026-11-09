@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { URL } from "node:url";
+import { runAgentFlow } from "../../../../src/app/agent-flow.js";
+import { readSessionAudioArtifact, savePluginAudioArtifact } from "../../../../src/storage/audio-artifacts.js";
+import { createSession, listSessions } from "../../../../src/storage/sessions.js";
+import { isMaterialLibraryResponse } from "../../../../src/ui/client/wire-contracts/material-library.js";
+import type { ChatDialogState } from "../../../../src/ui/chat-state.js";
+import type { LiveInteractionContext } from "../../../../src/live/context.js";
+import { audioStorageHarness, waveBytes } from "../../../storage/support/audio-storage-test-helpers.js";
+import { liveContextPresentationFixture } from "../../context/support/live-context.test-harness.js";
+
+test("the Material Library bridge enforces active chat writes and streams exact retained audio independently", async t => {
+  const h = await audioStorageHarness(t);
+  const interaction: LiveInteractionContext = { presentation: liveContextPresentationFixture("Lead"), summary: "Lead", target: {},
+    scope: { kind: "track", identity: "track-1", label: "Lead" } };
+  const song = { handle: { id: 1n } };
+  await runAgentFlow({ application: { song }, environment: { storageDirectory: h.storage }, ui: {
+    showModalDialog: async (chatUrl: string) => {
+      const route = (pathname: string) => { const url = new URL(chatUrl); url.pathname = pathname; return url; };
+      const headers = { "Content-Type": "application/json" };
+      const post = (body: object, url = route("/material-library")) => fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
+      const command = (commandId: string, body: object) => fetch(route("/command"), { method: "POST",
+        headers: { ...headers, "X-Live-Smith-Command-Id": commandId }, body: JSON.stringify(body) });
+      const initial = await (await fetch(route("/state"))).json() as ChatDialogState;
+      const sourceId = initial.activeSessionId!;
+      const source = (await listSessions(h.storage)).find(session => session.id === sourceId)!;
+      const destination = await createSession(h.storage, { title: "Other", projectKey: source.projectKey, scope: source.scope });
+      const bytes = waveBytes();
+      bytes.set([12, 17, 24], 48);
+      const audio = await savePluginAudioArtifact(h.storage, sourceId, { pluginId: "local-render", serverId: "local",
+        toolName: "render", label: "Retained take", bytes, format: "wav", signal: h.signal });
+      const artifact = { kind: "audio", id: audio.id };
+      const favoriteRequest = { action: "favorite", sessionId: sourceId, artifact };
+      const noToken = route("/material-library"); noToken.search = "";
+      assert.equal((await post(favoriteRequest, noToken)).status, 403);
+      assert.equal((await post({ ...favoriteRequest, artifact: { ...artifact, path: "/tmp/private.wav" } })).status, 400);
+      assert.equal((await post({ ...favoriteRequest, artifact: { ...artifact, kind: "device-parameters" } })).status, 400);
+      assert.equal((await post({ ...favoriteRequest, sessionId: destination.id })).status, 409);
+      const saved = await (await post(favoriteRequest)).json();
+      assert.ok(isMaterialLibraryResponse(saved) && "favoriteId" in saved && saved.favoriteId);
+      const { favoriteId } = saved;
+      const listRequest = { action: "list", sessionId: sourceId, offset: 0 };
+      const list = await (await post(listRequest)).json();
+      assert.ok(isMaterialLibraryResponse(list) && "page" in list);
+      assert.deepEqual(list.page.entries.map(entry => entry.id), [favoriteId]);
+      const summary = list.page.entries[0]!;
+      assert.equal(summary.kind, "audio");
+      assert.equal(Object.hasOwn(summary, "sha256"), false);
+
+      assert.equal((await post({ action: "use", sessionId: destination.id, id: favoriteId })).status, 409);
+      const switched = await command("library-switch", { kind: "select_session", sessionId: destination.id });
+      assert.equal(switched.status, 200); await switched.text();
+      const inspect = await (await post({ action: "inspect", sessionId: destination.id, id: favoriteId })).json();
+      assert.ok(isMaterialLibraryResponse(inspect) && "detail" in inspect && inspect.detail.entry.id === favoriteId);
+      const file = route(`/library-audio/${favoriteId}`); file.searchParams.set("sessionId", destination.id);
+      const deniedFile = new URL(file); deniedFile.searchParams.set("token", "wrong");
+      assert.equal((await fetch(deniedFile)).status, 403);
+      const partial = await fetch(file, { headers: { range: "bytes=48-50" } });
+      assert.equal(partial.status, 206);
+      assert.deepEqual(new Uint8Array(await partial.arrayBuffer()), new Uint8Array([12, 17, 24]));
+      const waveform = new URL(file); waveform.searchParams.set("waveform", "1");
+      const waveformResponse = await fetch(waveform);
+      assert.equal(waveformResponse.status, 200);
+      assert.ok(Array.isArray((await waveformResponse.json()).peaks));
+      assert.equal((await fetch(`${file}&sessionId=${sourceId}`)).status, 400);
+
+      const use = { action: "use", sessionId: destination.id, id: favoriteId };
+      const used = await (await post(use)).json();
+      assert.ok(isMaterialLibraryResponse(used) && "artifact" in used);
+      assert.deepEqual(await (await post(use)).json(), used);
+      const copied = await readSessionAudioArtifact(h.storage, destination.id, used.artifact.id, h.signal);
+      assert.deepEqual(copied.bytes, bytes);
+      const removed = await (await post({ action: "remove", sessionId: destination.id, id: favoriteId })).json();
+      assert.deepEqual(removed, { sessionId: destination.id, removed: true });
+      assert.equal((await fetch(file)).status, 404);
+      assert.deepEqual((await readSessionAudioArtifact(h.storage, destination.id, used.artifact.id, h.signal)).bytes, bytes);
+    },
+  } } as never, interaction, { renderHtml: () => "<html></html>" });
+});

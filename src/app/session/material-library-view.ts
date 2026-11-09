@@ -1,0 +1,15 @@
+import type { MaterialArtifactRef, MaterialSummary, MaterialPage } from "../../storage/material-library.js";
+import type { SessionArtifact } from "./session-artifacts.js";
+
+export interface LibraryDetail {
+  entry: MaterialSummary;
+  midi?: NonNullable<SessionArtifact["midi"]>;
+  presets?: { name: string }[];
+}
+
+export type MaterialLibraryResponse =
+  | { sessionId: string; page: MaterialPage }
+  | { sessionId: string; detail: LibraryDetail }
+  | { sessionId: string; favoriteId?: string }
+  | { sessionId: string; removed: boolean }
+  | { sessionId: string; artifact: MaterialArtifactRef };

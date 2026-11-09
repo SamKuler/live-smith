@@ -1,8 +1,14 @@
+import {
+  cloneLibraryMaterial, deleteLibraryMaterial, findLibraryFavorite, inspectLibraryMaterial,
+  libraryAudioExport, libraryAudioWaveform, listLibraryMaterials, MaterialLibraryError, saveLibraryMaterial,
+} from "../storage/material-library.js";
+import type { MaterialLibraryRequest } from "./session/material-library-contracts.js";
+import type { MaterialLibraryResponse } from "./session/material-library-view.js";
 import { initializeInteractiveWindows } from "./tools/interactive-windows.js";
 import { audioArtifactFileName } from "../storage/file-export.js";
 import { createNativeChatHost, type NativeChatHost, type NativeDragInput, type NativeDragFile } from "../runtime/native-chat-window.js";
 import { materializeArtifactExport } from "../storage/artifact-exports.js";
-import { midiArtifactExport } from "../storage/midi-artifacts.js";
+import { MAX_MIDI_ARTIFACT_NOTES, midiArtifactExport } from "../storage/midi-artifacts.js";
 import { clearStorageBackups, compactStorage, readStorageUsage, StorageCleanupChangedError } from "../storage/management.js";
 import { readSessionStorageUsage } from "../storage/session-usage.js";
 import { createSystemOpener } from "../runtime/system-open.js";
@@ -39,7 +45,7 @@ import { prepareMidiArtifactImport } from "./midi-artifact-preview.js";
 import { readMidiArtifactDiff } from "./midi/midi-artifact-diff.js";
 import { captureParameterArtifact,readParameterArtifactPreview } from "./parameters/parameter-artifacts.js";
 import { runParameterApplication } from "./parameters/parameter-application.js";
-import { listSessionArtifacts,readSessionArtifact,readSessionMidiPartPreview,selectSessionArtifact } from "./session/session-artifacts.js";
+import { listSessionArtifacts,midiArtifactPreview,readSessionArtifact,readSessionMidiPartPreview,selectSessionArtifact } from "./session/session-artifacts.js";
 import type { ExtensionContext } from "@ableton-extensions/sdk";
 
 import { audioJobViews,resumeAudioJob } from "./audio/audio-processing.js";
@@ -2876,6 +2882,77 @@ export async function createAgentRuntime(
     if (!session) throw new ChatBridgeResourceNotFoundError("That Session is unavailable in this Live Set.");
     return session;
   };
+  const requireLibraryStorage = () => {
+    if (!storageDirectory) throw new UiMessageError(uiMessage("The Material Library requires private storage."));
+    return storageDirectory;
+  };
+  const authorizeLibraryRead = async (sessionId: string, signal: AbortSignal) => {
+    assertLiveSetCurrent();
+    if ((await resourceSession(sessionId, signal)).archivedAt) {
+      throw new ChatBridgeResourceNotFoundError("That Session is unavailable in this Live Set.");
+    }
+    assertLiveSetCurrent();
+  };
+  const materialLibrary = async (input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse> => {
+    const directory = requireLibraryStorage();
+    const { sessionId } = input;
+    const assertCurrent = () => {
+      throwIfAborted(signal);
+      assertLiveSetCurrent();
+      if (sessionId !== activeSessionId) throw new ChatBridgeConflictError("Choose the active chat before using the Material Library.");
+    };
+    const authorize = async () => {
+      assertCurrent();
+      await authorizeLibraryRead(sessionId, signal);
+      assertCurrent();
+    };
+    await authorize();
+    try {
+      switch (input.action) {
+        case "list": {
+          const page = await listLibraryMaterials(directory, { ...input, signal });
+          await authorize();
+          return { sessionId, page };
+        }
+        case "inspect": {
+          const detail = await inspectLibraryMaterial(directory, input.id, signal);
+          await authorize();
+          return { sessionId, detail: { entry: detail.entry,
+            ...("midi" in detail ? { midi: midiArtifactPreview(detail.midi, MAX_MIDI_ARTIFACT_NOTES) } : {}),
+            ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
+        }
+        case "status": {
+          const favoriteId = await findLibraryFavorite(directory, sessionId, input.artifact);
+          await authorize();
+          return { sessionId, ...(favoriteId ? { favoriteId } : {}) };
+        }
+        case "favorite": {
+          const entry = await saveLibraryMaterial(directory, { ...input, projectKey, signal, assertCurrent });
+          return { sessionId, favoriteId: entry.id };
+        }
+        case "remove":
+          return { sessionId, removed: await deleteLibraryMaterial(directory, input.id, assertCurrent) };
+        case "use": {
+          if (sessionMutationFence.hasQueuedOrActive(sessionMutationFenceKey(storageDirectory, sessionId), "send")) {
+            throw new ChatBridgeConflictError("Wait for this chat's current operation before using Library material.");
+          }
+          return await withNamedSessionMutation(sessionId, "library", signal, async () => {
+            await authorize();
+            try {
+              const artifact = await cloneLibraryMaterial(directory, { ...input, projectKey, signal, assertCurrent });
+              return { sessionId, artifact };
+            } finally { notifySessionStateChanged(sessionId); }
+          });
+        }
+      }
+    } catch (error) {
+      throwIfAborted(signal);
+      if (isStorageCommitOutcomeUnknownError(error)) throw new UiMessageError(uiMessage("The Library change could not be confirmed. Refresh and try again."));
+      if (error instanceof ChatBridgeConflictError || error instanceof ChatBridgeResourceNotFoundError) throw error;
+      if (error instanceof MaterialLibraryError && input.action === "inspect") throw new ChatBridgeResourceNotFoundError("This Library item is unavailable.");
+      throw new UiMessageError(uiMessage("The Library operation could not finish. Try again."));
+    }
+  };
   const readAttachmentExport = async (sessionId: string,attachmentId: string,signal: AbortSignal) => {
     await resourceSession(sessionId,signal);
     try {
@@ -3446,6 +3523,22 @@ export async function createAgentRuntime(
         if (!storageDirectory || input.sessionId !== activeSessionId) throw new ChatBridgeConflictError("Choose the active Session before reading device parameters.");
         const result = await readParameterArtifactPreview({ ...input, context, storageDirectory, projectKey, signal, assertLiveSetCurrent });
         if (input.sessionId !== activeSessionId) throw new ChatBridgeConflictError("The active Session changed while reading device parameters.");
+        return result;
+      },
+      materialLibrary,
+      readLibraryAudio: async (sessionId, id, signal) => {
+        await authorizeLibraryRead(sessionId, signal);
+        try {
+          return await libraryAudioExport(requireLibraryStorage(), id, () => authorizeLibraryRead(sessionId, signal));
+        } catch (error) {
+          if (error instanceof MaterialLibraryError) throw new ChatBridgeResourceNotFoundError("This Library item is unavailable.");
+          throw error;
+        }
+      },
+      readLibraryWaveform: async (sessionId, id, signal) => {
+        await authorizeLibraryRead(sessionId, signal);
+        const result = await libraryAudioWaveform(requireLibraryStorage(), id, signal);
+        await authorizeLibraryRead(sessionId, signal);
         return result;
       },
       readSessionArtifacts: async (input, signal) => {

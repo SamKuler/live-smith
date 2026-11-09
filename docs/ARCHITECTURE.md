@@ -425,8 +425,11 @@ src/
     tool-artifacts.ts
       交互式工具版本、精确版本预设和独立运行回执。会话目录只读取摘要。
     audio-artifacts.ts, audio-storage-budget.ts
-      Immutable Plugin audio, shared exact audio reads and the aggregate budget
-      across Plugin files and provider-job assets.
+      Immutable Plugin and portable Library audio, exact reads and the aggregate
+      budget shared with provider-job assets.
+    material-library.ts, material-reference.ts
+      Global favorite ownership, bounded previews and copy-by-reference for
+      exact MIDI, saved audio and tool versions.
 
   ui/
     chat-state.ts
@@ -925,6 +928,28 @@ and timeline approval paths reveal chat before focusing its controls. Inspector
 isolation follows the visible main page; closing the overlay restores visible
 focus. Main-page navigation retains draft and scroll state and controls artifact
 preview suspension independently of Inspector tabs.
+
+The artifact workspace switches between the active Session catalog and the
+global Material Library. Library rows carry bounded metadata. Selecting a row
+reads only that exact item. MIDI is parsed for the selected preview, audio is
+served by an authorized range reader, and a tool preview reads its description
+and a bounded set of preset names.
+
+Library metadata lives outside Session roots and is published after its media
+references and tool presets. Each retained media reference belongs to a
+SQLite entry that shares its content-addressed object with other owners.
+Source retention and Session deletion share the storage serialization
+boundary. Storage usage counts these objects with media, and Session
+reclaim estimates treat Library references as independent retention. Exact
+tool favorites retain a runnable definition and presets. MIDI and audio
+favorites retain portable bytes and historical provenance.
+
+Using a favorite binds the active Session and Live Set. Destination IDs
+derive from the immutable favorite snapshot and the destination Session.
+Retries verify the reserved ID's content and provenance before reuse.
+The destination publishes new v1 metadata after its independent references.
+Historical tool, run and job IDs remain descriptive. Live import continues
+through the existing validated mutation and approval path.
 
 Shared CSS motion rules own disclosure, page and floating-surface reveals.
 Disclosure arrows use the same rotation timing, while content and page transitions
