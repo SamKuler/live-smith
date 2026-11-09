@@ -1,0 +1,76 @@
+{
+  "name": "和弦画板",
+  "description": "选择调性和级数，调整转位与音域，生成可重复使用的和弦。",
+  "inputKind": "none",
+  "parametersSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "root",
+      "mode",
+      "octave",
+      "inversion",
+      "spread",
+      "beatsPerChord",
+      "progression"
+    ],
+    "properties": {
+      "root": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 11
+      },
+      "mode": {
+        "type": "string",
+        "enum": [
+          "major",
+          "minor"
+        ]
+      },
+      "octave": {
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 5
+      },
+      "inversion": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 2
+      },
+      "spread": {
+        "type": "boolean"
+      },
+      "beatsPerChord": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "progression": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 8,
+        "items": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 7
+        }
+      }
+    }
+  },
+  "defaults": {
+    "root": 0,
+    "mode": "major",
+    "octave": 3,
+    "inversion": 0,
+    "spread": false,
+    "beatsPerChord": 4,
+    "progression": [
+      1,
+      5,
+      6,
+      4
+    ]
+  },
+  "source": "function generate({parameters:p}) {\n  const scale=p.mode==='minor'?[0,2,3,5,7,8,10]:[0,2,4,5,7,9,11];\n  const notes=[];\n  p.progression.forEach((degree,index)=>{\n    const start=degree-1;\n    const pitches=[0,2,4].map(offset=>12*(p.octave+1)+p.root+scale[(start+offset)%7]+12*Math.floor((start+offset)/7));\n    for(let n=0;n<p.inversion;n++)pitches[n]+=12;\n    pitches.sort((a,b)=>a-b);\n    if(p.spread)pitches[2]+=12;\n    for(const pitch of pitches)notes.push({pitch,startTime:index*p.beatsPerChord,duration:p.beatsPerChord*.92,velocity:90});\n  });\n  return {durationBeats:p.progression.length*p.beatsPerChord,tracks:[{name:'Chords',channel:1,notes}]};\n}",
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>\n:root{color-scheme:dark;font:13px -apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--color-text,#f2f2f2);background:var(--color-canvas,#292929)}\n*{box-sizing:border-box}body{margin:0;padding:16px}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--color-focus,#a9a9a9);outline-offset:2px}\n.controls{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin-bottom:20px}label{display:grid;gap:7px;color:var(--color-muted,#c6c6c6)}select,input[type=number],input[type=text]{height:32px;min-width:90px;max-width:100%;background:var(--color-field,#202020);border:1px solid var(--color-border,#454545);border-radius:4px;color:inherit;padding:0 8px}input[type=range]{accent-color:var(--color-accent,#ff9f1a);width:140px;max-width:100%}output{font-variant-numeric:tabular-nums}.summary{min-height:20px;color:var(--color-muted,#c6c6c6);margin:16px 0 0;line-height:1.5}.error{color:var(--color-danger,#ff6e57)}\nbutton{min-height:32px;border:1px solid var(--color-border,#454545);border-radius:4px;background:var(--color-field,#202020);color:inherit;transition:background 120ms ease-out,transform 120ms ease-out}button:hover{background:var(--color-surface-hover,#454545)}button:active{transform:scale(.96)}button[aria-pressed=true]{background:var(--color-accent,#ff9f1a);color:var(--color-accent-ink,#211503)}svg{display:block;width:100%;overflow:visible}small{color:var(--color-quiet,#a9a9a9)}\n@media(prefers-reduced-motion:reduce){*{transition:none!important}}\n.progression{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:24px}.progression label{gap:6px}.progression select{min-width:72px}.spread{display:flex;align-items:center;height:32px}.spread input{accent-color:var(--color-accent,#ff9f1a)}#voicings{background:var(--color-field,#202020);border-radius:6px;padding:8px}</style></head><body><div class=\"controls\"><label><span id=\"keyLabel\"></span><select id=\"root\"></select></label><label><span id=\"modeLabel\"></span><select id=\"mode\"></select></label><label><span id=\"octaveLabel\"></span><input id=\"octave\" type=\"number\" min=\"2\" max=\"5\"></label><label><span id=\"inversionLabel\"></span><select id=\"inversion\"><option value=\"0\">0</option><option value=\"1\">1</option><option value=\"2\">2</option></select></label><label class=\"spread\"><input id=\"spread\" type=\"checkbox\"><span id=\"spreadLabel\"></span></label></div><p id=\"progressionLabel\"></p><div id=\"progression\" class=\"progression\"></div><svg id=\"voicings\" viewBox=\"0 0 600 180\" role=\"img\"></svg><p id=\"summary\" class=\"summary\" role=\"status\"></p><script>\nconst tool=window.LiveSmithTool;\nlet state,parameters,locale='en';\nconst $=id=>document.getElementById(id);\nconst text=(en,zh)=>locale==='zh-CN'?zh:en;\nconst clone=value=>JSON.parse(JSON.stringify(value));\nfunction failure(error){$('summary').classList.add('error');$('summary').textContent=error.message||text('Try running the tool again.','请重新运行工具。');}\nlet changeSerial=0,previewTimer,localDirty=false;\nfunction changed(){\n localDirty=true;const serial=++changeSerial;clearTimeout(previewTimer);\n const next=clone(parameters);\n previewTimer=setTimeout(async()=>{try{await tool.setParameters(next);if(serial===changeSerial){localDirty=false;await tool.run();}}catch(error){if(serial===changeSerial){localDirty=false;failure(error);}}},160);\n}\nfunction observe(next){const rebuild=parameters===undefined||locale!==next.locale||!localDirty&&JSON.stringify(parameters)!==JSON.stringify(next.parameters);state=next;locale=next.locale;if(!localDirty)parameters=clone(next.parameters);$('summary').classList.remove('error');render(rebuild);}\n\nconst names=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];\nnames.forEach((name,i)=>{$('root').add(new Option(name,i));});\nfunction render(rebuild){\n for(const [id,en,zh] of [['keyLabel','Root','主音'],['modeLabel','Scale','调式'],['octaveLabel','Octave','八度'],['inversionLabel','Inversion','转位'],['spreadLabel','Open voicing','开放排列'],['progressionLabel','Chord degrees','和弦级数']])$(id).textContent=text(en,zh);\n if(rebuild){\n $('root').value=parameters.root;$('octave').value=parameters.octave;$('inversion').value=parameters.inversion;$('spread').checked=parameters.spread;\n $('mode').replaceChildren(new Option(text('Major','大调'),'major'),new Option(text('Minor','小调'),'minor'));$('mode').value=parameters.mode;\n $('progression').replaceChildren();\n parameters.progression.forEach((degree,index)=>{const label=document.createElement('label');label.append(document.createTextNode(String(index+1)));const select=document.createElement('select');for(let n=1;n<=7;n++)select.add(new Option(['I','II','III','IV','V','VI','VII'][n-1],n));select.value=degree;select.setAttribute('aria-label',text('Chord ','和弦 ')+(index+1));select.onchange=()=>{parameters.progression[index]=Number(select.value);changed();};label.append(select);$('progression').append(label);});\n }\n const svg=$('voicings');svg.replaceChildren();svg.setAttribute('aria-label',text('Chord voicings','和弦音高分布'));\n const notes=state.result?.output.tracks.flatMap(track=>track.notes)||[];\n const low=notes.length?Math.min(...notes.map(n=>n.pitch))-2:48,high=notes.length?Math.max(...notes.map(n=>n.pitch))+2:84;\n for(const note of notes){const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',String(10+note.startTime/(state.result.output.durationBeats||1)*580));rect.setAttribute('y',String(16+(high-note.pitch)/(high-low)*140));rect.setAttribute('width',String(Math.max(4,note.duration/(state.result.output.durationBeats||1)*580-2)));rect.setAttribute('height','7');rect.setAttribute('rx','2');rect.setAttribute('fill','var(--color-accent,#ff9f1a)');svg.append(rect);}\n $('summary').textContent=notes.length?text(notes.length+' notes',notes.length+' 个音符'):text('Choose chord degrees, then run to see the voicings.','选择和弦级数，运行后查看音高排列。');\n}\nfor(const id of ['root','mode','octave','inversion','spread'])$(id).onchange=()=>{parameters[id]=id==='spread'?$(id).checked:id==='mode'?$(id).value:Number($(id).value);changed();};\ntool.ready().then(initial=>{observe(initial);tool.onStateChange(observe);}).catch(failure);\n</script></body></html>"
+}

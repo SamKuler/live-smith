@@ -364,7 +364,21 @@ interface, algorithm, parameter schema and defaults as an immutable version. Sel
 creating** on a tool to request a revision of that exact version. The model can inspect its full
 source in chunks, repair an algorithm error, and save the next version.
 
-An explicit tool run saves a separate MIDI artifact with the tool version and run identifier.
+Choose **Artifacts → Tools**, select a version and choose **Open tool**. Each tool has an
+independent window with its own input, parameters, seed and presets. **Run** creates a preview;
+**Save MIDI** saves the displayed result. Editing parameters keeps that preview visible until
+the next run. **New seed** prepares another variation. Presets belong to the selected version.
+Saved results can be reopened from the collapsed **Saved results** section, then exported or
+dragged to a DAW from a supported native window.
+
+Closing the source chat leaves the tool available. Closing a tool stops its pending preview;
+a save already accepted by storage finishes. System browser preference opens a browser tab;
+other modes use a separate native window where supported, with a browser fallback. **Continue
+in chat** selects the exact tool source for revision. Interface errors offer **Reload interface**;
+the trusted run and save controls remain available. System close exits an unresponsive native
+tool, and closing its tab exits a browser tool.
+
+An explicit model tool run saves a separate MIDI artifact with its tool version provenance.
 The resulting MIDI uses the existing preview, export, attachment and import workflows.
 MIDI transformers read an exact saved MIDI artifact from the same Session and preserve the
 original file. Inputs and outputs contain notes and beat timing; other MIDI events remain in

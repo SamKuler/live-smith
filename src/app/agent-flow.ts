@@ -1,3 +1,4 @@
+import { initializeInteractiveWindows } from "./tools/interactive-windows.js";
 import { audioArtifactFileName } from "../storage/file-export.js";
 import { createNativeChatHost, type NativeChatHost, type NativeDragInput, type NativeDragFile } from "../runtime/native-chat-window.js";
 import { materializeArtifactExport } from "../storage/artifact-exports.js";
@@ -60,6 +61,7 @@ import { hasSessionMidiContent } from "../storage/midi-artifacts.js";
 import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { searchSessions } from "./session/session-search.js";
 import {
+  createHostAbortController,
   throwIfAborted,
   waitForPromiseWithSignal,
 } from "../runtime/host.js";
@@ -335,8 +337,10 @@ export interface AgentRuntime {
   readonly url: string;
   readonly busy: boolean;
   reopen(sessionId?: string): Promise<void>;
+  selectToolSource?(toolArtifactId: string): Promise<void>;
   close(): Promise<void>;
   prepareArtifactExport(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile>;
+  authorizeArtifactClaim(input: NativeDragInput, signal: AbortSignal): Promise<void>;
 }
 
 export async function runAgentFlow(
@@ -362,16 +366,22 @@ export async function createAgentRuntime(
     ? undefined
     : await canonicalStorageDirectory(context.environment.storageDirectory);
   assertLiveSetCurrent();
-  const prepareArtifactExport = async (input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> => {
-    assertLiveSetCurrent();
+  const authorizedArtifactExport = async (input: NativeDragInput, signal: AbortSignal) => {
+    assertLiveSetCurrent(); throwIfAborted(signal);
     if (hostMode !== "native" || !storageDirectory || (input.artifact.kind !== "midi" && input.artifact.kind !== "audio")) throw new Error("Native file dragging is unavailable.");
     const session = (await listSessions(storageDirectory, projectKey)).find(entry => entry.id === input.sessionId && !entry.archivedAt);
     if (!session) throw new Error("The artifact Session is unavailable in this Live Set.");
+    const file = input.artifact.kind === "midi"
+      ? await midiArtifactExport(storageDirectory, input.sessionId, input.artifact.id)
+      : await sessionAudioArtifactExport(storageDirectory, input.sessionId, input.artifact.id);
+    assertLiveSetCurrent(); throwIfAborted(signal);
+    return file;
+  };
+  const authorizeArtifactClaim = async (input: NativeDragInput, signal: AbortSignal): Promise<void> => { await authorizedArtifactExport(input, signal); };
+  const prepareArtifactExport = async (input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> => {
     try {
-      const file = input.artifact.kind === "midi"
-        ? await midiArtifactExport(storageDirectory, input.sessionId, input.artifact.id)
-        : await sessionAudioArtifactExport(storageDirectory, input.sessionId, input.artifact.id);
-      const copy = await materializeArtifactExport(storageDirectory, file, signal);
+      const file = await authorizedArtifactExport(input, signal);
+      const copy = await materializeArtifactExport(storageDirectory!, file, signal);
       try { assertLiveSetCurrent(); throwIfAborted(signal); }
       catch (error) { await copy.discard(); throw error; }
       return copy;
@@ -2429,6 +2439,13 @@ export async function createAgentRuntime(
       return buildStateAfterCommandMutation();
     }
 
+    if (commandInput.kind === "open_tool") {
+      if (commandInput.sessionId !== activeSessionId) throw new Error("Choose a tool from the active Session.");
+      await attachmentSession(commandInput.sessionId);
+      await initializeInteractiveWindows(context).open(commandInput.sessionId, commandInput.toolArtifactId);
+      return buildStateAfterCommandMutation(undefined, { signal });
+    }
+
     if (commandInput.kind === "open_attachment") {
       if (dependencies.openAttachment) {
         await dependencies.openAttachment(await readAttachment(commandInput.sessionId,commandInput.attachmentId,signal),signal);
@@ -3600,7 +3617,16 @@ export async function createAgentRuntime(
     assertLiveSetCurrent();
     return {
       url: bridge.url,
-      prepareArtifactExport,
+      prepareArtifactExport, authorizeArtifactClaim,
+      async selectToolSource(toolArtifactId) {
+        if (!viewInitialSessionId || bridge?.busy) throw new Error("Choose an idle active Session.");
+        const sessionId = viewInitialSessionId;
+        await withSessionMutation(sessionId, undefined, async () => {
+          assertLiveSetCurrent();
+          await selectSessionArtifact({ storageDirectory, projectKey, sessionId, signal: createHostAbortController().signal, selection: { action: "continue", candidate: { kind: "tool", id: toolArtifactId } } });
+          notifySessionStateChanged(sessionId);
+        });
+      },
       get busy() { return bridge!.busy; },
       async reopen(sessionId?: string) {
         assertLiveSetCurrent();

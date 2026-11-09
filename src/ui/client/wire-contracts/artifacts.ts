@@ -56,7 +56,7 @@ function isSessionArtifact(artifact: unknown, maximumMidiNotes: number): artifac
       text(artifact.generation.callEventId, 128) && text(artifact.generation.resultEventId, 128) &&
       (artifact.generation.requestEventId === undefined || text(artifact.generation.requestEventId, 128)) &&
       text(artifact.generation.parameters, 4000) && typeof artifact.generation.parametersTruncated === "boolean") &&
-    (artifact.toolRun === undefined || record(artifact.toolRun) && isArtifactRef({ kind: "tool", id: artifact.toolRun.toolArtifactId }) && text(artifact.toolRun.runId, 128)) &&
+    (artifact.toolRun === undefined || record(artifact.toolRun) && isArtifactRef({ kind: "tool", id: artifact.toolRun.toolArtifactId }) && text(artifact.toolRun.runId, 128) && (artifact.toolRun.name === undefined || text(artifact.toolRun.name, 160)) && (artifact.toolRun.version === undefined || Number.isInteger(artifact.toolRun.version) && Number(artifact.toolRun.version) > 0)) &&
     (ref.kind === "tool" ? record(artifact.tool) && text(artifact.tool.description, 4096) && ["none", "midi"].includes(String(artifact.tool.inputKind))
       : ref.kind === "device-parameters" ? record(artifact.deviceParameters) && isDeviceParameterTarget(artifact.deviceParameters.target) &&
       ["captured", "model", "mcp"].includes(String(artifact.deviceParameters.source)) && Number.isSafeInteger(artifact.deviceParameters.parameterCount) &&

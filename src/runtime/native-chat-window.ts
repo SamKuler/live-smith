@@ -16,11 +16,12 @@ export interface NativeDragFile { filePath: string; discard(): Promise<void> }
 export interface NativeDragInput { sessionId: string; artifact: ArtifactRef }
 export interface NativeChatWindow {
   close(): void;
+  focus?(): void;
   readonly closed: Promise<void>;
 }
 export interface NativeChatHost {
   readonly supported: boolean;
-  open(input: { url: string; signal?: AbortSignal; prepareArtifact(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> }): Promise<NativeChatWindow>;
+  open(input: { url: string; role?: "chat" | "tool"; title?: string; signal?: AbortSignal; prepareArtifact(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile>; authorizeArtifactClaim?(input: NativeDragInput, signal: AbortSignal): Promise<void> }): Promise<NativeChatWindow>;
 }
 interface Options {
   platform?: NodeJS.Platform; osRelease?: string; capsule?: string;
@@ -40,12 +41,14 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
       throwIfAborted(input.signal);
       if (!supported) throw new Error("Native chat requires macOS 14 or later. Choose Live dialog or System browser.");
       const url = new URL(input.url);
-      if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.pathname !== "/chat" || !url.searchParams.get("token") || url.username || url.password) throw failure();
+      if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.pathname !== (input.role === "tool" ? "/tool" : "/chat") || !url.searchParams.get("token") || url.username || url.password || url.hash || url.searchParams.getAll("token").length !== 1 || [...url.searchParams.keys()].some(key => key !== "token")) throw failure();
+      if (input.role !== undefined && input.role !== "chat" && input.role !== "tool" || input.title !== undefined && (typeof input.title !== "string" || input.title.length > 160 || /[\p{Cc}]/u.test(input.title))) throw failure();
       const app = await stageNativeApp(capsule, "Live Smith", "live-smith-native-chat-", options.temporaryDirectory).catch(() => { throw failure(); });
       try { throwIfAborted(input.signal); } catch (error) { await app.dispose(); throw error; }
       const controller = createHostAbortController();
-      const entries = new Map<string, { token: string; claimed: boolean; prepared: Promise<NativeDragFile> }>();
-      const tokens = new Map<string, { token: string; claimed: boolean; prepared: Promise<NativeDragFile> }>();
+      type Entry = { input: NativeDragInput; token: string; claimed: boolean; prepared: Promise<NativeDragFile> };
+      const entries = new Map<string, Entry>();
+      const tokens = new Map<string, Entry>();
       let child: ChildProcessWithoutNullStreams;
       try { child = launch(app.executable); }
       catch { await app.dispose(); throw failure(); }
@@ -70,7 +73,7 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
         const deadline = setTimeout(() => fail(), 30_000);
         const fail = () => {
           if (stopping) return;
-          stopping = true; clearTimeout(deadline); child.kill();
+          stopping = true; controller.abort(); clearTimeout(deadline); child.kill();
           if (!ready) reject(input.signal?.aborted ? input.signal.reason : failure());
         };
         input.signal?.addEventListener("abort", fail, { once: true });
@@ -95,15 +98,16 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
             clearTimeout(deadline); child.kill(); return;
           }
           if (value.type === "ready" && Object.keys(value).length === 1 && !ready) {
-            ready = true; clearTimeout(deadline); resolve({ close: fail, closed: closedPromise }); return;
+            ready = true; clearTimeout(deadline); resolve({ close: fail, focus: () => write({ type: "focus" }), closed: closedPromise }); return;
           }
           if (value.type === "prepare" && requestId(value.id) && isSafeStorageId(value.sessionId) && isArtifactRef(value.artifact) && (value.artifact.kind === "midi" || value.artifact.kind === "audio")) {
             const id = value.id;
             const key = `${value.sessionId}:${artifactKey(value.artifact)}`;
             let entry = entries.get(key);
             if (!entry) {
-              entry = { token: randomUUID(), claimed: false,
-                prepared: Promise.resolve().then(() => input.prepareArtifact({ sessionId: value.sessionId as string, artifact: value.artifact as ArtifactRef }, controller.signal)) };
+              const binding: NativeDragInput = { sessionId: value.sessionId as string, artifact: { ...value.artifact } };
+              entry = { input: binding, token: randomUUID(), claimed: false,
+                prepared: Promise.resolve().then(() => input.prepareArtifact({ sessionId: binding.sessionId, artifact: { ...binding.artifact } }, controller.signal)) };
               entries.set(key, entry); tokens.set(entry.token, entry);
             }
             const selected = entry;
@@ -118,9 +122,18 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
           if (value.type === "claim" && requestId(value.id) && typeof value.token === "string") {
             const entry = tokens.get(value.token);
             if (!entry) { write({ type: "claim_failed", id: value.id }); return; }
-            // Commit retention before allowing AppKit to hand a path to another application.
-            entry.claimed = true;
-            write({ type: "claimed", id: value.id, token: entry.token }); return;
+            const id = value.id;
+            void (async () => {
+              await entry.prepared;
+              throwIfAborted(controller.signal);
+              await input.authorizeArtifactClaim?.({ sessionId: entry.input.sessionId, artifact: { ...entry.input.artifact } }, controller.signal);
+              throwIfAborted(controller.signal);
+              if (closed || stopping) return;
+              // Retain only after the final authority check, immediately before AppKit receives its ACK.
+              entry.claimed = true;
+              write({ type: "claimed", id, token: entry.token });
+            })().catch(() => write({ type: "claim_failed", id }));
+            return;
           }
           fail();
         };
@@ -135,7 +148,7 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
           }
         });
         if (input.signal?.aborted) fail();
-        else write({ protocol: 1, url: input.url });
+        else write({ protocol: 1, url: input.url, role: input.role ?? "chat", title: input.title ?? "Live Smith" });
       });
     },
   };

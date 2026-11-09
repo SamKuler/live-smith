@@ -181,3 +181,89 @@ test("native protocol refuses tool source references before invoking file prepar
   assert.equal(prepared, 0); assert.equal(p.child.killed, true);
   await window.closed;
 });
+
+test('native tool role admits only its fixed route and bounded title, focus and force-close bypass page JavaScript', async () => {
+  const p = processFixture();
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const toolUrl = url.replace('/chat?', '/tool?');
+  const prepareArtifact = async () => { throw new Error('Unexpected file request'); };
+  await assert.rejects(host.open({ url: toolUrl, prepareArtifact }));
+  await assert.rejects(host.open({ url, role: 'tool', prepareArtifact }));
+  await assert.rejects(host.open({ url: toolUrl, role: 'tool', title: 'Bad\ntitle', prepareArtifact }));
+  await assert.rejects(host.open({ url: `${toolUrl}&token=second`, role: 'tool', prepareArtifact }));
+  const window = await host.open({ url: toolUrl, role: 'tool', title: '节奏 — Live Smith', prepareArtifact });
+  assert.equal(p.messages[0]!.role, 'tool'); assert.equal(p.messages[0]!.title, '节奏 — Live Smith');
+  window.focus?.(); assert.deepEqual(p.messages.at(-1), { type: 'focus' });
+  window.close(); await window.closed; assert.equal(p.child.killed, true);
+});
+
+test('each cached token claim reauthorizes its prepared binding and failed reuse preserves a previously retained copy', async () => {
+  const p = processFixture(); let current = true, checks = 0, discarded = 0;
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const window = await host.open({ url,
+    prepareArtifact: async prepared => { prepared.artifact.id = 'mutated-by-preparer'; return { filePath: '/private/tmp/retained.mid', discard: async () => { discarded++; } }; },
+    async authorizeArtifactClaim(binding, signal) { checks++; assert.deepEqual(binding, input); assert.equal(signal.aborted, false); if (!current) throw new Error('Private authority detail'); },
+  });
+  try {
+    p.send({ type: 'prepare', id: 'prepare', ...input });
+    const prepared = await waitFor(() => p.messages.find(message => message.type === 'prepared'));
+    p.send({ type: 'claim', id: 'first', token: prepared.token });
+    assert.equal((await waitFor(() => p.messages.find(message => message.id === 'first'))).type, 'claimed');
+    current = false;
+    p.send({ type: 'claim', id: 'second', token: prepared.token });
+    assert.deepEqual(await waitFor(() => p.messages.find(message => message.id === 'second')), { type: 'claim_failed', id: 'second' });
+    assert.equal(checks, 2);
+  } finally { window.close(); await window.closed; }
+  assert.equal(discarded, 0);
+});
+
+test('close cancels a pending claim authorization and a late success cannot retain or acknowledge its copy', async () => {
+  const p = processFixture(); let discarded = 0, authorizationSignal: AbortSignal | undefined;
+  let release!: () => void, started!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const authorizing = new Promise<void>(resolve => { started = resolve; });
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const window = await host.open({ url,
+    prepareArtifact: async () => ({ filePath: '/private/tmp/unclaimed.mid', discard: async () => { discarded++; } }),
+    async authorizeArtifactClaim(_binding, signal) { authorizationSignal = signal; started(); await gate; },
+  });
+  p.send({ type: 'prepare', id: 'prepare', ...input });
+  const prepared = await waitFor(() => p.messages.find(message => message.type === 'prepared'));
+  p.send({ type: 'claim', id: 'late', token: prepared.token }); await authorizing;
+  window.close(); await window.closed;
+  assert.equal(authorizationSignal!.aborted, true); assert.equal(discarded, 1);
+  release(); await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(p.messages.some(message => message.id === 'late'), false);
+});
+
+for (const invalidation of ['set', 'session'] as const) test(`tool owner rejects cached prepared MIDI after ${invalidation} invalidation`, async () => {
+  const { initializeInteractiveWindows } = await import('../../src/app/tools/interactive-windows.js');
+  const { projectKeyForContext } = await import('../../src/app/context/session-context.js');
+  const { createSession, deleteSession } = await import('../../src/storage/sessions.js');
+  const { saveToolArtifact } = await import('../../src/storage/tool-artifacts.js');
+  const { publishToolMidiArtifact } = await import('../../src/storage/midi-artifacts.js');
+  const { writeStandardMidi } = await import('../../src/attachments/midi-writer.js');
+  const { saveGlobalSettings } = await import('../../src/storage/settings.js');
+  const directory = await fs.mkdtemp(path.join(tmpdir(), 'tool-native-claim-'));
+  const context = { environment: { storageDirectory: directory }, application: { song: { handle: { id: 1n } } } };
+  const session = await createSession(directory, { projectKey: projectKeyForContext(context as never), title: 'Tool', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const definition = JSON.parse(await fs.readFile('tests/ui/tools/fixtures/drum.json', 'utf8'));
+  const tool = await saveToolArtifact(directory, session.id, { definition, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
+  const artifact = await publishToolMidiArtifact(directory, session.id, { id: 'midi_output', toolArtifactId: tool.id, runId: 'run_output', label: 'Output', signal: new AbortController().signal, assertCurrent() {},
+    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
+  await saveGlobalSettings(directory, { interfaceMode: 'native' });
+  const p = processFixture();
+  const nativeHost = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const owner = initializeInteractiveWindows(context as never, { nativeHost });
+  const opening = owner.open(session.id, tool.id); const cancelledOpening = assert.rejects(opening, /closed/);
+  let copy: string | undefined;
+  try {
+    await waitFor(() => p.messages.find(message => message.protocol === 1));
+    p.send({ type: 'prepare', id: 'prepared-output', sessionId: session.id, artifact: { kind: 'midi', id: artifact.id } });
+    const prepared = await waitFor(() => p.messages.find(message => message.type === 'prepared'));
+    copy = prepared.filePath as string; assert.ok((await fs.stat(copy)).isFile());
+    if (invalidation === 'set') context.application.song.handle.id = 2n; else await deleteSession(directory, session.id);
+    p.send({ type: 'claim', id: 'stale-output', token: prepared.token });
+    assert.deepEqual(await waitFor(() => p.messages.find(message => message.id === 'stale-output')), { type: 'claim_failed', id: 'stale-output' });
+  } finally { await owner.close(); await cancelledOpening; if (copy) await assert.rejects(fs.stat(copy), { code: 'ENOENT' }); await fs.rm(directory, { recursive: true, force: true }); }
+});

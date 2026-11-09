@@ -3744,7 +3744,7 @@ function isSessionCommand(input: ChatBridgeCommandInput): boolean {
     input.kind === "load_session_tools" ||
     input.kind === "run_plugin_tool" || input.kind === "run_audio_tool" ||
     input.kind === "export_artifact" || input.kind === "attach_artifact" ||
-    input.kind === "open_attachment" ||
+    input.kind === "open_attachment" || input.kind === "open_tool" ||
     input.kind === "import_midi_artifact" ||
     input.kind === "select_artifact" ||
     input.kind === "capture_device_parameters" || input.kind === "apply_device_parameters" ||

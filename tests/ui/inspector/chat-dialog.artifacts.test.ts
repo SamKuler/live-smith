@@ -1216,3 +1216,23 @@ test("tool artifact can be selected as a revision source while file transfer con
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test('tool artifact opens the selected immutable revision from the Tools filter and preserves chat continuation', async () => {
+  const entries: SessionArtifact[] = [1, 2].map(number => ({ ref: { kind: 'tool', id: `tool-${number}` }, label: `Phrase ${number}`,
+    createdAt: `2026-10-03T00:00:0${number}Z`, sourceLabel: 'Interactive MIDI tool', version: { groupId: 'tool-1', number, groupLabel: 'Phrase' },
+    tool: { description: 'Phrase generator', inputKind: 'none' } }));
+  const { h, open } = await setup(false, entries);
+  try {
+    await open(); h.click('[data-artifact-kind="tool"]'); await h.settle(); h.document.querySelector<HTMLButtonElement>('.artifact-open')!.click(); await h.settle();
+    action(h, 'Open tool'); await h.settle();
+    assert.ok(commandCalls(h).some(call => (call.body as { kind: string; toolArtifactId?: string }).kind === 'open_tool' && (call.body as { toolArtifactId?: string }).toolArtifactId === 'tool-2'));
+    const version = h.document.querySelector<HTMLSelectElement>('.artifact-version-select') ?? h.document.querySelector<HTMLSelectElement>('.artifact-detail select');
+    assert.ok(version); version.value = 'tool-1'; version.dispatchEvent(new h.window.Event('change', { bubbles: true })); await h.settle();
+    await waitForCondition(() => version.value === 'tool-1' && Boolean(h.document.querySelector('.artifact-card:not([hidden])')), 'Exact tool version did not load');
+    action(h, 'Open tool'); await h.settle();
+    assert.ok(commandCalls(h).some(call => (call.body as { toolArtifactId?: string }).toolArtifactId === 'tool-1'));
+    action(h, 'Continue creating'); await h.settle();
+    assert.deepEqual((commandCalls(h).findLast(call => (call.body as { kind: string }).kind === 'select_artifact')!.body as { selection: unknown }).selection, { action: 'continue', candidate: { kind: 'tool', id: 'tool-1' } });
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

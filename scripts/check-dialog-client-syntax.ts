@@ -31,6 +31,7 @@ const source = clientFragments
 
 new Function(await buildClientScript("src/ui/client/bridge-contracts.ts", false));
 new Function(source);
+for (const entry of ["interactive-tool-window", "interactive-tool-sdk"]) new Function(await buildClientScript(`src/ui/client/${entry}.ts`, false));
 for (const version of [1, 2] as const) for (const locale of ["en", "zh-CN", "system"]) {
   new Function(buildSunoVerificationScript(version, locale, ""));
 }

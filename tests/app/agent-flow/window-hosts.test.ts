@@ -271,3 +271,50 @@ test('cancelling native startup closes its backend without opening the fallback 
     await assert.rejects(fetch(nativeUrl));
   } finally { await controller.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('tool revision continuation opens or focuses native chat and selects its exact source before returning', async () => {
+  const { createWindowHostController } = await import('../../../src/app/window-hosts.js');
+  const { saveGlobalSettings } = await import('../../../src/storage/settings.js');
+  const { createSession } = await import('../../../src/storage/sessions.js');
+  const { saveToolArtifact } = await import('../../../src/storage/tool-artifacts.js');
+  const { loadSessionEvents } = await import('../../../src/storage/events.js');
+  const { pendingArtifactParentFromEvents } = await import('../../../src/agent/artifact-contracts.js');
+  const { readFile } = await import('node:fs/promises');
+  const directory = await mkdtemp(join(tmpdir(), 'window-native-source-'));
+  const context = { application: { song: { handle: { id: 1n }, tracks: [], scenes: [] } }, environment: { storageDirectory: directory } };
+  const session = await createSession(directory, { title: "Tool source", projectKey: projectKeyForContext(context as never), scope: interaction.scope });
+  const definition = JSON.parse(await readFile('tests/ui/tools/fixtures/drum.json', 'utf8'));
+  const tool = await saveToolArtifact(directory, session.id, { definition, actor: { kind: 'model', profileId: 'fixture', model: 'fixture' } });
+  let launched = 0, focused = 0, browser = 0, close!: () => void;
+  const closed = new Promise<void>(resolve => { close = resolve; });
+  const controller = createWindowHostController(context as never, { renderHtml: () => '<html></html>', openBrowser: async () => { browser++; },
+    nativeChatHost: { supported: true, open: async input => { launched++; input.signal?.addEventListener('abort', close); return { close, closed, focus: () => { focused++; } }; } } });
+  try {
+    await saveGlobalSettings(directory, { interfaceMode: 'native' });
+    await controller.openSession(session.id, tool.id);
+    assert.equal(launched, 1); assert.equal(browser, 0);
+    assert.deepEqual(pendingArtifactParentFromEvents(await loadSessionEvents(directory, session.id)), { kind: 'tool', id: tool.id });
+    await controller.openSession(session.id, tool.id);
+    assert.equal(launched, 1); assert.equal(focused, 1);
+  } finally { close(); await controller.close(); await rm(directory, { recursive: true, force: true }); }
+});
+
+for (const invalidation of ['set', 'session'] as const) test(`native chat rechecks ${invalidation} ownership after its export was prepared`, async () => {
+  const { createSession, deleteSession } = await import('../../../src/storage/sessions.js');
+  const { saveMidiArtifact } = await import('../../../src/storage/midi-artifacts.js');
+  const { writeStandardMidi } = await import('../../../src/attachments/midi-writer.js');
+  const directory = await mkdtemp(join(tmpdir(), 'chat-native-claim-'));
+  const context = { application: { song: { handle: { id: 1n }, tracks: [], scenes: [] } }, environment: { storageDirectory: directory } };
+  const session = await createSession(directory, { title: 'Drag', projectKey: projectKeyForContext(context as never), scope: interaction.scope });
+  const artifact = await saveMidiArtifact(directory, session.id, { label: 'Phrase', source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', signal: new AbortController().signal,
+    bytes: writeStandardMidi({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] }) });
+  const runtime = await flow.createAgentRuntime(context as never, interaction, { renderHtml: () => '<html></html>', initialSessionId: session.id }, 'native');
+  const input = { sessionId: session.id, artifact: { kind: 'midi' as const, id: artifact.id } };
+  const signal = new AbortController().signal;
+  const prepared = await runtime.prepareArtifactExport(input, signal);
+  try {
+    await runtime.authorizeArtifactClaim(input, signal);
+    if (invalidation === 'set') context.application.song.handle.id = 2n; else await deleteSession(directory, session.id);
+    await assert.rejects(runtime.authorizeArtifactClaim(input, signal), /Session|Live Set changed/);
+  } finally { await prepared.discard(); await runtime.close(); await rm(directory, { recursive: true, force: true }); }
+});

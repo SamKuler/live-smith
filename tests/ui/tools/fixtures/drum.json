@@ -1,0 +1,143 @@
+{
+  "name": "概率鼓机",
+  "description": "编辑十六步节奏，调整力度、概率和摇摆。",
+  "inputKind": "none",
+  "parametersSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "bars",
+      "swing",
+      "rows"
+    ],
+    "properties": {
+      "bars": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 8
+      },
+      "swing": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 0.6
+      },
+      "rows": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pitch",
+            "velocity",
+            "probability",
+            "steps"
+          ],
+          "properties": {
+            "pitch": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 127
+            },
+            "velocity": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 127
+            },
+            "probability": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 16,
+              "maxItems": 16,
+              "items": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "defaults": {
+    "bars": 2,
+    "swing": 0.15,
+    "rows": [
+      {
+        "pitch": 36,
+        "velocity": 110,
+        "probability": 1,
+        "steps": [
+          true,
+          false,
+          false,
+          false,
+          true,
+          false,
+          false,
+          false,
+          true,
+          false,
+          false,
+          false,
+          true,
+          false,
+          false,
+          false
+        ]
+      },
+      {
+        "pitch": 38,
+        "velocity": 100,
+        "probability": 1,
+        "steps": [
+          false,
+          false,
+          false,
+          false,
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          true,
+          false,
+          false,
+          false
+        ]
+      },
+      {
+        "pitch": 42,
+        "velocity": 74,
+        "probability": 0.85,
+        "steps": [
+          true,
+          false,
+          true,
+          false,
+          true,
+          false,
+          true,
+          false,
+          true,
+          false,
+          true,
+          false,
+          true,
+          false,
+          true,
+          false
+        ]
+      }
+    ]
+  },
+  "source": "function generate({parameters}) {\n  const notes=[];\n  for(let bar=0;bar<parameters.bars;bar++) {\n    for(const row of parameters.rows) {\n      for(let step=0;step<16;step++) {\n        if(row.steps[step] && Math.random()<row.probability) notes.push({pitch:row.pitch,\n          startTime:bar*4+step/4+(step%2?parameters.swing/4:0),duration:Math.min(0.16,step%2?0.25-parameters.swing/4:0.25),velocity:row.velocity});\n      }\n    }\n  }\n  notes.sort((a,b)=>a.startTime-b.startTime||a.pitch-b.pitch);\n  return {durationBeats:parameters.bars*4,tracks:[{name:'Drums',channel:10,notes}]};\n}",
+  "html": "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><style>\n:root{color-scheme:dark;font:13px -apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--color-text,#f2f2f2);background:var(--color-canvas,#292929)}\n*{box-sizing:border-box}body{margin:0;padding:16px}button,input,select{font:inherit}button{cursor:pointer}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--color-focus,#a9a9a9);outline-offset:2px}\n.controls{display:flex;flex-wrap:wrap;gap:16px;align-items:end;margin-bottom:20px}label{display:grid;gap:7px;color:var(--color-muted,#c6c6c6)}select,input[type=number],input[type=text]{height:32px;min-width:90px;max-width:100%;background:var(--color-field,#202020);border:1px solid var(--color-border,#454545);border-radius:4px;color:inherit;padding:0 8px}input[type=range]{accent-color:var(--color-accent,#ff9f1a);width:140px;max-width:100%}output{font-variant-numeric:tabular-nums}.summary{min-height:20px;color:var(--color-muted,#c6c6c6);margin:16px 0 0;line-height:1.5}.error{color:var(--color-danger,#ff6e57)}\nbutton{min-height:32px;border:1px solid var(--color-border,#454545);border-radius:4px;background:var(--color-field,#202020);color:inherit;transition:background 120ms ease-out,transform 120ms ease-out}button:hover{background:var(--color-surface-hover,#454545)}button:active{transform:scale(.96)}button[aria-pressed=true]{background:var(--color-accent,#ff9f1a);color:var(--color-accent-ink,#211503)}svg{display:block;width:100%;overflow:visible}small{color:var(--color-quiet,#a9a9a9)}\n@media(prefers-reduced-motion:reduce){*{transition:none!important}}\n.drum-row{display:grid;gap:10px;margin-bottom:20px}.drum-row strong{font-size:13px}.steps{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:4px}.steps button{padding:0;font-size:11px;min-width:0}.steps button:nth-child(4n+1){border-left-color:var(--color-border-hover,#686868)}.row-settings{display:flex;gap:20px}.row-settings label{grid-template-columns:auto 100px 32px;align-items:center;gap:8px;font-size:12px}.row-settings input{width:100%}@media(max-width:520px){.steps{grid-template-columns:repeat(8,minmax(0,1fr))}.row-settings{gap:12px}.row-settings label{grid-template-columns:auto 65px 28px}}</style></head><body><div class=\"controls\"><label><span id=\"barsLabel\"></span><select id=\"bars\"><option>1</option><option>2</option><option>4</option><option>8</option></select></label><label><span id=\"swingLabel\"></span><input id=\"swing\" type=\"range\" min=\"0\" max=\"0.6\" step=\"0.01\"><output id=\"swingValue\"></output></label></div><div id=\"grid\" class=\"grid\"></div><p id=\"summary\" class=\"summary\" role=\"status\"></p><script>\nconst tool=window.LiveSmithTool;\nlet state,parameters,locale='en';\nconst $=id=>document.getElementById(id);\nconst text=(en,zh)=>locale==='zh-CN'?zh:en;\nconst clone=value=>JSON.parse(JSON.stringify(value));\nfunction failure(error){$('summary').classList.add('error');$('summary').textContent=error.message||text('Try running the tool again.','请重新运行工具。');}\nlet changeSerial=0,previewTimer,localDirty=false;\nfunction changed(){\n localDirty=true;const serial=++changeSerial;clearTimeout(previewTimer);\n const next=clone(parameters);\n previewTimer=setTimeout(async()=>{try{await tool.setParameters(next);if(serial===changeSerial){localDirty=false;await tool.run();}}catch(error){if(serial===changeSerial){localDirty=false;failure(error);}}},160);\n}\nfunction observe(next){const rebuild=parameters===undefined||locale!==next.locale||!localDirty&&JSON.stringify(parameters)!==JSON.stringify(next.parameters);state=next;locale=next.locale;if(!localDirty)parameters=clone(next.parameters);$('summary').classList.remove('error');render(rebuild);}\n\nfunction render(rebuild){\n $('barsLabel').textContent=text('Bars','小节');$('swingLabel').textContent=text('Swing','摇摆');\n if(rebuild){\n $('bars').value=parameters.bars;$('swing').value=parameters.swing;$('swingValue').textContent=Math.round(parameters.swing*100)+'%';\n const names=locale==='zh-CN'?['底鼓','军鼓','踩镲']:['Kick','Snare','Hi-hat'];\n $('grid').replaceChildren();\n parameters.rows.forEach((row,r)=>{\n   const line=document.createElement('div');line.className='drum-row';\n   const title=document.createElement('strong');title.textContent=names[r];line.append(title);\n   const steps=document.createElement('div');steps.className='steps';\n   row.steps.forEach((enabled,s)=>{const button=document.createElement('button');button.type='button';button.textContent=String(s+1);button.setAttribute('aria-label',names[r]+' '+text('step ','第 ')+(s+1));button.setAttribute('aria-pressed',String(enabled));button.onclick=()=>{parameters.rows[r].steps[s]=!parameters.rows[r].steps[s];button.setAttribute('aria-pressed',String(parameters.rows[r].steps[s]));changed();};steps.append(button);});\n   line.append(steps);\n   const settings=document.createElement('div');settings.className='row-settings';\n   for(const [key,label,min,max,step] of [['probability',text('Chance','概率'),0,1,.05],['velocity',text('Velocity','力度'),1,127,1]]){\n     const field=document.createElement('label');const caption=document.createElement('span');caption.textContent=label;const range=document.createElement('input');range.type='range';range.min=min;range.max=max;range.step=step;range.value=row[key];range.setAttribute('aria-label',names[r]+' '+label);const out=document.createElement('output');out.value=key==='probability'?Math.round(row[key]*100)+'%':row[key];range.oninput=()=>{localDirty=true;parameters.rows[r][key]=Number(range.value);out.value=key==='probability'?Math.round(range.value*100)+'%':range.value;};range.onchange=changed;field.append(caption,range,out);settings.append(field);\n   }\n   line.append(settings);$('grid').append(line);\n });\n }\n const count=state.result?.output.tracks.reduce((n,t)=>n+t.notes.length,0);\n const bars=(state.result?.output.durationBeats||0)/4;\n $('summary').textContent=count===undefined?text('Choose steps to shape the rhythm.','点选节拍，编排你的节奏。'):count===0?text('Silent pattern. Enable a step or raise its chance.','当前为静音。启用节拍或提高概率即可生成音符。'):text(count+' notes · '+bars+' bars',count+' 个音符 · '+bars+' 小节');\n}\n$('bars').onchange=()=>{parameters.bars=Number($('bars').value);changed();};\n$('swing').oninput=()=>{localDirty=true;parameters.swing=Number($('swing').value);$('swingValue').textContent=Math.round(parameters.swing*100)+'%';};$('swing').onchange=changed;\ntool.ready().then(initial=>{observe(initial);tool.onStateChange(observe);}).catch(failure);\n</script></body></html>"
+}

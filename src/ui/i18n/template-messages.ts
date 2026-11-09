@@ -447,7 +447,6 @@ export const templateMessages: Record<string, string> = {
   "Skills": "技能",
   "Tools": "工具",
   "Interactive MIDI tool": "交互式 MIDI 工具",
-  "Run: {id}": "运行：{id}",
   "Extensions": "扩展",
   "Manage Skills": "管理技能",
   "Skill library": "技能库",

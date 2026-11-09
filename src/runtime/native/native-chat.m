@@ -32,6 +32,8 @@ static NSDictionary *readMessage(void) {
 
 @interface NativeChat : NSObject <NSApplicationDelegate, NSWindowDelegate, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, NSDraggingSource>
 @property(strong) NSURL *chatURL;
+@property(strong) NSString *documentRole;
+@property(strong) NSString *documentTitle;
 @property(strong) ChatWindow *window;
 @property(strong) WKWebView *webView;
 @property(strong) NSDictionary<NSString *, NSMenuItem *> *localizedMenuItems;
@@ -47,7 +49,10 @@ static NSDictionary *readMessage(void) {
 @implementation NativeChat
 - (BOOL)allowedDocument:(NSURL *)url {
   if (![url.scheme isEqualToString:self.chatURL.scheme] || ![url.host isEqualToString:self.chatURL.host] ||
-      ![url.port isEqual:self.chatURL.port] || ![url.path isEqualToString:@"/chat"] || url.user || url.password) return NO;
+      ![url.port isEqual:self.chatURL.port] || ![url.path isEqualToString:self.chatURL.path] || url.user || url.password) return NO;
+  if (url.fragment) return NO;
+  NSArray<NSURLQueryItem *> *items = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO].queryItems;
+  if (items.count != 1 || ![items.firstObject.name isEqual:@"token"]) return NO;
   NSString *expected, *actual;
   for (NSURLQueryItem *item in [NSURLComponents componentsWithURL:self.chatURL resolvingAgainstBaseURL:NO].queryItems)
     if ([item.name isEqualToString:@"token"]) expected = item.value;
@@ -68,7 +73,7 @@ static NSDictionary *readMessage(void) {
   self.window = [[ChatWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1040, 720)
     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
     backing:NSBackingStoreBuffered defer:NO];
-  self.window.title = @"Live Smith"; self.window.minSize = NSMakeSize(480, 420); self.window.delegate = self;
+  self.window.title = self.documentTitle; self.window.minSize = NSMakeSize(480, 420); self.window.delegate = self;
   WKWebViewConfiguration *configuration = [WKWebViewConfiguration new];
   configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
   [configuration.userContentController addScriptMessageHandler:self name:@"live"];
@@ -129,19 +134,19 @@ static NSDictionary *readMessage(void) {
   self.allowClose = YES;
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
-  if (self.allowClose) return YES;
+  if (self.allowClose || [self.documentRole isEqual:@"tool"]) return YES;
   if (!self.ready) { [self cancelStartup]; return YES; }
   [self requestClose]; return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
-  if (self.allowClose) return NSTerminateNow;
+  if (self.allowClose || [self.documentRole isEqual:@"tool"]) return NSTerminateNow;
   if (!self.ready) { [self cancelStartup]; return NSTerminateNow; }
   [self requestClose]; return NSTerminateCancel;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender { return YES; }
 - (void)openExternal:(WKNavigationAction *)action {
   NSURL *url = action.request.URL;
-  if (action.navigationType == WKNavigationTypeLinkActivated && [@[@"https",@"http"] containsObject:url.scheme])
+  if (action.sourceFrame.mainFrame && [self allowedDocument:action.sourceFrame.request.URL] && action.navigationType == WKNavigationTypeLinkActivated && [@[@"https",@"http"] containsObject:url.scheme])
     [NSWorkspace.sharedWorkspace openURL:url];
 }
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
@@ -153,6 +158,7 @@ static NSDictionary *readMessage(void) {
   [self openExternal:action]; return nil;
 }
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler {
+  if (!frame.mainFrame || ![self.documentRole isEqual:@"chat"] || ![self allowedDocument:frame.request.URL]) { completionHandler(nil); return; }
   NSOpenPanel *panel = [NSOpenPanel openPanel]; panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
   panel.canChooseDirectories = parameters.allowsDirectories; panel.canChooseFiles = YES;
   [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) { completionHandler(response == NSModalResponseOK ? panel.URLs : nil); }];
@@ -176,6 +182,14 @@ static NSDictionary *readMessage(void) {
   NSDictionary *body = message.body;
   if ([message.name isEqualToString:@"live"]) {
     if ([body[@"method"] isEqual:@"close_and_send"]) [self terminate];
+    else if ([body[@"method"] isEqual:@"update_tool_title"] && [self.documentRole isEqual:@"tool"]) {
+      id params = body[@"params"];
+      if ([params isKindOfClass:NSArray.class] && [params count] == 1) {
+        id name = [params firstObject];
+        if ([name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 120 && [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound)
+          self.window.title = [name stringByAppendingString:@" — Live Smith"];
+      }
+    }
     else if ([body[@"method"] isEqual:@"update_menu_labels"]) {
       id params = body[@"params"];
       if ([params isKindOfClass:NSArray.class] && [params count] == 1) [self updateMenuLabels:[params firstObject]];
@@ -194,6 +208,7 @@ static NSDictionary *readMessage(void) {
   }
 }
 - (void)receive:(NSDictionary *)message {
+  if ([message[@"type"] isEqual:@"focus"] && message.count == 1) { [self.window makeKeyAndOrderFront:nil]; [NSApp activateIgnoringOtherApps:YES]; return; }
   NSString *type = message[@"type"], *identifier = message[@"id"];
   if (![identifier isKindOfClass:NSString.class]) return;
   if ([type isEqual:@"prepared"] && [message[@"filePath"] isKindOfClass:NSString.class] && [message[@"token"] isKindOfClass:NSString.class]) {
@@ -231,10 +246,13 @@ int main(void) {
   @autoreleasepool {
     NSDictionary *request = readMessage();
     if (![request[@"protocol"] isEqual:@1] || ![request[@"url"] isKindOfClass:NSString.class]) return 1;
+    NSString *role = request[@"role"] ?: @"chat", *title = request[@"title"] ?: @"Live Smith";
+    if (![@[@"chat", @"tool"] containsObject:role] || ![title isKindOfClass:NSString.class] || title.length > 160 || [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return 1;
     NSURL *url = [NSURL URLWithString:request[@"url"]];
-    if (![url.scheme isEqual:@"http"] || ![@[@"127.0.0.1",@"localhost"] containsObject:url.host] || !url.port || ![url.path isEqual:@"/chat"] || url.user || url.password) return 1;
+    if (![url.scheme isEqual:@"http"] || ![@[@"127.0.0.1",@"localhost"] containsObject:url.host] || !url.port || ![url.path isEqual:[role isEqual:@"tool"] ? @"/tool" : @"/chat"] || url.user || url.password) return 1;
     NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyRegular];
-    NativeChat *delegate = [NativeChat new]; delegate.chatURL = url; app.delegate = delegate; [app run];
+    NativeChat *delegate = [NativeChat new]; delegate.chatURL = url; delegate.documentRole = role; delegate.documentTitle = title;
+    if (![delegate allowedDocument:url]) return 1; app.delegate = delegate; [app run];
   }
   return 0;
 }

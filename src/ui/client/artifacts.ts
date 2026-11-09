@@ -21,6 +21,7 @@ interface Dependencies {
   parameterCommand(input: ParameterArtifactCommand): Promise<boolean>;
   select(input: { sessionId: string; selection: ArtifactSelection }): Promise<boolean>;
   transfer(kind: "export_artifact" | "attach_artifact", input: { sessionId: string; artifact: ArtifactRef }): Promise<boolean>;
+  openTool?(input: { sessionId: string; toolArtifactId: string }): Promise<boolean>;
   useInChat(text: string): Promise<void>;
   resultActions: PluginResultActions;
   audioUrl(sessionId: string, id: string): string;
@@ -208,6 +209,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     const node = element("button", "secondary", () => t(label)); node.type = "button"; node.addEventListener("click", action); return node;
   };
   function createCard(artifact: SessionArtifact) {
+      let toolOpen: HTMLButtonElement | undefined;
       let player: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
       let pianoRoll: ReturnType<typeof createMidiPianoRoll> | undefined;
       let plottedPartId: string | undefined;
@@ -272,7 +274,17 @@ function createArtifactLibraryView(deps: Dependencies) {
       const parameterView = artifact.ref.kind === "device-parameters" ? createParameterArtifactView(parameterDependencies(sessionId!), artifact) : undefined;
       if (parameterView) card.append(parameterView.element);
       if (artifact.tool) card.append(element("p", "field-hint", artifact.tool.description));
-      if (artifact.toolRun) card.append(element("p", "field-hint", () => t("Run: {id}", { id: artifact.toolRun!.runId })));
+      const toolSource = artifact.ref.kind === "tool" ? artifact.ref.id : artifact.toolRun?.name ? artifact.toolRun.toolArtifactId : undefined;
+      if (toolSource) {
+        const open = button(artifact.ref.kind === "tool" ? "Open tool" : "Open source tool", () => {
+          if (!current() || operationPending() || !deps.openTool) return;
+          pending = true; syncBusy(); open.disabled = true;
+          void deps.openTool({ sessionId: sessionId!, toolArtifactId: toolSource }).then(completed => {
+            actionStatus.hidden = completed; bindings.text(actionStatus, () => completed ? "" : t("The tool could not open. Try again."));
+          }, () => { actionStatus.hidden = false; bindings.text(actionStatus, () => t("The tool could not open. Try again.")); }).finally(() => { pending = false; syncBusy(); });
+        }); toolOpen = open; actions.append(open);
+      }
+      if (artifact.toolRun?.name) card.append(element("p", "field-hint", `${artifact.toolRun.name} · v${artifact.toolRun.version}`));
       let diff: ReturnType<typeof createMidiArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
       if (artifact.audio) {
@@ -398,7 +410,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           }
       }
       return { element: card, update,
-        syncBusy() { parameterView?.setBusy(busy || operationPending()); },
+        syncBusy() { parameterView?.setBusy(busy || operationPending()); if (toolOpen) toolOpen.disabled = busy || operationPending(); },
         invalidateParameters() { parameterView?.invalidate(); },
         notify(message?: LocalizedText) { actionStatus.hidden = message === undefined; if (message !== undefined) bindings.text(actionStatus, message); },
         pause() { cardSuspended = true; player?.suspend(); parameterView?.suspend(); },

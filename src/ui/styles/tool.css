@@ -1,0 +1,23 @@
+.tool-window { overflow: auto; background: var(--color-canvas); }
+.tool-window #toolWorkspace { display: block; overflow: visible; grid-template-columns: none; transition: none; max-width: 1200px; margin: auto; padding: 16px; }
+.tool-window header, .tool-controls, .tool-actions, .tool-ui-status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.tool-window header { margin-bottom: 16px; padding: 0; border: 0; background: transparent; }
+.tool-window button, .tool-window .button { min-height: 32px; padding: 0 12px; }
+.tool-window .button { display: inline-flex; align-items: center; text-decoration: none; border-radius: var(--radius-control); }
+.tool-window h1 { font-size: var(--text-heading); margin: 0; flex: 1; min-width: 140px; overflow-wrap: anywhere; }
+.tool-window label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.tool-window select, .tool-window input { max-width: 220px; min-width: 100px; height: 32px; }
+.tool-controls { margin-bottom: 16px; }
+.tool-author iframe { width: 100%; height: 240px; display: block; border: 0; background: var(--color-canvas); }
+.tool-ui-status { min-height: 44px; justify-content: flex-end; }
+.tool-ui-status span { flex: 1; color: var(--color-danger); }
+.tool-result { border-top: 1px solid var(--color-divider); padding-top: 16px; }
+.tool-actions #status { flex: 1; color: var(--color-muted); }
+.tool-window #error { min-height: 20px; color: var(--color-danger); margin: 8px 0; }
+.tool-window #preview { margin-bottom: 16px; }
+.tool-window [hidden] { display: none !important; }
+@media (max-width: 600px) { .tool-window #toolWorkspace { padding: 12px; } .tool-window header { gap: 8px; } .tool-window h1 { flex-basis: 100%; } .tool-window label { flex-wrap: wrap; } .tool-window select { max-width: 180px; } }
+
+.tool-window #seed { width: 112px; min-width: 0; font-variant-numeric: tabular-nums; }
+.tool-window label > span { flex: 0 0 auto; white-space: nowrap; }
+.tool-window label > input, .tool-window label > select { width: auto; flex: 1 1 auto; }

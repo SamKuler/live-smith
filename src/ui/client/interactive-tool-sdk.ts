@@ -1,0 +1,59 @@
+import type { InteractiveToolState, InteractiveToolUiSdk } from '../../tools/author-contract.js';
+let state: InteractiveToolState | undefined;
+let serial = 0;
+const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+const listeners = new Set<(state: InteractiveToolState) => void>();
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+function call(method: string, params: unknown = {}): Promise<unknown> {
+  if (pending.size >= 32) return Promise.reject(new Error('Too many pending tool operations.'));
+  const id = ++serial;
+  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); parent.postMessage({ jsonrpc: '2.0', id, method: `tool/${method}`, params }, '*'); });
+}
+let readyResolve!: (state: InteractiveToolState) => void;
+const ready = new Promise<InteractiveToolState>(resolve => { readyResolve = resolve; });
+window.addEventListener('message', event => {
+  if (event.source !== parent || event.data?.jsonrpc !== '2.0') return;
+  const message = event.data;
+  if (message.method === 'tool/state') {
+    state = clone(message.params); document.documentElement.lang = state!.locale; readyResolve(clone(state!));
+    for (const listener of listeners) { try { listener(clone(state!)); } catch (error) { report(error); } }
+  } else if (typeof message.id === 'number') {
+    const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id);
+    if (message.error) entry.reject(new Error(String(message.error.message).slice(0, 300))); else entry.resolve(clone(message.result));
+  }
+});
+let errorCount = 0;
+function report(error: unknown) {
+  if (errorCount++ >= 5) return;
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : 'Generated interface error';
+  parent.postMessage({ jsonrpc: '2.0', method: 'tool/error', params: { message: message.slice(0, 300).replace(/[\u0000-\u001f]/g, ' ') } }, '*');
+}
+window.addEventListener('error', event => report(event.message));
+window.addEventListener('unhandledrejection', event => report(event.reason));
+const sdk: InteractiveToolUiSdk = {
+  ready: () => ready.then(clone),
+  getState() { if (!state) throw new Error('Await LiveSmithTool.ready() first.'); return clone(state); },
+  setParameters: (parameters, seed) => call('parameters', { parameters, seed: seed ?? state?.seed ?? 0 }) as Promise<InteractiveToolState>,
+  run: () => call('run') as ReturnType<InteractiveToolUiSdk['run']>,
+  stop: async () => { await call('stop'); },
+  save: resultId => call('save', { resultId }) as ReturnType<InteractiveToolUiSdk['save']>,
+  listPresets: () => call('presets') as ReturnType<InteractiveToolUiSdk['listPresets']>,
+  savePreset: name => call('savePreset', { name }) as ReturnType<InteractiveToolUiSdk['savePreset']>,
+  applyPreset: id => call('applyPreset', { id }) as ReturnType<InteractiveToolUiSdk['applyPreset']>,
+  onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+};
+Object.defineProperty(window, 'LiveSmithTool', { value: Object.freeze(sdk), writable: false, configurable: false });
+parent.postMessage({ jsonrpc: '2.0', method: 'tool/ready', params: {} }, '*');
+let lastHeight = 0;
+function watchSize() {
+  const measure = () => {
+    const body = document.body;
+    const style = window.getComputedStyle(body);
+    const height = Math.max(160, Math.min(1600, Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0))));
+    if (height !== lastHeight) { lastHeight = height; parent.postMessage({ jsonrpc: '2.0', method: 'tool/size', params: { height } }, '*'); }
+  };
+  measure();
+  if (typeof window.ResizeObserver === 'function') new window.ResizeObserver(measure).observe(document.body);
+  window.addEventListener('resize', measure);
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watchSize, { once: true }); else watchSize();

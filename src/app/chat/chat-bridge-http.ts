@@ -280,6 +280,7 @@ export type ChatBridgeCommandInput =
   | { kind: "cancel_mcp_operation"; sessionId: string; operationId: string }
   | { kind: "resume_audio_job"; sessionId: string; jobId: string }
   | { kind: "download_audio_output"; sessionId: string; jobId: string; outputKey: string }
+  | { kind: "open_tool"; sessionId: string; toolArtifactId: string }
   | { kind: "export_artifact"; sessionId: string; artifact: ArtifactRef }
   | { kind: "attach_artifact"; sessionId: string; artifact: ArtifactRef }
   | { kind: "open_attachment"; sessionId: string; attachmentId: string }
@@ -1320,6 +1321,11 @@ export function parseCommandInput(value: unknown): ChatBridgeCommandInput {
       throw new ChatBridgeRequestValidationError("Choose a saved artifact in this Session.");
     }
     return { kind, sessionId: input.sessionId, artifact: input.artifact };
+  }
+  if (kind === "open_tool") {
+    assertOnlyInputKeys(input, ["kind", "sessionId", "toolArtifactId"], "open_tool command");
+    if (!isSafeStorageId(input.sessionId) || !isSafeStorageId(input.toolArtifactId)) throw new ChatBridgeRequestValidationError("Choose a saved tool in this Session.");
+    return { kind, sessionId: input.sessionId, toolArtifactId: input.toolArtifactId };
   }
   if (kind === "open_attachment") {
     assertOnlyInputKeys(input, ["kind", "sessionId", "attachmentId"], "open_attachment command");

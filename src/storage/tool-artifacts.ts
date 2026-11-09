@@ -62,6 +62,8 @@ export interface ToolPreset extends ToolPresetSummary {
 }
 
 export interface SaveToolPresetInput {
+  /** Recheck the owning window and Live Set immediately before preset publication. */
+  assertCurrent?(): void;
   id?: string;
   name: string;
   parameters: JsonObject;
@@ -229,6 +231,7 @@ export async function saveToolPreset(
     };
     const snapshot = { parameters: parseToolParameters(definition.parametersSchema, parameters), seed };
     throwIfAborted(signal);
+    input.assertCurrent?.();
     await writeRecord(directory, key, header, snapshot, previous === undefined);
     return { ...header, ...snapshot };
   });

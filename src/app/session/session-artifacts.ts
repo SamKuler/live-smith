@@ -45,7 +45,7 @@ export interface SessionArtifact {
   midi?: { durationBeats: number; noteCount: number; parts: MidiArtifactPartSummary[];
     notes: (MidiPreviewNote & { partId: string })[]; omittedNoteCount: number };
   tool?: { description: string; inputKind: "none" | "midi" };
-  toolRun?: { toolArtifactId: string; runId: string };
+  toolRun?: { toolArtifactId: string; runId: string; name?: string; version?: number };
   deviceParameters?: { parameterCount: number; target: DeviceParameterSnapshot["target"]; source: "captured" | "model" | "mcp"; parameters?: DeviceParameterSnapshot["parameters"] };
 }
 export interface SessionArtifactDetail { sessionId: string; artifact: SessionArtifact }
@@ -206,7 +206,7 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     ...listing.artifacts.filter((artifact) => input.includeHostMidi || artifact.source?.kind !== "host").map((artifact): SessionArtifact => ({ ref: { kind: "midi", id: artifact.id }, label: artifact.label,
       createdAt: artifact.createdAt, sourceLabel: artifact.source?.kind === "tool" ? "Interactive MIDI tool" : artifact.source?.kind === "mcp" ? artifact.source.clientName : artifact.source?.kind === "model" ? "AI-generated MIDI" : artifact.source?.kind === "host" ? "Live MIDI source" : "Plugin-generated MIDI",
       ...generationAt(`midi:${artifact.id}`, artifact.createdAt),
-      ...(artifact.source?.kind === "tool" ? { parent: { kind: "tool" as const, id: artifact.source.toolArtifactId }, toolRun: { toolArtifactId: artifact.source.toolArtifactId, runId: artifact.source.runId } } : {}),
+      ...(artifact.source?.kind === "tool" ? { parent: { kind: "tool" as const, id: artifact.source.toolArtifactId }, toolRun: { toolArtifactId: artifact.source.toolArtifactId, runId: artifact.source.runId, ...(() => { const tool = tools.find(tool => artifact.source?.kind === "tool" && tool.id === artifact.source.toolArtifactId); return tool ? { name: tool.label, version: tool.version.number } : {}; })() } } : {}),
       version: { ...midiArtifactVersion(artifact), groupLabel: listing.artifacts.find((entry) => entry.id === midiArtifactVersion(artifact).groupId)?.label ?? artifact.label } })),
     ...assets.filter((asset) => asset.role !== "source" && jobMap.get(asset.jobId)?.outputAssets.some((output) => output.id === asset.id)).map((asset): SessionArtifact => {
       const job = jobMap.get(asset.jobId)!;

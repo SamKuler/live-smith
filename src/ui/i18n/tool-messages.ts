@@ -1,5 +1,8 @@
 /** User-facing explanations are independent of the model's tool instructions. */
 export const liveToolHelp: Readonly<Record<string, readonly [string, string]>> = {
+  save_interactive_tool: ["Save an interactive MIDI tool or a new version.", "保存交互式 MIDI 工具或新版本。"],
+  inspect_interactive_tool: ["Read a saved tool's definition and source.", "读取已保存工具的定义和源码。"],
+  run_interactive_tool: ["Run a saved tool and save its MIDI result.", "运行已保存的工具并保存 MIDI 结果。"],
   inspect_current_object: ["View the Live content linked to this conversation.", "查看当前会话关联的 Live 内容。"],
   inspect_live_set: ["View the tracks and devices in the Live Set.", "查看工程中的轨道和设备。"],
   inspect_track: ["View a track and its Clips and devices.", "查看轨道及其片段、设备。"],
@@ -16,7 +19,7 @@ export const liveToolHelp: Readonly<Record<string, readonly [string, string]>> =
   apply_live_actions: ["Make changes in Live using the current approval settings.", "按当前审批设置修改 Live 工程。"],
   resolve_live_recovery: ["Confirm keeping completed changes and finish the interrupted operation.", "确认保留已完成的修改，并结束中断的操作。"],
   propose_creative_brief: ["Draft creative requirements for you to review and save.", "起草创作要求，供你检查和保存。"],
-  list_session_artifacts: ["Browse MIDI, audio and device parameter versions saved in this conversation.", "查看当前会话保存的 MIDI、音频和设备参数版本。"],
+  list_session_artifacts: ["Browse MIDI, audio, tools and device parameter versions saved in this conversation.", "查看当前会话保存的 MIDI、音频、工具和设备参数版本。"],
   inspect_midi_artifact: ["View the parts and notes in a saved MIDI version.", "查看已保存 MIDI 版本的声部和音符。"],
   save_midi_artifact: ["Save a new MIDI version to preview, continue editing or import into Live.", "保存新的 MIDI 版本，供预览、继续创作或导入 Live。"],
   capture_device_parameter_artifact: ["Save a device's readable parameter settings for comparison or restoration.", "保存设备当前可读取的参数，供比较或恢复。"],

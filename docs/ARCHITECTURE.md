@@ -25,6 +25,25 @@ Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立�
 共享 runner 的最终清理由进程退出钩子承担。工具源码和 HTML 通过精确读取获得，目录
 只携带描述、版本与来源。文件导出、附件和原生拖拽入口仅接受音频与 MIDI。
 
+独立窗口由 activation 的 `interactive-windows.ts` 管理，关闭来源聊天保留工具窗口。
+`interactive-window-state.ts` 拥有各窗口的参数、输入、精确修订和结果；
+`interactive-window-bridge.ts` 为每个窗口提供独立 token、实例 ID 和单个 WebSocket。
+首个页面连接有启动期限；已建立连接断开即关闭实例、沙箱和服务器。已接受保存仍按
+运行回执的规则完成。每次操作与异步发布重查 Session 和 Set，版本或输入变更取消旧预览。
+
+可信 `/tool` 文档复用 UI token、i18n、钢琴卷帘和已保存 MIDI 拖出组件。生成 HTML
+通过现有 Plugin App sandbox 的独立 loopback origin 和 opaque `allow-scripts` iframe
+加载；该注册使用固定无网络 CSP。窗口只接纳当前 frame 的固定 SDK 方法，预设绑定精确
+修订，输入由宿主选择，源码作为 srcdoc 数据传递。SDK 使用 JSON 状态和结果引用；
+宿主错误、运行回执恢复与界面重载由可信文档显示。
+
+原生启动协议区分 `chat` 与 `tool` 固定文档角色，校验原始 origin、路径及 token。
+工具窗口系统关闭直接结束该独立子进程；原生文件选择仅对可信聊天主 frame 开放，
+文件拖拽仅使用宿主物化的已保存音频或 MIDI。共享原生宿主在每次领取缓存文件时，
+通过准备时绑定的产物引用重新检查 Session 与 Set 权限；通过后才保留副本并确认拖拽。
+此前成功拖出的副本在后续权限失效时继续保留。iframe 提供权限隔离；原生系统关闭和
+浏览器标签页关闭提供失控页面的退出路径。
+
 ## 对外 MCP 执行边界
 
 `src/app/mcp/` 将本机 Streamable HTTP 请求适配到 Session 工具运行环境。

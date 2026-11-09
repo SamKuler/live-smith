@@ -388,6 +388,7 @@
           } finally { invalidateParameterArtifacts(input.sessionId); }
         };
         const artifactLibrary = factories.createArtifactLibrary({
+          openTool: input => bridgeClient.runCommand("open_tool", input),
           transfer: transferArtifact,
           getState, read: bridgeClient.readSessionArtifacts, readArtifact: bridgeClient.readSessionArtifact,
           readMidiArtifactDiff: bridgeClient.readMidiArtifactDiff, readMidiPartPreview: bridgeClient.readMidiPartPreview,

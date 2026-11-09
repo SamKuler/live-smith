@@ -15,6 +15,9 @@
 
         return {
           canClose: isModal,
+          updateToolTitle(name) {
+            if (isNative && isWebKit) sendMessage({ method: "update_tool_title", params: [name] });
+          },
           refreshLocale() {
             if (!isNative || !isWebKit) return;
             const { locale, t } = window.LiveSmithI18n;
