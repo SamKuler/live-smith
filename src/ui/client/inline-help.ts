@@ -9,15 +9,22 @@ export function createInlineHelp() {
   tip.id = "inline-help-content"; tip.className = "inline-help-content";
   tip.setAttribute("role", "tooltip"); tip.hidden = true;
   let active: HelpControl | undefined;
+  let pending: HelpControl | undefined;
   let pinned = false;
   let pointerInside = false;
+  let enterTimer: number | undefined;
   let leaveTimer: number | undefined;
   let stopPositioning: (() => void) | undefined;
   const controlAt = (target: EventTarget | null) => target instanceof Element
     ? target.closest<HelpControl>("button.inline-help[data-tooltip], :is(button, select).action-tooltip[data-tooltip]") ?? undefined : undefined;
   const observer = new MutationObserver(refresh);
 
+  function cancelOpen() {
+    window.clearTimeout(enterTimer);
+    enterTimer = undefined; pending = undefined;
+  }
   function close() {
+    cancelOpen();
     window.clearTimeout(leaveTimer);
     stopPositioning?.(); stopPositioning = undefined; observer.disconnect();
     if (active) {
@@ -40,24 +47,29 @@ export function createInlineHelp() {
       if (active === button) Object.assign(tip.style, { left: `${x}px`, top: `${y}px` });
     });
   }
-  function refresh() {
-    if (!active) return;
-    if (!active.isConnected || active.closest("[hidden], [inert]") || !active.dataset.tooltip) { close(); return; }
-    for (let parent = active.parentElement; parent; parent = parent.parentElement) {
-      if (parent instanceof HTMLDetailsElement && !parent.open && !parent.querySelector(":scope > summary")?.contains(active)) {
-        close(); return;
+  function available(button: HelpControl) {
+    if (!button.isConnected || button.disabled || button.closest("[hidden], [inert]") || !button.dataset.tooltip) return false;
+    for (let parent = button.parentElement; parent; parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement && !parent.open && !parent.querySelector(":scope > summary")?.contains(button)) {
+        return false;
       }
     }
-    if (tip.textContent !== active.dataset.tooltip) tip.textContent = active.dataset.tooltip;
+    return true;
+  }
+  function refresh() {
+    if (!active) return;
+    if (!available(active)) { close(); return; }
+    if (tip.textContent !== active.dataset.tooltip) tip.textContent = active.dataset.tooltip!;
     position();
   }
   function open(button: HelpControl) {
+    cancelOpen();
     window.clearTimeout(leaveTimer);
     if (active === button) return;
     close();
-    if (!button.dataset.tooltip || button.disabled) return;
+    if (!available(button)) return;
     document.body.append(tip);
-    active = button; tip.textContent = button.dataset.tooltip; tip.hidden = false;
+    active = button; tip.textContent = button.dataset.tooltip!; tip.hidden = false;
     if (button.classList.contains("inline-help")) button.setAttribute("aria-expanded", "true");
     const ids = new Set((button.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean));
     ids.add(tip.id); button.setAttribute("aria-describedby", [...ids].join(" "));
@@ -72,15 +84,23 @@ export function createInlineHelp() {
   }
   function onPointerOver(event: Event) {
     const button = controlAt(event.target);
-    if (button && (!pinned && document.activeElement !== active)) open(button);
+    if (button && button !== active && button !== pending && !pinned && document.activeElement !== active) {
+      close();
+      pending = button;
+      enterTimer = window.setTimeout(() => {
+        open(button);
+        pointerInside = active === button;
+      }, 600);
+    }
     if ((button && button === active) || tip.contains(event.target as Node)) {
       pointerInside = true;
       window.clearTimeout(leaveTimer);
     }
   }
   function onPointerOut(event: PointerEvent) {
-    if (!active) return;
     const next = event.relatedTarget as Node | null;
+    if (pending && !pending.contains(next)) cancelOpen();
+    if (!active) return;
     if (next && (active.contains(next) || tip.contains(next))) return;
     pointerInside = false; leave();
   }
@@ -93,6 +113,7 @@ export function createInlineHelp() {
     else leave();
   }
   function onClick(event: MouseEvent) {
+    cancelOpen();
     const button = controlAt(event.target);
     if (!button) return;
     if (button.classList.contains("action-tooltip")) { if (active === button) close(); return; }
@@ -100,11 +121,13 @@ export function createInlineHelp() {
     else { open(button); pinned = true; }
   }
   function onOutside(event: PointerEvent) {
+    cancelOpen();
     if (active instanceof HTMLSelectElement && active === controlAt(event.target)) { close(); return; }
     if (active && !active.contains(event.target as Node) && !tip.contains(event.target as Node)) close();
   }
   function onKey(event: KeyboardEvent) {
     if (isImeKeyboardEvent(event)) return;
+    cancelOpen();
     if (active instanceof HTMLSelectElement && event.key !== "Escape") { close(); return; }
     if (event.key === "Escape" && active) { close(); event.preventDefault(); event.stopImmediatePropagation(); }
   }

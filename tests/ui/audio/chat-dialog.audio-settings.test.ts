@@ -299,6 +299,10 @@ for (const [isNew, withState] of [[false, false], [false, true], [true, false], 
 test("Suno exposes account controls instead of API-key fields and keeps help keyboard accessible", async () => {
   const harness = await createDialogHarness(audioState([{ ...service, provider: "suno", enabled: false, apiKeyConfigured: false }]));
   try {
+    harness.click("#extensionsTab");
+    harness.click("#audioExtensionTab");
+    harness.click("#audioServiceEditorSummary");
+    await harness.settle();
     assert.equal(harness.document.querySelector<HTMLOptionElement>('#audioServiceProvider option[value="suno"]')!.disabled, false);
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceEnabled")!.disabled, false);
     assert.equal(harness.document.querySelector<HTMLElement>("#audioServiceEnabledField")!.hidden, false);

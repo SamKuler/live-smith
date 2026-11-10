@@ -181,10 +181,13 @@ test("Chinese audio settings and result controls render through the real dialog"
   state.audioJobs = [job(state.activeSessionId)];
   const harness = await createDialogHarness(state);
   try {
+    harness.click("#extensionsTab");
     assert.equal(harness.document.querySelector("#audioSettingsHeading")?.textContent, "音频服务");
     harness.click("#mcpExtensionTab");
     assert.equal(harness.document.querySelector("#connectionsHeading")?.textContent, "连接外部工具");
     harness.click("#audioExtensionTab");
+    harness.click("#audioServiceEditorSummary");
+    await harness.settle();
     assert.equal(harness.document.querySelector("#addAudioServiceButton")?.textContent, "添加连接");
     assert.equal(harness.document.querySelector("#saveAudioServiceButton")?.textContent, "保存");
     assert.equal(harness.document.querySelector("#saveAudioServiceButton")?.getAttribute("aria-label"), "保存连接");

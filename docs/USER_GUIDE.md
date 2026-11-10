@@ -42,8 +42,9 @@ workspace. Open help, menus, and dialogs handle **Esc** first.
 
 ### Interface help
 
-Hover over a **?** button or focus it with the keyboard to read its explanation.
-Activate it to keep the explanation open. Press **Esc**, activate the button
+Hover briefly over a **?** button or the approval selector to read its explanation.
+Hover help appears after 600 ms; keyboard focus shows it immediately.
+Activate a **?** button to keep the explanation open. Press **Esc**, activate the button
 again, or click outside to close it. Longer explanations use expandable sections.
 Errors, the consequences of permission changes, and import data-loss warnings
 appear in the relevant view or confirmation.

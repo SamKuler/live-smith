@@ -1,20 +1,28 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { commandCalls, createDialogHarness, stateFixture, waitForCondition } from "../support/chat-dialog.test-harness.js";
+import { commandCalls, createDialogHarness, stateFixture } from "../support/chat-dialog.test-harness.js";
+import { installWindowClock } from "../support/window-clock.js";
 
 test("approval mode help follows hover and keyboard focus without intercepting the native selection", async () => {
   const state = stateFixture(); state.openSettingsOnLoad = false;
   const h = await createDialogHarness(state);
+  const clock = installWindowClock(h.window);
   try {
     const control = h.document.querySelector<HTMLSelectElement>("#approvalMode")!;
     control.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+    clock.advance(599);
+    assert.equal(h.document.querySelector('[role="tooltip"]:not([hidden])'), null);
+    clock.advance(1);
     await h.settle();
     const tip = h.document.querySelector<HTMLElement>('[role="tooltip"]')!;
     assert.ok(tip && !tip.hidden);
     assert.equal(tip.textContent, control.dataset.tooltip);
     assert.ok(control.getAttribute("aria-describedby")?.split(/\s+/u).includes(tip.id));
+    clock.advance(5_000);
+    assert.equal(tip.hidden, false, "Help remains readable while hovering");
     control.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: h.document.body }));
-    await waitForCondition(() => tip.hidden, "Hover help should close after leaving the control");
+    clock.advance(150);
+    assert.equal(tip.hidden, true);
     assert.equal(control.getAttribute("aria-describedby"), "approvalModeHint");
 
     control.focus(); await h.settle();
@@ -40,7 +48,74 @@ test("approval mode help follows hover and keyboard focus without intercepting t
     });
     assert.equal(control.value, "low-risk");
     assert.deepEqual(h.errors, []);
-  } finally { h.close(); }
+  } finally { clock.restore(); h.close(); }
+});
+
+for (const interruption of ["leave", "pointerdown", "Escape", "pagehide"] as const) {
+  test(`pending hover help is cancelled by ${interruption}`, async () => {
+    const state = stateFixture(); state.openSettingsOnLoad = false;
+    const h = await createDialogHarness(state);
+    const clock = installWindowClock(h.window);
+    try {
+      const control = h.document.querySelector<HTMLSelectElement>("#approvalMode")!;
+      control.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+      clock.advance(300);
+      if (interruption === "leave") control.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: h.document.body }));
+      if (interruption === "pointerdown") control.dispatchEvent(new h.window.MouseEvent("pointerdown", { bubbles: true }));
+      if (interruption === "Escape") control.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      if (interruption === "pagehide") h.window.dispatchEvent(new h.window.Event("pagehide"));
+      clock.advance(1_000);
+      assert.equal(h.document.querySelector('[role="tooltip"]:not([hidden])'), null);
+      assert.equal(control.getAttribute("aria-describedby"), "approvalModeHint");
+      assert.deepEqual(commandCalls(h), []);
+      assert.deepEqual(h.errors, []);
+    } finally { clock.restore(); h.close(); }
+  });
+}
+
+test("hovering between help controls restarts the delay and keyboard focus takes priority", async () => {
+  const h = await createDialogHarness(stateFixture());
+  const clock = installWindowClock(h.window);
+  try {
+    const baseUrl = h.document.querySelector<HTMLButtonElement>("#baseUrlHelp")!;
+    const models = h.document.querySelector<HTMLButtonElement>("#discoverModelsHelp")!;
+    const over = (control: HTMLElement) => control.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+    over(baseUrl); clock.advance(600);
+    const tip = h.document.querySelector<HTMLElement>('[role="tooltip"]')!;
+    assert.equal(tip.hidden, false);
+    baseUrl.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: models }));
+    over(models); clock.advance(599);
+    assert.equal(tip.hidden, true);
+    clock.advance(1);
+    assert.equal(tip.hidden, false);
+    assert.equal(tip.textContent, models.dataset.tooltip);
+
+    models.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: baseUrl }));
+    over(baseUrl); clock.advance(300);
+    models.focus();
+    assert.equal(tip.hidden, false);
+    clock.advance(1_000);
+    assert.equal(tip.textContent, models.dataset.tooltip);
+    assert.equal(h.document.activeElement, models);
+    assert.deepEqual(h.errors, []);
+  } finally { clock.restore(); h.close(); }
+});
+
+test("closing Edit Scope during its hover delay keeps help dismissed", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const h = await createDialogHarness(state);
+  const clock = installWindowClock(h.window);
+  try {
+    h.click("#editScopeButton");
+    const help = h.document.querySelector<HTMLButtonElement>("#editScopeHelp")!;
+    help.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+    clock.advance(300);
+    h.document.querySelector<HTMLElement>("#editScopePanel")!.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    assert.equal(h.document.querySelector<HTMLElement>("#editScopePanel")!.hidden, true);
+    clock.advance(1_000);
+    assert.equal(h.document.querySelector('[role="tooltip"]:not([hidden])'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { clock.restore(); h.close(); }
 });
 
 test("approval hover help changes language while retaining the selector and saved mode", async () => {
