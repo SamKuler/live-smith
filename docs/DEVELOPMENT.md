@@ -103,6 +103,11 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 `generate({ input, parameters, seed })` 同步返回音符和拍点组成的 JSON 快照。算法源码与
 作者 HTML 分别执行，作者页面通过 `window.LiveSmithTool` 读取状态和发起操作。
 `savePreset(name)` 新建预设，`savePreset(name, id)` 更新当前修订的既有预设。
+作者页面预先加载 `src/ui/styles/tool-author.css`，复用 Live Smith 的字体、颜色、
+间距和基础控件样式。可在一组控件的容器上使用 `.tool-fields`，在垂直排列的标签上
+使用 `.tool-field`，并用 `aria-pressed` 表示切换按钮的状态。作者 HTML 中的 CSS
+可覆盖默认样式，也可用 SVG、Canvas 和动画实现专用界面。窗口提供版本、MIDI 输入、
+预设、种子、运行、保存和导出，作者页面负责工具自己的参数与可视化。
 完整的隔离、参数与持久化边界见[架构文档](ARCHITECTURE.md#交互式-midi-工具)。
 
 本地测试包含独立运行器、真实 SQLite 存储、模型工具调用、浏览器脚本和受限消息桥。

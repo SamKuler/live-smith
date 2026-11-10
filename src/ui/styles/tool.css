@@ -1,24 +1,236 @@
-.tool-window { overflow: auto; background: var(--color-canvas); }
-.tool-window #toolWorkspace { display: block; overflow: visible; grid-template-columns: none; transition: none; max-width: 1200px; margin: auto; padding: 16px; }
-.tool-window header, .tool-controls, .tool-actions, .tool-ui-status { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.tool-window header { margin-bottom: 16px; padding: 0; border: 0; background: transparent; }
-.tool-window button, .tool-window .button { min-height: 32px; padding: 0 12px; }
-.tool-window .button { display: inline-flex; align-items: center; text-decoration: none; border-radius: var(--radius-control); }
-.tool-window h1 { font-size: var(--text-heading); margin: 0; flex: 1; min-width: 140px; overflow-wrap: anywhere; }
-.tool-window label { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
-.tool-window select, .tool-window input { max-width: 220px; min-width: 100px; height: 32px; }
-.tool-controls { margin-bottom: 16px; }
-.tool-preset-actions { display: flex; gap: 8px; }
-.tool-author iframe { width: 100%; height: 240px; display: block; border: 0; background: var(--color-canvas); }
-.tool-ui-status { min-height: 44px; justify-content: flex-end; }
-.tool-ui-status span { flex: 1; color: var(--color-danger); }
-.tool-result { border-top: 1px solid var(--color-divider); padding-top: 16px; }
-.tool-actions #status { flex: 1; color: var(--color-muted); }
-.tool-window #error { min-height: 20px; color: var(--color-danger); margin: 8px 0; }
-.tool-window #preview { margin-bottom: 16px; }
-.tool-window [hidden] { display: none !important; }
-@media (max-width: 600px) { .tool-window #toolWorkspace { padding: 12px; } .tool-window header { gap: 8px; } .tool-window h1 { flex-basis: 100%; } .tool-window label { flex-wrap: wrap; } .tool-window select { max-width: 180px; } }
+.tool-window {
+  background: var(--color-canvas);
+}
 
-.tool-window #seed { width: 112px; min-width: 0; font-variant-numeric: tabular-nums; }
-.tool-window label > span { flex: 0 0 auto; white-space: nowrap; }
-.tool-window label > input, .tool-window label > select { width: auto; flex: 1 1 auto; }
+.tool-window #toolWorkspace {
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  height: 100%;
+  max-width: 1200px;
+  margin: auto;
+  transition: none;
+}
+
+.tool-window .tool-header {
+  display: grid;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-bottom: 1px solid var(--color-divider);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.tool-heading,
+.tool-controls,
+.tool-preset,
+.tool-actions,
+.tool-ui-status {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-2);
+}
+
+.tool-heading,
+.tool-controls,
+.tool-actions,
+.tool-ui-status {
+  flex-wrap: wrap;
+}
+
+.tool-window h1 {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-window label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  min-width: 0;
+}
+
+.tool-window label > span {
+  flex: 0 0 auto;
+  color: var(--color-muted);
+  font-size: var(--text-label);
+}
+
+.tool-window select {
+  width: auto;
+  min-width: 0;
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
+.tool-preset {
+  min-width: 0;
+  gap: var(--spacing-1);
+}
+
+.tool-preset-options {
+  position: fixed;
+  z-index: 80;
+  top: 0;
+  left: 0;
+  width: min(264px, calc(100vw - 16px));
+  padding: var(--spacing-1);
+  overflow: auto;
+}
+
+#presetOptionsButton[aria-expanded="true"] {
+  background: var(--color-surface-hover);
+}
+
+.tool-preset-actions,
+.tool-preset-editor {
+  display: grid;
+}
+
+.tool-preset-actions button {
+  min-height: var(--spacing-control-compact);
+  padding-inline: var(--spacing-2);
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--text-label);
+  text-align: start;
+}
+
+.tool-preset-actions button:not(:disabled):is(:hover, :focus-visible) {
+  background: var(--color-surface-hover);
+}
+
+.tool-preset-actions .danger-text {
+  color: var(--color-danger);
+}
+
+.tool-preset-editor {
+  gap: var(--spacing-2);
+  padding: var(--spacing-2);
+}
+
+.tool-preset-editor label {
+  display: grid;
+  gap: var(--spacing-1);
+}
+
+.tool-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--spacing-2);
+}
+
+.tool-seed {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-2);
+  border-top: 1px solid var(--color-divider);
+  margin-top: var(--spacing-1);
+  padding: var(--spacing-2);
+}
+
+.tool-window #seed {
+  width: 112px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tool-window :is(input, select):focus-visible {
+  outline: 2px solid var(--color-focus);
+  outline-offset: 1px;
+}
+
+.tool-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-3);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--spacing-3) var(--spacing-4) var(--spacing-4);
+}
+
+.tool-author iframe {
+  display: block;
+  width: 100%;
+  height: 240px;
+  border: 0;
+  background: var(--color-canvas);
+}
+
+.tool-ui-status {
+  justify-content: flex-end;
+  margin-top: var(--spacing-2);
+}
+
+.tool-ui-status span {
+  flex: 1 1 200px;
+  color: var(--color-danger);
+  max-height: 4.5em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.tool-result {
+  display: grid;
+  justify-items: start;
+  gap: var(--spacing-3);
+}
+
+.tool-result .tool-controls {
+  margin-top: var(--spacing-2);
+}
+
+.tool-result #preview {
+  width: 100%;
+  min-width: 0;
+}
+
+.tool-footer {
+  padding: var(--spacing-2) var(--spacing-4);
+  border-top: 1px solid var(--color-divider);
+  background: var(--color-chrome);
+}
+
+.tool-window .button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  border-radius: var(--radius-control);
+}
+
+.tool-actions #status {
+  flex: 1 1 110px;
+  color: var(--color-muted);
+  font-size: var(--text-label);
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+.tool-window #error {
+  max-height: 4.5em;
+  overflow: auto;
+  margin: 0;
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.tool-window #error:not(:empty) {
+  margin-top: var(--spacing-2);
+}
+
+.tool-window [hidden] {
+  display: none !important;
+}
+
+@media (max-width: 600px) {
+  .tool-window .tool-header,
+  .tool-scroll,
+  .tool-footer {
+    padding-inline: var(--spacing-3);
+  }
+
+  .tool-window select {
+    max-width: 160px;
+  }
+}

@@ -26,51 +26,73 @@ async function setup(t: test.TestContext, systemLocale = false) {
   return { fixture, dom, button, errors };
 }
 
-test('real tool document uses events for preview, preserves input focus across state changes, saves and reopens saved output', async t => {
+test('real tool document previews, saves and recovers a result in its own version', async t => {
   const { fixture, dom, button, errors } = await setup(t);
   button('run').click();
   await waitForCondition(() => !button('save').disabled);
   assert.ok(dom.window.document.querySelectorAll('.piano-roll-note').length > 0);
-  const name = dom.window.document.getElementById('presetName') as HTMLInputElement; name.value = 'My groove'; name.focus();
-  button('savePreset').click();
-  await waitForCondition(() => [...dom.window.document.querySelectorAll('#preset option')].some(option => option.textContent === 'My groove'));
-  assert.equal(dom.window.document.activeElement, name);
   button('save').click(); await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
   assert.equal(fixture.state.snapshot().status, 'saved');
   const versions = dom.window.document.getElementById('version') as HTMLSelectElement;
   versions.value = [...versions.options].find(option => option.value !== fixture.tool.id)!.value;
   versions.dispatchEvent(new dom.window.Event('change'));
-  await waitForCondition(() => fixture.state.snapshot().tool.id !== fixture.tool.id);
+  await waitForCondition(() => !versions.disabled && fixture.state.snapshot().tool.id !== fixture.tool.id);
   assert.equal(fixture.state.snapshot().result, undefined);
-  await waitForCondition(() => button('save').disabled);
+  assert.equal(button('save').disabled, true);
+  versions.value = fixture.tool.id;
+  versions.dispatchEvent(new dom.window.Event('change'));
+  const runs = dom.window.document.getElementById('runs') as HTMLSelectElement;
+  await waitForCondition(() => !versions.disabled && runs.options.length > 1);
+  dom.window.document.querySelector<HTMLElement>('#savedResults summary')!.click();
+  runs.selectedIndex = 1;
+  runs.dispatchEvent(new dom.window.Event('change'));
+  button('restore').click();
+  await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
+  assert.equal(fixture.state.snapshot().status, 'saved');
   assert.deepEqual(errors, []);
 });
 
-test('the preset picker creates, updates, applies and removes exact snapshots through real window storage', async t => {
+test('preset options create, update and rename, save as, apply and remove real snapshots', async t => {
   const { fixture, dom, button, errors } = await setup(t, true);
   const field = <T extends HTMLElement>(id: string) => dom.window.document.getElementById(id) as T;
   const preset = field<HTMLSelectElement>('preset');
   const name = field<HTMLInputElement>('presetName');
   const seed = field<HTMLInputElement>('seed');
+  const options = field('presetOptions');
+  const editor = field<HTMLFormElement>('presetEditor');
+  const toggle = button('presetOptionsButton');
   const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
     element.value = value;
     element.dispatchEvent(new dom.window.Event('change'));
   };
   const remove = button('removePreset');
-  assert.equal(preset.options[0]?.textContent, '新建预设');
+  assert.equal(options.hidden, true);
+  assert.equal(editor.hidden, true);
+  toggle.click();
   assert.equal(remove.hidden, true);
+  assert.equal(button('updatePreset').hidden, true);
+  button('createPreset').click();
+  assert.equal(editor.hidden, false);
+  assert.equal(dom.window.document.activeElement, name);
   name.value = 'Swing';
+  fixture.state.updateLanguage('en');
+  await waitForCondition(() => dom.window.document.documentElement.lang === 'en');
+  assert.equal(dom.window.document.activeElement, name);
+  assert.equal(name.value, 'Swing');
   button('savePreset').click();
   await waitForCondition(() => preset.value !== '');
   const id = preset.value;
-  assert.equal(remove.hidden, false);
-  assert.equal(remove.textContent, '移除预设');
+  assert.equal(options.hidden, true);
+  assert.equal(dom.window.document.activeElement, toggle);
 
   button('run').click();
   await waitForCondition(() => !button('save').disabled);
   const result = fixture.state.snapshot().result;
+  toggle.click();
   change(seed, '81');
   await waitForCondition(() => fixture.state.snapshot().seed === 81);
+  button('updatePreset').click();
+  assert.equal(name.value, 'Swing');
   name.value = 'Heavy swing';
   button('savePreset').click();
   await waitForCondition(() => preset.selectedOptions[0]?.textContent === 'Heavy swing');
@@ -79,27 +101,75 @@ test('the preset picker creates, updates, applies and removes exact snapshots th
   assert.deepEqual(saved.map(item => [item.id, item.name]), [[id, 'Heavy swing']]);
   assert.equal((await readToolPreset(fixture.directory, fixture.session.id, fixture.tool.id, id)).seed, 81);
 
-  change(preset, '');
-  assert.equal(name.value, '');
-  assert.equal(remove.hidden, true);
-  name.value = 'Other groove';
+  toggle.click();
+  assert.equal(remove.hidden, false);
   change(seed, '19');
   await waitForCondition(() => fixture.state.snapshot().seed === 19);
+  button('createPreset').click();
+  assert.equal(name.value, '');
+  name.value = 'Other groove';
   button('savePreset').click();
   await waitForCondition(() => preset.value !== '' && preset.value !== id);
   const otherId = preset.value;
   change(preset, id);
-  await waitForCondition(() => fixture.state.snapshot().seed === 81 && !remove.disabled);
-  assert.equal(name.value, 'Heavy swing');
+  await waitForCondition(() => fixture.state.snapshot().seed === 81 && !toggle.disabled);
 
+  toggle.click();
   remove.focus(); remove.click();
   await waitForCondition(() => ![...preset.options].some(option => option.value === id));
   assert.equal(preset.value, '');
-  assert.equal(remove.hidden, true);
-  assert.equal(dom.window.document.activeElement, preset);
+  assert.equal(options.hidden, true);
+  assert.equal(dom.window.document.activeElement, toggle);
   assert.deepEqual(fixture.state.snapshot().result, result);
   assert.equal(fixture.state.snapshot().seed, 81);
   assert.deepEqual((await listToolPresets(fixture.directory, fixture.session.id, fixture.tool.id)).map(item => item.id), [otherId]);
+  assert.deepEqual(errors, []);
+});
+
+test('preset options dismiss on Escape, outside click, frame focus and version changes', async t => {
+  const { fixture, dom, button, errors } = await setup(t);
+  const document = dom.window.document;
+  const toggle = button('presetOptionsButton');
+  const options = document.getElementById('presetOptions')!;
+  const editor = document.getElementById('presetEditor') as HTMLFormElement;
+  const name = document.getElementById('presetName') as HTMLInputElement;
+  const versions = document.getElementById('version') as HTMLSelectElement;
+  toggle.focus();
+  toggle.click();
+  assert.equal(dom.window.document.activeElement, button('createPreset'));
+  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
+  button('createPreset').click();
+  name.value = 'Dismissed';
+  name.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(options.hidden, true);
+  assert.equal(editor.hidden, true);
+  assert.equal(dom.window.document.activeElement, toggle);
+
+  toggle.click();
+  document.getElementById('toolName')!.click();
+  assert.equal(options.hidden, true);
+  assert.equal(dom.window.document.activeElement, toggle);
+
+  toggle.click();
+  const frame = document.getElementById('generated') as HTMLIFrameElement;
+  frame.focus();
+  dom.window.dispatchEvent(new dom.window.Event('blur'));
+  await waitForCondition(() => options.hidden);
+  assert.equal(dom.window.document.activeElement, frame);
+
+  toggle.click();
+  button('createPreset').click();
+  name.value = 'Old version draft';
+  const otherVersion = [...versions.options].find(option => option.value !== fixture.tool.id)!.value;
+  versions.value = otherVersion;
+  versions.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(options.hidden, true);
+  editor.dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
+  await waitForCondition(() => !toggle.disabled && fixture.state.snapshot().tool.id === otherVersion);
+  assert.deepEqual(await listToolPresets(fixture.directory, fixture.session.id, otherVersion), []);
+  toggle.click();
+  button('createPreset').click();
+  assert.equal(name.value, '');
   assert.deepEqual(errors, []);
 });
 
@@ -116,11 +186,23 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   const ready = await sdk.ready(); assert.equal(ready.tool.id, fixture.tool.id); assert.equal(Object.isFrozen(sdk), true);
   const copy = sdk.getState(); copy.seed = 98; assert.equal(sdk.getState().seed, 0);
   await sdk.setParameters(ready.parameters, 45);
+  button('presetOptionsButton').click();
+  const seed = dom.window.document.getElementById('seed') as HTMLInputElement;
+  seed.value = '47';
+  seed.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => sdk.getState().seed === 47);
+  dom.window.crypto.getRandomValues = array => {
+    assert.ok(array instanceof dom.window.Uint32Array);
+    array[0] = 81;
+    return array;
+  };
+  button('newSeed').click();
+  await waitForCondition(() => sdk.getState().seed === 81);
   const preset = await sdk.savePreset('Before edit');
   assert.equal((await sdk.savePreset('After edit', preset.id)).id, preset.id);
   assert.deepEqual(Array.from(await sdk.listPresets(), ({ id, name }) => [id, name]), [[preset.id, 'After edit']]);
-  const result = await sdk.run(); assert.equal(result.seed, 45);
-  await sdk.setParameters(ready.parameters, 46); assert.equal(sdk.getState().result!.seed, 45);
+  const result = await sdk.run(); assert.equal(result.seed, 81);
+  await sdk.setParameters(ready.parameters, 46); assert.equal(sdk.getState().result!.seed, 81);
   assert.match(dom.window.document.getElementById('status')!.textContent!, /previous preview/);
   const saved = await sdk.save(result.resultId); assert.ok(saved.artifactRef); assert.deepEqual(Object.keys(saved).sort(), ['artifactRef', 'runId']);
   fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => sdk.getState().locale === 'zh-CN');
@@ -150,10 +232,18 @@ test('system language resolves through the existing browser locale into both tru
 
 for (const chinese of [false, true]) test(`actual socket disconnect retains ${chinese ? 'Chinese' : 'English'} artifact-library recovery guidance`, async t => {
   const { fixture, dom, button } = await setup(t, chinese);
+  button('presetOptionsButton').click();
+  button('createPreset').click();
+  const name = dom.window.document.getElementById('presetName') as HTMLInputElement;
+  name.value = 'Disconnected draft';
   await fixture.bridge.close();
   await waitForCondition(() => button('run').disabled);
   assert.equal(dom.window.document.getElementById('error')!.textContent, chinese
     ? '工具窗口已断开，请从产物库重新打开。'
     : 'This tool window has disconnected. Reopen it from the artifact library.');
   assert.equal(button('save').disabled, true);
+  assert.equal(button('presetOptionsButton').disabled, true);
+  assert.equal(dom.window.document.getElementById('presetOptions')!.hidden, true);
+  assert.equal(name.value, '');
+  assert.deepEqual(await listToolPresets(fixture.directory, fixture.session.id, fixture.tool.id), []);
 });

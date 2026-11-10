@@ -387,7 +387,8 @@ Choose **Artifacts → This chat → Tools**, select a version and choose **Open
 Each window has its own input, parameters, seed and preview. For a transformer,
 choose a saved MIDI artifact from the same Session under **Input MIDI**. The
 tool works with notes and beat timing, and the original file keeps its other
-MIDI events. **New seed** prepares another variation.
+MIDI events. Open **Preset and seed options** beside **Preset** to enter a seed
+or choose **New seed** for another variation.
 
 **Run** creates a temporary preview. Editing parameters keeps the last preview
 visible until you run again. **Save MIDI** saves the displayed preview as a MIDI
@@ -398,13 +399,14 @@ imported into Live or dragged from a supported native window. An explicit run
 requested through the model also saves a MIDI artifact with its tool version
 shown as the source.
 
-To keep the current parameters and seed, select **New preset**, enter a name
-and choose **Save preset**. Selecting an existing preset applies its settings.
-Use **Update preset** to save edits to that selection, including a new name.
-**Remove preset** deletes the selected preset and keeps the current controls
-and preview. Presets belong to the selected version. To take a tool and its
-presets to another Session, use **Save to Library**, then **Use in this chat**
-from the destination Session's Material Library.
+Selecting a preset applies its parameters and seed. Open **Preset and seed
+options** to save the current settings. **New preset** and **Save as new preset**
+ask for a name and create a new entry. **Update preset** opens the selected
+preset's name for editing and saves the current parameters and seed to that
+entry. **Remove preset** deletes the selected entry and keeps the current
+controls and preview. Presets belong to the selected version. To take a tool
+and its presets to another Session, use **Save to Library**, then **Use in
+this chat** from the destination Session's Material Library.
 
 Closing the source chat leaves the tool window available in its owning Session
 and Live Set. Closing a tool stops its preview and any save still waiting for

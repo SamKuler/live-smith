@@ -50,7 +50,7 @@ test('alias-configured native tool owner shares chat fences, settings and export
   const resources = {
     __LIVE_SMITH_TOOL_RUNNER_SCRIPT__: await buildToolRunnerScript(true),
     __LIVE_SMITH_TOOL_SDK_SCRIPT__: '', __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: '',
-    __LIVE_SMITH_CHAT_STYLES__: '', __LIVE_SMITH_TOOL_STYLES__: '',
+    __LIVE_SMITH_CHAT_STYLES__: '', __LIVE_SMITH_TOOL_STYLES__: '', __LIVE_SMITH_TOOL_AUTHOR_STYLES__: '',
     __LIVE_SMITH_TOOL_I18N_SCRIPT__: '', __LIVE_SMITH_TOOL_HOST_SCRIPT__: '',
   };
   for (const [key, value] of Object.entries(resources)) {

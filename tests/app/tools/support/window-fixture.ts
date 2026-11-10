@@ -17,9 +17,15 @@ import type { renderInteractiveToolDocument } from '../../../../src/ui/interacti
 import type { ToolDefinition } from '../../../../src/tools/contracts.js';
 
 export async function toolDocumentFixture(directory: string) {
-  const [sdk, client, styles, toolStyles] = await Promise.all([buildClientScript('src/ui/client/interactive-tool-sdk.ts', false), buildClientScript('src/ui/client/interactive-tool-window.ts', false), compileUiStyles('src/ui/styles/chat.css', false), compileUiStyles('src/ui/styles/tool.css', false)]);
+  const [sdk, client, styles, toolStyles, authorStyles] = await Promise.all([
+    buildClientScript('src/ui/client/interactive-tool-sdk.ts', false),
+    buildClientScript('src/ui/client/interactive-tool-window.ts', false),
+    compileUiStyles('src/ui/styles/chat.css', false),
+    compileUiStyles('src/ui/styles/tool.css', false),
+    compileUiStyles('src/ui/styles/tool-author.css', false),
+  ]);
   const bundle = await build({ entryPoints: ['src/ui/interactive-tool-document.ts'], platform: 'node', format: 'cjs', bundle: true, write: false, loader: { '.html': 'text' },
-    define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(await readFile("src/ui/client/i18n.script.html", "utf8")), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(await readFile("src/ui/client/host-adapter.script.html", "utf8")), __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(sdk), __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: JSON.stringify(client), __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(styles), __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles) } });
+    define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(await readFile("src/ui/client/i18n.script.html", "utf8")), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(await readFile("src/ui/client/host-adapter.script.html", "utf8")), __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(sdk), __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: JSON.stringify(client), __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(styles), __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles), __LIVE_SMITH_TOOL_AUTHOR_STYLES__: JSON.stringify(authorStyles) } });
   const file = join(directory, 'tool-page.cjs'); await writeFile(file, bundle.outputFiles[0]!.contents);
   const render = (createRequire(import.meta.url)(file) as { renderInteractiveToolDocument: typeof renderInteractiveToolDocument }).renderInteractiveToolDocument;
   return { render, sdk, client };
