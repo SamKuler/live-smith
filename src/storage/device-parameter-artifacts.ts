@@ -1,3 +1,4 @@
+import { deletedArtifactVersions, isSessionArtifactDeleted, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { uiMessage, UiMessageError } from "../i18n/ui-message.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -9,8 +10,8 @@ import { cloneJsonValue } from "../model/json-clone.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { isMissingFileError } from "./errors.js";
 import { createStorageId, isSafeStorageId, requireSafeStorageId } from "./id.js";
-import { withStorageTransaction } from "./persistence.js";
-import { listStoredChildren, openStoredReader, removeStoredTree, writeStoredJson } from "./sqlite.js";
+import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
+import { listStoredChildren, openStoredReader, removeStoredEntry, removeStoredTree, writeStoredJson } from "./sqlite.js";
 import { listSessions, persistTransientSessionInTransaction } from "./sessions.js";
 
 const rootName = "live-smith-device-parameters";
@@ -49,7 +50,9 @@ async function requireSession(storageDirectory: string, sessionId: string): Prom
 async function readArtifacts(storageDirectory: string, directory: string, sessionId: string): Promise<DeviceParameterArtifact[]> {
   const entries = await listStoredChildren(storageDirectory, directory);
   const result: DeviceParameterArtifact[] = [];
+  const deleted = new Set((await readSessionArtifactDeletions(storageDirectory, sessionId)).filter(entry => entry.artifact.kind === "device-parameters").map(entry => entry.artifact.id));
   for (const name of entries.filter((name) => name.startsWith("parameters_") && name.endsWith(".json")).sort()) {
+    if (deleted.has(name.slice(0, -5))) continue;
     const value = await readJson(storageDirectory, path.join(directory, name), MAX_PARAMETER_ARTIFACT_BYTES);
     if (!isDeviceParameterArtifact(value) || value.sessionId !== sessionId || `${value.id}.json` !== name) {
       throw new UiMessageError(uiMessage("Saved device parameter data is invalid. No versions were changed."));
@@ -72,6 +75,7 @@ export async function readDeviceParameterArtifact(storageDirectory: string | und
   requireSafeStorageId(artifactId, "Artifact ID");
   await requireSession(storageDirectory, sessionId);
   try {
+    if (await isSessionArtifactDeleted(storageDirectory, sessionId, { kind: "device-parameters", id: artifactId })) throw new Error("Deleted artifact");
     const directory = await sessionDirectory(storageDirectory, sessionId);
     const artifact = await readJson(storageDirectory, path.join(directory, `${artifactId}.json`), MAX_PARAMETER_ARTIFACT_BYTES);
     if (!isDeviceParameterArtifact(artifact) || artifact.id !== artifactId || artifact.sessionId !== sessionId) throw new UiMessageError(uiMessage("Invalid parameter artifact."));
@@ -96,7 +100,7 @@ export async function saveDeviceParameterArtifact(storageDirectory: string, sess
         JSON.stringify(base.target) !== JSON.stringify(snapshot.target))) throw new UiMessageError(uiMessage("Choose a source snapshot of the same device and parameter layout."));
     const id = createStorageId("parameters");
     const artifact: DeviceParameterArtifact = { ...snapshot, id, sessionId, label: input.label, createdAt: new Date().toISOString(),
-      version: allocateArtifactVersion(id, records, input.revisionOf ? { revisionOf: input.revisionOf } : {}) };
+      version: allocateArtifactVersion(id, [...records, ...await deletedArtifactVersions(storageDirectory, sessionId, "device-parameters")], input.revisionOf ? { revisionOf: input.revisionOf } : {}) };
     const bytes = Buffer.byteLength(JSON.stringify(artifact, null, 2));
     if (!isDeviceParameterArtifact(artifact) || bytes > MAX_PARAMETER_ARTIFACT_BYTES) throw new UiMessageError(uiMessage("Device parameter snapshot exceeds its storage limit."));
     if (records.length >= MAX_PARAMETER_ARTIFACTS || records.reduce((sum, value) => sum + Buffer.byteLength(JSON.stringify(value, null, 2)), bytes) > MAX_PARAMETER_SESSION_BYTES) {
@@ -235,6 +239,17 @@ export async function saveDeviceParameterProgress(storageDirectory: string, sess
     if (!baseline.application.entries.some(entry => entry.parameter.index === progress.index)) throw new UiMessageError(uiMessage("Parameter application progress has no baseline."));
     await writeStoredJson(storageDirectory, path.join(directory, `parameter-${progress.index}.json`), progress);
   });
+}
+
+export async function listDeviceParameterArtifactRecords(storageDirectory: string, sessionId: string): Promise<DeviceParameterArtifact[]> {
+  await requireSession(storageDirectory, sessionId);
+  return readArtifacts(storageDirectory, await sessionDirectory(storageDirectory, sessionId), sessionId);
+}
+
+export async function removeDeviceParameterArtifactFiles(transaction: StorageTransactionContext, storageDirectory: string, sessionId: string, id: string): Promise<void> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  requireSafeStorageId(id, "Artifact ID");
+  await removeStoredEntry(storageDirectory, path.join(await sessionDirectory(storageDirectory, sessionId), `${id}.json`));
 }
 
 export async function deleteSessionDeviceParameters(storageDirectory: string | undefined, sessionId: string): Promise<void> {

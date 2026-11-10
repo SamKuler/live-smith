@@ -971,7 +971,8 @@
           row.removeAttribute("aria-pressed");
         }
         const label = activityLabel(activity);
-        const scopeLabel = `${scopeKindLabel(session.scope.kind)} · ${session.scope.label}`;
+        const location = mode === "current" ? session.contextLabel ?? session.scope.label : session.scope.label;
+        const scopeLabel = `${scopeKindLabel(session.scope.kind)} · ${location}`;
         const idleMeta = mode === "current" && label
           ? `${label} · ${scopeLabel}`
           : scopeLabel;
@@ -2104,6 +2105,7 @@
         const renderKey = JSON.stringify({
           locale: window.LiveSmithI18n.locale,
           sessionId: state.activeSessionId,
+          deletedArtifacts: state.deletedArtifacts,
           events: displayedEvents,
           history: [historyView.nextBefore, historyView.nextAfter, historyView.anchored, historyView.loading],
           queuedFollowUps,

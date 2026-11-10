@@ -54,6 +54,31 @@ test("state summary and presentation consume the same resolved selection interac
   await runAgentFlow(context as never, interaction, { renderHtml: () => "<html></html>" });
 });
 
+test("inactive Clip locations resolve their names without reading note content", async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "live-smith-session-location-"));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const clip = Object.defineProperties(Object.create(MidiClip.prototype), {
+    handle: { value: { id: 201n } }, name: { value: "Renamed Clip" },
+    notes: { get() { throw new Error("A location label must not read MIDI notes"); } },
+  }) as MidiClip<"1.0.0">;
+  const track = fakeMidiTrack(101n, "Lead", [clip]);
+  const context = {
+    application: { song: { handle: { id: 1n }, tracks: [track], scenes: [] } },
+    environment: { storageDirectory: directory },
+    ui: { showModalDialog: async (url: string) => {
+      const target = endpoint(url);
+      const initial = await state(target);
+      const saved = await createSession(directory, { title: "Clip discussion", projectKey: initial.sessions[0]!.projectKey,
+        scope: { kind: "clip", identity: "201", label: "Original Clip" } });
+      const observed = await state(target);
+      assert.equal(observed.sessions.find(session => session.id === saved.id)!.contextLabel, "Renamed Clip");
+      assert.equal(observed.sessions.find(session => session.id === saved.id)!.scope.label, "Original Clip");
+    } },
+  };
+  const interaction = interactionContextForScope(context as never, { kind: "track", identity: "101", label: "Lead" })!;
+  await runAgentFlow(context as never, interaction, { renderHtml: () => "<html></html>" });
+});
+
 test("opening an Arrangement selection keeps its bounded selection context", async (t) => {
   const directory = await fs.mkdtemp(
     path.join(os.tmpdir(), "live-smith-arrangement-context-"),
@@ -125,6 +150,10 @@ test("opening an Arrangement selection keeps its bounded selection context", asy
           projectKey: state.sessions[0]!.projectKey,
           scope: { kind: "track", identity: "101", label: "Bass" },
         });
+        const historicalSession = await createSession(directory, {
+          title: "Historical Bass Session", projectKey: "historical-project",
+          scope: { kind: "track", identity: "101", label: "Historical Bass" },
+        });
         const ordinaryResponse = await fetch(
           `${chatUrl.origin}/command?token=${token}`,
           {
@@ -150,6 +179,12 @@ test("opening an Arrangement selection keeps its bounded selection context", asy
           await fetch(`${chatUrl.origin}/state?token=${token}`)
         ).json() as ChatDialogState;
         assert.match(refreshedOrdinary.contextSummary, /MIDI track "Bass renamed"/);
+        assert.equal(refreshedOrdinary.sessions.find(session => session.id === ordinarySession.id)!.contextLabel, "Bass renamed");
+        assert.equal(refreshedOrdinary.sessions.find(session => session.id === state.activeSessionId)!.contextLabel, "Bass renamed");
+        assert.equal(refreshedOrdinary.sessions.find(session => session.id === ordinarySession.id)!.title, "Ordinary Bass Session");
+        assert.equal(refreshedOrdinary.previousSessions.find(session => session.id === historicalSession.id)!.contextLabel, undefined);
+        const storedOrdinary = (await listSessions(directory)).find(session => session.id === ordinarySession.id)!;
+        assert.deepEqual(storedOrdinary, ordinarySession, "observing a renamed object preserves stored identity, title and timestamps");
 
         const selectionResponse = await fetch(
           `${chatUrl.origin}/command?token=${token}`,
@@ -167,6 +202,7 @@ test("opening an Arrangement selection keeps its bounded selection context", asy
         assert.equal(selectionState.liveContext.availability, "available");
         assert.equal(selectionState.liveContext.value.origin, "arrangement-selection");
         assert.deepEqual(selectionState.liveContext.value.details, ['MIDI track "Bass renamed"']);
+        assert.equal(selectionState.sessions.find(session => session.id === state.activeSessionId)!.contextLabel, "Bass renamed");
 
         context.application.song.tracks.splice(0, 1);
         const unavailable = await (
@@ -176,6 +212,8 @@ test("opening an Arrangement selection keeps its bounded selection context", asy
         assert.deepEqual(unavailable.liveContext, {
           sessionId: state.activeSessionId, availability: "unavailable", label: "Bass",
         });
+        assert.equal(unavailable.sessions.find(session => session.id === state.activeSessionId)!.contextLabel, undefined);
+        assert.equal(unavailable.sessions.find(session => session.id === ordinarySession.id)!.contextLabel, undefined);
       },
     },
   };
@@ -439,7 +477,7 @@ function jsonHeaders(id: string): Record<string, string> {
   };
 }
 
-function fakeMidiTrack(id = 1n, name = "Lead"): MidiTrack<"1.0.0"> {
+function fakeMidiTrack(id = 1n, name = "Lead", clips: MidiClip<"1.0.0">[] = []): MidiTrack<"1.0.0"> {
   return Object.defineProperties(Object.create(MidiTrack.prototype), {
     handle: { enumerable: true, value: { id } },
     name: { enumerable: true, value: name, writable: true },
@@ -448,7 +486,7 @@ function fakeMidiTrack(id = 1n, name = "Lead"): MidiTrack<"1.0.0"> {
     mutedViaSolo: { enumerable: true, value: false },
     arm: { enumerable: true, value: false },
     groupTrack: { enumerable: true, value: null },
-    arrangementClips: { enumerable: true, value: [] },
+    arrangementClips: { enumerable: true, value: clips },
     takeLanes: { enumerable: true, value: [] },
     clipSlots: { enumerable: true, value: [] },
     devices: { enumerable: true, value: [] },

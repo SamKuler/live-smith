@@ -74,6 +74,8 @@ attachments, and model context have their own lifecycles.
 ### Saved context and drafts
 
 **Sessions** keep conversation and action history with their Live context.
+当前工程会话的位置行随绑定轨道、Clip 或设备的名称更新，与输入框的上下文保持
+一致。会话标题独立保留；历史会话和不可用对象显示保存时的上下文名称。
 If the original Live object is deleted, the Session can still receive messages
 and compact its conversation. Its context is marked unavailable. Choose an
 available Live object explicitly when asking for an operation that needs a
@@ -187,6 +189,12 @@ when you next open the entry. Choose the pressed **Default** button again to res
 version as the default. Export, attachment and revision actions always use the
 version you have selected.
 
+产物详情的 **更多（⋯）** 菜单提供 **删除此版本** 和 **删除整个产物**；只有一个
+版本时显示 **删除产物**。确认后释放该会话中的文件引用，剩余版本沿用原编号。
+删除选中的创作来源会清空该选择；删除默认版本后改用最新可用版本。聊天历史保留
+删除状态，素材库收藏、消息附件副本和已导入 Live 的内容继续保留。
+删除工具版本会关闭使用该版本的工具窗口；该工具已经保存的 MIDI 可独立使用。
+
 **Search artifacts** searches names, version labels and localized sources across
 this Session's complete saved catalog. Results are grouped and paginated after
 matching; opening a match selects its matching version. Clear the search to
@@ -239,6 +247,8 @@ operations; parameter comparisons read current Live values separately.
 **Continue creating** selects the version
 as the source for your next chat request and adds a message draft. Describe the
 changes you want, then send it through the usual model and tool permissions.
+输入框上方的素材标签显示选中的产物与版本。点击标签上的移除按钮清空来源选择，
+草稿和已保存产物继续保留。
 The source selection clears when that message is saved; Steer and manual tool
 calls leave it available for the next request. Results from the request retain
 their link to that source. Clearing the selection preserves the saved files.
@@ -315,8 +325,8 @@ MIDI 保留原文件的轨道、通道和事件，音频保留原始 WAV 或 MP3
 
 ### Device parameter snapshots
 
-**Save device parameter snapshot** captures all exposed parameters of one selected
-device, including devices inside Racks. Captured snapshots and AI-proposed versions
+在 **产物 → 当前对话** 的 **全部** 或 **参数** 分类中，点击 **保存设备参数快照（Save device parameter snapshot）**
+可采集所选设备公开的全部参数，包括 Rack 中的设备。Captured snapshots and AI-proposed versions
 have distinct source labels. Ask the model to capture a device or select a saved
 snapshot as the next-chat source to propose a new version. Saving and comparing
 versions do not change Live. The parameter table shows complete saved values and

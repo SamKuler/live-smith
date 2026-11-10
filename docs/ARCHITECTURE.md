@@ -1313,6 +1313,17 @@ are retained only in the source artifact and never materialize Set mutations.
 
 ### Saved artifacts, versions and lineage
 
+`delete_artifact` 在当前 Session 的 mutation fence 内检查 Set、Session 和产物所有权，
+按精确版本或版本组执行删除。`storage/delete-artifacts.ts` 解析存储中的版本关系；
+`storage/artifact-deletions.ts` 先持久化整组删除记录，再释放版本正文、元数据和预设
+引用。删除记录保留产物 ID 和版本编号，供读取过滤、版本分配和中断后的清理使用。
+Session 清理同时回收删除记录。
+
+音频任务和工具运行恢复将已删除输出视为用户已处理的结果，避免重新下载或发布。
+工具窗口根据 Session 状态通知关闭已删除的工具版本，并清除已删除的输入和输出。
+聊天状态中的 `deletedArtifacts` 投影使历史卡片与其他窗口同步；历史消息、运行和
+应用回执保留。素材库收藏、附件副本和 DAW 导出文件继续使用各自的文件引用。
+
 #### 交互式工具存储
 
 `tools/contracts.ts` 定义工具名称、说明、HTML、同步算法源码、输入类型、参数
@@ -1562,6 +1573,11 @@ The admitted request carries that fixed reference and its user event ID to every
 subsequent model `tool_call` as `parentCandidate` and `requestEventId`. Steered
 messages and manual tool calls leave the pending selection intact. A failure before
 the initial message commit therefore leaves the source available for retry.
+
+聊天状态中的 `pendingArtifactSource` 从完整的来源选择上下文投影，并排除已删除的
+产物；明确的 `null` 表示来源已清空或被首次消息消费。消息历史分页保持独立。
+输入框的来源标签通过现有产物详情接口读取名称与版本，按会话和精确引用取消过期
+读取；移除操作沿用 `select_artifact`。设备参数采集入口在当前对话的全部和参数分类中显示。
 
 Generation provenance references the original tool-call and result events and
 their public arguments. Owned artifact or audio-job IDs correlate the result;
@@ -2951,6 +2967,10 @@ visibility. Explicitly archived Sessions remain visible for management. Track id
 permission or model settings do not count as conversation content.
 The app derives `ChatSessionSummary.hasContent` and `lastMessageAt` under the
 storage transaction; these are UI metadata and are never persisted.
+`ChatSessionSummary.contextLabel` 单独投影当前工程中绑定对象的名称。活动会话与
+输入框上下文共用一次观察，其他会话仅解析名称；历史及不可用对象使用持久化的
+`scope.label`。该显示字段沿用桥接状态的因果合并规则，会话标题、绑定身份和
+元数据修改时间保持独立。
 `lastMessageAt` comes from saved user/assistant events. Displayed activity time
 is the later of that timestamp and the Session's metadata `updatedAt`; metadata
 revision ordering retains its existing meaning. MIDI content reads do not reacquire

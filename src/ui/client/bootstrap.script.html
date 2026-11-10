@@ -387,6 +387,12 @@
             return completed && known;
           } finally { invalidateParameterArtifacts(input.sessionId); }
         };
+        const selectArtifact = async (input) => {
+          let known = false;
+          const completed = await bridgeClient.runCommand("select_artifact", input, { onOutcome: (outcome) => { known = outcome.known; } });
+          return completed && known;
+        };
+        let composerArtifactSource;
         const artifactLibrary = factories.createArtifactLibrary({
           openTool: input => bridgeClient.runCommand("open_tool", input),
           materialLibrary: bridgeClient.materialLibrary,
@@ -397,9 +403,14 @@
           readMidiArtifactDiff: bridgeClient.readMidiArtifactDiff, readMidiPartPreview: bridgeClient.readMidiPartPreview,
           readDeviceParameters: bridgeClient.readDeviceParameters,
           parameterCommand,
-          select: async (input) => {
+          select: selectArtifact,
+          confirmAction,
+          remove: async (input, reportError) => {
             let known = false;
-            const completed = await bridgeClient.runCommand("select_artifact", input, { onOutcome: (outcome) => { known = outcome.known; } });
+            const completed = await bridgeClient.runCommand("delete_artifact", input, {
+              onOutcome: (outcome) => { known = outcome.known; },
+              statusPresenter: (message, isError) => { if (isError) reportError(message); },
+            });
             return completed && known;
           },
           useInChat: useResultInChat, resultActions: pluginResults,
@@ -1441,6 +1452,7 @@
           sessionTimeline.renderSessions();
           sessionTimeline.renderTimeline();
           attachments.renderPending();
+          composerArtifactSource.render();
           skillManager.render();
           pluginManager.render();
           pluginApps.sync();
@@ -1873,6 +1885,7 @@
           pluginApps.setBusy(operationBusy);
           audioParameters.setBusy(operationBusy);
           pluginResults.setBusy(operationBusy);
+          composerArtifactSource.setBusy(operationBusy);
           artifactLibrary.setBusy(operationBusy);
           chatArtifactPreviews.setBusy(operationBusy);
 
@@ -1931,6 +1944,7 @@
           renderTimeline: () => { sessionTimeline.renderTimeline(); creativeBriefEditor.render(); artifactSummary.render(); },
           renderSendPresentation,
           renderPendingAttachments: () => { attachments.renderPending(); sessionAttachments.render(); },
+          renderComposerArtifactSource: () => composerArtifactSource.render(),
           setOperationState,
           setConfirmationState: sessionTimeline.setConfirmationState,
           renderConnections: connectionsManager.render,
@@ -2023,6 +2037,10 @@
           connectionsManager.initialize();
           toolsInspector.initialize();
           attachments.initialize();
+          composerArtifactSource = factories.createComposerArtifactSource({
+            getState, readArtifact: bridgeClient.readSessionArtifact,
+            clear: (sessionId) => selectArtifact({ sessionId, selection: { action: "continue", candidate: null } }),
+          });
           profileEditor.renderSettingsForm();
           renderApplication();
           hostAdapter.refreshLocale?.();

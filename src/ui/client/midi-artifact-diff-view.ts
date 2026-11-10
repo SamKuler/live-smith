@@ -7,6 +7,7 @@ import { isMidiArtifactDiff } from "./wire-contracts/midi-artifact-diff.js";
 export function createMidiArtifactDiffView(input: {
   sessionId: string;
   artifact: SessionArtifact;
+  parentId: string | undefined;
   read(request: { sessionId: string; artifactRef: string; baseArtifactRef?: string }, signal?: AbortSignal): Promise<unknown>;
   isCurrent(): boolean;
   onToggle(open: boolean): void;
@@ -122,18 +123,21 @@ export function createMidiArtifactDiffView(input: {
     } finally { if (controller === attempt) controller = undefined; }
   }
   function abort() { controller?.abort(); controller = undefined; }
-  detail.addEventListener("toggle", () => { input.onToggle(detail.open); if (detail.open) void read(); else abort(); });
+  detail.addEventListener("toggle", () => {
+    if (!detail.isConnected) return;
+    input.onToggle(detail.open);
+    if (detail.open) void read(); else abort();
+  });
   baseline.addEventListener("change", () => {
     abort(); loaded = false; content.replaceChildren(); refreshPreview = undefined; void read();
   });
   retry.addEventListener("click", () => { void read(); });
-  function update(value: SessionArtifact) {
+  function update(value: SessionArtifact, parentId: string | undefined) {
     if (bindings.refresh(detail)) refreshPreview?.();
     const selected = baseline.value;
     const wasAvailable = alternatives.some((version) => version.id === selected);
     artifact = value;
     alternatives = (value.versions ?? []).filter((version) => version.id !== value.ref.id);
-    const parentId = value.version?.derivedFromId;
     const options = alternatives.map((version) => ({ id: version.id, label: `v${version.number} · ${version.label}` }));
     if (parentId && !alternatives.some((version) => version.id === parentId)) {
       options.push({ id: parentId, label: t("Source version unavailable") });
@@ -150,6 +154,6 @@ export function createMidiArtifactDiffView(input: {
       void read();
     }
   }
-  update(artifact);
+  update(artifact, input.parentId);
   return { element: detail, update, resume() { if (retry.hidden) void read(); }, dispose: abort };
 }

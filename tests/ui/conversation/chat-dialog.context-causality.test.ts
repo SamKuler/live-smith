@@ -18,6 +18,7 @@ function initialState(): ChatBridgeState {
   state.openSettingsOnLoad = false;
   state.events = [];
   state.sessions[0]!.scope = { kind: "clip", identity: "101", label: "Original Bass" };
+  state.sessions[0]!.contextLabel = "Original Bass";
   state.sessionContinueTarget = { kind: "clip", label: "Original Bass" };
   state.contextSummary = "Observed the original Bass clip.";
   state.liveContext = {
@@ -100,6 +101,7 @@ test("an older same-Session send preserves newer context without blocking a subs
 
     // The later command includes the send publication while its HTTP body stays held.
     const newer = cloneState(completed);
+    delete newer.sessions[0]!.contextLabel;
     newer.contextSummary = "The bound Bass clip is unavailable.";
     newer.liveContext = { sessionId: state.activeSessionId, availability: "unavailable", label: "Unavailable Bass" };
     harness.setServerState(newer);
@@ -120,6 +122,7 @@ test("an older same-Session send preserves newer context without blocking a subs
     assert.deepEqual(harness.errors, []);
     assert.equal(control(harness, "#liveContextTitle").textContent, "Unavailable Bass");
     assert.equal(control(harness, "#liveContextLocation").textContent, "Unavailable");
+    assert.equal(control(harness, '.session-entry[data-session-id="session-1"] .session-meta-content').textContent, "Clip · Original Bass");
     assert.equal(control(harness, "#context .context-title").textContent, newer.liveContext.label);
     assert.equal(control<HTMLSelectElement>(harness, "#approvalMode").value, "everything");
 
@@ -129,6 +132,7 @@ test("an older same-Session send preserves newer context without blocking a subs
     latest.liveContext = cloneState(state.liveContext);
     assert.equal(latest.liveContext.availability, "available");
     latest.liveContext.value.title = "Latest observed Bass";
+    latest.sessions[0]!.contextLabel = "Latest observed Bass";
     latest.events.push(
       { id: "latest-user", kind: "user", content: "Inspect again", createdAt: "2026-09-05T00:00:02.000Z" },
       { id: "latest-result", kind: "assistant", content: "The current clip was inspected again.", createdAt: "2026-09-05T00:00:03.000Z" },
@@ -141,6 +145,7 @@ test("an older same-Session send preserves newer context without blocking a subs
     assert.ok(BigInt(latestSend.bridgeStateCoveredThroughRevision) >= BigInt(commandState.bridgeStateRevision));
     assert.ok(BigInt(latestSend.bridgeStateRevision) > BigInt(latestSend.bridgeStateCoveredThroughRevision));
     assert.equal(control(harness, "#liveContextTitle").textContent, "Latest observed Bass");
+    assert.equal(control(harness, '.session-entry[data-session-id="session-1"] .session-meta-content').textContent, "Clip · Latest observed Bass");
     assert.ok(control(harness, "#context").textContent?.includes(latest.contextSummary));
     assert.equal(harness.sendIds.length, 2);
     assert.notEqual(harness.sendIds[0], harness.sendIds[1]);

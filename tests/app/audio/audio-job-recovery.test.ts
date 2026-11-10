@@ -1,3 +1,4 @@
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import { interceptStoredWrites } from "../../storage/support/sqlite-fault-test-helpers.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -77,3 +78,37 @@ test("a directly returned blob survives persistent bookkeeping failure and resum
   assert.deepEqual(await readExpectedAudioAsset(h.storage, h.session.id, recovered.outputAssets[0]!), waveBytes());
   assert.equal(h.calls.filter((call) => call === "submit").length, 1);
 });
+
+for (const provider of ["lalal", "elevenlabs", "sunoapi"] as const) {
+  test(`${provider} respects deleted outputs during local recovery without contacting the provider`, async t => {
+    const h = await audioRecoveryHarness(t, provider);
+    const job = await h.run();
+    const removed = job.outputAssets[0]!;
+    await deleteStoredSessionArtifacts(h.storage, h.session.id, { artifact: { kind: "audio", id: removed.id }, scope: "version" }, () => {});
+    await updateAudioJob(h.storage, h.session.id, job.id, { status: "collecting" });
+    await h.change("remove");
+    const before = [...h.calls];
+    const restored = await resumeAudioJob(h.context, job.id);
+    assert.equal(restored.status, "completed");
+    assert.equal(restored.outputAssets.some(asset => asset.id === removed.id), false);
+    assert.deepEqual(h.calls, before);
+    assert.equal((await audioJobViews(h.storage, h.session.id))[0]!.resumable, false);
+  });
+}
+
+for (const provider of ["lalal", "sunoapi"] as const) {
+  test(`${provider} resumes genuinely missing outputs while keeping intentionally deleted siblings absent`, async t => {
+    const h = await audioRecoveryHarness(t, provider);
+    h.mode.invalidFirst = true;
+    const partial = await h.run();
+    const removed = partial.outputAssets[0]!;
+    await deleteStoredSessionArtifacts(h.storage, h.session.id, { artifact: { kind: "audio", id: removed.id }, scope: "version" }, () => {});
+    h.mode.invalidFirst = false;
+    const result = await resumeAudioJob(h.context, partial.id);
+    assert.equal(result.status, "completed");
+    assert.equal(result.outputAssets.length, 1);
+    assert.notEqual(result.outputAssets[0]!.id, removed.id);
+    assert.equal(h.calls.filter(call => call === `download:${removed.role}`).length, 1);
+    assert.equal(h.calls.filter(call => call === "submit").length, 1);
+  });
+}

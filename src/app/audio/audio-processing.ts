@@ -15,12 +15,12 @@ import {
 } from "../../runtime/host.js";
 import { assertAudioOutputCapacity, saveAudioAsset, readAudioAsset, readAudioSessionState } from "../../storage/audio-assets.js";
 import {
-  loadAudioJob, updateAudioJob,
+  audioAssetId, loadAudioJob, updateAudioJob,
 } from "../../storage/audio-jobs.js";
 import { integrationConnectionFingerprint, availableIntegrationConnections, resolveIntegrationConnection, type RuntimeIntegrationConnection } from "../plugins/integration-connections.js";
 import { builtInAudioPluginById } from "../../plugins/builtins/index.js";
 import { builtInAudioHostRuntime, resumePluginAudioUpload, type AudioPluginOverrides } from "../plugins/built-in-plugin-runtime.js";
-import { createSessionAudioJob, acquireAudioJob, audioJobIsActive, boundedAudioMessage, reconcileLocalAudioJob, safeAudioFailure } from "./audio-job-runtime.js";
+import { createSessionAudioJob, acquireAudioJob, audioJobIsActive, boundedAudioMessage, deletedAudioOutputIds, audioJobOutputRoles, reconcileLocalAudioJob, safeAudioFailure } from "./audio-job-runtime.js";
 import { resumeAudioGeneration } from "./audio-generation.js";
 import { audioPollScheduler } from "./audio-polling.js";
 import { formatUiMessage, type UiMessage } from "../../i18n/ui-message.js";
@@ -67,6 +67,7 @@ export async function audioJobViews(
 ): Promise<AudioJobView[]> {
   if (!storageDirectory) return [];
   const { jobs, assets: localAssets } = await readAudioSessionState(storageDirectory, sessionId);
+  const deleted = await deletedAudioOutputIds(storageDirectory, sessionId);
   return jobs.map((job) => {
     const view = audioJobView(job);
     const active = audioJobIsActive(storageDirectory, job.id);
@@ -79,6 +80,12 @@ export async function audioJobViews(
     else if (!job.remoteTaskId && job.operation !== "separate_stems" &&
       job.status !== "completed" && job.status !== "cancelled") {
       view.resumable = localAssets.some((asset) => asset.jobId === job.id && asset.role !== "source");
+    }
+    if (view.remoteOutputs) view.remoteOutputs = view.remoteOutputs.filter(output => !deleted.has(audioAssetId(job.id, output.role)));
+    const roles = audioJobOutputRoles(job);
+    if (!active && roles?.some(role => deleted.has(audioAssetId(job.id, role))) &&
+      roles.every(role => deleted.has(audioAssetId(job.id, role)) || job.outputAssets.some(asset => asset.role === role))) {
+      view.status = "completed"; view.resumable = false; delete view.message;
     }
     return view;
   });
@@ -149,6 +156,7 @@ async function ownJob(
   source?: () => Promise<AudioProcessingSnapshot>,
 ): Promise<AudioJob> {
   let job = initial;
+  const deleted = await deletedAudioOutputIds(context.storageDirectory, context.sessionId);
   // Receipt ownership must not depend on the subsequent filesystem commit.
   let acceptedTaskId = initial.remoteTaskId;
   let submissionStarted = false;
@@ -216,7 +224,7 @@ async function ownJob(
         const sourceAsset = (await readAudioAsset(context.storageDirectory, context.sessionId, job.sourceAssetId, context.signal)).asset;
         const unavailable: string[] = [];
         for (const output of remote.outputs) {
-          if (job.outputAssets.some((asset) => asset.role === output.role)) continue;
+          if (deleted.has(audioAssetId(job.id, output.role)) || job.outputAssets.some((asset) => asset.role === output.role)) continue;
           throwIfAborted(context.signal);
           await context.onProgress?.(m("Downloading stem: {stem}", { stem: audioRoleMessage(output.role) }));
           let bytes: Uint8Array;
@@ -239,7 +247,7 @@ async function ownJob(
             unavailable.push(`${output.role}: ${safeAudioFailure(error, settings.apiKey)}`);
           }
         }
-        const missing = [...job.stems, "residual"].filter((role) => !job.outputAssets.some((asset) => asset.role === role));
+        const missing = [...job.stems, "residual" as const].filter((role) => !deleted.has(audioAssetId(job.id, role)) && !job.outputAssets.some((asset) => asset.role === role));
         await update({
           status: missing.length ? job.outputAssets.length ? "partial" : "interrupted" : "completed",
           message: missing.length

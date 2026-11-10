@@ -92,6 +92,10 @@
               <button id="skillsShortcut" class="composer-shortcut" data-session-shortcut="skills" type="button" aria-controls="skillsPanel" onclick="LiveSmithUI.openInspector('skills')" hidden data-i18n="Skills">Skills</button>
               <button id="toolsShortcut" class="composer-shortcut" data-session-shortcut="tools" type="button" aria-controls="toolsPanel" onclick="LiveSmithUI.openInspector('tools')" hidden data-i18n="Tools">Tools</button>
             </div>
+            <div id="composerArtifactSource" class="composer-artifact-source" hidden>
+              <span class="composer-artifact-source-label" role="status"></span>
+              <button type="button" class="attachment-remove action-tooltip" aria-label="Remove source" data-tooltip="Remove source" data-i18n-aria-label="Remove source" data-i18n-data-tooltip="Remove source">×</button>
+            </div>
             <label class="visually-hidden" for="prompt" data-i18n="Message Live Smith">Message Live Smith</label>
             <textarea id="prompt" name="prompt" rows="1" aria-label="Message Live Smith" aria-autocomplete="list" aria-controls="composerAutocomplete" aria-expanded="false" autocomplete="off" spellcheck="true" placeholder="Describe your idea…" data-i18n-placeholder="Describe your idea…" data-i18n-aria-label="Message Live Smith"></textarea>
             <div class="composer-toolbar">

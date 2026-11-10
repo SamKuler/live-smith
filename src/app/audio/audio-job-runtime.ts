@@ -1,8 +1,9 @@
 import { Buffer } from "node:buffer";
 import type { AudioJob } from "../../audio-services/contracts.js";
+import { readSessionArtifactDeletions } from "../../storage/artifact-deletions.js";
 import { builtInAudioPlugin } from "../../plugins/builtins/index.js";
 import { listAudioAssets, readExpectedAudioAsset } from "../../storage/audio-assets.js";
-import { createAudioJob, listAudioJobs, updateAudioJob } from "../../storage/audio-jobs.js";
+import { audioAssetId, createAudioJob, listAudioJobs, updateAudioJob } from "../../storage/audio-jobs.js";
 import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js";
 import { storageScopeKey } from "../../storage/scope.js";
 import { sessionErrorMessage } from "../chat/error-routing.js";
@@ -45,22 +46,33 @@ export function acquireAudioJob(storageDirectory: string | undefined, jobId: str
   };
 }
 
+export async function deletedAudioOutputIds(storageDirectory: string | undefined, sessionId: string): Promise<Set<string>> {
+  if (!storageDirectory) return new Set();
+  return new Set((await readSessionArtifactDeletions(storageDirectory, sessionId))
+    .filter(entry => entry.artifact.kind === "audio").map(entry => entry.artifact.id));
+}
+
+export function audioJobOutputRoles(job: AudioJob) {
+  return job.operation === "separate_stems" ? [...job.stems, "residual" as const]
+    : job.expectedOutputs?.map(output => output.role) ?? job.expectedOutputRoles ??
+      (builtInAudioPlugin(job.provider).audio.inlineGeneration
+        ? [job.operation === "generate_sound_effect" ? "sound_effect" as const : "music" as const]
+        : undefined);
+}
+
 /** The caller owns the job for the complete local-recovery/remote-resume attempt. */
 export async function reconcileLocalAudioJob(
   storageDirectory: string | undefined, sessionId: string, job: AudioJob, signal: AbortSignal,
 ): Promise<AudioJob> {
+  const deleted = await deletedAudioOutputIds(storageDirectory, sessionId);
   const assets = (await listAudioAssets(storageDirectory, sessionId, job.id)).filter((asset) => asset.role !== "source");
   // Verify against committed expectations as well as newly recovered receipts.
   // Do not silently drop an output whose file has disappeared or changed.
   const expected = new Map(assets.map((asset) => [asset.id, asset]));
-  for (const asset of job.outputAssets) expected.set(asset.id, asset);
+  for (const asset of job.outputAssets) if (!deleted.has(asset.id)) expected.set(asset.id, asset);
   for (const asset of expected.values()) await readExpectedAudioAsset(storageDirectory, sessionId, asset, signal);
-  const roles = job.operation === "separate_stems" ? [...job.stems, "residual"]
-    : job.expectedOutputs?.map((output) => output.role) ?? job.expectedOutputRoles ??
-      (builtInAudioPlugin(job.provider).audio.inlineGeneration
-        ? [job.operation === "generate_sound_effect" ? "sound_effect" : "music"]
-        : undefined);
-  const complete = roles?.every((role) => assets.some((asset) => asset.role === role));
+  const roles = audioJobOutputRoles(job);
+  const complete = roles?.every(role => deleted.has(audioAssetId(job.id, role)) || assets.some(asset => asset.role === role));
   const remoteStatus = job.remoteOutputs?.length && job.status !== "cancelled" ? expected.size ? "partial" : "ready" : undefined;
   if (!complete && (!remoteStatus || remoteStatus === job.status) &&
     assets.every((asset) => job.outputAssets.some((existing) => existing.id === asset.id))) return job;

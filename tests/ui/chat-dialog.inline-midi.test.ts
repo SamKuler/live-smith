@@ -100,6 +100,42 @@ test("artifact-looking tool text cannot create a chat preview without a host-own
   } finally { h.close(); }
 });
 
+test("a peer deletion retires an already loaded MIDI preview while keeping the historical result", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const output = event("saved-result", "tool_result", "Saved", { name: "save_midi_artifact", outcome: "success", artifacts: [saved.ref] });
+  const h = await createDialogHarness(state);
+  const original = h.window.fetch;
+  let reads = 0;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/session-artifact") {
+      reads++;
+      return { ok: true, json: async () => ({ sessionId: "session-1", artifact: saved }) };
+    }
+    return original(input, init);
+  } });
+  try {
+    await publish(h, [output]);
+    await waitForCondition(() => Boolean(h.document.querySelector(".chat-midi-preview .piano-roll-note")), "Expected inline MIDI");
+    const card = h.document.querySelector<HTMLElement>(".chat-midi-preview")!;
+    const step = card.closest<HTMLDetailsElement>(".timeline-activity-step")!;
+    step.querySelector<HTMLElement>(":scope > summary")!.click();
+    const open = button(card, "Open artifact");
+    open.focus();
+    const refreshed = { ...cloneState(h.readBootstrappedClientStateReference()), events: [output], deletedArtifacts: [saved.ref] };
+    h.setServerState(refreshed);
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: refreshed.activeSessionId });
+    await waitForCondition(() => Boolean(open.closest("[hidden]")), "Expected deleted MIDI actions to retire");
+    assert.equal(card.closest("details"), step);
+    assert.equal(step.open, true);
+    assert.equal(card.querySelector('[role="status"]')?.textContent, "Deleted artifact");
+    assert.equal(h.document.activeElement, card.querySelector('[role="status"]'));
+    open.click(); await h.settle();
+    assert.equal(h.document.getElementById("artifactsPage")!.hidden, true);
+    assert.equal(reads, 1);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
 test("MIDI artifacts retain tool input, warnings and structured results in a secondary disclosure", async () => {
   const state = stateFixture(); state.openSettingsOnLoad = false;
   const h = await createDialogHarness(state);

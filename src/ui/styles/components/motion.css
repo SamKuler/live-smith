@@ -53,6 +53,7 @@
 
   .floating-surface:not([hidden]),
   .session-action-menu:not([hidden]),
+  .artifact-action-menu:not([hidden]),
   .inline-help-content:not([hidden]),
   .app-confirmation-layer:not([hidden]) > .app-confirmation-card,
   dialog[open],

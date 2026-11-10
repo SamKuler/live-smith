@@ -19,6 +19,7 @@ async function setup(defer = false, entries: SessionArtifact[] = artifacts, lang
   const state = stateFixture(); state.openSettingsOnLoad = false; state.settings.uiLanguage = language;
   const primaries = new Map<string, { kind: "midi" | "audio"; id: string }>();
   let playCount = 0; let readCount = 0; let continuation: ArtifactSelection["candidate"] = null;
+  let rejectDelete = false;
   let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
   const h = await createDialogHarness(state, undefined, { beforeParse(window) {
     Object.defineProperty(window.HTMLMediaElement.prototype, "play", { configurable: true, value: async () => { playCount++; } });
@@ -69,10 +70,30 @@ async function setup(defer = false, entries: SessionArtifact[] = artifacts, lang
       current.events.push({ id: "artifact-event-" + current.events.length, createdAt: "2026-10-03T00:00:02Z", kind: "candidate", content: "Selected", candidateSelection: body.selection });
       h.setServerState(current);
     }
+    if (path === "/command" && body.kind === "delete_artifact") {
+      if (rejectDelete) {
+        rejectDelete = false;
+      } else {
+        const selected = entries.find(entry => entry.ref.id === body.artifact.id && entry.ref.kind === body.artifact.kind)!;
+        assert.ok(selected);
+        const current = cloneState(h.readBootstrappedClientStateReference());
+        const deletedArtifacts = [...current.deletedArtifacts ?? []];
+        const group = selected.version?.groupId ?? selected.ref.id;
+        for (let index = entries.length - 1; index >= 0; index--) {
+          const entry = entries[index]!;
+          if (entry.ref.kind !== selected.ref.kind || (body.scope === "version" ? entry !== selected : (entry.version?.groupId ?? entry.ref.id) !== group)) continue;
+          deletedArtifacts.push(entry.ref);
+          entries.splice(index, 1);
+        }
+        h.setServerState({ ...current, deletedArtifacts });
+      }
+    }
     return originalFetch(input, init);
   } });
   const open = async () => { assert.deepEqual(h.errors, []); h.click("#artifactsShortcut"); h.click("#openArtifactsButton"); await h.settle(); assert.deepEqual(h.errors, []); await waitForCondition(() => h.document.querySelectorAll(".artifact-open").length === Math.min(new Set(entries.map((entry) => entry.version?.groupId ?? entry.ref.id)).size, 24), `Expected saved artifacts: ${h.document.querySelector("#artifactLibrary")?.textContent}`); };
-  return { h, state, open, release, get playCount() { return playCount; }, get readCount() { return readCount; } };
+  return { h, state, open, release, get playCount() { return playCount; }, get readCount() { return readCount; },
+    failDelete(message: string) { rejectDelete = true; h.failNextCommand(message); },
+  };
 }
 
 function action(h: Awaited<ReturnType<typeof setup>>["h"], text: string) {
@@ -109,16 +130,148 @@ test("artifact browsing keeps source selection out of the timeline and prepares 
     assert.deepEqual(commandCalls(h)[0]!.body, { kind: "select_artifact", sessionId: s.state.activeSessionId,
       selection: { action: "continue", candidate: { kind: "midi", id: "midi-a" } } });
     await h.settle();
+    const source = h.document.querySelector<HTMLElement>("#composerArtifactSource")!;
+    assert.equal(source.hidden, false);
+    assert.match(source.textContent!, /Based on Piano variation/);
+    assert.doesNotMatch(h.document.querySelector("#artifactLibrary")!.textContent!, /Next request starts from|Clear next-request source/);
     assert.equal(h.document.querySelector("#timeline .candidate"), null);
     assert.doesNotMatch(h.document.querySelector("#timeline")!.textContent!, /Selected|Artifact selection/);
     const activeAudio = h.document.querySelector(".artifact-card audio");
     const admitted = cloneState(h.readBootstrappedClientStateReference());
+    admitted.events.push({ id: "artifact-event-0", createdAt: "2026-10-03T00:00:02Z", kind: "candidate", content: "Selected",
+      candidateSelection: { action: "continue", candidate: { kind: "midi", id: "midi-a" } } });
+    admitted.events.push({ id: "steered-user", createdAt: "2026-10-03T00:00:03Z", kind: "user", content: "Keep the tempo",
+      steeringAck: { sendId: "send-1", steerId: "steer-1" } });
+    h.setServerState(admitted);
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: s.state.activeSessionId }); await h.settle();
+    assert.equal(source.hidden, false, "steering preserves the source for a new message");
     admitted.events.push({ id: "continued-user", createdAt: "2026-10-03T00:00:03Z", kind: "user", content: "Make a variation",
       parentCandidate: { kind: "midi", id: "midi-a" } });
     h.setServerState(admitted);
     h.emitServerEvent({ type: "session_state_invalidated", sessionId: s.state.activeSessionId }); await h.settle();
-    assert.doesNotMatch(h.document.querySelector("#artifactLibrary")!.textContent!, /Next request starts from/);
+    assert.equal(source.hidden, true);
     assert.equal(h.document.querySelector(".artifact-card audio"), activeAudio, "consuming the source does not replace the active player");
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("a saved source survives paged history and ignores metadata from a previous chat or deleted version", async () => {
+  const s = await setup(); const { h } = s;
+  const source = h.document.querySelector<HTMLElement>("#composerArtifactSource")!;
+  const originalFetch = h.window.fetch;
+  const first = artifacts[0]!;
+  const second: SessionArtifact = { ...artifacts[1]!, version: { number: 1, groupId: "audio-b", groupLabel: "Warm arrangement" } };
+  let firstRead: AbortSignal | undefined;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let reads = 0;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    const body = init?.body ? JSON.parse(String(init.body)) : {};
+    const path = new URL(String(input)).pathname;
+    if (path === "/session-artifact") {
+      reads++;
+      if (body.sessionId === "session-1") { firstRead = init?.signal ?? undefined; await gate; }
+      return { ok: true, json: async () => ({ sessionId: body.sessionId, artifact: body.sessionId === "session-1" ? first : second }) };
+    }
+    if (path === "/command" && body.kind === "select_session") {
+      h.setServerState({ ...s.state, pendingArtifactSource: second.ref });
+    }
+    return originalFetch(input, init);
+  } });
+  try {
+    const projected = { ...s.state, pendingArtifactSource: first.ref };
+    h.setServerState(projected);
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: "session-1" });
+    await waitForCondition(() => Boolean(firstRead), "Expected exact metadata for the projected source");
+    assert.equal(source.hidden, false);
+    assert.equal(source.querySelector("span")!.textContent, "Based on a saved version");
+    assert.equal(h.readBootstrappedClientStateReference().events.length, 0);
+
+    h.click('[data-session-id="session-2"] .session-row');
+    await waitForCondition(() => /Warm arrangement · v1/.test(source.textContent!), "Expected the second chat's own source");
+    assert.equal(firstRead!.aborted, true);
+    release(); await h.settle();
+    assert.match(source.textContent!, /Based on Warm arrangement · v1/);
+    assert.equal(reads, 2);
+
+    h.setServerState({ ...s.state, activeSessionId: "session-2", approvalMode: "low-risk",
+      liveContext: { sessionId: "session-2", availability: "unavailable", label: "Lead" },
+      pendingArtifactSource: second.ref, deletedArtifacts: [second.ref] });
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: "session-2" }); await h.settle();
+    assert.equal(source.hidden, true);
+    assert.equal(reads, 2);
+    assert.equal(jsonCalls(h, "/send").length, 0);
+    assert.deepEqual(h.errors, []);
+  } finally { release(); h.close(); }
+});
+
+test("an admitted message clears the canonical source before the active send completes", async () => {
+  const s = await setup(); const { h } = s;
+  try {
+    const selected = artifacts[0]!.ref;
+    h.setServerState({ ...s.state, pendingArtifactSource: selected });
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: s.state.activeSessionId });
+    const source = h.document.querySelector<HTMLElement>("#composerArtifactSource")!;
+    await waitForCondition(() => !source.hidden, "Expected the source selected in the Session");
+    h.holdNextSend();
+    h.input("#prompt", "Create a variation."); h.click("#sendButton");
+    try {
+      await waitForCondition(() => h.sendIds.length === 1, "Expected the submitted message");
+      assert.equal(source.hidden, false, "starting transport alone does not consume the selection");
+      assert.equal(source.querySelector<HTMLButtonElement>("button")!.disabled, true);
+      h.emitServerEvent({ type: "session_event", sendId: h.sendIds[0], sessionId: s.state.activeSessionId,
+        event: { id: "admitted-message", createdAt: "2026-10-03T00:00:03Z", kind: "user", content: "Create a variation.", parentCandidate: selected } });
+      await waitForCondition(() => source.hidden, "Expected admission to consume the source during the send");
+      h.setServerState({ ...s.state, pendingArtifactSource: null });
+    } finally { h.releaseHeldSend(); }
+    await h.settle();
+    assert.equal(source.hidden, true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("clearing the composer source preserves the draft and waits for a successful command", async () => {
+  const entry: SessionArtifact = { ...artifacts[1]!, version: { number: 1, groupId: "audio-b", groupLabel: "Warm arrangement" } };
+  const s = await setup(false, [entry], "zh-CN"); const { h } = s;
+  try {
+    await s.open(); h.click(".artifact-open"); action(h, "继续创作"); await h.settle();
+    h.input("#prompt", "Keep the chorus.");
+    const source = h.document.querySelector<HTMLElement>("#composerArtifactSource")!;
+    const remove = source.querySelector<HTMLButtonElement>("button")!;
+    assert.equal(source.hidden, false);
+    assert.match(source.textContent!, /基于 Warm arrangement · v1/);
+    assert.equal(remove.getAttribute("aria-label"), "移除创作来源");
+
+    const originalFetch = h.window.fetch;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let pending = false;
+    Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (new URL(String(input)).pathname === "/command" && body.kind === "select_artifact" && body.selection.candidate === null && !pending) {
+        pending = true;
+        await gate;
+        return { ok: false, status: 400, json: async () => ({ error: "Selection could not be cleared." }) };
+      }
+      return originalFetch(input, init);
+    } });
+    remove.focus(); remove.click();
+    try {
+      await waitForCondition(() => pending, "Expected the clear operation");
+      assert.equal(remove.disabled, true);
+      assert.equal(source.hidden, false);
+    } finally { release(); }
+    await h.settle();
+    assert.equal(source.hidden, false);
+    assert.equal(remove.disabled, false);
+    assert.match(h.document.getElementById("status")!.textContent!, /Selection could not be cleared/);
+    remove.focus(); remove.click(); await h.settle();
+    assert.equal(source.hidden, true);
+    assert.equal(h.document.activeElement?.id, "prompt");
+    assert.equal(h.document.querySelector<HTMLTextAreaElement>("#prompt")!.value, "Keep the chorus.");
+    assert.deepEqual(commandCalls(h).at(-1)!.body, { kind: "select_artifact", sessionId: s.state.activeSessionId,
+      selection: { action: "continue", candidate: null } });
+    assert.equal(jsonCalls(h, "/send").length, 0);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
@@ -441,6 +594,89 @@ function versions(): SessionArtifact[] {
   }));
 }
 
+test("artifact actions confirm the exact version and keep its remaining work selected", async () => {
+  const s = await setup(false, [artifacts[1]!, ...versions()]); const { h } = s;
+  try {
+    await s.open(); h.click('[data-artifact-key="midi:midi-a"]');
+    const trigger = h.document.querySelector<HTMLButtonElement>(".artifact-menu-button")!;
+    assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, "midi-v3");
+    trigger.focus();
+    trigger.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    assert.equal(h.document.activeElement, h.document.querySelector('[data-artifact-delete="version"]'));
+    h.click('[data-artifact-delete="version"]');
+    assert.equal(h.document.activeElement?.id, "appConfirmationCancel");
+    assert.deepEqual(commandCalls(h), []);
+    await h.cancelAppConfirmation();
+    assert.equal(h.document.activeElement, trigger);
+    assert.deepEqual(commandCalls(h), []);
+
+    h.click(".artifact-menu-button"); h.click('[data-artifact-delete="version"]');
+    const previous = h.document.querySelector(".artifact-card");
+    await h.acceptAppConfirmation();
+    await waitForCondition(() => h.document.querySelector<HTMLSelectElement>(".artifact-version-select")?.value === "midi-v2", "Expected the next available version");
+    assert.equal(previous?.isConnected, false);
+    assert.equal(h.document.querySelector('.artifact-version-select option[value="midi-v3"]'), null);
+    assert.deepEqual(commandCalls(h).map(call => call.body), [{
+      kind: "delete_artifact", sessionId: s.state.activeSessionId, artifact: { kind: "midi", id: "midi-v3" }, scope: "version",
+    }]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("whole artifact deletion anchors to the browsed version and returns to a remaining work", async () => {
+  const s = await setup(false, [...versions(), artifacts[1]!], "zh-CN"); const { h } = s;
+  try {
+    await s.open(); h.select(".artifact-version-select", "midi-v2"); await h.settle();
+    h.click(".artifact-menu-button"); h.click('[data-artifact-delete="group"]');
+    assert.match(h.document.getElementById("appConfirmationMessage")!.textContent!, /所有版本.*素材库收藏.*已导入 Live/);
+    await h.acceptAppConfirmation();
+    await waitForCondition(() => Boolean(h.document.querySelector(".artifact-card audio")), "Expected the remaining work");
+    assert.equal(h.document.querySelector('[data-artifact-key="midi:midi-a"]'), null);
+    assert.equal(h.document.activeElement, h.document.querySelector(".artifact-detail"));
+    assert.deepEqual(commandCalls(h).map(call => call.body), [{
+      kind: "delete_artifact", sessionId: s.state.activeSessionId, artifact: { kind: "midi", id: "midi-v2" }, scope: "group",
+    }]);
+    h.click(".artifact-menu-button");
+    assert.deepEqual([...h.document.querySelectorAll(".artifact-action-menu button:not([hidden])")].map(item => item.textContent), ["删除产物"]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("changing the browsed version cancels deletion and failed commands retain the artifact", async () => {
+  const s = await setup(false, versions()); const { h } = s;
+  try {
+    await s.open();
+    h.click(".artifact-menu-button"); h.click('[data-artifact-delete="version"]');
+    h.select(".artifact-version-select", "midi-v2"); await h.settle();
+    assert.equal(h.document.querySelector<HTMLElement>("#appConfirmation")!.hidden, true);
+    h.click("#appConfirmationAccept");
+    assert.deepEqual(commandCalls(h), []);
+    s.failDelete("The tool is in use.");
+    h.click(".artifact-menu-button"); h.click('[data-artifact-delete="version"]');
+    await h.acceptAppConfirmation(); await h.settle();
+    const status = h.document.querySelector<HTMLElement>(".artifact-version-status")!;
+    assert.equal(status.hidden, false); assert.equal(status.textContent, "The tool is in use.");
+    assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-version-select")!.value, "midi-v2");
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("deleting the last artifact on a page returns to the previous page", async () => {
+  const entries: SessionArtifact[] = Array.from({ length: 25 }, (_, index) => ({
+    ...artifacts[0]!, ref: { kind: "midi", id: `midi-delete-${index}` }, label: `MIDI ${index}`,
+  }));
+  const s = await setup(false, entries); const { h } = s;
+  try {
+    await s.open(); action(h, "Next page");
+    await waitForCondition(() => Boolean(h.document.querySelector('[data-artifact-key="midi:midi-delete-24"]')), "Expected the last page");
+    h.click(".artifact-menu-button"); h.click('[data-artifact-delete="group"]');
+    await h.acceptAppConfirmation();
+    await waitForCondition(() => h.document.querySelectorAll(".artifact-open").length === 24, "Expected the previous page");
+    assert.equal(h.document.querySelector('[data-artifact-key="midi:midi-delete-24"]'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
 test("one work switches exact versions, keeps the chosen version on refresh and routes all actions to it", async () => {
   const s = await setup(false, versions()); const { h } = s;
   try {
@@ -705,6 +941,51 @@ test("an unavailable active sibling comparison aborts and falls back to the surv
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')!.value, 'midi-a');
     assert.deepEqual(requests, ['midi-a', 'midi-v2', 'midi-a']);
     release(); await h.settle();
+    assert.deepEqual(h.errors, []);
+  } finally { release(); h.close(); }
+});
+
+test("a deleted MIDI comparison baseline falls back to the surviving sibling or the note preview", async () => {
+  const entries = versions();
+  const s = await setup(false, entries); const { h } = s;
+  let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  let sourceRead: AbortSignal | undefined;
+  const requested: string[] = [];
+  const originalFetch = h.window.fetch;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname !== "/midi-artifact-diff") return originalFetch(input, init);
+    const { baseArtifactRef } = JSON.parse(String(init?.body));
+    requested.push(baseArtifactRef);
+    if (baseArtifactRef === "midi-a") { sourceRead ??= init?.signal ?? undefined; await gate; }
+    return { ok: true, json: async () => ({ ...diffFixture(s.state.activeSessionId!), baseArtifactRef, baseVersion: baseArtifactRef === "midi-a" ? 1 : 2 }) };
+  } });
+  const deletedArtifacts: SessionArtifact["ref"][] = [];
+  const deleteInPeer = () => {
+    deletedArtifacts.push(entries.shift()!.ref);
+    h.setServerState({ ...s.state, deletedArtifacts });
+    h.emitServerEvent({ type: "session_state_invalidated", sessionId: s.state.activeSessionId });
+  };
+  try {
+    await s.open();
+    h.click(".artifact-diff > summary");
+    await waitForCondition(() => Boolean(sourceRead), "Expected the original comparison");
+    const comparison = h.document.querySelector<HTMLDetailsElement>(".artifact-diff")!;
+    deleteInPeer();
+    await waitForCondition(() => requested.includes("midi-v2"), "Expected comparison against the surviving sibling");
+    assert.equal(sourceRead!.aborted, true);
+    assert.equal(comparison.open, true);
+    assert.equal(comparison.querySelector('option[value="midi-a"]'), null);
+    const baseline = comparison.querySelector<HTMLSelectElement>(".artifact-diff-baseline select")!;
+    assert.equal(baseline.value, "midi-v2");
+    const requestsAfterFallback = [...requested];
+    baseline.focus();
+    release();
+    deleteInPeer();
+    await waitForCondition(() => !h.document.querySelector(".artifact-diff"), "Expected comparison to disappear when no baseline remains");
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-midi-preview-section")!.hidden, false);
+    assert.equal(h.document.activeElement, h.document.querySelector(".artifact-detail"));
+    assert.match(h.document.querySelector(".artifact-version-source")!.textContent!, /Source version unavailable/);
+    assert.deepEqual(requested, requestsAfterFallback);
     assert.deepEqual(h.errors, []);
   } finally { release(); h.close(); }
 });
@@ -1233,6 +1514,7 @@ test('tool artifact opens the selected immutable revision from the Tools filter 
     assert.ok(commandCalls(h).some(call => (call.body as { toolArtifactId?: string }).toolArtifactId === 'tool-1'));
     action(h, 'Continue creating'); await h.settle();
     assert.deepEqual((commandCalls(h).findLast(call => (call.body as { kind: string }).kind === 'select_artifact')!.body as { selection: unknown }).selection, { action: 'continue', candidate: { kind: 'tool', id: 'tool-1' } });
+    assert.match(h.document.querySelector("#composerArtifactSource")!.textContent!, /Based on Phrase 1 · v1/);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

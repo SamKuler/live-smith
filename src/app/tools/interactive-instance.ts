@@ -1,3 +1,4 @@
+import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
 import { interactiveStorage } from "./interactive-storage.js";
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted } from "../../runtime/host.js";
 import { createStorageId } from "../../storage/id.js";
@@ -43,6 +44,11 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
   let active: { controller: AbortController; done: Promise<InteractivePreviewResult> } | undefined;
   let result: RunResult | undefined;
   let saving: { resultId: string; controller: AbortController; done: Promise<InteractiveSavedResult> } | undefined;
+  const assertSource = async () => {
+    if (await interactiveStorage(() => isSessionArtifactDeleted(input.storageDirectory, input.sessionId, { kind: "tool", id: input.toolArtifactId }), input.signal)) {
+      throw new Error("This tool was deleted.");
+    }
+  };
   const assertOpen = () => { if (closed) throw new Error("This tool instance is closed."); };
   const stop = async () => { ++epoch; result = undefined; active?.controller.abort(); saving?.controller.abort(); await active?.done.catch(() => {}); };
   const withFence = <T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> => input.sessionFenceOwned ? operation()
@@ -81,6 +87,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
         await previousSave?.done.catch(() => {});
         throwIfAborted(signal); assertOpen();
         await assertInteractiveToolAuthority({ ...input, signal });
+        await assertSource();
         let snapshot: ToolMidiSnapshot | null = null;
         if (saved.definition.inputKind === "midi") {
           if (!inputArtifactId) throw new Error("Choose a MIDI artifact from this Session.");
@@ -90,6 +97,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
           parameters, seed, input: snapshot ? JSON.parse(JSON.stringify(snapshot)) : null, signal })).snapshot;
         throwIfAborted(signal); assertOpen();
         await assertInteractiveToolAuthority({ ...input, signal });
+        await assertSource();
         if (ownEpoch !== epoch) throw new Error("This preview was replaced.");
         result = { resultId: createStorageId("run"), output, parameters, seed, input: snapshot,
           ...(inputArtifactId ? { inputArtifactId } : {}), outputMidiId: createStorageId("midi"), label: saved.artifact.label };

@@ -142,6 +142,7 @@ export type ChatBridgeCommandInput =
   | ParameterArtifactCommand
   | MidiArtifactImportCommand
   | { kind: "select_artifact"; sessionId: string; selection: ArtifactSelectionCommand }
+  | { kind: "delete_artifact"; sessionId: string; artifact: ArtifactRef; scope: "version" | "group" }
   | {
       kind: "save_profile";
       profile: DraftProfile;
@@ -1517,6 +1518,14 @@ export function parseCommandInput(value: unknown): ChatBridgeCommandInput {
   if (kind === "capture_device_parameters" || kind === "apply_device_parameters" || kind === "restore_device_parameters" || kind === "keep_device_parameters") {
     if (!isParameterArtifactCommand(input)) throw new ChatBridgeRequestValidationError("Choose a saved device parameter version or a current device.");
     return input;
+  }
+  if (kind === "delete_artifact") {
+    assertOnlyInputKeys(input, ["kind", "sessionId", "artifact", "scope"], `${kind} command`);
+    if (!isSafeStorageId(input.sessionId) || !isArtifactRef(input.artifact) ||
+        (input.scope !== "version" && input.scope !== "group")) {
+      throw new ChatBridgeRequestValidationError("Choose an artifact and deletion scope.");
+    }
+    return { kind, sessionId: input.sessionId, artifact: { ...input.artifact }, scope: input.scope };
   }
   if (kind === "select_artifact") {
     assertOnlyInputKeys(input, ["kind", "sessionId", "selection"], `${kind} command`);

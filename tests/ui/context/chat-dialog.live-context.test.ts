@@ -45,6 +45,49 @@ async function refreshContext(harness: DialogHarness, state: ReturnType<typeof s
   await harness.settle();
 }
 
+test("Session locations follow live names while titles, drafts and historical labels stay independent", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  state.settings.uiLanguage = "zh-CN";
+  state.sessions[0]!.scope.label = "1-MIDI";
+  state.sessions[0]!.title = "我的旋律";
+  state.sessions[0]!.contextLabel = "1-Omnisphere";
+  state.sessions[1]!.contextLabel = "Lead renamed";
+  state.liveContext = { sessionId: state.activeSessionId, availability: "available",
+    value: { origin: "object", objectKind: "track", title: "1-Omnisphere", details: ["MIDI track"] } };
+  state.previousSessions = [{ ...state.sessions[0]!, id: "historical-session", projectKey: "previous-project", title: "以前的旋律" }];
+  delete state.previousSessions[0]!.contextLabel;
+  const harness = await createDialogHarness(state);
+  const location = (id: string) => harness.document.querySelector(`.session-entry[data-session-id="${id}"] .session-meta-content`)?.textContent;
+  try {
+    assert.equal(location(state.activeSessionId), "轨道 · 1-Omnisphere");
+    assert.equal(harness.document.querySelector("#liveContextTitle")!.textContent, "1-Omnisphere");
+    assert.equal(location(state.sessions[1]!.id), "轨道 · Lead renamed");
+    assert.equal(location("historical-session"), "轨道 · 1-MIDI");
+    assert.equal(harness.document.querySelector(`.session-entry[data-session-id="${state.activeSessionId}"] .session-title`)!.textContent, "我的旋律");
+    harness.input("#prompt", "帮我写一段好听的东西");
+    const prompt = harness.document.querySelector<HTMLTextAreaElement>("#prompt")!; prompt.focus();
+    const renamed = cloneState(state);
+    renamed.sessions[0]!.contextLabel = "Lead <br> 新名称";
+    assert.equal(renamed.liveContext.availability, "available");
+    renamed.liveContext.value.title = "Lead <br> 新名称";
+    await refreshContext(harness, renamed);
+    assert.equal(location(state.activeSessionId), "轨道 · Lead <br> 新名称");
+    assert.equal(harness.document.querySelector("#liveContextTitle")!.textContent, "Lead <br> 新名称");
+    assert.equal(harness.document.querySelector(".session-meta-content br"), null);
+    assert.equal(harness.document.activeElement, prompt);
+    assert.equal(prompt.value, "帮我写一段好听的东西");
+    const unavailable = cloneState(renamed);
+    delete unavailable.sessions[0]!.contextLabel;
+    unavailable.liveContext = { sessionId: state.activeSessionId, availability: "unavailable", label: "1-MIDI" };
+    await refreshContext(harness, unavailable);
+    assert.equal(location(state.activeSessionId), "轨道 · 1-MIDI");
+    assert.equal(harness.document.querySelector("#liveContextTitle")!.textContent, "1-MIDI");
+    assert.equal(harness.document.activeElement, prompt);
+    assert.deepEqual(commandCalls(harness), []);
+    assert.deepEqual(harness.errors, []);
+  } finally { harness.close(); }
+});
+
 test("the Session context summary renders long object names and details as text with a beat range", async () => {
   const state = initialState();
   assert.equal(state.liveContext.availability, "available");

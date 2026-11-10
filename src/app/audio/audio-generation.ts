@@ -13,9 +13,9 @@ import { isGeneratedAudioOutputRole } from "../../audio-services/audio-output.js
 import { exceedsAudioPromptLimit } from "../../audio-services/prompt.js";
 import { AttachmentProcessingError } from "../../attachments/contracts.js";
 import { createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from "../../runtime/host.js";
-import { listAudioJobs, loadAudioJob, updateAudioJob } from "../../storage/audio-jobs.js";
+import { audioAssetId, listAudioJobs, loadAudioJob, updateAudioJob } from "../../storage/audio-jobs.js";
 import { assertAudioOutputCapacity, saveAudioAsset } from "../../storage/audio-assets.js";
-import { createSessionAudioJob, acquireAudioJob, boundedAudioMessage, reconcileLocalAudioJob, safeAudioFailure } from "./audio-job-runtime.js";
+import { createSessionAudioJob, acquireAudioJob, boundedAudioMessage, deletedAudioOutputIds, reconcileLocalAudioJob, safeAudioFailure } from "./audio-job-runtime.js";
 import { integrationConnectionFingerprint, integrationConnectionSecret, resolveIntegrationConnection, type RuntimeIntegrationConnection } from "../plugins/integration-connections.js";
 import type { AudioProcessingContext } from "./audio-processing.js";
 import { audioMessage as m } from "./audio-messages.js";
@@ -142,6 +142,8 @@ export async function downloadAudioOutput(
     let job = await loadAudioJob(context.storageDirectory, context.sessionId, jobId);
     const selected = job.expectedOutputs?.find((output) => output.key === outputKey);
     if (builtInAudioPlugin(job.provider).audio.outputCollection !== "explicit" || !selected) throw new Error("This output is not part of the original audio job.");
+    const deleted = await deletedAudioOutputIds(context.storageDirectory, context.sessionId);
+    if (deleted.has(audioAssetId(job.id, selected.role))) throw new Error("This audio output was deleted.");
     job = await reconcileLocalAudioJob(context.storageDirectory, context.sessionId, job, context.signal);
     if (job.outputAssets.some((asset) => asset.role === selected.role)) return job;
     if (job.status === "cancelled" || !job.remoteOutputs?.some((output) => output.key === selected.key && output.role === selected.role)) {
@@ -179,7 +181,7 @@ export async function downloadAudioOutput(
         bytes, origin: { kind: "generated" }, signal: context.signal,
       });
       const outputAssets = [...job.outputAssets, asset];
-      const complete = job.expectedOutputs!.every((entry) => outputAssets.some((saved) => saved.role === entry.role));
+      const complete = job.expectedOutputs!.every((entry) => deleted.has(audioAssetId(job.id, entry.role)) || outputAssets.some((saved) => saved.role === entry.role));
       await retryLocalCommit(() => update({ outputAssets, status: complete ? "completed" : "partial",
         message: m(job.failedOutputKeys?.length
           ? "Audio is saved in this Session. Some confirmed outputs failed to generate. Importing into Live is a separate scoped operation."
@@ -220,6 +222,7 @@ async function runGeneration(
   adapter: AudioGenerationAdapter, request?: AudioGenerationRequest,
 ): Promise<AudioJob> {
   let job = initial;
+  const deleted = await deletedAudioOutputIds(context.storageDirectory, context.sessionId);
   const explicitCollection = audioPluginDefinition(context, settings).audio.outputCollection === "explicit";
   let acceptedTaskId = initial.remoteTaskId;
   let acceptedOutputs = initial.expectedOutputs;
@@ -229,7 +232,7 @@ async function runGeneration(
     job = await updateAudioJob(context.storageDirectory, context.sessionId, job.id, patch);
   };
   const save = async (output: GeneratedAudioOutput, preserveCompleted = false) => {
-    if (job.outputAssets.some((asset) => asset.role === output.role)) return;
+    if (deleted.has(audioAssetId(job.id, output.role)) || job.outputAssets.some((asset) => asset.role === output.role)) return;
     const persist = () => saveAudioAsset(context.storageDirectory, context.sessionId, {
       jobId: job.id, role: output.role,
       label: AUDIO_OUTPUT_LABELS[output.role],
@@ -309,7 +312,7 @@ async function runGeneration(
           ...(failed.length ? { failedOutputKeys: failed } : {}) }));
         const failures: string[] = failed.length ? ["The service failed to generate one or more confirmed outputs."] : [];
         for (const output of remote.outputs) {
-          if (job.outputAssets.some((asset) => asset.role === output.role)) continue;
+          if (deleted.has(audioAssetId(job.id, output.role)) || job.outputAssets.some((asset) => asset.role === output.role)) continue;
           throwIfAborted(context.signal);
           let bytes: Uint8Array;
           try { bytes = await adapter.download!(output, context.signal); }
@@ -325,7 +328,7 @@ async function runGeneration(
             failures.push(`${output.role}: ${safeAudioFailure(error, integrationConnectionSecret(settings))}`);
           }
         }
-        const missing = roles.filter((role) => !job.outputAssets.some((asset) => asset.role === role));
+        const missing = roles.filter((role) => !deleted.has(audioAssetId(job.id, role)) && !job.outputAssets.some((asset) => asset.role === role));
         await retryLocalCommit(() => update({ status: missing.length ? job.outputAssets.length ? "partial" : "interrupted" : "completed",
           message: missing.length
             ? m("Generated audio is not fully downloaded. Resume to retrieve missing files without another generation. {details}", { details: boundedAudioMessage(failures.join("; ")) })

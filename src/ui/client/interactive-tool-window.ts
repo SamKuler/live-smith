@@ -210,7 +210,12 @@ window.addEventListener('message', event => {
 socket.addEventListener('open', () => act(async () => { loadPage(await call<Page>('state'), true); }));
 socket.addEventListener('message', event => {
   const message = JSON.parse(String(event.data));
-  if (message.state) { if (page && message.uiLanguage) page.uiLanguage = message.uiLanguage; render(message.state); return; }
+  if (message.state) {
+    if (page && message.uiLanguage) page.uiLanguage = message.uiLanguage;
+    render(message.state);
+    if (message.artifactsChanged) void act(async () => loadPage(await call<Page>('state'), false));
+    return;
+  }
   const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id);
   if (message.outcomeUnknown && typeof message.runId === 'string') { unresolvedRunId = message.runId; get('recover').hidden = false; }
   if (message.error) entry.reject(new Error(message.error)); else entry.resolve(message.result);

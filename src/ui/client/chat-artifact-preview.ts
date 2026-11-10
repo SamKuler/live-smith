@@ -9,7 +9,7 @@ import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/
 import { createParameterCandidates } from "./parameter-candidates.js";
 
 interface Dependencies {
-  getState(): { activeSessionId?: string };
+  getState(): { activeSessionId?: string; deletedArtifacts?: ArtifactRef[] };
   readArtifact(input: { sessionId: string; artifact: ArtifactRef }, signal?: AbortSignal): Promise<unknown>;
   transfer(kind: "export_artifact", input: { sessionId: string; artifact: ArtifactRef }): Promise<boolean>;
   openArtifact(artifact: SessionArtifact): void;
@@ -23,6 +23,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
   const rows = new Map<string, ReturnType<typeof createRow>>();
   const comparisons = new Map<string, ReturnType<typeof createParameterCandidates>>();
   let sessionId: string | undefined;
+  let deleted = new Set<string>();
   let busy = false;
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values) ?? text;
   function createRow(owner: string, ref: ArtifactRef) {
@@ -49,7 +50,8 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     let transferring = false;
     let disposed = false;
     let suspended = false;
-    const current = () => !disposed && !suspended && owner === deps.getState().activeSessionId;
+    const deletedRef = () => deleted.has(artifactKey(ref));
+    const current = () => !disposed && !suspended && !deletedRef() && owner === deps.getState().activeSessionId;
     const button = (text: string, run: () => void) => {
       const value = node("button", "secondary", () => t(text)); value.type = "button";
       value.addEventListener("click", () => { if (current()) run(); }); controls.append(value); return value;
@@ -117,9 +119,17 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     const observer = typeof window.IntersectionObserver === "function" ? new window.IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) { observer!.disconnect(); void load(); }
     }, { rootMargin: "200px" }) : undefined;
-    const observe = () => { if (observer) observer.observe(root); else void load(); };
+    function showDeleted() {
+      const hadFocus = root.contains(document.activeElement) && document.activeElement !== status;
+      controller?.abort(); controller = undefined; observer?.disconnect(); artifact = undefined;
+      preview.hidden = controls.hidden = retry.hidden = true;
+      status.hidden = false; bindings.text(status, () => t("Deleted artifact"));
+      if (hadFocus) { status.tabIndex = -1; status.focus({ preventScroll: true }); }
+    }
+    const observe = () => { if (deletedRef()) showDeleted(); else if (observer) observer.observe(root); else void load(); };
     observe();
     return { element: root, syncBusy,
+      refreshAvailability() { if (deletedRef()) showDeleted(); },
       refreshLocale() { if (bindings.refresh(root)) renderNotes(); },
       suspend() { suspended = true; controller?.abort(); controller = undefined; observer?.disconnect(); },
       resume() { if (!suspended || disposed) return; suspended = false; if (!artifact) observe(); },
@@ -129,9 +139,11 @@ export function createChatArtifactPreviews(deps: Dependencies) {
   return {
     sync(owner: string | undefined, refs: readonly ArtifactRef[], presentationIds: readonly string[]) {
       if (sessionId !== owner) { for (const row of [...rows.values(), ...comparisons.values()]) row.dispose(); rows.clear(); comparisons.clear(); sessionId = owner; }
+      deleted = new Set((deps.getState().deletedArtifacts ?? []).map(artifactKey));
       const present = new Set(refs.filter((ref) => ref.kind === "midi" || ref.kind === "device-parameters").map(artifactKey));
       for (const [key, row] of rows) if (!present.has(key)) { row.dispose(); rows.delete(key); }
       for (const [key, row] of comparisons) if (!presentationIds.includes(key)) { row.dispose(); comparisons.delete(key); }
+      for (const row of rows.values()) row.refreshAvailability();
       for (const row of [...rows.values(), ...comparisons.values()]) row.refreshLocale();
     },
     render(ref: ArtifactRef) {
@@ -142,9 +154,10 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     },
     renderParameters(key: string, refs: readonly ArtifactRef[]) {
       if (!sessionId || !refs.length) return undefined;
+      const available = refs.filter(ref => !deleted.has(artifactKey(ref)));
       let group = comparisons.get(key);
-      if (!group) { group = createParameterCandidates(deps, sessionId, key, refs); comparisons.set(key, group); group.setBusy(busy); }
-      else group.setReferences(refs);
+      if (!group) { group = createParameterCandidates(deps, sessionId, key, available); comparisons.set(key, group); group.setBusy(busy); }
+      else group.setReferences(available);
       return group.element;
     },
     setBusy(value: boolean) { busy = value; for (const row of rows.values()) row.syncBusy(); for (const group of comparisons.values()) group.setBusy(value); },

@@ -4,7 +4,7 @@ import { URL } from 'node:url';
 import { Buffer } from 'node:buffer';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { startPluginAppSandbox } from '../plugins/plugin-app-sandbox.js';
-import { InteractiveSaveUnknownError, type InteractiveWindowState } from './interactive-window-state.js';
+import { InteractivePreviewError, InteractiveSaveUnknownError, type InteractiveWindowState } from './interactive-window-state.js';
 import { readMidiArtifact, midiArtifactFileName } from '../../storage/midi-artifacts.js';
 import { renderInteractiveToolDocument } from '../../ui/interactive-tool-document.js';
 import { isSafeStorageId } from '../../storage/id.js';
@@ -81,7 +81,13 @@ export async function startInteractiveWindowBridge(options: {
               ? await options.revise() : await options.state.operate(request.method, request.params);
             send({ id, result: value ?? null });
             if (request.method === 'state') resolveReady();
-          } catch (error) { send({ id, error: error instanceof InteractiveSaveUnknownError ? error.message : 'The operation could not finish. Refresh the tool or try again.', ...(error instanceof InteractiveSaveUnknownError ? { outcomeUnknown: true, runId: error.runId } : {}) }); }
+          } catch (error) {
+            if (error instanceof InteractiveSaveUnknownError) {
+              send({ id, error: error.message, outcomeUnknown: true, runId: error.runId });
+            } else {
+              send({ id, error: error instanceof InteractivePreviewError ? error.message : 'The operation could not finish. Refresh the tool or try again.' });
+            }
+          }
           finally { inFlight.delete(id); }
         })();
         pending.add(work); void work.finally(() => pending.delete(work));
@@ -95,6 +101,6 @@ export async function startInteractiveWindowBridge(options: {
   catch (error) { await close(); throw error; }
   deadline = setTimeout(() => { void close(); }, 30_000);
   return { url: `${origin}/tool?token=${token}`, ready, closed, close,
-    publish() { send({ state: options.state.snapshot(), uiLanguage: options.state.language() }); },
+    publish(artifactsChanged = false) { send({ state: options.state.snapshot(), uiLanguage: options.state.language(), ...(artifactsChanged ? { artifactsChanged: true } : {}) }); },
   };
 }

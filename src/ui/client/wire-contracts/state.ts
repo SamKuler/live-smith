@@ -1,4 +1,5 @@
 import { isWireMcpService, isWireMcpCredential, isWireMcpOperations, isWireMcpApprovals } from "./mcp-server.js";
+import { isArtifactRef, artifactKey } from "../../../agent/artifact-contracts.js";
 import type { ChatBridgeState } from "../../chat-state.js";
 import { maximumDiscoveredModelCount, maximumProfileModelCount } from "./contracts.js";
 import {
@@ -61,6 +62,8 @@ export function createStateValidators({ isWireIntegrationConnections, isWireSuno
         "activeSessionId",
         "approvalMode",
         "events",
+        "deletedArtifacts",
+        "pendingArtifactSource",
         "eventHistory", "sessionAttachments", "latestBriefProposal", "latestCompactionId",
         "pendingAttachments",
         "availableSkills",
@@ -120,6 +123,10 @@ export function createStateValidators({ isWireIntegrationConnections, isWireSuno
       !value.events.every((event) =>
         isWireSessionEvent(event, "persisted")
       ) ||
+      (value.deletedArtifacts !== undefined && (!isWireArray(value.deletedArtifacts) ||
+        !value.deletedArtifacts.every(isArtifactRef) ||
+        new Set(value.deletedArtifacts.map(artifactKey)).size !== value.deletedArtifacts.length)) ||
+      (value.pendingArtifactSource !== undefined && value.pendingArtifactSource !== null && !isArtifactRef(value.pendingArtifactSource)) ||
       (value.eventHistory !== undefined && !isWireEventHistory(value.eventHistory)) ||
       (value.sessionAttachments !== undefined && (!isWireArray(value.sessionAttachments) ||
         !value.sessionAttachments.every(attachment => isWireSessionAttachment(attachment) || isWireLegacySessionAttachment(attachment)) ||

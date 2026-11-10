@@ -5,6 +5,9 @@ import {
 import type { MaterialLibraryRequest } from "./session/material-library-contracts.js";
 import type { MaterialLibraryResponse } from "./session/material-library-view.js";
 import { initializeInteractiveWindows } from "./tools/interactive-windows.js";
+import { readSessionArtifactDeletions } from "../storage/artifact-deletions.js";
+import { artifactKey, pendingArtifactParentFromEvents } from "../agent/artifact-contracts.js";
+import { deleteStoredSessionArtifacts } from "../storage/delete-artifacts.js";
 import { audioArtifactFileName } from "../storage/file-export.js";
 import { createNativeChatHost, type NativeChatHost, type NativeDragInput, type NativeDragFile } from "../runtime/native-chat-window.js";
 import { materializeArtifactExport } from "../storage/artifact-exports.js";
@@ -73,6 +76,7 @@ import {
 } from "../runtime/host.js";
 import { EDIT_SCOPES,resolveEditScopes } from "../agent/edit-scopes.js";
 import {
+  contextLabelForScope,
   interactionContextForScope,
   type LiveInteractionContext,
 } from "../live/context.js";
@@ -129,6 +133,7 @@ import {
   appendSessionEvent,
   loadSessionEvents,
   loadSessionEventPage,
+  loadSessionCandidateContextEvents,
   loadSessionEventSummary,
   loadSessionContextEvents,
   loadConsumedAttachmentIds,
@@ -502,7 +507,7 @@ export async function createAgentRuntime(
         !refreshed ||
         sessionScopeKey(refreshed.scope) !== sessionScopeKey(session.scope)
       ) return undefined;
-      const rebound = { ...refreshed, scope: session.scope };
+      const rebound = { ...refreshed, scope: { ...session.scope, label: refreshed.scope.label } };
       selectionInteractionsBySessionId.set(session.id, rebound);
       return rebound;
     }
@@ -515,7 +520,7 @@ export async function createAgentRuntime(
       const refreshed = interaction.selectionContext.refresh(context);
       return refreshed &&
           sessionScopeKey(refreshed.scope) === sessionScopeKey(interaction.scope)
-        ? { ...refreshed, scope: interaction.scope }
+        ? { ...refreshed, scope: { ...interaction.scope, label: refreshed.scope.label } }
         : undefined;
     }
     return interactionContextForScope(context, interaction.scope);
@@ -754,6 +759,11 @@ export async function createAgentRuntime(
         }
         const page = dependencies.loadSessionEvents ? undefined : await loadSessionEventPage(storageDirectory,activeSession.id,{limit:100});
         const events = page?.events ?? await dependencies.loadSessionEvents!(storageDirectory,activeSession.id);
+        const deletedArtifacts = (await readSessionArtifactDeletions(storageDirectory, activeSession.id)).map(entry => entry.artifact);
+        const selectedSource = pendingArtifactParentFromEvents(dependencies.loadSessionEvents ? events :
+          await loadSessionCandidateContextEvents(storageDirectory, activeSession.id));
+        const pendingArtifactSource = selectedSource && !deletedArtifacts.some(ref => artifactKey(ref) === artifactKey(selectedSource))
+          ? selectedSource : null;
         const eventHistory = page && {historyId:page.historyId,total:page.total,latestSequence:page.latestSequence,
           ...(page.nextBefore === undefined ? {} : {nextBefore:page.nextBefore})};
         const consumedIds = dependencies.loadSessionEvents ? consumedAttachmentIds(events) : await loadConsumedAttachmentIds(storageDirectory,activeSession.id);
@@ -770,13 +780,15 @@ export async function createAgentRuntime(
         return {
           kind: "available" as const,
           activeSession,
-          events, eventHistory, sessionAttachments, latestBriefProposal, latestCompactionId,
+          events, eventHistory, sessionAttachments, latestBriefProposal, latestCompactionId, deletedArtifacts, pendingArtifactSource,
           pendingAttachments,
           signature: JSON.stringify([
             storageSnapshot.allSessions,
             storageSnapshot.availableSkills,
             storageSnapshot.plugins,
             eventHistory ?? events,
+            deletedArtifacts,
+            pendingArtifactSource,
             pendingAttachments,
           ]),
           storageSnapshot,
@@ -807,14 +819,20 @@ export async function createAgentRuntime(
       }
       const {
         activeSession,
-        events, eventHistory, sessionAttachments, latestBriefProposal, latestCompactionId,
+        events, eventHistory, sessionAttachments, latestBriefProposal, latestCompactionId, deletedArtifacts, pendingArtifactSource,
         pendingAttachments,
         storageSnapshot,
       } = sessionStateSnapshot;
       const allSessions = storageSnapshot.allSessions;
+      const activeInteraction = resolveSessionInteraction(activeSession);
+      const currentSet = projectKeyForContext(context) === projectKey;
       const sessions = allSessions.filter(
         (session) => session.projectKey === projectKey && !session.archivedAt,
-      );
+      ).map(session => {
+        const contextLabel = session.id === activeSession.id ? activeInteraction?.scope.label
+          : currentSet ? contextLabelForScope(context, session.scope) : undefined;
+        return contextLabel === undefined ? session : { ...session, contextLabel };
+      });
       const previousSessions = allSessions.filter(
         (session) => session.projectKey !== projectKey && !session.archivedAt,
       );
@@ -824,7 +842,6 @@ export async function createAgentRuntime(
         heldSessionId === undefined &&
         activeSessionId !== activeSession.id
       ) continue;
-      const activeInteraction = resolveSessionInteraction(activeSession);
       const runtimeProfile = activeProfile
         ? runtimeProfileForSavedProfile(
             activeProfile,
@@ -866,7 +883,7 @@ export async function createAgentRuntime(
         archivedSessions,
         activeSessionId: activeSession.id,
         approvalMode: activeSession.approvalMode ?? "manual",
-        events,
+        events, deletedArtifacts, pendingArtifactSource,
         ...(eventHistory ? {eventHistory} : {}),
         sessionAttachments, latestBriefProposal, latestCompactionId,
         pendingAttachments,
@@ -1777,6 +1794,37 @@ export async function createAgentRuntime(
       });
       status = undefined;
       return buildStateAfterCommandMutation();
+    }
+
+    if (commandInput.kind === "delete_artifact") {
+      if (!storageDirectory) throw new UiMessageError(uiMessage("Artifact deletion requires private storage."));
+      if (commandInput.sessionId !== activeSessionId || sessionMutationFence.hasQueuedOrActive(
+        sessionMutationFenceKey(storageDirectory, commandInput.sessionId), "send",
+      )) throw new ChatBridgeConflictError("Choose an idle active Session before deleting an artifact.");
+      return withNamedSessionMutation(commandInput.sessionId, "artifact-delete", signal, async () => {
+        const assertCurrent = () => {
+          throwIfAborted(signal);
+          assertLiveSetCurrent();
+          if (commandInput.sessionId !== activeSessionId) {
+            throw new ChatBridgeConflictError("The active Session changed before artifact deletion.");
+          }
+        };
+        assertCurrent();
+        const session = await resourceSession(commandInput.sessionId, signal);
+        if (session.archivedAt) throw new ChatBridgeResourceNotFoundError("That Session is unavailable in this Live Set.");
+        try {
+          await deleteStoredSessionArtifacts(storageDirectory, session.id, commandInput, assertCurrent);
+        } catch (cause) {
+          if (isStorageCommitOutcomeUnknownError(cause)) {
+            throw new ChatBridgeCommandOutcomeUnknownError("Artifact deletion could not be confirmed. Refresh before trying again.", { cause });
+          }
+          throw cause;
+        } finally {
+          notifySessionStateChanged(session.id);
+        }
+        status = undefined;
+        return buildStateAfterCommandMutation(undefined, { heldSessionId: session.id, sessionMutationHeld: true });
+      });
     }
 
     if (commandInput.kind === "select_artifact") {

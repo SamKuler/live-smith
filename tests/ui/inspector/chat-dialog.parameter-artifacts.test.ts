@@ -38,7 +38,11 @@ async function setup(options: { unknown?: boolean; roundedWrites?: boolean; lang
   let versionSignal: AbortSignal | null | undefined;
   Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
     const path = new URL(String(input)).pathname; const body = init?.body ? JSON.parse(String(init.body)) : {};
-    if (path === "/session-artifacts") return { ok: true, json: async () => ({ sessionId: base.sessionId, artifacts: (options.secondWork ? [saved, other] : [saved]).map((entry) => projection(entry)), total: options.secondWork ? 2 : 1, offset: 0, unavailableCount: 0 }) };
+    if (path === "/session-artifacts") {
+      const entries = !body.kind || body.kind === "device-parameters" ? (options.secondWork ? [saved, other] : [saved]).map((entry) => projection(entry)) : [];
+      return { ok: true, json: async () => ({ sessionId: base.sessionId, artifacts: entries, total: entries.length, offset: 0,
+        unavailableCount: 0, ...(body.kind ? { kind: body.kind } : {}) }) };
+    }
     if (path === "/session-artifact") {
       const wait = heldVersion; heldVersion = undefined; versionSignal = init?.signal; if (wait) await wait;
       return { ok: true, json: async () => ({ sessionId: base.sessionId, artifact: projection(all.find((entry) => entry.id === body.artifact.id)!, true) }) };
@@ -53,6 +57,7 @@ async function setup(options: { unknown?: boolean; roundedWrites?: boolean; lang
         ...(application ? { application } : {}), ...(options.restoreError ? { restoreError: options.restoreError } : {}), ...(options.switchError ? { switchError: options.switchError } : {}) })) };
     }
     if (path === "/command") {
+      if (body.kind === "select_artifact") h.setServerState({ ...state, pendingArtifactSource: body.selection.candidate });
       if (body.kind === "apply_device_parameters") {
         const selected = all.find((entry) => entry.id === body.artifactId)!;
         current.parameters = selected.parameters.map((entry) => ({ ...entry, value: options.roundedWrites ? Math.fround(entry.value) : entry.value }));
@@ -451,6 +456,40 @@ test("capture uses the selected device identity and a label without sending raw 
   } finally { h.close(); }
 });
 
+test("snapshot capture belongs to this chat's All and Parameters categories and cancels reads on exit", async () => {
+  const s = await setup(); const { h } = s;
+  const filter = (kind: string) => h.click(`[data-artifact-kind="${kind}"]`);
+  try {
+    h.click("#artifactsShortcut"); h.click("#openArtifactsButton"); await h.settle();
+    const capture = h.document.querySelector<HTMLDetailsElement>(".parameter-capture")!;
+    assert.equal(capture.hidden, false);
+    filter("device-parameters"); await h.settle();
+    assert.equal(capture.hidden, false);
+    s.holdRead();
+    h.click(".parameter-capture summary");
+    await waitForCondition(() => s.reads.some((read) => !read.body.artifactId), "Expected the capture device read");
+    const captureRead = s.reads.find((read) => !read.body.artifactId)!;
+    for (const kind of ["audio", "midi", "tool"]) {
+      filter(kind); await h.settle();
+      assert.equal(capture.hidden, true, kind);
+    }
+    assert.equal(captureRead.signal?.aborted, true);
+    assert.equal(capture.open, false);
+    s.release(); await h.settle();
+    assert.equal(s.reads.filter((read) => !read.body.artifactId).length, 1);
+    filter(""); await h.settle();
+    assert.equal(capture.hidden, false);
+    filter("device-parameters"); await h.settle();
+    const scopeButtons = h.document.querySelectorAll<HTMLButtonElement>(".artifact-scope-controls button");
+    scopeButtons[1]!.click(); await h.settle();
+    assert.equal(capture.hidden, true);
+    scopeButtons[0]!.click(); await h.settle();
+    assert.equal(capture.hidden, false);
+    assert.deepEqual(commandCalls(h), []);
+    assert.deepEqual(h.errors, []);
+  } finally { s.release(); await h.settle(); h.close(); }
+});
+
 test("changing versions aborts old Live reads and never applies their result to the new version", async () => {
   const s = await setup(); const { h } = s;
   try {
@@ -468,7 +507,16 @@ test("changing versions aborts old Live reads and never applies their result to 
 
 test("parameter capture and comparison controls use the current locale", async () => {
   const s = await setup({ language: "zh-CN" }); const { h } = s;
-  try { await s.open(); assert.match(h.document.querySelector(".parameter-artifact-view")!.textContent!, /目标设备/); assert.match(h.document.querySelector(".parameter-artifact-view")!.textContent!, /试听/); assert.deepEqual(h.errors, []); }
+  try {
+    await s.open();
+    assert.match(h.document.querySelector(".parameter-artifact-view")!.textContent!, /目标设备/);
+    assert.match(h.document.querySelector(".parameter-artifact-view")!.textContent!, /试听/);
+    s.click("继续创作"); await h.settle();
+    assert.match(h.document.querySelector("#composerArtifactSource")!.textContent!, /基于 Soft synth · v2/);
+    assert.deepEqual(commandCalls(h)[0]!.body, { kind: "select_artifact", sessionId: s.base.sessionId,
+      selection: { action: "continue", candidate: { kind: "device-parameters", id: s.saved.id } } });
+    assert.deepEqual(h.errors, []);
+  }
   finally { h.close(); }
 });
 

@@ -115,13 +115,13 @@ export function primaryArtifactsFromEvents(events: readonly ArtifactHistoryEvent
   return selected;
 }
 
-export function pendingArtifactParentFromEvents(events: readonly ArtifactHistoryEvent[]): ArtifactRef | undefined {
+export function pendingArtifactParentFromEvents(events: readonly ArtifactHistoryEvent[], previous?: ArtifactRef): ArtifactRef | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]!;
     if (event.kind === "user" && !event.steeringReceipt && !event.steeringAck) return undefined;
     if (event.candidateSelection?.action === "continue") return event.candidateSelection.candidate ?? undefined;
   }
-  return undefined;
+  return previous;
 }
 
 export function artifactSourceInstructions(artifact: ArtifactRef | undefined): string {

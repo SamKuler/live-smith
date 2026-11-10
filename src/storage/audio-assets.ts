@@ -1,3 +1,4 @@
+import { deletedArtifactVersions, isSessionArtifactDeleted, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { retainMaterialReference } from "./material-reference.js";
 import { createHash } from "node:crypto";
 import { audioArtifactFileName, readStoredWaveform, openVerifiedStoredStream, type SessionFileExport } from "./file-export.js";
@@ -15,8 +16,8 @@ import { storedSessionAudioBytes } from "./audio-storage-budget.js";
 import { cloneJsonValue } from "../model/json-clone.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { isSafeStorageId, requireSafeStorageId } from "./id.js";
-import { withStorageTransaction } from "./persistence.js";
-import { listStoredChildren, storedEntry, removeStoredTree, writeStoredBytes, writeStoredJson } from "./sqlite.js";
+import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from "./persistence.js";
+import { listStoredChildren, storedEntry, removeStoredEntry, removeStoredTree, writeStoredBytes, writeStoredJson } from "./sqlite.js";
 import {
   AudioStorageError, MAX_AUDIO_ASSET_METADATA_BYTES,
   assertAudioJsonSize, audioAssetId, audioAssetInspectionLimits,
@@ -50,6 +51,7 @@ export async function saveAudioAsset(
   return withStorageTransaction(storageDirectory, async (transaction) => {
     throwIfAborted(signal);
     await requireAudioSession(storageDirectory, sessionId, transaction);
+    if (await isSessionArtifactDeleted(storageDirectory, sessionId, { kind: "audio", id: asset.id })) throw new AudioStorageError("This audio artifact was deleted.");
     const job = await loadAudioJob(storageDirectory, sessionId, jobId);
     if (!audioJobOwnsAssetRole(job, role)) throw new AudioStorageError("The audio output is not part of this job.");
     const directory = (await bindAudioDirectory(storageDirectory, sessionId))!;
@@ -73,7 +75,7 @@ export async function saveAudioAsset(
         .every((entry) => audioOutputsCanShareWork(descriptor, audioArtifactOutputDescriptor(entry))) ? selected.id : undefined;
       const sibling = isWork ? records.find((entry) => "jobId" in entry && entry.jobId === job.id &&
         audioOutputDescriptor(entry.role)?.kind === descriptor.kind) : undefined;
-      asset.version = allocateArtifactVersion(asset.id, records, {
+      asset.version = allocateArtifactVersion(asset.id, [...records, ...await deletedArtifactVersions(storageDirectory, sessionId, "audio")], {
         ...(revisionOf ? { revisionOf } : {}), ...(sibling ? { groupWith: sibling.id } : {}),
       });
     }
@@ -220,12 +222,13 @@ async function listAssetsForJobs(
   const wanted = target ? new Set(["source", ...Object.keys(AUDIO_OUTPUT_LABELS)]
     .map((role) => audioAssetId(target.id, role as AudioAsset["role"]))) : undefined;
   const assets: AudioAsset[] = [];
+  const deleted = new Set((await readSessionArtifactDeletions(storageDirectory, sessionId)).filter(entry => entry.artifact.kind === "audio").map(entry => entry.artifact.id));
   for (const name of await audioDirectoryEntries(directory)) {
     if (!name.endsWith(".asset.json")) continue;
     const id = name.slice(0, -11);
-    if (wanted && !wanted.has(id)) continue;
+    if (deleted.has(id) || wanted && !wanted.has(id)) continue;
     // Job loading already verified committed metadata against the job snapshot.
-    const asset = committed.get(id) ?? await readAudioAssetRecord(directory, sessionId, id);
+    const asset = committed.get(id) ?? await readAudioAssetRecord(directory, sessionId, id, deleted);
     const job = asset && byJobId.get(asset.jobId);
     if (!asset || !job || !audioJobOwnsAssetRole(job, asset.role)) throw new AudioStorageError();
     if (await hasAudioBlob(directory, asset)) assets.push(asset);
@@ -238,6 +241,15 @@ async function hasAudioBlob(directory: AudioDirectoryBinding, asset: AudioAsset)
   if (!info) return false;
   if (info.byteLength !== asset.byteLength) throw new AudioStorageError();
   return true;
+}
+
+export async function removeAudioAssetFiles(transaction: StorageTransactionContext, storageDirectory: string, sessionId: string, id: string): Promise<void> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  requireSafeStorageId(id, "Audio artifact ID");
+  const directory = await bindAudioDirectory(storageDirectory, sessionId);
+  if (!directory) return;
+  await removeStoredEntry(storageDirectory, path.join(directory.directory, `${id}.audio`));
+  await removeStoredEntry(storageDirectory, path.join(directory.directory, `${id}.asset.json`));
 }
 
 export async function deleteSessionAudio(storageDirectory: string | undefined, sessionId: string): Promise<void> {
@@ -273,9 +285,10 @@ export async function listAudioAssetRecords(storageDirectory: string, sessionId:
   const directory = await bindAudioDirectory(storageDirectory, sessionId);
   if (!directory) return [];
   const records: AudioAsset[] = [];
+  const deleted = new Set((await readSessionArtifactDeletions(storageDirectory, sessionId)).filter(entry => entry.artifact.kind === "audio").map(entry => entry.artifact.id));
   for (const name of await audioDirectoryEntries(directory)) {
     if (!name.endsWith(".asset.json")) continue;
-    const asset = await readAudioAssetRecord(directory, sessionId, name.slice(0, -11));
+    const asset = await readAudioAssetRecord(directory, sessionId, name.slice(0, -11), deleted);
     if (asset) records.push(asset);
   }
   return records;

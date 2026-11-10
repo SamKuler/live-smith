@@ -1,3 +1,4 @@
+import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
@@ -142,7 +143,7 @@ export async function saveToolArtifact(
     if (revisionOf !== undefined && !records.some(record => record.id === revisionOf)) {
       throw new ToolArtifactStorageError("Choose an existing tool version in this Session.");
     }
-    const version = allocateArtifactVersion(id, records, revisionOf === undefined ? {} : { revisionOf });
+    const version = allocateArtifactVersion(id, [...records, ...await deletedArtifactVersions(directory, sessionId, "tool")], revisionOf === undefined ? {} : { revisionOf });
     if (version.number > maximumVersionsPerWork) {
       throw new ToolArtifactStorageError("This interactive tool has reached its version limit.");
     }
@@ -388,7 +389,7 @@ export async function cloneToolMaterial(
   requireActiveStorageTransaction(transaction, directory);
   await requireSession(directory, sessionId, true);
   const root = sessionRoot(sessionId);
-  const id = `tool_${materialIdentity([sessionId, input.source.entryId])}`;
+  const id = await libraryArtifactCopyId(directory, sessionId, { kind: "tool", id: `tool_${materialIdentity([sessionId, input.source.entryId])}` });
   const metadataKey = artifactKey(root, id);
   if (await storedEntry(directory, metadataKey)) {
     const { artifact } = await readToolArtifactRecord(directory, sessionId, id);
@@ -431,6 +432,20 @@ export async function cloneToolMaterial(
 /** Usable from an existing Session storage snapshot transaction. */
 export async function hasSessionToolContent(directory: string | undefined, sessionId: string): Promise<boolean> {
   return directory !== undefined && storedTreeExists(directory, sessionRoot(sessionId));
+}
+
+/** Metadata snapshot for deletion under the owning storage queue. */
+export async function listToolArtifactRecords(directory: string, sessionId: string): Promise<ToolArtifact[]> {
+  await requireSession(directory, sessionId);
+  return readArtifactCatalog(directory, sessionId);
+}
+
+export async function removeToolArtifactFiles(transaction: StorageTransactionContext, directory: string, sessionId: string, id: string): Promise<void> {
+  requireActiveStorageTransaction(transaction, directory);
+  requireSafeStorageId(id, "Tool artifact ID");
+  await removeStoredTree(directory, presetRoot(sessionId, id));
+  await removeStoredEntry(directory, definitionKey(sessionRoot(sessionId), id));
+  await removeStoredEntry(directory, artifactKey(sessionRoot(sessionId), id));
 }
 
 export async function deleteSessionToolArtifacts(directory: string | undefined, sessionId: string): Promise<void> {
@@ -493,11 +508,13 @@ async function childRecordIds(directory: string, root: string, suffix: string): 
 async function readArtifactCatalog(directory: string, sessionId: string): Promise<ToolArtifact[]> {
   const ids = await childRecordIds(directory, `${sessionRoot(sessionId)}/versions`, ".json");
   const artifacts: ToolArtifact[] = [];
-  for (const id of ids) artifacts.push(await readArtifactMetadata(directory, sessionId, id));
+  const deleted = new Set((await readSessionArtifactDeletions(directory, sessionId)).filter(entry => entry.artifact.kind === "tool").map(entry => entry.artifact.id));
+  for (const id of ids) if (!deleted.has(id)) artifacts.push(await readArtifactMetadata(directory, sessionId, id, deleted));
   return artifacts;
 }
 
-async function readArtifactMetadata(directory: string, sessionId: string, id: string): Promise<ToolArtifact> {
+async function readArtifactMetadata(directory: string, sessionId: string, id: string, deleted?: ReadonlySet<string>): Promise<ToolArtifact> {
+  if (deleted ? deleted.has(id) : await isSessionArtifactDeleted(directory, sessionId, { kind: "tool", id })) throw new ToolArtifactStorageError("This interactive tool was deleted.");
   const key = artifactKey(sessionRoot(sessionId), id);
   const bytes = await readRecordBytes(directory, key, maximumMetadataBytes);
   if (!bytes) throw new ToolArtifactStorageError();

@@ -1,3 +1,5 @@
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
+import { listToolRunReceipts } from "../../../src/storage/tool-artifacts.js";
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -9,6 +11,7 @@ import { deleteSession, restoreSession } from '../../../src/storage/sessions.js'
 import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { parseCommandInput } from '../../../src/app/chat/chat-bridge-http.js';
+import { ToolAlgorithmError } from '../../../src/runtime/tool-algorithm-contract.js';
 
 async function connect(url: string, instanceId: string) {
   const endpoint = new URL(url); endpoint.pathname = '/channel'; endpoint.protocol = 'ws:';
@@ -19,6 +22,42 @@ async function connect(url: string, instanceId: string) {
   await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
   return { socket, call(method: string, params: unknown = {}) { const current = String(++id); return new Promise<any>((resolve, reject) => { pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, instanceId, method, params })); }); } };
 }
+
+test('tool socket sends a safe algorithm failure and keeps the window available for retry', async t => {
+  const h = await interactiveWindowFixture(t);
+  const runtime = h.options.runner;
+  const run = runtime.run.bind(runtime);
+  const privateDetail = '/private/user/midi-input token=secret';
+  let attempt = 0;
+  t.mock.method(runtime, 'run', (request: Parameters<typeof run>[0]) => {
+    switch (++attempt) {
+      case 1: throw new ToolAlgorithmError('algorithm_error', privateDetail);
+      case 2: throw Object.assign(new Error(privateDetail), { code: 'algorithm_error' });
+      default: return run(request);
+    }
+  });
+  const html = await (await fetch(h.bridge.url)).text();
+  const config = JSON.parse(html.match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  const channel = await connect(h.bridge.url, config.instanceId);
+  t.after(() => channel.socket.close());
+  await channel.call('state');
+
+  const known = await channel.call('run').catch(error => error);
+  assert.match(known.message, /algorithm failed/i);
+  assert.equal(h.state.snapshot().status, 'error');
+  assert.equal(h.state.snapshot().error, known.message);
+  assert.equal(h.state.snapshot().result, undefined);
+  assert.doesNotMatch(known.message, /private|secret/);
+
+  const unknown = await channel.call('run').catch(error => error);
+  assert.match(unknown.message, /refresh the tool/i);
+  assert.doesNotMatch(JSON.stringify([unknown.message, h.state.snapshot()]), /private\/user|token=secret/);
+
+  const preview = await channel.call('run');
+  assert.ok(preview.output.tracks[0].notes.length > 0);
+  assert.equal(h.state.snapshot().status, 'ready');
+  assert.equal(h.state.snapshot().error, undefined);
+});
 
 test('window state runs actual QuickJS, saves exact snapshots once, presets bind revision and reopening restores controls', async t => {
   const h = await interactiveWindowFixture(t);
@@ -193,4 +232,67 @@ test('unconfirmed save keeps its exact run identity and reopening requires expli
   assert.equal((await reopened.page()).runs[0]!.saved, false);
   const saved = await reopened.operate('recover', { runId: result.resultId }) as { runId: string };
   assert.equal(saved.runId, result.resultId); assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 2);
+});
+
+test('deleting saved MIDI clears its tool result and recovery action while a new run can save again', async t => {
+  const h = await interactiveWindowFixture(t);
+  const result = await h.state.operate('run', {}) as { resultId: string };
+  const saved = await h.state.operate('save', { resultId: result.resultId }) as { artifactRef: string; runId: string };
+  await deleteStoredSessionArtifacts(h.directory, h.session.id, { artifact: { kind: 'midi', id: saved.artifactRef }, scope: 'version' }, () => {});
+  assert.equal(await h.state.reconcileArtifacts(), true);
+  assert.equal(h.state.snapshot().status, 'idle');
+  assert.equal(h.state.snapshot().result, undefined);
+  assert.deepEqual((await h.state.page()).runs, []);
+  assert.equal((await listToolRunReceipts(h.directory, h.session.id)).some(run => run.id === saved.runId), true);
+  await assert.rejects(h.state.operate('recover', { runId: saved.runId }));
+  const next = await h.state.operate('run', {}) as { resultId: string };
+  const nextSaved = await h.state.operate('save', { resultId: next.resultId }) as { artifactRef: string };
+  assert.notEqual(nextSaved.artifactRef, saved.artifactRef);
+});
+
+test('deleting the current tool revokes its instance and preserves its saved MIDI', async t => {
+  const h = await interactiveWindowFixture(t);
+  const result = await h.state.operate('run', {}) as { resultId: string };
+  const saved = await h.state.operate('save', { resultId: result.resultId }) as { artifactRef: string };
+  await deleteStoredSessionArtifacts(h.directory, h.session.id, { artifact: { kind: 'tool', id: h.tool.id }, scope: 'version' }, () => {});
+  assert.equal(await h.state.reconcileArtifacts(), false);
+  await assert.rejects(h.state.operate('run', {}));
+  assert.equal((await listMidiArtifacts(h.directory, h.session.id)).some(artifact => artifact.id === saved.artifactRef), true);
+});
+
+test('deletion clears the current MIDI input before a concurrent Stop finishes cancelling its preview', async t => {
+  const h = await interactiveWindowFixture(t, 'transform');
+  const started = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  const output = Promise.withResolvers<import('../../../src/runtime/tool-algorithm-contract.js').ToolAlgorithmJson>();
+  const state = await createInteractiveWindowState({ ...h.options, changed() {}, runner: {
+    run({ signal }) {
+      assert.ok(signal);
+      signal.addEventListener('abort', () => aborted.resolve(), { once: true });
+      started.resolve();
+      return output.promise;
+    },
+  } });
+  t.after(() => state.close());
+  const midi = (await listMidiArtifacts(h.directory, h.session.id))[0]!;
+  await state.operate('input', { id: midi.id });
+  await state.reconcileArtifacts();
+  const running = state.operate('run', {});
+  const rejected = assert.rejects(running);
+  await started.promise;
+  await deleteStoredSessionArtifacts(h.directory, h.session.id, { artifact: { kind: 'midi', id: midi.id }, scope: 'version' }, () => {});
+  const reconciliation = state.reconcileArtifacts();
+  try {
+    await aborted.promise;
+    assert.equal(state.snapshot().input, null);
+    const stopping = state.operate('stop', {});
+    output.resolve({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] });
+    await stopping;
+    assert.equal(await reconciliation, true);
+    await rejected;
+    assert.equal(state.snapshot().input, null);
+    assert.equal(state.snapshot().result, undefined);
+  } finally {
+    output.resolve({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] });
+    await Promise.allSettled([reconciliation, rejected]);
+  }
 });

@@ -1,3 +1,4 @@
+import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
 import { isDeepStrictEqual, types } from "node:util";
@@ -82,7 +83,7 @@ export async function savePluginAudioArtifact(
       throw new AudioStorageError("This Session has reached its audio artifact storage limit.");
     }
     const id = createStorageId("audio_artifact");
-    const version = allocateArtifactVersion(id, [...await listAudioAssetRecords(storageDirectory, sessionId), ...records],
+    const version = allocateArtifactVersion(id, [...await listAudioAssetRecords(storageDirectory, sessionId), ...records, ...await deletedArtifactVersions(storageDirectory, sessionId, "audio")],
       audioParent && audioOutputsCanShareWork({ kind: "audio", label: input.label }, audioArtifactOutputDescriptor(audioParent))
         ? { revisionOf: audioParent.id } : {});
     const artifact: PluginAudioArtifact = {
@@ -112,9 +113,10 @@ export async function listSavedAudioArtifactRecords(storageDirectory: string | u
   const directory = await bindDirectory(storageDirectory, sessionId);
   if (!directory) return [];
   const artifacts: SavedAudioArtifact[] = [];
+  const deleted = new Set((await readSessionArtifactDeletions(storageDirectory, sessionId)).filter(entry => entry.artifact.kind === "audio").map(entry => entry.artifact.id));
   for (const name of await audioDirectoryEntries(directory)) {
-    if (!name.endsWith(".artifact.json")) continue;
-    const artifact = await readRecord(directory, sessionId, name.slice(0, -14));
+    if (!name.endsWith(".artifact.json") || deleted.has(name.slice(0, -14))) continue;
+    const artifact = await readRecord(directory, sessionId, name.slice(0, -14), deleted);
     if (!artifact) throw new AudioStorageError();
     artifacts.push(artifact);
   }
@@ -261,6 +263,15 @@ export async function storedAudioArtifactBytes(storageDirectory: string, session
   return bytes;
 }
 
+export async function removeSavedAudioArtifactFiles(transaction: StorageTransactionContext, storageDirectory: string, sessionId: string, id: string): Promise<void> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  requireSafeStorageId(id, "Audio artifact ID");
+  const directory = await bindDirectory(storageDirectory, sessionId);
+  if (!directory) return;
+  await removeStoredEntry(storageDirectory, path.join(directory.directory, `${id}.audio`));
+  await removeStoredEntry(storageDirectory, path.join(directory.directory, `${id}.artifact.json`));
+}
+
 export async function deleteSessionPluginAudioArtifacts(storageDirectory: string | undefined, sessionId: string): Promise<void> {
   requireSafeStorageId(sessionId, "Session ID");
   if (storageDirectory === undefined) return;
@@ -285,8 +296,9 @@ async function bindDirectory(storageDirectory: string, sessionId: string, create
   return { storageDirectory, directory };
 }
 
-async function readRecord(directory: AudioDirectoryBinding, sessionId: string, id: string): Promise<SavedAudioArtifact | undefined> {
+async function readRecord(directory: AudioDirectoryBinding, sessionId: string, id: string, deleted?: ReadonlySet<string>): Promise<SavedAudioArtifact | undefined> {
   if (!validId(id)) throw new AudioStorageError();
+  if (deleted ? deleted.has(id) : await isSessionArtifactDeleted(directory.storageDirectory, sessionId, { kind: "audio", id })) return undefined;
   const value = await readAudioJson(directory, `${id}.artifact.json`, MAX_METADATA_BYTES);
   if (value === undefined) return undefined;
   const commonKeys = ["id", "sessionId", "label", "createdAt", "byteLength", "sha256",
@@ -344,7 +356,7 @@ export async function cloneAudioMaterial(
 ): Promise<PortableAudioArtifact> {
   requireActiveStorageTransaction(transaction, storageDirectory);
   await requireAudioSession(storageDirectory, sessionId, transaction);
-  const id = `audio_artifact_${materialIdentity([sessionId, input.source.entryId])}`;
+  const id = await libraryArtifactCopyId(storageDirectory, sessionId, { kind: "audio", id: `audio_artifact_${materialIdentity([sessionId, input.source.entryId])}` });
   const directory = (await bindDirectory(storageDirectory, sessionId, true))!;
   const targetKey = path.join(directory.directory, `${id}.audio`);
   const existing = await readRecord(directory, sessionId, id);

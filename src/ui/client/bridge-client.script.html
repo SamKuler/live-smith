@@ -13,6 +13,7 @@
       }) {
       const t = (sourceEnglish, namedParams) => window.LiveSmithI18n.t(sourceEnglish, namedParams);
       const sessionShortcutIds = window.LiveSmithFactories.sessionShortcutIds;
+      const pendingArtifactParentFromEvents = window.LiveSmithFactories.pendingArtifactParentFromEvents;
       const hostedWebSearchMaxEventsPerSend =
         __HOSTED_WEB_SEARCH_MAX_EVENTS_PER_SEND__;
       const maximumTransientAssistantDraftBytes =
@@ -172,6 +173,7 @@
         "run_audio_tool",
         "import_midi_artifact",
         "select_artifact",
+        "delete_artifact",
         "capture_device_parameters",
         "apply_device_parameters",
         "restore_device_parameters",
@@ -1241,6 +1243,8 @@
           merged.activeSessionId = state.activeSessionId;
           merged.audioJobs = state.audioJobs;
           merged.events = state.events;
+          merged.deletedArtifacts = state.deletedArtifacts;
+          merged.pendingArtifactSource = state.pendingArtifactSource;
           for (const field of ["eventHistory", "sessionAttachments", "latestBriefProposal", "latestCompactionId"]) merged[field] = state[field];
           merged.mcpApprovals = state.mcpApprovals; merged.mcpOperations = state.mcpOperations;
           merged.pendingAttachments = state.pendingAttachments;
@@ -1253,12 +1257,19 @@
           merged.activeSessionId = current.activeSessionId;
           merged.audioJobs = current.audioJobs;
           merged.events = current.events;
+          merged.deletedArtifacts = current.deletedArtifacts;
+          merged.pendingArtifactSource = current.pendingArtifactSource;
           for (const field of ["eventHistory", "sessionAttachments", "latestBriefProposal", "latestCompactionId"]) merged[field] = current[field];
           merged.mcpApprovals = current.mcpApprovals; merged.mcpOperations = current.mcpOperations;
           merged.pendingAttachments = current.pendingAttachments;
           merged.contextSummary = current.contextSummary;
           merged.liveContext = current.liveContext;
           merged.sessionContinueTarget = current.sessionContinueTarget;
+        }
+        if (state.activeSessionId === current.activeSessionId) {
+          merged.deletedArtifacts = [...new Map([
+            ...(current.deletedArtifacts || []), ...(state.deletedArtifacts || []),
+          ].map(ref => [`${ref.kind}:${ref.id}`, ref])).values()];
         }
         const authoritativeRuntimeOwned = incomingProfileSettingsChanged ||
           authoritativeOwnsSelection ||
@@ -1303,15 +1314,17 @@
               : state.eventHistory.latestSequence > current.eventHistory.latestSequence ||
                 state.eventHistory.latestSequence === current.eventHistory.latestSequence && incomingHistoryIsCurrent) ? state : current;
             for (const field of ["eventHistory", "sessionAttachments", "latestBriefProposal", "latestCompactionId"]) merged[field] = historySource[field];
+            merged.pendingArtifactSource = historySource.pendingArtifactSource;
             if (state.eventHistory.historyId !== current.eventHistory.historyId) merged.events = historySource.events;
             else {
               const sourceIds = new Set(historySource.events.map(event => event.id));
               const lastShared = current.events.findLastIndex(event => sourceIds.has(event.id));
-              merged.events = historySource === current ? current.events : [
-                ...historySource.events,
-                ...(lastShared < 0 ? [] : current.events.slice(lastShared + 1).filter(event => !sourceIds.has(event.id))),
-              ];
+              const trailingEvents = lastShared < 0 ? [] : current.events.slice(lastShared + 1).filter(event => !sourceIds.has(event.id));
+              merged.events = historySource === current ? current.events : [...historySource.events, ...trailingEvents];
+              if (historySource === state) reconcileArtifactSourceEvents(merged, trailingEvents);
             }
+          } else {
+            merged.pendingArtifactSource = (!snapshotAlreadyCovered && incomingCurrentRevisionOrder >= 0 ? state : current).pendingArtifactSource;
           }
           merged.pendingAttachments = snapshotAlreadyCovered
             ? current.pendingAttachments
@@ -6406,7 +6419,13 @@
         }
       }
 
-      function appendSessionEvent(sessionId, event, reconcileTransient) {
+      function reconcileArtifactSourceEvents(state, events) {
+        if (state.pendingArtifactSource !== undefined) {
+          state.pendingArtifactSource = pendingArtifactParentFromEvents(events, state.pendingArtifactSource ?? undefined) ?? null;
+        }
+      }
+
+      function appendSessionEvent(sessionId, event, reconcileTransient, alreadyCovered) {
         if (event.kind === "user" || event.kind === "assistant") {
           requireView().invalidateSessionSearch();
         }
@@ -6454,10 +6473,12 @@
         state.events = existingIndex < 0
           ? [...events, event]
           : events.map((item, index) => index === existingIndex ? event : item);
+        if (existingIndex < 0 && !alreadyCovered) reconcileArtifactSourceEvents(state, [event]);
         if (state.latestCompactionId !== undefined && event.kind === "compaction") state.latestCompactionId = event.id;
         if (state.latestBriefProposal !== undefined && event.kind === "tool_result" && event.name === "propose_creative_brief") state.latestBriefProposal = event;
         removeConsumedPendingAttachments(state);
         requireView().renderPendingAttachments();
+        requireView().renderComposerArtifactSource();
         if (event.kind === "assistant" && existingIndex < 0) {
           requireView().announceAssistantMessage(event.content);
         }
@@ -7547,6 +7568,7 @@
               payload.sessionId,
               payload.event,
               payload.modelTurnEpoch === attempt.modelTurnEpoch,
+              received.covered,
             );
             return;
           }

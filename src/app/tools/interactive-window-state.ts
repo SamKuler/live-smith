@@ -1,4 +1,6 @@
+import { isSessionArtifactDeleted, readSessionArtifactDeletions } from "../../storage/artifact-deletions.js";
 import { createHostAbortController } from "../../runtime/host.js";
+import { ToolAlgorithmError, type ToolAlgorithmErrorCode } from "../../runtime/tool-algorithm-contract.js";
 import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js";
 import { assertInteractiveToolAuthority, createInteractiveToolInstance, type InteractiveToolAuthority } from './interactive-instance.js';
 import type { InteractiveAlgorithmRunner } from './interactive-runner.js';
@@ -16,9 +18,25 @@ export class InteractiveSaveUnknownError extends Error {
   constructor(readonly runId: string) { super("The save could not be confirmed. Choose Finish saving result to recover it."); }
 }
 
+const previewFailureMessages: Record<ToolAlgorithmErrorCode, string> = {
+  cancelled: 'The tool run was cancelled. Run it again to restart.',
+  timeout: 'The tool took too long. Try simpler settings or a shorter MIDI input.',
+  memory_limit: 'The tool ran out of memory. Try simpler settings or a shorter MIDI input.',
+  invalid_input: 'The tool could not process its input. Check the settings and MIDI input.',
+  invalid_output: 'The tool returned an unsupported result. Revise the tool and try again.',
+  algorithm_error: 'The tool algorithm failed. Revise the tool and try again.',
+  process_error: 'The tool runner could not finish. Try again.',
+  disposed: 'The tool runner is closed. Reopen the tool and try again.',
+  busy: 'Other tools are running. Wait for them to finish and try again.',
+};
+
+export class InteractivePreviewError extends Error {
+  constructor(code: ToolAlgorithmErrorCode) { super(previewFailureMessages[code]); }
+}
+
 export async function createInteractiveWindowState(options: InteractiveToolAuthority & {
   toolArtifactId: string; runner: InteractiveAlgorithmRunner; uiLanguage?: 'system' | 'en' | 'zh-CN'; locale: 'en' | 'zh-CN';
-  changed(): void;
+  changed(artifactsChanged?: boolean): void;
 }) {
   let instance = await createInteractiveToolInstance(options);
   const groupId = instance.artifact.version.groupId;
@@ -27,13 +45,20 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
   const lifetime = createHostAbortController();
   let uiLanguage = options.uiLanguage ?? options.locale;
   let unresolvedRunId: string | undefined;
+  let reconciledDeletionCount = -1;
   let state: InteractiveToolState = initial();
   function initial(): InteractiveToolState {
     return { locale: options.locale, tool: { id: instance.artifact.id, name: instance.artifact.label, version: instance.artifact.version },
       parameters: instance.definition.defaults, seed: 0, input: null, status: 'idle' };
   }
-  async function check() { if (closed) throw new Error('Tool window closed.'); await assertInteractiveToolAuthority(options); }
-  const notify = () => { if (!closed) options.changed(); };
+  async function check() {
+    if (closed) throw new Error('Tool window closed.');
+    await assertInteractiveToolAuthority(options);
+    if (await isSessionArtifactDeleted(options.storageDirectory, options.sessionId, { kind: 'tool', id: instance.artifact.id })) {
+      throw new Error('This tool was deleted.');
+    }
+  }
+  const notify = (artifactsChanged = false) => { if (!closed) options.changed(artifactsChanged); };
   async function input(id: unknown, admitted = generation) {
     if (id === null) { state.input = null; return; }
     if (instance.definition.inputKind !== 'midi' || !isSafeStorageId(id)) throw new Error('Choose a saved MIDI.');
@@ -42,14 +67,15 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     state.input = { ref: { kind: 'artifact', id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed) };
   }
   async function catalog() {
-    const [tools, midi, presets, receipts] = await interactiveStorage(() => Promise.all([
+    const [tools, midi, presets, receipts, deletions] = await interactiveStorage(() => Promise.all([
       listToolArtifacts(options.storageDirectory, options.sessionId), listMidiArtifacts(options.storageDirectory, options.sessionId),
       listToolPresets(options.storageDirectory, options.sessionId, instance.artifact.id), listToolRunReceipts(options.storageDirectory, options.sessionId),
+      readSessionArtifactDeletions(options.storageDirectory, options.sessionId),
     ]));
     await check();
     return { versions: tools.filter(tool => tool.version.groupId === groupId).map(tool => ({ id: tool.id, name: tool.label, version: tool.version.number })),
       inputs: midi.map(item => ({ id: item.id, label: item.label })), presets,
-      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id).map(run => ({ ...run, saved: midi.some(item => item.id === run.outputMidiId) })) };
+      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletions.some(entry => entry.artifact.kind === 'midi' && entry.artifact.id === run.outputMidiId)).map(run => ({ ...run, saved: midi.some(item => item.id === run.outputMidiId) })) };
   }
   // Restore controls from the latest admitted run; recovery remains an explicit user operation.
   const previous = (await listToolRunReceipts(options.storageDirectory, options.sessionId)).filter(run => run.toolArtifactId === instance.artifact.id).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
@@ -61,6 +87,31 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
   const snapshot = () => JSON.parse(JSON.stringify(state)) as InteractiveToolState;
   return {
     snapshot,
+    async reconcileArtifacts(): Promise<boolean> {
+      if (closed) return false;
+      const deletions = await readSessionArtifactDeletions(options.storageDirectory, options.sessionId);
+      if (closed) return false;
+      if (deletions.length === reconciledDeletionCount) return true;
+      const unresolved = unresolvedRunId;
+      const run = unresolved ? await readToolRunReceipt(options.storageDirectory, options.sessionId, unresolved) : undefined;
+      if (closed) return false;
+      const deleted = (kind: 'tool' | 'midi', id: string | undefined) => id !== undefined && deletions.some(entry => entry.artifact.kind === kind && entry.artifact.id === id);
+      if (deleted('tool', instance.artifact.id)) return false;
+      const inputDeleted = deleted('midi', state.input?.ref.id);
+      const outputDeleted = deleted('midi', state.result?.saved?.artifactRef);
+      let stopped: Promise<void> | undefined;
+      if (inputDeleted || outputDeleted || unresolved === unresolvedRunId && deleted('midi', run?.outputMidiId)) {
+        ++generation;
+        if (inputDeleted) state.input = null;
+        delete state.result; delete state.error; unresolvedRunId = undefined; state.status = 'idle';
+        // Clear the current references before cancellation yields to another Run or source change.
+        stopped = instance.stop();
+      }
+      reconciledDeletionCount = deletions.length;
+      notify(true);
+      await stopped;
+      return !closed;
+    },
     language() { return uiLanguage; },
     updateLanguage(language: 'system' | 'en' | 'zh-CN') { if (uiLanguage !== language) { uiLanguage = language; notify(); } },
     async page() { await check(); const admitted = generation; const listing = await catalog(); if (admitted !== generation) throw new Error("Source changed."); return { ...(unresolvedRunId ? { unresolvedRunId } : {}), uiLanguage, state: snapshot(), html: instance.definition.html, inputKind: instance.definition.inputKind, ...listing }; },
@@ -101,7 +152,15 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const result = await instance.preview({ parameters: state.parameters, seed: state.seed, ...(state.input ? { inputArtifactId: state.input.ref.id } : {}) });
           await check(); if (current !== generation) throw new Error('Preview replaced.');
           state.result = result; state.status = 'ready'; notify(); return result;
-        } catch (error) { if (current === generation && !closed) { state.status = 'error'; state.error = 'The preview could not finish. Review the parameters and try again.'; notify(); } throw error; }
+        } catch (error) {
+          const failure = error instanceof ToolAlgorithmError ? new InteractivePreviewError(error.code) : error;
+          if (current === generation && !closed) {
+            state.status = 'error';
+            state.error = failure instanceof InteractivePreviewError ? failure.message : 'The preview could not finish. Review the parameters and try again.';
+            notify();
+          }
+          throw failure;
+        }
       }
       if (method === 'save' || method === 'recover') {
         exact(method === 'save' ? ['resultId'] : ['runId']);

@@ -84,6 +84,13 @@ export function interactionContextForScope(
     : undefined;
 }
 
+/** A Session list needs the bound object's name without reading Clip notes or device state. */
+export function contextLabelForScope(context: Api, scope: ConversationScope): string | undefined {
+  const object = findObjectForScope(context, scope);
+  return object ? scopeForObject(object, object instanceof Track ? object : undefined,
+    object instanceof Clip ? object : undefined).label : undefined;
+}
+
 function interactionContextForObject(
   object: DataModelObject<"1.0.0">,
   song?: Api["application"]["song"],

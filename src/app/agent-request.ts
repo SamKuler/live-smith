@@ -6,6 +6,7 @@ import { createLiveMutationExecution } from "./tools/live-tool-execution.js";
 import { createLiveSetGuard } from "../live/set-identity.js";
 import { ModelInputTooLargeError } from "../model/connection-error.js";
 import { artifactSourceInstructions,pendingArtifactParentFromEvents } from "../agent/artifact-contracts.js";
+import { isSessionArtifactDeleted } from "../storage/artifact-deletions.js";
 import { assertSessionArtifact } from "./session/session-artifacts.js";
 import type { ExtensionContext } from "@ableton-extensions/sdk";
 import { uiMessage,type UiMessage } from "../i18n/ui-message.js";
@@ -168,7 +169,9 @@ export async function handleAgentRequest(
   const prepareRequest = async () => {
     const priorEvents = await loadSessionContextEvents(storageDirectory,session.id);
     const recoveryEvents = await loadSessionRecoveryEvents(storageDirectory,session.id);
-    const parentCandidate = pendingArtifactParentFromEvents(await loadSessionCandidateContextEvents(storageDirectory,session.id));
+    const selectedParent = pendingArtifactParentFromEvents(await loadSessionCandidateContextEvents(storageDirectory,session.id));
+    const parentCandidate = selectedParent && !await isSessionArtifactDeleted(storageDirectory, session.id, selectedParent)
+      ? selectedParent : undefined;
     if (parentCandidate) await assertSessionArtifact({ storageDirectory, sessionId: session.id, projectKey,
       artifact: parentCandidate, signal: callbacks.signal });
     const skillContext = callbacks.skillContextSnapshot ??

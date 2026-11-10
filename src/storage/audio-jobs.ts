@@ -1,3 +1,4 @@
+import { isSessionArtifactDeleted, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { Buffer, isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import * as path from "node:path";
@@ -131,7 +132,8 @@ export async function listAudioJobs(
   const names = (await audioDirectoryEntries(directory)).filter((name) => name.endsWith(".job.json"));
   if (names.length > MAX_AUDIO_SESSION_JOBS) throw new AudioStorageError();
   const jobs: AudioJob[] = [];
-  for (const name of names) jobs.push(await readJob(directory, sessionId, name.slice(0, -9)));
+  const deleted = await deletedAudioIds(directory);
+  for (const name of names) jobs.push(await readJob(directory, sessionId, name.slice(0, -9), deleted));
   return jobs.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
 }
 
@@ -178,7 +180,7 @@ export async function updateAudioJob(
   });
 }
 
-async function readJob(directory: AudioDirectoryBinding, sessionId: string, jobId: string): Promise<AudioJob> {
+async function readJob(directory: AudioDirectoryBinding, sessionId: string, jobId: string, deletedIds?: ReadonlySet<string>): Promise<AudioJob> {
   requireSafeStorageId(jobId, "Audio job ID");
   const saved = await readAudioJson(directory, `${jobId}.job.json`, MAX_AUDIO_JOB_METADATA_BYTES);
   // Only historical LALAL separation records predate service identity. Reading
@@ -195,7 +197,9 @@ async function readJob(directory: AudioDirectoryBinding, sessionId: string, jobI
     ? addLegacyPluginToolIdentity(serviceNormalized)
     : serviceNormalized;
   if (!isAudioJob(job) || job.id !== jobId || job.sessionId !== sessionId) throw new AudioStorageError();
-  await verifyJobAssets(directory, job);
+  const deleted = deletedIds ?? await deletedAudioIds(directory);
+  job.outputAssets = job.outputAssets.filter(asset => !deleted.has(asset.id));
+  await verifyJobAssets(directory, job, deleted);
   return job;
 }
 
@@ -213,14 +217,20 @@ function addLegacyPluginToolIdentity(value: Record<string, unknown>): Record<str
   }
 }
 
-async function verifyJobAssets(directory: AudioDirectoryBinding, job: AudioJob): Promise<void> {
+async function deletedAudioIds(directory: AudioDirectoryBinding): Promise<ReadonlySet<string>> {
+  return new Set((await readSessionArtifactDeletions(directory.storageDirectory, path.basename(directory.directory)))
+    .filter(entry => entry.artifact.kind === "audio").map(entry => entry.artifact.id));
+}
+
+async function verifyJobAssets(directory: AudioDirectoryBinding, job: AudioJob, deletedIds?: ReadonlySet<string>): Promise<void> {
+  const deleted = deletedIds ?? await deletedAudioIds(directory);
   if (job.sourceAssetId !== undefined) {
-    const source = await readAudioAssetRecord(directory, job.sessionId, job.sourceAssetId);
+    const source = await readAudioAssetRecord(directory, job.sessionId, job.sourceAssetId, deleted);
     if (!source || source.jobId !== job.id || source.role !== "source" ||
         job.upload && source.sha256 !== job.upload.sourceSha256) throw new AudioStorageError();
   }
   for (const expected of job.outputAssets) {
-    const actual = await readAudioAssetRecord(directory, job.sessionId, expected.id);
+    const actual = await readAudioAssetRecord(directory, job.sessionId, expected.id, deleted);
     if (!actual || actual.jobId !== job.id || !isDeepStrictEqual(actual, expected)) throw new AudioStorageError();
   }
 }
@@ -478,9 +488,10 @@ export function isAudioAsset(value: unknown): value is AudioAsset {
 }
 
 export async function readAudioAssetRecord(
-  directory: AudioDirectoryBinding, sessionId: string, assetId: string,
+  directory: AudioDirectoryBinding, sessionId: string, assetId: string, deleted?: ReadonlySet<string>,
 ): Promise<AudioAsset | undefined> {
   requireSafeStorageId(assetId, "Audio asset ID");
+  if (deleted ? deleted.has(assetId) : await isSessionArtifactDeleted(directory.storageDirectory, sessionId, { kind: "audio", id: assetId })) return undefined;
   const asset = await readAudioJson(directory, `${assetId}.asset.json`, MAX_AUDIO_ASSET_METADATA_BYTES);
   if (asset === undefined) return undefined;
   if (!isAudioAsset(asset) || asset.id !== assetId || asset.sessionId !== sessionId) throw new AudioStorageError();

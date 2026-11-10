@@ -422,6 +422,7 @@ export function isWireAgentSession(value: unknown): value is ChatSessionSummary 
       "creativeBrief",
       "hasContent",
       "lastMessageAt",
+      "contextLabel",
       "createdAt",
       "updatedAt",
     ]) &&
@@ -443,6 +444,7 @@ export function isWireAgentSession(value: unknown): value is ChatSessionSummary 
       isWireSessionModelSelection(value.modelSelection)) &&
     (value.hasContent === undefined || typeof value.hasContent === "boolean") &&
     (value.lastMessageAt === undefined || typeof value.lastMessageAt === "string") &&
+    (value.contextLabel === undefined || typeof value.contextLabel === "string") &&
     typeof value.createdAt === "string" &&
     typeof value.updatedAt === "string";
 }

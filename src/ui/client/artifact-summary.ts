@@ -1,10 +1,11 @@
 import type { SessionArtifact, SessionArtifacts } from "../../app/session/session-artifacts.js";
+import { artifactKey, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { ChatSessionEvent } from "../chat-state.js";
 import { isSessionArtifacts } from "./wire-contracts/artifacts.js";
 import { createLocaleBindings } from "./locale-bindings.js";
 
 interface Dependencies {
-  getState(): { activeSessionId?: string; events?: ChatSessionEvent[] };
+  getState(): { activeSessionId?: string; events?: ChatSessionEvent[]; deletedArtifacts?: ArtifactRef[] };
   read(input: { sessionId: string; offset: number }, signal?: AbortSignal): Promise<unknown>;
   openArtifact(artifact: SessionArtifact): void;
 }
@@ -46,25 +47,28 @@ export function createArtifactSummary(deps: Dependencies) {
     return true;
   }
   function syncArtifactEvents() {
-    const events = deps.getState().events ?? [];
+    const state = deps.getState();
+    const events = state.events ?? [];
     const imports = new Set(events.flatMap(event => event.kind === "apply_requested" && event.applyOperation && (
       event.applyOperation.artifacts?.length || event.applyOperation.plan?.actions.some(action => "source" in action && action.source?.kind === "audio_asset")
     ) ? [event.applyOperation.id] : []));
-    const next = JSON.stringify(events.flatMap(event => {
+    const next = JSON.stringify([state.deletedArtifacts ?? [], events.flatMap(event => {
       if (event.artifacts || event.candidateSelection?.action === "primary") return [[event.id, event.artifacts, event.candidateSelection]];
       if (event.applyOperation && imports.has(event.applyOperation.id) && (event.kind === "apply_requested" || event.kind === "apply_result")) {
         return [[event.id, event.applyOperation.id, event.applyOperation.status]];
       }
       return [];
-    }));
+    })]);
     const changed = next !== artifactEventsKey; artifactEventsKey = next; return changed;
   }
   function renderRows() {
     const owner = sessionId;
     const present = new Set<string>();
     const focused = document.activeElement;
+    const deleted = new Set((deps.getState().deletedArtifacts ?? []).map(artifactKey));
     let position = list.firstElementChild;
     for (const artifact of snapshot?.artifacts ?? []) {
+      if (deleted.has(artifactKey(artifact.ref))) continue;
       const key = `${artifact.ref.kind}:${artifact.version?.groupId ?? artifact.ref.id}`; present.add(key);
       let row = rows.get(key);
       if (!row) {
@@ -119,11 +123,11 @@ export function createArtifactSummary(deps: Dependencies) {
   return {
     render() {
       const changed = syncSession(); const artifactsChanged = syncArtifactEvents();
-      bindings.refresh(root!); if ((changed || artifactsChanged) && visible) void read();
+      bindings.refresh(root!); if ((changed || artifactsChanged) && visible) { if (snapshot) renderRows(); void read(); }
     },
     setVisible(value: boolean) {
       const changed = syncSession(); const artifactsChanged = syncArtifactEvents(); const opening = value && !visible; visible = value;
-      if (!value) cancelRead(); else if (opening || changed || artifactsChanged) void read();
+      if (!value) cancelRead(); else if (opening || changed || artifactsChanged) { if (snapshot) renderRows(); void read(); }
     },
     invalidate(owner: string) { if (owner === sessionId && current(owner)) void read(); },
   };

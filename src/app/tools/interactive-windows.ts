@@ -1,3 +1,4 @@
+import { subscribeSessionStateInvalidations } from "../session/session-state-events.js";
 import { canonicalStorageDirectory } from "../../storage/scope.js";
 import { subscribeGlobalSettingsChanges } from "../chat/global-settings-events.js";
 import type { ExtensionContext } from '@ableton-extensions/sdk';
@@ -36,12 +37,20 @@ function createInteractiveWindows(context: Api, dependencies: { nativeHost?: Nat
       let nativeWindow: NativeChatWindow | undefined;
       const controller = createHostAbortController();
       const state = await createInteractiveWindowState({ storageDirectory, sessionId, toolArtifactId, projectKey, assertLiveSetCurrent, runner: lease.runner,
-        uiLanguage: settings.uiLanguage, locale: settings.uiLanguage === 'zh-CN' ? 'zh-CN' : 'en', changed: () => bridge?.publish() });
+        uiLanguage: settings.uiLanguage, locale: settings.uiLanguage === 'zh-CN' ? 'zh-CN' : 'en', changed: artifactsChanged => bridge?.publish(artifactsChanged) });
       const unsubscribe = subscribeGlobalSettingsChanges(storageDirectory, change => state.updateLanguage(change.uiLanguage));
       let closing: Promise<void> | undefined;
-      const entry = { close: () => closing ??= (async () => { unsubscribe(); controller.abort(); nativeWindow?.close(); await bridge?.close(); await nativeWindow?.closed; await state.close(); await lease.close(); windows.delete(entry); })() };
+      const entry = { close: () => closing ??= (async () => { unsubscribe(); unsubscribeArtifacts(); controller.abort(); nativeWindow?.close(); await bridge?.close(); await nativeWindow?.closed; await state.close(); await lease.close(); windows.delete(entry); })() };
+      let reconciliation = Promise.resolve();
+      const unsubscribeArtifacts = subscribeSessionStateInvalidations(storageDirectory, change => {
+        if (change.sessionId !== sessionId || change.target === 'tools' || closing) return;
+        reconciliation = reconciliation.then(async () => {
+          if (!closing && !await state.reconcileArtifacts()) await entry.close();
+        }).catch(() => { /* A later invalidation retries a failed local read. */ });
+      });
       windows.add(entry);
       try {
+        if (!await state.reconcileArtifacts()) throw new Error('This tool was deleted.');
         bridge = await startInteractiveWindowBridge({ state, storageDirectory, sessionId, native: settings.interfaceMode !== 'browser' && native.supported,
           ...(dependencies.revise ? { revise: () => dependencies.revise!(sessionId, state.snapshot().tool.id) } : {}) });
         if (settings.interfaceMode !== 'browser' && native.supported) {

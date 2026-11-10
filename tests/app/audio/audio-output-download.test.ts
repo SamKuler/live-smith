@@ -1,3 +1,4 @@
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import { interceptStoredWrites } from "../../storage/support/sqlite-fault-test-helpers.js";
 import { writeStoredTestFile } from "../../storage/support/stored-media-test-helpers.js";
 import { formatUiMessage } from "../../../src/i18n/ui-message.js";
@@ -164,4 +165,19 @@ test("a selected blob committed before a storage failure remains recoverable off
   assert.deepEqual(recovered.remoteOutputs, manifest);
   assert.deepEqual(h.calls, before);
   assert.deepEqual(h.calls.downloads, [clipIds[0]]);
+});
+
+test("deleted selected output stays absent from download controls and rejects a stale download before provider access", async t => {
+  const h = await retrievalHarness(t);
+  const job = await retrieveMusic(h.context, connection.id, clipIds);
+  const saved = await processing.downloadAudioOutput(h.context, job.id, clipIds[0]!);
+  await deleteStoredSessionArtifacts(h.directory, h.session.id, { artifact: { kind: "audio", id: saved.outputAssets[0]!.id }, scope: "version" }, () => {});
+  const before = { ...h.calls, downloads: [...h.calls.downloads] };
+  const view = (await processing.audioJobViews(h.directory, h.session.id))[0]!;
+  assert.deepEqual(view.remoteOutputs?.map(output => output.key), [clipIds[1]]);
+  await assert.rejects(processing.downloadAudioOutput(h.context, job.id, clipIds[0]!), /deleted/);
+  assert.deepEqual(h.calls, before);
+  const completed = await processing.downloadAudioOutput(h.context, job.id, clipIds[1]!);
+  assert.equal(completed.status, "completed");
+  assert.deepEqual(completed.outputAssets.map(asset => asset.role), ["music_alternative"]);
 });

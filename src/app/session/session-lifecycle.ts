@@ -1,4 +1,6 @@
 import { deleteSessionPluginAudioArtifacts, listSessionPluginAudioDirectoryIds } from "../../storage/audio-artifacts.js";
+import { deleteSessionArtifactDeletions, listSessionArtifactDeletionDirectoryIds } from "../../storage/artifact-deletions.js";
+import { reconcileSessionArtifactDeletions } from "../../storage/delete-artifacts.js";
 import { deleteSessionDeviceParameters, listSessionDeviceParameterDirectoryIds } from "../../storage/device-parameter-artifacts.js";
 import { throwIfAborted } from "../../runtime/host.js";
 import {
@@ -43,6 +45,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
     await deleteSessionMidiArtifacts(storageDirectory, sessionId);
     await deleteSessionDeviceParameters(storageDirectory, sessionId);
     await deleteSessionToolArtifacts(storageDirectory, sessionId);
+    await deleteSessionArtifactDeletions(storageDirectory, sessionId);
   };
 
   const remove = async (
@@ -114,6 +117,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
       ...await listSessionMidiArtifactDirectoryIds(storageDirectory),
       ...await listSessionDeviceParameterDirectoryIds(storageDirectory),
       ...await listSessionToolArtifactDirectoryIds(storageDirectory),
+      ...await listSessionArtifactDeletionDirectoryIds(storageDirectory),
       ...await listSessionAttachmentDirectoryIds(
         storageDirectory,
       ),
@@ -121,6 +125,13 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
         storageDirectory,
       ),
     ]);
+    if (storageDirectory) {
+      for (const sessionId of await listSessionArtifactDeletionDirectoryIds(storageDirectory)) {
+        if (existingSessionIds.has(sessionId)) {
+          await withSessionMutation(sessionId, undefined, () => reconcileSessionArtifactDeletions(storageDirectory, sessionId));
+        }
+      }
+    }
     for (const sessionId of [...orphanCandidates].sort()) {
       if (existingSessionIds.has(sessionId)) continue;
       await withSessionMutation(sessionId, undefined, async () => {

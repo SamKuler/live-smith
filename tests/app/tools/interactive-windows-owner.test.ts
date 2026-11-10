@@ -1,3 +1,5 @@
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
+import { invalidateSessionState } from "../../../src/app/session/session-state-events.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, realpath, rm, symlink, readFile } from 'node:fs/promises';
@@ -41,7 +43,7 @@ async function connect(url: string) {
   } };
 }
 
-test('alias-configured native tool owner shares chat fences, settings and exports; queued Stop leaves no durable save', async t => {
+test('native tool owner shares chat fences and closes on deletion while cancelling a queued save', { timeout: 15_000 }, async t => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'tool-owner-')));
   const alias = `${directory}-alias`;
   await symlink(directory, alias);
@@ -107,8 +109,27 @@ test('alias-configured native tool owner shares chat fences, settings and export
   const exported = await nativeInput!.prepareArtifact(binding, signal);
   try { assert.deepEqual(new Uint8Array(await readFile(exported.filePath)), (await readMidiArtifact(directory, session.id, saved.artifactRef)).bytes); }
   finally { await exported.discard(); }
+  const unsaved = await client!.call('run');
   const disconnected = new Promise<void>(resolve => client!.socket.once('close', resolve));
-  await owner.close();
-  await disconnected;
+  const deleting = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>();
+  const deletion = sessionMutationFence.run(key, async () => {
+    deleting.resolve(); await proceed.promise;
+    await deleteStoredSessionArtifacts(directory, session.id, { artifact: { kind: 'tool', id: tool.id }, scope: 'group' }, () => {});
+    invalidateSessionState(directory, { sessionId: session.id, source: Symbol('deleted') });
+    await disconnected;
+    await owner.close();
+    assert.equal(sessionMutationFence.queuedOrActiveCount(key), 1);
+  });
+  await deleting.promise;
+  const queued = Promise.withResolvers<void>();
+  const queueHook = t.mock.method(sessionMutationFence, 'run', function(this: typeof sessionMutationFence, ...args: Parameters<typeof run>) {
+    const result = Reflect.apply(run, this, args); queued.resolve(); return result;
+  });
+  const lateSave = client!.call('save', { resultId: unsaved.resultId }).then(value => ({ value }), error => ({ error }));
+  try {
+    await queued.promise; proceed.resolve(); await deletion;
+    assert.ok('error' in await lateSave);
+  } finally { queueHook.mock.restore(); proceed.resolve(); }
   assert.equal(client!.socket.readyState, WebSocket.CLOSED);
+  assert.equal((await listMidiArtifacts(directory, session.id)).some(artifact => artifact.id === saved.artifactRef), true);
 });

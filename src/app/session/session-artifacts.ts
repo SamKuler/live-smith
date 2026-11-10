@@ -1,4 +1,5 @@
 import { listToolArtifacts, readToolArtifact } from "../../storage/tool-artifacts.js";
+import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
 import { MAX_MIDI_ARTIFACT_OVERVIEW_NOTES, artifactKey, artifactVersion, pendingArtifactParentFromEvents, primaryArtifactsFromEvents, type ArtifactRef, type ArtifactSelection, type ArtifactVersion, type ArtifactVersionSummary } from "../../agent/artifact-contracts.js";
 import { audioOutputDescriptor } from "../../audio-services/audio-output.js";
 import type { MidiPreviewNote } from "../../agent/action-preview.js";
@@ -191,7 +192,9 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     if (!source || createdAt < source.startedAt || createdAt > source.endedAt) return {};
     return { generation: source.generation, ...(source.parent ? { parent: source.parent } : {}) };
   };
-  const continuation = pendingArtifactParentFromEvents(events);
+  const selectedContinuation = pendingArtifactParentFromEvents(events);
+  const continuation = selectedContinuation && !await isSessionArtifactDeleted(input.storageDirectory, input.sessionId, selectedContinuation)
+    ? selectedContinuation : undefined;
   const jobMap = new Map(jobs.map((job) => [job.id, job]));
   const summaries: SessionArtifact[] = [
     ...tools.map((artifact): SessionArtifact => ({ ref: { kind: "tool", id: artifact.id }, label: artifact.label,

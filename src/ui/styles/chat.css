@@ -74,7 +74,8 @@ h1 {
 }
 
 main {
-  @apply relative grid min-h-0 overflow-hidden;
+  /* Clip animated panes without letting section navigation scroll the workspace. */
+  @apply relative grid min-h-0 overflow-clip;
   grid-template-columns: var(--sessions-pane-width) minmax(0, 1fr);
   transition: grid-template-columns var(--motion-pane) var(--motion-easing);
 }
@@ -294,38 +295,42 @@ button.session-row[aria-pressed="true"]:not(:disabled):hover {
   letter-spacing: 0.04em;
 }
 
-.session-menu-button {
-  @apply absolute z-[2] grid size-[22px] place-items-center border-0 bg-transparent p-0 text-[16px] text-quiet opacity-[0.62];
-  top: 7px;
-  right: 7px;
+.session-menu-button,
+.artifact-menu-button {
+  @apply grid size-[22px] place-items-center border-0 bg-transparent p-0 text-[16px] text-quiet opacity-[0.62];
   line-height: 1;
 }
 
-.session-menu-button:not(:disabled):hover,
-.session-menu-button[aria-expanded="true"],
-.session-menu-button:focus-visible {
+.session-menu-button {
+  @apply absolute z-[2];
+  top: 7px;
+  right: 7px;
+}
+
+:is(.session-menu-button, .artifact-menu-button):is(:not(:disabled):hover, [aria-expanded="true"], :focus-visible) {
   @apply bg-focus-soft text-text opacity-100;
 }
 
-.session-action-menu {
+.session-action-menu,
+.artifact-action-menu {
   @apply fixed left-0 top-0 z-[80] grid min-w-[116px] rounded-control border-0 bg-canvas p-1;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.38);
 }
 
-.session-action-menu[hidden] {
+.session-action-menu[hidden],
+.artifact-action-menu[hidden] {
   @apply hidden;
 }
 
-.session-action-menu button {
+:is(.session-action-menu, .artifact-action-menu) button {
   @apply min-h-control-compact w-full rounded-[3px] bg-transparent px-2 py-0 text-left text-label text-text;
 }
 
-.session-action-menu button:hover,
-.session-action-menu button:focus-visible {
+:is(.session-action-menu, .artifact-action-menu) button:is(:hover, :focus-visible) {
   background: #4b4b4b;
 }
 
-.session-action-menu .danger-text {
+:is(.session-action-menu, .artifact-action-menu) .danger-text {
   color: #ff8d7a;
 }
 
@@ -1620,6 +1625,15 @@ details.timeline-item > .timeline-content {
   background: rgba(255, 110, 87, 0.1);
 }
 
+.composer-artifact-source {
+  @apply mt-1 ms-2 flex min-w-0 items-center gap-1 justify-self-start rounded-control bg-composer-control ps-1.5 text-small text-muted;
+  max-width: calc(100% - 16px);
+}
+
+.composer-artifact-source[hidden] { @apply hidden; }
+.composer-artifact-source-label { @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap; }
+.composer-artifact-source > button { @apply shrink-0; }
+
 .composer-surface > textarea {
   @apply h-auto min-h-[38px] overflow-y-auto bg-field px-[10px] py-2;
   max-height: min(160px, 24vh);
@@ -1627,7 +1641,7 @@ details.timeline-item > .timeline-content {
   border-radius: 9px 9px 0 0;
 }
 
-.composer-surface:has(.composer-shortcuts:not([hidden])) > textarea {
+.composer-surface:has(.composer-shortcuts:not([hidden]), .composer-artifact-source:not([hidden])) > textarea {
   border-radius: 0;
 }
 
@@ -2076,6 +2090,9 @@ details.timeline-item > .timeline-content {
 .artifact-detail .parameter-table-scroll { overflow-x: auto; }
 .artifact-body { min-width: 0; max-width: 1080px; margin: 0 auto; }
 .artifact-detail-heading { display: block; border: 0; padding: 0; margin-bottom: 18px; background: transparent; }
+.artifact-detail-heading:has(.artifact-menu-shell) { display: grid; align-items: start; }
+.artifact-menu-button { @apply size-7; }
+.artifact-action-menu { max-width: calc(100vw - 12px); }
 .artifact-detail-heading h2 { font-size: 22px; line-height: 1.35; overflow-wrap: anywhere; margin: 0 0 8px; }
 .artifact-detail-heading p { margin: 0; overflow-wrap: anywhere; }
 .artifact-card { @apply grid min-w-0 content-start gap-4; }

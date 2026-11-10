@@ -1,4 +1,5 @@
 import type { AudioParameterPanel } from "../plugins/builtins/parameter-panel.js";
+import type { ArtifactRef } from "../agent/artifact-contracts.js";
 import { safeAttachmentDisplayFileName } from "../attachments/contracts.js";
 import type { AudioJobView } from "../audio-services/contracts.js";
 import { isStandaloneMcpConnection, type IntegrationConnectionsView } from "../plugins/integration-connections.js";
@@ -48,6 +49,8 @@ export interface ChatSessionSummary extends AgentSession {
   /** Derived display metadata; never part of the stored Session record. */
   hasContent?: boolean;
   lastMessageAt?: string;
+  /** Current bound-object label for display; saved scope and Session title remain independent. */
+  contextLabel?: string;
 }
 
 export type ChatLiveContext =
@@ -95,6 +98,9 @@ export interface ChatDialogState {
   activeSessionId: string;
   approvalMode: ApprovalMode;
   events: ChatSessionEvent[];
+  deletedArtifacts?: ArtifactRef[];
+  /** Explicit null means the next initial message has no selected artifact source. */
+  pendingArtifactSource?: ArtifactRef | null;
   eventHistory?: ChatEventHistory;
   sessionAttachments?: PersistedSessionAttachmentRef[];
   latestBriefProposal?: ChatSessionEvent | null;

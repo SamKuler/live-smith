@@ -1,3 +1,4 @@
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -6,6 +7,7 @@ import { interactiveWindowFixture } from '../../app/tools/support/window-fixture
 import { waitForCondition as wait } from '../support/chat-dialog.test-harness.js';
 import type { InteractiveToolUiSdk } from '../../../src/tools/author-contract.js';
 import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
+import { ToolAlgorithmError } from '../../../src/runtime/tool-algorithm-contract.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
@@ -25,6 +27,23 @@ async function setup(t: test.TestContext, systemLocale = false) {
   const button = (id: string) => dom.window.document.getElementById(id) as HTMLButtonElement;
   return { fixture, dom, button, errors };
 }
+
+test('real tool document shows a localized timeout and clears it after retry', async t => {
+  const { fixture, dom, button, errors } = await setup(t, true);
+  const runtime = fixture.options.runner;
+  t.mock.method(runtime, 'run', () => { throw new ToolAlgorithmError('timeout', 'runner diagnostic'); }, { times: 1 });
+  const error = dom.window.document.getElementById('error')!;
+  button('run').click();
+  await waitForCondition(() => error.textContent?.includes('工具运行超时') === true);
+  assert.equal(button('save').disabled, true);
+  assert.equal(button('run').disabled, false);
+
+  button('run').click();
+  await waitForCondition(() => !button('save').disabled);
+  assert.equal(error.textContent, '');
+  assert.ok(dom.window.document.querySelectorAll('.piano-roll-note').length > 0);
+  assert.deepEqual(errors, []);
+});
 
 test('real tool document previews, saves and recovers a result in its own version', async t => {
   const { fixture, dom, button, errors } = await setup(t);
@@ -246,4 +265,27 @@ for (const chinese of [false, true]) test(`actual socket disconnect retains ${ch
   assert.equal(dom.window.document.getElementById('presetOptions')!.hidden, true);
   assert.equal(name.value, '');
   assert.deepEqual(await listToolPresets(fixture.directory, fixture.session.id, fixture.tool.id), []);
+});
+
+test('deletion refreshes the real tool window catalog and clears export controls without recreating output', async t => {
+  const { fixture, dom, button, errors } = await setup(t);
+  button('run').click();
+  await waitForCondition(() => !button('save').disabled);
+  button('save').click();
+  await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
+  const saved = fixture.state.snapshot().result!.saved!;
+  const runs = dom.window.document.getElementById('runs') as HTMLSelectElement;
+  await waitForCondition(() => runs.options.length > 1);
+  await deleteStoredSessionArtifacts(fixture.directory, fixture.session.id, { artifact: { kind: 'midi', id: saved.artifactRef }, scope: 'version' }, () => {});
+  await fixture.state.reconcileArtifacts();
+  await waitForCondition(() => runs.options.length === 1 && dom.window.document.getElementById('export')!.hidden);
+  assert.equal(button('save').disabled, true);
+  assert.equal(dom.window.document.getElementById('savedResults')!.hidden, true);
+  assert.equal(dom.window.document.getElementById('recover')!.hidden, true);
+  button('run').click();
+  await waitForCondition(() => !button('save').disabled);
+  button('save').click();
+  await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
+  assert.notEqual(fixture.state.snapshot().result!.saved!.artifactRef, saved.artifactRef);
+  assert.deepEqual(errors, []);
 });

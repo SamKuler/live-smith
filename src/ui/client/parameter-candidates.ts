@@ -39,6 +39,10 @@ export function createParameterCandidates(deps: Dependencies, owner: string, pre
     } finally { if (opening === controller) opening = undefined; }
   }
   async function load() {
+    if (!refs.length) {
+      status.hidden = false; bindings.text(status, () => t("Deleted artifact")); retry.hidden = true;
+      return;
+    }
     if (!current() || !visible) return;
     reading?.abort(); const controller = new window.AbortController(); reading = controller;
     loaded = false; retry.hidden = true; status.hidden = false; bindings.text(status, () => t("Loading sound choices…")); syncBusy();
@@ -85,9 +89,16 @@ export function createParameterCandidates(deps: Dependencies, owner: string, pre
     if (entries.some((entry) => entry.isIntersecting)) { visible = true; observer!.disconnect(); void load(); }
   }, { rootMargin: "200px" }) : undefined;
   retry.addEventListener("click", () => { void load(); });
-  if (observer) observer.observe(root); else { visible = true; void load(); }
+  if (observer && refs.length) observer.observe(root); else { visible = true; void load(); }
   return { element: root,
-    setReferences(value: readonly ArtifactRef[]) { const next = JSON.stringify(value); if (signature === next) return; refs = [...value]; signature = next; loaded = false; void load(); },
+    setReferences(value: readonly ArtifactRef[]) {
+      const next = JSON.stringify(value);
+      if (signature === next) return;
+      refs = [...value]; signature = next; loaded = false;
+      reading?.abort(); reading = undefined; opening?.abort(); opening = undefined;
+      for (const card of cards.values()) { card.view.dispose(); card.element.remove(); }
+      cards.clear(); void load();
+    },
     setBusy(value: boolean) { busy = value; syncBusy(); },
     refreshLocale() { bindings.refresh(root); for (const card of cards.values()) card.view.update(); },
     invalidateParameters() { for (const card of cards.values()) card.view.invalidate(); },

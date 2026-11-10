@@ -13,6 +13,7 @@ import { createHostAbortController } from "../../../src/runtime/host.js";
 import { appendSessionEvent, loadSessionEvents, type SessionEvent } from "../../../src/storage/events.js";
 import { inspectMidiArtifacts, midiArtifactVersion, readMidiArtifact, saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createSession } from "../../../src/storage/sessions.js";
+import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import { midiBytes, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import { modelMessageText } from "../../model/support/model-message-test-helpers.js";
 import { liveContextPresentationFixture } from "../context/support/live-context.test-harness.js";
@@ -121,6 +122,26 @@ test("an admitted chat revision stays bound to v1 when historical preferences an
   const candidate = (await listSessionArtifacts(h.input)).artifacts.find((entry) => entry.ref.id === ref)!;
   assert.deepEqual(candidate.parent, a);
   assert.equal(candidate.generation?.requestEventId, user.id);
+  h.assertLiveUnchanged();
+});
+
+test("a deleted selected source allows the next request to author a fresh MIDI work", async t => {
+  const h = await setup(t);
+  const source = await h.seed("Old source", 60);
+  await selectSessionArtifact({ ...h.input, selection: { action: "continue", candidate: { kind: "midi", id: source.id } } });
+  await deleteStoredSessionArtifacts(h.directory, h.session.id, { artifact: { kind: "midi", id: source.id }, scope: "group" }, () => {});
+  let turns = 0;
+  let id = "";
+  await h.run(async request => {
+    if (++turns === 1) return call("fresh-score", "save_midi_artifact", authored());
+    id = JSON.parse(modelMessageText(request.agentMessages.at(-1))).artifacts[0].artifactRef;
+    return done();
+  });
+  const result = await readMidiArtifact(h.directory, h.session.id, id);
+  assert.deepEqual(midiArtifactVersion(result.artifact), { groupId: id, number: 1 });
+  const user = (await loadSessionEvents(h.directory, h.session.id)).findLast(event => event.kind === "user");
+  assert.ok(user);
+  assert.equal(user.parentCandidate, undefined);
   h.assertLiveUnchanged();
 });
 

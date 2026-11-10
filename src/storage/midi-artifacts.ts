@@ -1,3 +1,4 @@
+import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { isMcpToolActor, type ToolActor } from "../agent/tool-actor.js";
 import { openVerifiedStoredStream, type SessionFileExport } from "./file-export.js";
 import { allocateArtifactVersion, artifactVersion, isArtifactLabel, isArtifactVersion, type ArtifactPluginSource, type ArtifactVersion } from "../agent/artifact-contracts.js";
@@ -195,6 +196,7 @@ export async function assertToolMidiPublicationCapacity(
     await requireSession(storageDirectory, sessionId);
     const directory = await bindSessionDirectory(storageDirectory, sessionId, true);
     const entries = await readArtifacts(directory!);
+    if (await isSessionArtifactDeleted(storageDirectory, sessionId, { kind: "midi", id: outputMidiId })) throw new MidiArtifactStorageError("This MIDI artifact was deleted.");
     if (entries.records.some(entry => entry.id === outputMidiId)) return;
     await assertPublicationCapacity(directory!, entries, byteLength, outputMidiId);
   });
@@ -248,6 +250,7 @@ async function publishMidiArtifact(
     const directory = await bindSessionDirectory(storageDirectory, sessionId, true);
     const entries = await readArtifacts(directory!);
     if (fixedId) {
+      if (await isSessionArtifactDeleted(storageDirectory, sessionId, { kind: "midi", id: fixedId })) throw new MidiArtifactStorageError("This MIDI artifact was deleted.");
       const existing = entries.records.find(entry => entry.id === fixedId);
       const previousBytes = await storedEntry(storageDirectory, blobPath(directory!, fixedId));
       if (existing) {
@@ -266,12 +269,15 @@ async function publishMidiArtifact(
         }
       }
     }
+    if (input.source?.kind === "tool" && await isSessionArtifactDeleted(storageDirectory, sessionId, { kind: "tool", id: input.source.toolArtifactId })) {
+      throw new MidiArtifactStorageError("This interactive tool was deleted.");
+    }
     for (const ref of [input.revisionOf, input.groupWith]) {
       if (ref && !entries.artifacts.some((entry) => entry.id === ref)) {
         throw new MidiArtifactStorageError("The source MIDI version is unavailable in this Session.");
       }
     }
-    try { artifact.version = allocateArtifactVersion(artifact.id, entries.records, input); }
+    try { artifact.version = allocateArtifactVersion(artifact.id, [...entries.records, ...await deletedArtifactVersions(storageDirectory, sessionId, "midi")], input); }
     catch (error) { throw new MidiArtifactStorageError(error instanceof Error ? error.message : undefined); }
     await assertPublicationCapacity(directory!, entries, bytes.byteLength, fixedId);
     throwIfAborted(input.signal);
@@ -388,7 +394,7 @@ export async function cloneMidiMaterial(
   input: { artifact: MidiArtifact; source: LibraryImportSource; label: string; key: string; signal: AbortSignal; assertCurrent(): Promise<void>; assertPublicationCurrent(): void },
 ): Promise<MidiArtifact> {
   requireActiveStorageTransaction(transaction, storageDirectory);
-  const id = `midi_${materialIdentity([sessionId, input.source.entryId])}`;
+  const id = await libraryArtifactCopyId(storageDirectory, sessionId, { kind: "midi", id: `midi_${materialIdentity([sessionId, input.source.entryId])}` });
   const directory = (await bindSessionDirectory(storageDirectory, sessionId, true))!;
   const existing = await readMetadata(directory, id);
   if (existing) {
@@ -433,6 +439,22 @@ export async function midiArtifactExport(storageDirectory: string, sessionId: st
   };
 }
 
+/** Metadata snapshot for version allocation and deletion under the owning storage queue. */
+export async function listMidiArtifactRecords(storageDirectory: string, sessionId: string): Promise<MidiArtifact[]> {
+  await requireSession(storageDirectory, sessionId);
+  const directory = await bindSessionDirectory(storageDirectory, sessionId);
+  return directory ? (await readArtifacts(directory)).records : [];
+}
+
+export async function removeMidiArtifactFiles(transaction: StorageTransactionContext, storageDirectory: string, sessionId: string, id: string): Promise<void> {
+  requireActiveStorageTransaction(transaction, storageDirectory);
+  requireSafeStorageId(id, "MIDI artifact ID");
+  const directory = await bindSessionDirectory(storageDirectory, sessionId);
+  if (!directory) return;
+  await removeStoredEntry(storageDirectory, blobPath(directory, id));
+  await removeStoredEntry(storageDirectory, metadataPath(directory, id));
+}
+
 export async function deleteSessionMidiArtifacts(
   storageDirectory: string | undefined,
   sessionId: string,
@@ -468,14 +490,16 @@ async function readArtifacts(directory: DirectoryBinding): Promise<MidiArtifactL
   hasLegacyContinuation: boolean;
 }> {
   const entries = await listStoredChildren(directory.storageDirectory, directory.path);
+  const deleted = new Set((await readSessionArtifactDeletions(directory.storageDirectory, path.basename(directory.path))).filter(entry => entry.artifact.kind === "midi").map(entry => entry.artifact.id));
   const metadataIds = entries.filter((name) => name.endsWith(".midi.json")).map((name) => name.slice(0, -10));
   const artifacts: MidiArtifact[] = [];
   const records: MidiArtifact[] = [];
   let unavailableCount = 0;
   let hasLegacyContinuation = false;
   for (const id of metadataIds) {
+    if (deleted.has(id)) continue;
     if (!isSafeStorageId(id)) throw new MidiArtifactStorageError();
-    const artifact = await readMetadata(directory, id);
+    const artifact = await readMetadata(directory, id, deleted);
     if (!artifact) throw new MidiArtifactStorageError();
     records.push(artifact);
     const blob = await storedEntry(directory.storageDirectory, blobPath(directory, id));
@@ -532,7 +556,8 @@ async function storedMidiBytes(directory: DirectoryBinding): Promise<number> {
   return total;
 }
 
-async function readMetadata(directory: DirectoryBinding, id: string): Promise<MidiArtifact | undefined> {
+async function readMetadata(directory: DirectoryBinding, id: string, deleted?: ReadonlySet<string>): Promise<MidiArtifact | undefined> {
+  if (deleted ? deleted.has(id) : await isSessionArtifactDeleted(directory.storageDirectory, path.basename(directory.path), { kind: "midi", id })) return undefined;
   let bytes: Uint8Array;
   try { bytes = await readPrivateFile(directory.storageDirectory, metadataPath(directory, id), MAX_MIDI_METADATA_BYTES); }
   catch (error) { if (isMissingFileError(error)) return undefined; throw error; }
