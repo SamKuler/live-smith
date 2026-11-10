@@ -1,9 +1,11 @@
 import { toolAlgorithmFixture } from "./support/tool-algorithm-harness.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readdir, rm, readFile, chmod } from "node:fs/promises";
-import { join } from "node:path";
-import { platform } from "node:process";
+import { readdir, rm, readFile, chmod, symlink, realpath } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { platform, execPath } from "node:process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
@@ -17,6 +19,36 @@ const code = (expected: string) => (error: unknown): boolean => {
   assert.equal((error as { code?: string }).code, expected);
   return true;
 };
+
+test("algorithm runs with the operating system temporary directory when the host omits one", async t => {
+  const { createRuntime } = await fixture(t);
+  const runtime = createRuntime();
+  t.after(() => runtime.dispose());
+  assert.deepEqual(await runtime.run(request("function generate({parameters}){return {pitch:parameters.pitch}}", { parameters: { pitch: 36 } })), { pitch: 36 });
+});
+
+test("permission-limited staging keeps its authorized alias while the child reads the resolved runner", { skip: platform === "win32" }, async t => {
+  const { file, stage } = await fixture(t);
+  const alias = join(dirname(file), "stage-alias");
+  await symlink(await realpath(stage), alias);
+  const script = `
+    const {createToolAlgorithmRuntime} = require(process.argv[1]);
+    const fs = require('node:fs/promises');
+    (async () => {
+      const root = process.argv[2];
+      if (process.permission.has('fs.write', await fs.realpath(root))) throw new Error('Canonical parent write was unexpectedly authorized');
+      const runtime = createToolAlgorithmRuntime({temporaryDirectory:root});
+      try { console.log(JSON.stringify(await runtime.run({source:'function generate(){return {pitch:36}}',input:null,parameters:{},seed:0}))); }
+      finally { await runtime.dispose(); }
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `;
+  const { stdout } = await promisify(execFile)(execPath, [
+    "--permission", `--allow-fs-read=${await realpath(file)}`, `--allow-fs-read=${alias}`, `--allow-fs-write=${alias}`,
+    "--allow-child-process", "-e", script, await realpath(file), alias,
+  ]);
+  assert.deepEqual(JSON.parse(stdout), { pitch: 36 });
+  assert.deepEqual(await readdir(stage), []);
+});
 
 async function waitForStaging(stage: string): Promise<void> {
   for (let i = 0; i < 100; i++) { if ((await readdir(stage)).length) return; await delay(10); }

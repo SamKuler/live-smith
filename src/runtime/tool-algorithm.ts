@@ -3,6 +3,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, writeFile, rm, realpath } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import process from "node:process";
 import { setTimeout, clearTimeout } from "node:timers";
 import {
@@ -23,8 +24,8 @@ export interface ToolAlgorithmRuntime {
 
 /** Own one runtime per extension activation and dispose it during shutdown. */
 export function createToolAlgorithmRuntime(options: {
-  temporaryDirectory: string;
-}): ToolAlgorithmRuntime {
+  temporaryDirectory?: string | undefined;
+} = {}): ToolAlgorithmRuntime {
   const jobs = new Set<{ cancel: () => void; done: Promise<unknown> }>();
   const children = new Map<ChildProcessWithoutNullStreams, string>();
   let disposed = false;
@@ -52,12 +53,14 @@ export function createToolAlgorithmRuntime(options: {
         try {
           if (cancelled) throw failure("cancelled", "Algorithm execution was cancelled.");
           const payload = encodeRequest(request);
-          directory = await mkdtemp(join(await realpath(options.temporaryDirectory), "live-smith-tool-"));
+          directory = await mkdtemp(join(options.temporaryDirectory ?? tmpdir(), "live-smith-tool-"));
           const executable = join(directory, "runner.cjs");
           await writeFile(executable, __LIVE_SMITH_TOOL_RUNNER_SCRIPT__, { mode: 0o600 });
+          // Preserve the host-authorized staging path; the child grants access to its resolved entry.
+          const childExecutable = await realpath(executable);
           if (cancelled) throw failure("cancelled", "Algorithm execution was cancelled.");
           const child = spawn(process.execPath, [
-            "--permission", `--allow-fs-read=${executable}`, "--max-old-space-size=128", executable,
+            "--permission", `--allow-fs-read=${childExecutable}`, "--max-old-space-size=128", childExecutable,
           ], { cwd: directory, env: {}, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
           if (children.size === 0) process.on("exit", onExit);
           children.set(child, directory);

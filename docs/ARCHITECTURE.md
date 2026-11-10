@@ -22,7 +22,9 @@ MIDI 已发布而回执完成写入失败时返回已保存文件与 pending 状
 
 Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立工具实例共同
 使用两个执行名额。每次执行启动独立的 Node 子进程，在 QuickJS 中进行同步 JSON
-计算。算法的内存上限为 64 MiB，执行上限为 2 秒，输入和输出各限 8 MiB，外层进程
+计算。临时文件优先使用 SDK 提供的目录，未提供时使用系统临时目录中的独立子目录。
+父进程沿宿主授权的路径写入和清理，子进程仅获准读取解析后的 runner 文件。
+算法的内存上限为 64 MiB，执行上限为 2 秒，输入和输出各限 8 MiB，外层进程
 截止时间为 5 秒。独立请求测试可以注入 runner；未注册 activation 的调用使用
 请求自有的惰性 runner，并在请求关闭时 dispose。SDK 没有 activation shutdown 回调，
 共享 runner 的最终清理由进程退出钩子承担。工具源码和 HTML 通过精确读取获得，目录
