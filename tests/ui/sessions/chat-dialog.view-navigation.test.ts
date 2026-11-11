@@ -5,13 +5,33 @@ import { createChatBridge, type ChatBridgeOptions } from "../../../src/app/chat/
 import { openBridgeEvents, type BridgeEvents } from "../../app/chat/support/bridge-events.js";
 import type { ChatBridgeState, ChatSessionEvent } from "../../../src/ui/chat-state.js";
 
-const bridge = { baseUrl: "http://bridge.test", token: "test-token", viewId: "view-1" };
+const bridge = { baseUrl: "http://bridge.test", token: "test-token", viewId: "view-1", hostMode: "browser" as const };
 const peerCommand = { id: "peer-import", sessionId: "session-1", stopping: false };
 
 function sessionsState() {
   const state = stateFixture(); state.openSettingsOnLoad = false;
   state.sessions[1]!.title = "Second Session";
   return state;
+}
+
+for (const hostMode of ["native", "modal"] as const) {
+  test(`${hostMode} Session navigation preserves the host-authorized document URL`, async () => {
+    let authorizedUrl = "";
+    const h = await createDialogHarness(sessionsState(), { ...bridge, hostMode }, { beforeParse(window) {
+      window.history.replaceState(null, "", "/chat?token=test-token");
+      authorizedUrl = window.location.href;
+    } });
+    try {
+      assert.equal(h.window.location.href, authorizedUrl);
+      h.click('[data-session-id="session-2"] .session-row'); await h.settle();
+      assert.equal(h.document.querySelector('[data-session-id="session-2"] .session-row')?.getAttribute("aria-pressed"), "true");
+      assert.equal(h.window.location.href, authorizedUrl);
+      h.emitServerEventError(); h.emitServerEventOpen(); await h.settle();
+      assert.equal(h.window.location.href, authorizedUrl);
+      assert.equal(new Headers(h.calls.filter(call => call.path === "/state").at(-1)!.headers).get("X-Live-Smith-View-Id"), bridge.viewId);
+      assert.deepEqual(h.errors, []);
+    } finally { h.close(); }
+  });
 }
 
 test("the page URL restores only the canonical Session while requests retain this document's view identity", async () => {

@@ -71,7 +71,7 @@
         throw new Error(t("Initial Live Smith state is invalid."));
       }
       function syncPageSession() {
-        if (!bridgeConfig?.viewId || window.location.pathname !== "/chat") return;
+        if (bridgeConfig?.hostMode !== "browser" || !bridgeConfig.viewId || window.location.pathname !== "/chat") return;
         const url = new URL(window.location.href);
         const sessionId = activeSessionId();
         if (sessionId) url.searchParams.set("sessionId", sessionId);
