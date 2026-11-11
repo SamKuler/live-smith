@@ -130,6 +130,7 @@ test("Library filters and search bind audio and tool previews to the selected fa
     await waitForCondition(() => waveforms.length === 1, "Expected the retained WAV waveform request");
     assert.equal(detail().textContent?.includes("移出素材库"), true);
     click("移出素材库");
+    h.click("#appConfirmationAccept");
     await waitForCondition(() => detail().textContent?.includes("Chord tool"), "Expected the remaining tool");
     await waitButton("用于当前对话");
     assert.match(detail().textContent!, /Wide voicings/u);
@@ -163,4 +164,163 @@ test("switching language keeps the selected Library row's authored name and loca
     assert.match(selectedRow()?.textContent ?? "", /Chord tool.*工具 · v2/u);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
+});
+
+async function holdLibrary(h: Awaited<ReturnType<typeof setup>>['h'], action: MaterialLibraryRequest['action'], reject = false) {
+  const original = h.window.fetch;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+    if (new URL(String(target)).pathname !== '/material-library' || JSON.parse(String(init?.body)).action !== action) return original(target, init);
+    const result = reject ? undefined : await original(target, init);
+    started.resolve(); await release.promise;
+    if (reject) throw new Error('Library request failed');
+    return result;
+  } });
+  return { started: started.promise, release: () => release.resolve() };
+}
+
+for (const action of ['use', 'remove'] as const) test(`Library ${action} binds its completion to the requested entry while browsing another`, async () => {
+  const { h, requests, click, waitButton, detail, ownedReads } = await setup([midiMaterial, toolMaterial]);
+  const held = await holdLibrary(h, action);
+  try {
+    await waitButton('Remove from Library'); click('Material Library'); await waitButton('Use in this chat');
+    click(action === 'use' ? 'Use in this chat' : 'Remove from Library');
+    if (action === 'remove') h.click('#appConfirmationAccept');
+    await held.started;
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${toolMaterial.label} · v2"]`)!.click();
+    await waitForCondition(() => detail().textContent?.includes('Wide voicings'), 'Expected browsing tool B');
+    held.release();
+    if (action === 'use') {
+      await waitButton('Import into Live');
+      assert.deepEqual(ownedReads, ['midi-copied']);
+      assert.match(detail().textContent!, /Lead line/);
+    } else {
+      await waitButton('Use in this chat');
+      assert.match(detail().textContent!, /Chord tool/);
+      assert.equal(h.document.querySelectorAll('#artifactCatalog .artifact-open').length, 1);
+    }
+    assert.equal(requests.filter(request => request.action === action).length, 1);
+    assert.deepEqual(h.errors, []);
+  } finally { held.release(); h.close(); }
+});
+
+for (const leave of ['workspace', 'session', 'error'] as const) test(`late Library completion after ${leave} uses the shared status without navigation`, async () => {
+  const { h, click, waitButton, ownedReads } = await setup([toolMaterial]);
+  const held = await holdLibrary(h, 'use', leave === 'error');
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    click('Use in this chat'); await held.started;
+    h.click('#closeArtifactsButton');
+    if (leave === 'session') { h.click('.session-entry[data-session-id="session-2"] .session-row'); await h.settle(); }
+    held.release();
+    await waitForCondition(() => Boolean(h.document.getElementById('status')!.textContent?.includes(leave === 'error' ? 'Try again.' : 'Added “Chord tool”')), 'Expected late completion status');
+    assert.deepEqual(ownedReads, []);
+    assert.equal(commandCalls(h).some(call => (call.body as { kind?: string }).kind === 'open_tool'), false);
+    assert.equal(h.document.getElementById('artifactLibrary')!.closest<HTMLElement>('[hidden]') !== null, true);
+    assert.deepEqual(h.errors, []);
+  } finally { held.release(); h.close(); }
+});
+
+test('Library removal confirms consequences, restores Cancel focus and preserves retained items', async () => {
+  const { h, requests, click, waitButton, button, detail } = await setup([toolMaterial]);
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    const remove = button('Remove from Library')!;
+    remove.focus(); remove.click();
+    assert.equal(h.document.activeElement?.id, 'appConfirmationCancel');
+    assert.match(h.document.getElementById('appConfirmationMessage')!.textContent!, /presets.*Existing chat copies are kept/);
+    assert.equal(requests.some(request => request.action === 'remove'), false);
+    h.click('#appConfirmationCancel');
+    assert.equal(h.document.activeElement, remove);
+    assert.match(detail().textContent!, /Wide voicings/);
+    assert.equal(requests.some(request => request.action === 'remove'), false);
+    await h.settle(); remove.click(); h.click('#appConfirmationAccept');
+    await waitForCondition(() => Boolean(h.document.querySelector('.artifact-list-feedback')?.textContent?.includes('No favorites yet.')), 'Expected empty Library');
+    assert.equal(requests.filter(request => request.action === 'remove').length, 1);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test('Library retains selection across scopes and preserves the already loaded audio player', async () => {
+  const { h, requests, click, waitButton, detail } = await setup([toolMaterial, audioMaterial]);
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    const row = () => h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!;
+    row().click(); await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected audio');
+    const audio = detail().querySelector('audio');
+    const reads = requests.filter(request => request.action === 'inspect').length;
+    row().click(); await h.settle();
+    assert.equal(detail().querySelector('audio'), audio);
+    assert.equal(requests.filter(request => request.action === 'inspect').length, reads);
+    click('This chat'); await waitButton('Save to Library'); click('Material Library');
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected restored audio selection');
+    assert.equal(row().getAttribute('aria-current'), 'true');
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test('failed Library preview retries the selected item instead of keeping a failed loaded identity', async () => {
+  const { h, requests, click, waitButton, detail } = await setup([toolMaterial]);
+  const original = h.window.fetch; let failed = false;
+  Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+    if (!failed && new URL(String(target)).pathname === '/material-library' && JSON.parse(String(init?.body)).action === 'inspect') {
+      failed = true; throw new Error('Preview failed');
+    }
+    return original(target, init);
+  } });
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Retry preview');
+    click('Retry preview'); await waitButton('Use in this chat');
+    assert.match(detail().textContent!, /Wide voicings/);
+    assert.equal(requests.filter(request => request.action === 'inspect').length, 1);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+for (const language of ['en', 'zh-CN'] as const) test(`list feedback exposes type no-match, clear and list retry outside the narrow hidden catalog (${language})`, async () => {
+  const { h, requests, click, waitButton } = await setup([], language);
+  const original = h.window.fetch; let fail = true;
+  try {
+    await waitButton(language === 'en' ? 'Save to Library' : '收藏到素材库');
+    click(language === 'en' ? 'Material Library' : '素材库');
+    await waitForCondition(() => requests.some(request => request.action === 'list'), 'Expected list');
+    h.click('[data-artifact-kind="tool"]');
+    const feedback = () => h.document.querySelector<HTMLElement>('.artifact-list-feedback')!;
+    await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No matching artifacts.' : '没有匹配的产物。'), 'Expected kind no-match');
+    assert.equal(feedback().closest('#artifactCatalog'), null);
+    const clear = [...feedback().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === (language === 'en' ? 'Clear filters' : '清除筛选'))!;
+    assert.equal(clear.hidden, false); clear.click();
+    await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No favorites yet.' : '还没有收藏。'), 'Expected cleared no-items');
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+      if (fail && new URL(String(target)).pathname === '/material-library' && JSON.parse(String(init?.body)).action === 'list') { fail = false; throw new Error('List failed'); }
+      return original(target, init);
+    } });
+    await waitButton(language === 'en' ? 'Refresh artifacts' : '刷新产物');
+    click(language === 'en' ? 'Refresh artifacts' : '刷新产物');
+    await waitForCondition(() => [...feedback().querySelectorAll<HTMLButtonElement>('button')].some(button => !button.hidden && !button.disabled && button !== clear), 'Expected list retry');
+    const retry = [...feedback().querySelectorAll<HTMLButtonElement>('button')].find(button => !button.hidden)!;
+    retry.click();
+    await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No favorites yet.' : '还没有收藏。'), 'Expected recovered no-items');
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+for (const action of ['remove', 'use'] as const) test(`pending Library ${action === 'remove' ? 'removal success' : 'use failure'} refreshes the collection selected during the request`, async () => {
+  const { h, requests, click, waitButton, detail, ownedReads } = await setup([toolMaterial]);
+  const held = await holdLibrary(h, action, action === 'use');
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    click(action === 'remove' ? 'Remove from Library' : 'Use in this chat');
+    if (action === 'remove') h.click('#appConfirmationAccept');
+    await held.started;
+    click('This chat'); held.release();
+    await waitForCondition(() => Boolean(h.document.getElementById('status')!.textContent?.includes(action === 'remove' ? 'Removed' : 'Try again.')), 'Expected operation status');
+    await waitForCondition(() => detail().textContent?.includes('Lead line'), 'Expected destination collection to load');
+    assert.equal(h.document.querySelectorAll('#artifactCatalog .artifact-open').length, 1);
+    assert.equal(h.document.querySelector('.artifact-scope-controls [aria-pressed="true"]')!.textContent, 'This chat');
+    if (action === 'remove') assert.equal(requests.filter(request => request.action === action).length, 1);
+    assert.equal(commandCalls(h).some(call => (call.body as { kind?: string }).kind === 'open_tool'), false);
+    assert.deepEqual(ownedReads, []);
+    assert.deepEqual(h.errors, []);
+  } finally { held.release(); h.close(); }
 });

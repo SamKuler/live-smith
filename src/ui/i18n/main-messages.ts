@@ -1,4 +1,12 @@
 export const mainMessages: Record<string, string> = {
+  "Choose MIDI to run this tool.": "选择 MIDI 后运行工具。",
+  "No notes generated": "没有生成音符",
+  "Remove from Library?": "移出素材库？",
+  "The Library copy of “{name}” and its presets will be deleted. Existing chat copies are kept.": "将删除“{name}”的素材库副本及其预设，已有对话副本会保留。",
+  "Removed “{name}” from Library.": "已将“{name}”移出素材库。",
+  "Added “{name}” to its chat.": "已将“{name}”添加到原对话。",
+  "Clear filters": "清除筛选",
+
   "This chat": "当前对话",
   "Material Library": "素材库",
   "Artifact collection": "产物集合",

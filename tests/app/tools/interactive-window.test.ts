@@ -318,3 +318,41 @@ test('tool HTTP export returns the persisted conductor map and source resolution
   assert.equal(parsed.ticksPerQuarterNote, 1000);
   assert.deepEqual(parsed.tracks[0]!.events, parseStandardMidi(bytes).tracks[0]!.events);
 });
+
+test('saving and recovering publish catalog invalidation for every Session consumer', async t => {
+  const { subscribeSessionStateInvalidations } = await import('../../../src/app/session/session-state-events.js');
+  const h = await interactiveWindowFixture(t);
+  const changes: string[] = [];
+  const unsubscribe = subscribeSessionStateInvalidations(h.directory, change => changes.push(change.sessionId));
+  t.after(async () => unsubscribe());
+  const run = await h.state.operate('run', {}) as { resultId: string };
+  await h.state.operate('save', { resultId: run.resultId });
+  assert.deepEqual(changes, [h.session.id]);
+  const other = await createInteractiveWindowState({ ...h.options, changed() {} }); t.after(() => other.close());
+  await other.operate('recover', { runId: run.resultId });
+  assert.deepEqual(changes, [h.session.id, h.session.id]);
+  assert.equal((await listMidiArtifacts(h.directory, h.session.id)).length, 2);
+});
+
+for (const resolution of [480, 1920]) test(`consumed transformer example runs and saves one-tick notes at ${resolution} PPQN`, async t => {
+  const h = await interactiveWindowFixture(t, 'transform');
+  const source = await saveMidiArtifact(h.directory, h.session.id, {
+    source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', label: 'One tick',
+    signal: createHostAbortController().signal, bytes: midiBytes({ division: resolution, tracks: [noteTrack({ startTicks: 1, durationTicks: 1 })] }),
+  });
+  await h.state.operate('parameters', { parameters: { ...h.state.snapshot().parameters, humanize: 0 }, seed: 0 });
+  await h.state.operate('input', { id: source.id });
+  const preview = await h.state.operate('run', {}) as import('../../../src/app/tools/interactive-instance.js').InteractivePreviewResult;
+  const note = preview.output.tracks[0]!.notes[0]!;
+  assert.equal(note.startTime, 1 / resolution);
+  assert.equal(note.duration, 1 / resolution);
+  assert.equal(preview.output.durationBeats, 2 / resolution);
+  const saved = await h.state.operate('save', { resultId: preview.resultId }) as { artifactRef: string };
+  const midi = await readMidiArtifact(h.directory, h.session.id, saved.artifactRef);
+  assert.equal(midi.parsed.ticksPerQuarterNote, resolution);
+  const notes = parseStandardMidi(midi.bytes).tracks.flatMap(track => track.notes);
+  assert.deepEqual(notes.map(note => [note.startTick, note.durationTicks]), [[1, 1]]);
+  const recovered = await h.state.operate('recover', { runId: preview.resultId }) as { artifactRef: string };
+  assert.equal(recovered.artifactRef, saved.artifactRef);
+  assert.deepEqual((await readMidiArtifact(h.directory, h.session.id, recovered.artifactRef)).bytes, midi.bytes);
+});

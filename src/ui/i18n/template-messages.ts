@@ -61,6 +61,7 @@ export const templateMessages: Record<string, string> = {
   "Live device": "Live 设备",
   "Default": "默认",
   "Set default": "设为默认",
+  "{count} version": "{count} 个版本",
   "{count} versions": "{count} 个版本",
   "No recorded operations.": "暂无操作记录。",
   "Parameter application": "参数应用",

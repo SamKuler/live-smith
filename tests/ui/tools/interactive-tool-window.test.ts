@@ -226,7 +226,9 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   const result = await sdk.run(); assert.equal(result.seed, 81);
   await sdk.setParameters(ready.parameters, 46); assert.equal(sdk.getState().result!.seed, 81);
   assert.match(dom.window.document.getElementById('status')!.textContent!, /previous preview/);
-  const saved = await sdk.save(result.resultId); assert.ok(saved.artifactRef); assert.deepEqual(Object.keys(saved).sort(), ['artifactRef', 'runId']);
+  const saved = await sdk.save(result.resultId);
+  await waitForCondition(() => (dom.window.document.getElementById('runs') as HTMLSelectElement).options.length > 1);
+  assert.ok(saved.artifactRef); assert.deepEqual(Object.keys(saved).sort(), ['artifactRef', 'runId']);
   fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => sdk.getState().locale === 'zh-CN');
   assert.equal(button('run').textContent, '运行');
   assert.equal(dom.window.document.getElementById('generated'), frame);
@@ -305,6 +307,112 @@ test('real transformer document localizes source rejection and retains the origi
   picker.value = source.id; picker.dispatchEvent(new dom.window.Event('change'));
   await waitForCondition(() => dom.window.document.getElementById('error')!.textContent?.includes('控制器事件') === true);
   assert.equal(fixture.state.snapshot().input, null);
+  assert.equal(fixture.state.snapshot().result, undefined);
+  assert.deepEqual(errors, []);
+});
+
+for (const chinese of [false, true]) test(`transformer requires input and preserves admitted state after failed selection (${chinese ? 'zh-CN' : 'en'})`, async t => {
+  const { fixture, dom, button, errors } = await setup(t, chinese, 'transform');
+  const document = dom.window.document;
+  const picker = document.getElementById('input') as HTMLSelectElement;
+  assert.equal(button('run').disabled, true);
+  assert.equal(document.getElementById('status')!.textContent, chinese ? '选择 MIDI 后运行工具。' : 'Choose MIDI to run this tool.');
+  await assert.rejects(fixture.state.operate('run', {}), /Choose MIDI/);
+  assert.equal(fixture.state.snapshot().status, 'idle');
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => !button('run').disabled);
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  const before = fixture.state.snapshot();
+  const source = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
+    serverId: 'host', toolName: 'source', label: 'Unsupported source', signal: createHostAbortController().signal,
+    bytes: midiBytes({ tracks: [[...event(0, 0xb0, 64, 127), ...noteTrack()]] }) });
+  await fixture.state.reconcileArtifacts();
+  await waitForCondition(() => [...picker.options].some(option => option.value === source.id));
+  picker.value = source.id; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(document.getElementById('error')!.textContent));
+  assert.deepEqual(fixture.state.snapshot(), before);
+  assert.equal(picker.value, before.input!.ref.id);
+  assert.equal(button('save').disabled, false);
+  button('save').click(); await waitForCondition(() => fixture.state.snapshot().status === 'saved');
+  assert.deepEqual(errors, []);
+});
+
+test('shared save notifications refresh SDK history and preserve a valid selected run', async t => {
+  const { fixture, dom, button, errors } = await setup(t);
+  const document = dom.window.document;
+  const runs = document.getElementById('runs') as HTMLSelectElement;
+  const first = await fixture.state.operate('run', {}) as { resultId: string };
+  await fixture.state.operate('save', { resultId: first.resultId });
+  await waitForCondition(() => runs.options.length === 2);
+  runs.value = first.resultId; runs.dispatchEvent(new dom.window.Event('change'));
+  const next = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
+    serverId: 'host', toolName: 'source', label: 'New phrase', signal: createHostAbortController().signal, bytes: midiBytes({ tracks: [noteTrack()] }) });
+  await fixture.state.reconcileArtifacts();
+  await waitForCondition(() => [...(document.getElementById('input') as HTMLSelectElement).options].some(option => option.value === next.id));
+  assert.equal(runs.value, first.resultId);
+  assert.equal(button('restore').disabled, false);
+  const second = await fixture.state.operate('run', {}) as { resultId: string };
+  await fixture.state.operate('save', { resultId: second.resultId });
+  await waitForCondition(() => runs.options.length === 3);
+  assert.equal(runs.value, first.resultId);
+  assert.equal('outputMidiId' in (await fixture.state.page()).runs[0]!, false);
+  assert.deepEqual(errors, []);
+});
+
+test('Stop quietly retires its pending Run while current algorithm failures remain visible', async t => {
+  const { fixture, dom, button, errors } = await setup(t);
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<import('../../../src/runtime/tool-algorithm-contract.js').ToolAlgorithmJson>();
+  t.mock.method(fixture.options.runner, 'run', ({ signal }: Parameters<typeof fixture.options.runner.run>[0]) => {
+    signal!.addEventListener('abort', () => finish.reject(new ToolAlgorithmError('cancelled', 'stopped')), { once: true });
+    started.resolve(); return finish.promise;
+  }, { times: 1 });
+  button('run').click(); await started.promise;
+  await waitForCondition(() => button('run').textContent === 'Stop');
+  button('run').click();
+  await waitForCondition(() => fixture.state.snapshot().status === 'idle');
+  await waitForCondition(() => button('run').textContent === 'Run');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(dom.window.document.getElementById('error')!.textContent, '');
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  assert.deepEqual(errors, []);
+});
+
+for (const chinese of [false, true]) test(`zero-note output keeps Run primary with a localized empty result (${chinese ? 'zh-CN' : 'en'})`, async t => {
+  const { fixture, dom, button, errors } = await setup(t, chinese);
+  t.mock.method(fixture.options.runner, 'run', async () => ({ durationBeats: 1, tracks: [{ name: 'Empty', channel: 1, notes: [] }] }));
+  button('run').click(); await waitForCondition(() => fixture.state.snapshot().status === 'ready');
+  assert.equal(dom.window.document.getElementById('status')!.textContent, chinese ? '没有生成音符' : 'No notes generated');
+  assert.equal(button('run').disabled, false);
+  assert.equal(button('save').disabled, true);
+  assert.deepEqual(errors, []);
+});
+
+for (const cancel of ['source', 'version', 'disconnect'] as const) test(`pending Run retires quietly on ${cancel} and releases its runner`, async t => {
+  const { fixture, dom, button, errors } = await setup(t, false, cancel === 'source' ? 'transform' : 'drum');
+  const document = dom.window.document;
+  const picker = document.getElementById('input') as HTMLSelectElement;
+  if (cancel === 'source') {
+    picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+    await waitForCondition(() => !button('run').disabled);
+  }
+  const started = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  t.mock.method(fixture.options.runner, 'run', ({ signal }: Parameters<typeof fixture.options.runner.run>[0]) => new Promise((_, reject) => {
+    signal!.addEventListener('abort', () => { aborted.resolve(); reject(new ToolAlgorithmError('cancelled', 'retired')); }, { once: true });
+    started.resolve();
+  }));
+  button('run').click(); await started.promise;
+  if (cancel === 'source') { picker.value = ''; picker.dispatchEvent(new dom.window.Event('change')); }
+  else if (cancel === 'version') {
+    const versions = document.getElementById('version') as HTMLSelectElement;
+    versions.value = [...versions.options].find(option => option.value !== fixture.tool.id)!.value;
+    versions.dispatchEvent(new dom.window.Event('change'));
+  } else await fixture.bridge.close();
+  await aborted.promise;
+  await waitForCondition(() => cancel === 'disconnect' ? button('run').disabled && Boolean(document.getElementById('error')!.textContent) : fixture.state.snapshot().status === 'idle');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.getElementById('error')!.textContent, cancel === 'disconnect'
+    ? 'This tool window has disconnected. Reopen it from the artifact library.' : '');
   assert.equal(fixture.state.snapshot().result, undefined);
   assert.deepEqual(errors, []);
 });

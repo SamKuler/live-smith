@@ -19,7 +19,8 @@ export class InteractiveSaveUnknownError extends Error {
   constructor(readonly runId: string) { super("The save could not be confirmed. Choose Finish saving result to recover it."); }
 }
 
-const previewFailureMessages: Record<ToolAlgorithmErrorCode, string> = {
+const previewFailureMessages: Record<ToolAlgorithmErrorCode | 'missing_input', string> = {
+  missing_input: 'Choose MIDI to run this tool.',
   cancelled: 'The tool run was cancelled. Run it again to restart.',
   timeout: 'The tool took too long. Try simpler settings or a shorter MIDI input.',
   memory_limit: 'The tool ran out of memory. Try simpler settings or a shorter MIDI input.',
@@ -32,7 +33,7 @@ const previewFailureMessages: Record<ToolAlgorithmErrorCode, string> = {
 };
 
 export class InteractivePreviewError extends Error {
-  constructor(code: ToolAlgorithmErrorCode) { super(previewFailureMessages[code]); }
+  constructor(code: ToolAlgorithmErrorCode | 'missing_input') { super(previewFailureMessages[code]); }
 }
 
 export async function createInteractiveWindowState(options: InteractiveToolAuthority & {
@@ -46,7 +47,6 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
   const lifetime = createHostAbortController();
   let uiLanguage = options.uiLanguage ?? options.locale;
   let unresolvedRunId: string | undefined;
-  let reconciledDeletionCount = -1;
   let state: InteractiveToolState = initial();
   function initial(): InteractiveToolState {
     return { locale: options.locale, tool: { id: instance.artifact.id, name: instance.artifact.label, version: instance.artifact.version },
@@ -60,12 +60,12 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     }
   }
   const notify = (artifactsChanged = false) => { if (!closed) options.changed(artifactsChanged); };
-  async function input(id: unknown, admitted = generation) {
-    if (id === null) { state.input = null; return; }
+  async function readInput(id: unknown, admitted = generation) {
+    if (id === null) return null;
     if (instance.definition.inputKind !== 'midi' || !isSafeStorageId(id)) throw new Error('Choose a saved MIDI.');
     const source = await readMidiArtifact(options.storageDirectory, options.sessionId, id);
     await check(); if (admitted !== generation) throw new Error("Input replaced.");
-    state.input = { ref: { kind: 'artifact', id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed, source.bytes).snapshot };
+    return { ref: { kind: 'artifact' as const, id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed, source.bytes).snapshot };
   }
   async function catalog() {
     const [tools, midi, presets, receipts, deletions] = await interactiveStorage(() => Promise.all([
@@ -76,14 +76,14 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     await check();
     return { versions: tools.filter(tool => tool.version.groupId === groupId).map(tool => ({ id: tool.id, name: tool.label, version: tool.version.number })),
       inputs: midi.map(item => ({ id: item.id, label: item.label })), presets,
-      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletions.some(entry => entry.artifact.kind === 'midi' && entry.artifact.id === run.outputMidiId)).map(run => ({ ...run, saved: midi.some(item => item.id === run.outputMidiId) })) };
+      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletions.some(entry => entry.artifact.kind === 'midi' && entry.artifact.id === run.outputMidiId)).map(run => ({ id: run.id, createdAt: run.createdAt, saved: midi.some(item => item.id === run.outputMidiId) })) };
   }
   // Restore controls from the latest admitted run; recovery remains an explicit user operation.
   const previous = (await listToolRunReceipts(options.storageDirectory, options.sessionId)).filter(run => run.toolArtifactId === instance.artifact.id).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
   if (previous) {
     const run = await readToolRunReceipt(options.storageDirectory, options.sessionId, previous.id);
     state.parameters = run.parameters; state.seed = run.seed;
-    if (run.inputSource?.kind === 'artifact') await input(run.inputSource.id).catch(() => {});
+    if (run.inputSource?.kind === 'artifact') state.input = await readInput(run.inputSource.id).catch(() => null);
   }
   const snapshot = () => JSON.parse(JSON.stringify(state)) as InteractiveToolState;
   return {
@@ -92,7 +92,6 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       if (closed) return false;
       const deletions = await readSessionArtifactDeletions(options.storageDirectory, options.sessionId);
       if (closed) return false;
-      if (deletions.length === reconciledDeletionCount) return true;
       const unresolved = unresolvedRunId;
       const run = unresolved ? await readToolRunReceipt(options.storageDirectory, options.sessionId, unresolved) : undefined;
       if (closed) return false;
@@ -108,7 +107,6 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
         // Clear the current references before cancellation yields to another Run or source change.
         stopped = instance.stop();
       }
-      reconciledDeletionCount = deletions.length;
       notify(true);
       await stopped;
       return !closed;
@@ -134,8 +132,9 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
         exact(method === 'stop' ? [] : ['id']);
         transitioning = method;
         try {
+        const candidate = method === 'input' ? await readInput(p.id) : undefined;
         const admitted = ++generation; await instance.stop(); await check(); if (admitted !== generation) throw new Error('Operation replaced.'); delete state.result; delete state.error; state.status = 'idle';
-        if (method === 'input') await input(p.id, admitted);
+        if (method === 'input') state.input = candidate!;
         if (method === 'version') {
           if (!isSafeStorageId(p.id)) throw new Error('Invalid version.');
           const available = await catalog();
@@ -148,7 +147,9 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
         } finally { transitioning = undefined; notify(); }
       }
       if (method === 'run') {
-        exact([]); const current = ++generation; state.status = 'running'; delete state.result; delete state.error; notify();
+        exact([]);
+        if (instance.definition.inputKind === 'midi' && !state.input) throw new InteractivePreviewError('missing_input');
+        const current = ++generation; state.status = 'running'; delete state.result; delete state.error; notify();
         try {
           const result = await instance.preview({ parameters: state.parameters, seed: state.seed, ...(state.input ? { inputArtifactId: state.input.ref.id } : {}) });
           await check(); if (current !== generation) throw new Error('Preview replaced.');
@@ -172,7 +173,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const saved = await (method === 'save' ? instance.save(id) : instance.recover(id));
           const result = { artifactRef: saved.artifact.id, runId: saved.runId };
           const receipt = method === 'recover' ? await interactiveStorage(() => readToolRunReceipt(options.storageDirectory, options.sessionId, id)) : undefined;
-          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(); }
+          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(true); }
           return { ...result, receiptStatus: saved.receiptStatus };
         } catch (error) { if (!closed && current === generation) { state.status = 'error'; if (isStorageCommitOutcomeUnknownError(error)) unresolvedRunId = id; notify(); } if (isStorageCommitOutcomeUnknownError(error)) throw new InteractiveSaveUnknownError(id); throw error; }
       }

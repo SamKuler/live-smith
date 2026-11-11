@@ -213,7 +213,9 @@ same chat selects its existing copy. The copy can have its own versions and
 preset edits. Later edits to the source presets and later tool versions leave
 the favorite's captured presets and version intact. You can remove a favorite
 from its Library detail or toggle it
-off from the source version. Library items survive deletion of their source
+off from the source version. Removal asks for confirmation and deletes the
+Library copy with its captured presets. Existing chat copies are kept.
+Library items survive deletion of their source
 chat, and Session copies survive removal of the favorite. To bring copied
 MIDI into Live, use **Import into Live** and follow the Session's Edit Scope
 and approval settings. Device parameter snapshots stay in their Session's

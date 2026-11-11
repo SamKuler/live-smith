@@ -394,6 +394,7 @@
         };
         let composerArtifactSource;
         const artifactLibrary = factories.createArtifactLibrary({
+          notify: (message, isError) => presentStatus({ message, isError }),
           openTool: input => bridgeClient.runCommand("open_tool", input),
           materialLibrary: bridgeClient.materialLibrary,
           libraryAudioUrl: (sessionId, id) => bridgeConfig.baseUrl + "/library-audio/" + encodeURIComponent(id) +

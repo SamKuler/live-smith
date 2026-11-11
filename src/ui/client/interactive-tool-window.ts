@@ -5,7 +5,7 @@ import { isImeKeyboardEvent } from './ime-keyboard.js';
 import { createMidiPianoRoll } from './midi-piano-roll.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 type Preset = { id: string; name: string };
-type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean; outputMidiId: string }[] };
+type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
@@ -13,6 +13,7 @@ const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0, frameGeneration = 0;
 let unresolvedRunId: string | undefined;
+let runRequest = 0;
 let savedId: string | undefined, previewId: string | undefined, frameToolId: string | undefined;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 const socket = new WebSocket(`${location.origin.replace('http:', 'ws:')}/channel?token=${encodeURIComponent(config.token)}`);
@@ -42,6 +43,7 @@ const preview = get('preview');
 preview.append(piano.element);
 function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
   if (socket.readyState !== 1) return Promise.reject(new Error(t('This tool window has disconnected. Reopen it from the artifact library.')));
+  if (method === 'stop' || method === 'input' || method === 'version') ++runRequest;
   const id = String(++serial);
   return new Promise<T>((resolve, reject) => { pending.set(id, { resolve: value => resolve(value as T), reject }); socket.send(JSON.stringify({ id, instanceId: config.instanceId, method, params })); });
 }
@@ -50,6 +52,7 @@ const act = (operation: () => Promise<unknown>) => { get('error').textContent = 
 const post = (value: unknown) => frame.contentWindow?.postMessage(value, frameOrigin);
 function render(next: InteractiveToolState) {
   const previousLocale = state?.locale;
+  if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
   localization.configure(page?.uiLanguage ?? next.locale);
   next.locale = localization.locale as 'en' | 'zh-CN'; state = next; host?.refreshLocale(); host?.updateToolTitle(next.tool.name); browser.LiveSmithNativeDrag?.refreshLocale();
@@ -59,16 +62,18 @@ function render(next: InteractiveToolState) {
   get<HTMLSelectElement>('input').title = next.input?.label ?? t('Choose MIDI');
   get<HTMLSelectElement>('version').title = `${next.tool.name} · v${next.tool.version.number}`;
   for (const [id, text] of [['input', 'Choose MIDI'], ['preset', 'No preset'], ['runs', 'Choose saved run']]) { const empty = get<HTMLSelectElement>(id!).querySelector('option[value=""]'); if (empty) empty.textContent = t(text!); }
-  renderPresetControls();
+  renderPresetControls(); renderRunSelection();
   get('toolName').textContent = get('toolName').title = next.tool.name; document.title = `${next.tool.name} — Live Smith`;
-  const run = get<HTMLButtonElement>('run'); run.textContent = t(next.status === 'running' ? 'Stop' : 'Run'); run.disabled = next.status === 'saving'; run.classList.toggle('stop', next.status === 'running');
+  const run = get<HTMLButtonElement>('run'); run.textContent = t(next.status === 'running' ? 'Stop' : 'Run'); run.disabled = next.status === 'saving' || page?.inputKind === 'midi' && !next.input; run.classList.toggle('stop', next.status === 'running');
   const canSave = Boolean(next.result && next.status !== 'running' && next.status !== 'saving' && !next.result.saved && next.result.output.tracks.some(track => track.notes.length));
   run.classList.toggle('primary', !canSave); run.classList.toggle('secondary', canSave);
   const save = get<HTMLButtonElement>('save');
   save.disabled = !canSave;
   save.classList.toggle('primary', canSave); save.classList.toggle('secondary', !canSave);
   const changed = next.result && (JSON.stringify(next.parameters) !== JSON.stringify(next.result.parameters) || next.seed !== next.result.seed);
-  get('status').textContent = changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: 'Ready', running: 'Running…', ready: 'Preview', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
+  const missingInput = page?.inputKind === 'midi' && !next.input;
+  const emptyResult = next.status === 'ready' && next.result && !next.result.output.tracks.some(track => track.notes.length);
+  get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: 'Ready', running: 'Running…', ready: 'Preview', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
   if (next.error) error(next.error);
   if (next.result && (next.result.resultId !== previewId || previousLocale !== next.locale)) { previewId = next.result.resultId; piano.update({ notes: next.result.output.tracks.flatMap(track => track.notes), durationBeats: next.result.output.durationBeats }); }
   preview.hidden = !next.result;
@@ -161,13 +166,15 @@ function editPreset(preset?: Preset) {
 }
 function loadPage(value: Page, reload: boolean) {
   if (!reload && value.state.tool.id !== state?.tool.id) return;
+  const selectedRun = !reload && page?.state.tool.id === value.state.tool.id ? get<HTMLSelectElement>('runs').value : '';
   page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state);
   choices('version', value.versions.map(item => ({ id: item.id, label: `${item.name} · v${item.version}` })), value.state.tool.id);
   versionPicker.disabled = switchingVersion;
   choices('input', value.inputs, value.state.input?.ref.id ?? '', 'Choose MIDI'); get('inputField').hidden = value.inputKind !== 'midi';
   presetChoices(reload ? '' : selectedPreset);
-  choices('runs', value.runs.map(item => ({ id: item.id, label: `${new Date(item.createdAt).toLocaleString(value.state.locale)} · ${t(item.saved ? 'Saved' : 'Save needs confirmation')}` })), '', 'Choose saved run');
-  get('savedResults').hidden = value.runs.length === 0; get<HTMLButtonElement>('restore').disabled = true;
+  choices('runs', value.runs.map(item => ({ id: item.id, label: `${new Date(item.createdAt).toLocaleString(value.state.locale)} · ${t(item.saved ? 'Saved' : 'Save needs confirmation')}` })), value.runs.some(item => item.id === selectedRun) ? selectedRun : '', 'Choose saved run');
+  get('savedResults').hidden = value.runs.length === 0;
+  renderRunSelection();
   if (reload) reloadFrame();
 }
 function reloadFrame() {
@@ -221,6 +228,7 @@ socket.addEventListener('message', event => {
   if (message.error) entry.reject(new Error(message.error)); else entry.resolve(message.result);
 });
 socket.addEventListener('close', () => {
+  ++runRequest;
   const message = 'This tool window has disconnected. Reopen it from the artifact library.';
   for (const entry of pending.values()) entry.reject(new Error(message));
   pending.clear();
@@ -248,9 +256,17 @@ newSeed.addEventListener('click', () => act(async () => {
   const next = await call<InteractiveToolState>('parameters', { parameters: state!.parameters, seed: window.crypto.getRandomValues(new Uint32Array(1))[0] });
   if (state?.tool.id === next.tool.id) seedField.value = String(next.seed);
 }));
-get('run').addEventListener('click', () => act(() => call(state?.status === 'running' ? 'stop' : 'run')));
-get('save').addEventListener('click', () => act(async () => { if (state?.result) await call('save', { resultId: state.result.resultId }); loadPage(await call<Page>('state'), false); }));
-get('input').addEventListener('change', () => act(() => call('input', { id: get<HTMLSelectElement>('input').value || null })));
+get('run').addEventListener('click', () => {
+  if (state?.status === 'running') { act(() => call('stop')); return; }
+  const request = ++runRequest;
+  get('error').textContent = '';
+  void call('run').catch(reason => { if (request === runRequest) error(reason); });
+});
+get('save').addEventListener('click', () => act(async () => { if (state?.result) await call('save', { resultId: state.result.resultId }); }));
+get('input').addEventListener('change', () => act(async () => {
+  try { await call('input', { id: get<HTMLSelectElement>('input').value || null }); }
+  finally { get<HTMLSelectElement>('input').value = state?.input?.ref.id ?? ''; }
+}));
 versionPicker.addEventListener('change', () => {
   const id = versionPicker.value;
   closePresetOptions();
@@ -330,13 +346,18 @@ removePreset.addEventListener('click', () => act(async () => {
 }));
 get('reload').addEventListener('click', reloadFrame);
 get('revise').addEventListener('click', () => act(() => call('revise')));
-get('recover').addEventListener('click', () => act(async () => { if (!unresolvedRunId) return; await call('recover', { runId: unresolvedRunId }); loadPage(await call<Page>('state'), false); }));
+get('recover').addEventListener('click', () => act(async () => { if (!unresolvedRunId) return; await call('recover', { runId: unresolvedRunId }); }));
 get('restore').addEventListener('click', () => act(async () => {
   const selected = page?.runs.find(run => run.id === get<HTMLSelectElement>('runs').value); if (!selected) return;
   if (!selected.saved && !window.confirm(t('Finish saving this result?'))) return;
   const result = await call<{ artifactRef: string }>('recover', { runId: selected.id }); savedId = result.artifactRef; updateExport();
 }));
-get('runs').addEventListener('change', () => { const selected = page?.runs.find(run => run.id === get<HTMLSelectElement>('runs').value); get<HTMLButtonElement>('restore').disabled = !selected; get('restore').textContent = t(selected?.saved ? 'Open saved result' : 'Finish saving result'); });
+function renderRunSelection() {
+  const selected = page?.runs.find(run => run.id === get<HTMLSelectElement>('runs').value);
+  get<HTMLButtonElement>('restore').disabled = !selected;
+  get('restore').textContent = t(selected?.saved ? 'Open saved result' : 'Finish saving result');
+}
+get('runs').addEventListener('change', renderRunSelection);
 const drag = createNativeArtifactDragButton(() => savedId ? { sessionId: config.sessionId, artifact: { kind: 'midi', id: savedId } } : undefined); if (drag) get('drag').append(drag);
 browser.LiveSmithUI = { requestClose() { socket.close(); window.close(); } };
 window.addEventListener('pagehide', () => socket.close());

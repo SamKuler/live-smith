@@ -1,3 +1,4 @@
+import { invalidateSessionState } from "../session/session-state-events.js";
 import type { MidiFileSettings } from "../../attachments/midi-file-settings.js";
 import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
 import { interactiveStorage } from "./interactive-storage.js";
@@ -39,6 +40,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
   sessionFenceOwned?: boolean;
 }) {
   const input = { ...options };
+  const publicationSource = Symbol("interactive-tool-publication");
   await assertInteractiveToolAuthority(input);
   const saved = await interactiveStorage(() => readToolArtifact(input.storageDirectory, input.sessionId, input.toolArtifactId), input.signal);
   let closed = false, epoch = 0;
@@ -68,6 +70,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
     let receiptStatus: "pending" | "completed" = "completed";
     try { await completeToolRunReceipt(input.storageDirectory, input.sessionId, receipt.id, { projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent }); }
     catch { receiptStatus = "pending"; }
+    invalidateSessionState(input.storageDirectory, { sessionId: input.sessionId, source: publicationSource });
     return { artifact, runId: receipt.id, receiptStatus };
   };
   return {

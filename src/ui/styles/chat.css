@@ -2073,6 +2073,8 @@ details.timeline-item > .timeline-content {
 .artifact-scope-controls button { @apply border-transparent bg-transparent text-small text-muted; min-height: 32px; }
 .artifact-scope-controls button[aria-pressed="true"] { @apply bg-pane-raised text-text; }
 .artifact-scope-controls button:hover { color: var(--color-text); }
+.artifact-list-feedback { @apply flex flex-wrap items-center gap-2; padding: 8px 16px; }
+.artifact-list-feedback .field-hint { margin: 0; }
 .artifact-workspace { display: grid; grid-template-columns: 220px minmax(0, 1fr); flex: 1; min-width: 0; min-height: 0; }
 .artifact-catalog { min-width: 0; min-height: 0; overflow: auto; padding: 16px 10px; background: var(--color-chrome); border-right: 1px solid var(--color-divider); }
 .artifact-controls { @apply m-0 grid min-w-0 gap-3 border-0 p-0; }
