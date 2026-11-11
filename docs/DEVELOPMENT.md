@@ -100,7 +100,8 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 ### 交互式 MIDI 工具验证
 
 `src/tools/author-contract.ts` 是模型作者提示与窗口 SDK 类型的共同入口。
-`generate({ input, parameters, seed })` 同步返回音符和拍点组成的 JSON 快照。算法源码与
+`generate({ input, parameters, seed, timing })` 同步返回音符和拍点组成的 JSON 快照。
+`timing.ticksPerQuarterNote` 提供源 PPQN，生成器使用 960。算法源码与
 作者 HTML 分别执行，作者页面通过 `window.LiveSmithTool` 读取状态和发起操作。
 `savePreset(name)` 新建预设，`savePreset(name, id)` 更新当前修订的既有预设。
 作者页面预先加载 `src/ui/styles/tool-author.css`，复用 Live Smith 的字体、颜色、
@@ -108,6 +109,12 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 使用 `.tool-field`，并用 `aria-pressed` 表示切换按钮的状态。作者 HTML 中的 CSS
 可覆盖默认样式，也可用 SVG、Canvas 和动画实现专用界面。窗口提供版本、MIDI 输入、
 预设、种子、运行、保存和导出，作者页面负责工具自己的参数与可视化。
+可信窗口统一提供本地 MIDI 试听，Tone 与音色合成随客户端打包。`tests/ui/midi-audition/`
+覆盖 tempo 积分、播放生命周期及真实工具文档的控件事件；DOM 测试使用音频替身。
+检查实际合成时，将生产 `createAuditionAudio` 绑定到 Tone `OfflineContext`，通过
+其真实 `OfflineAudioContext` 渲染短 fixture，测量 PCM 发声窗口、循环、重叠音和停止
+后的静音。先完成 render 再 dispose 图，并检查节点断开与 context 回收；离线调度先于
+PCM 渲染，提前断开图会抹掉已排程声音。浏览器布局和实际 Web Audio 检查独立于 JSDOM。
 完整的隔离、参数与持久化边界见[架构文档](ARCHITECTURE.md#交互式-midi-工具)。
 
 本地测试包含独立运行器、真实 SQLite 存储、模型工具调用、浏览器脚本和受限消息桥。

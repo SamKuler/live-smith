@@ -4,6 +4,8 @@ import type { InteractiveToolState } from '../../tools/author-contract.js';
 import { isImeKeyboardEvent } from './ime-keyboard.js';
 import { createMidiPianoRoll } from './midi-piano-roll.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
+import { createMidiAudition } from './midi-audition.js';
+import { createMidiAuditionControls } from './midi-audition-controls.js';
 type Preset = { id: string; name: string };
 type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
@@ -40,8 +42,22 @@ let switchingVersion = false;
 const t = (text: string, values?: Record<string, string>) => localization.t(text, values);
 const piano = createMidiPianoRoll({ id: 'tool-midi-preview', label: () => t('MIDI preview') });
 const preview = get('preview');
-preview.append(piano.element);
+const audition = createMidiAudition({ changed: renderAudition, failed: message => error(message) });
+const auditionControls = createMidiAuditionControls({ audition, t, position: beat => piano.setPlaybackPosition(beat) });
+preview.append(auditionControls.element, piano.element);
+let previewLocale: string | undefined;
+function renderAudition() {
+  const result = audition.snapshot().result;
+  if (result && (result.resultId !== previewId || previewLocale !== state?.locale)) {
+    piano.update({ notes: result.output.tracks.flatMap(track => track.notes), durationBeats: result.output.durationBeats });
+    previewId = result.resultId; previewLocale = state?.locale;
+  }
+  preview.hidden = !result;
+  if (!result) previewId = undefined;
+  auditionControls.render();
+}
 function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+  if (method === 'stop' || method === 'input' || method === 'version' || method === 'recover') audition.stop(true);
   if (socket.readyState !== 1) return Promise.reject(new Error(t('This tool window has disconnected. Reopen it from the artifact library.')));
   if (method === 'stop' || method === 'input' || method === 'version') ++runRequest;
   const id = String(++serial);
@@ -51,7 +67,7 @@ const error = (reason: unknown) => { get('error').textContent = t(typeof reason 
 const act = (operation: () => Promise<unknown>) => { get('error').textContent = ''; void operation().catch(error); };
 const post = (value: unknown) => frame.contentWindow?.postMessage(value, frameOrigin);
 function render(next: InteractiveToolState) {
-  const previousLocale = state?.locale;
+  const sourceChanged = state && (state.tool.id !== next.tool.id || state.input?.ref.id !== next.input?.ref.id);
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
   localization.configure(page?.uiLanguage ?? next.locale);
@@ -75,9 +91,10 @@ function render(next: InteractiveToolState) {
   const emptyResult = next.status === 'ready' && next.result && !next.result.output.tracks.some(track => track.notes.length);
   get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: 'Ready', running: 'Running…', ready: 'Preview', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
   if (next.error) error(next.error);
-  if (next.result && (next.result.resultId !== previewId || previousLocale !== next.locale)) { previewId = next.result.resultId; piano.update({ notes: next.result.output.tracks.flatMap(track => track.notes), durationBeats: next.result.output.durationBeats }); }
-  preview.hidden = !next.result;
-  if (!next.result) previewId = undefined;
+  if (sourceChanged) audition.stop(true);
+  if (next.result) audition.setResult(next.result);
+  else if (!(next.status === 'running' && audition.snapshot().status === 'playing' && audition.snapshot().loop)) audition.stop(true);
+  renderAudition();
   savedId = next.result?.saved?.artifactRef;
   updateExport();
   if (next.tool.id === frameToolId) post({ jsonrpc: '2.0', method: 'tool/state', params: next });
@@ -228,6 +245,7 @@ socket.addEventListener('message', event => {
   if (message.error) entry.reject(new Error(message.error)); else entry.resolve(message.result);
 });
 socket.addEventListener('close', () => {
+  audition.stop(true);
   ++runRequest;
   const message = 'This tool window has disconnected. Reopen it from the artifact library.';
   for (const entry of pending.values()) entry.reject(new Error(message));
@@ -359,5 +377,6 @@ function renderRunSelection() {
 }
 get('runs').addEventListener('change', renderRunSelection);
 const drag = createNativeArtifactDragButton(() => savedId ? { sessionId: config.sessionId, artifact: { kind: 'midi', id: savedId } } : undefined); if (drag) get('drag').append(drag);
-browser.LiveSmithUI = { requestClose() { socket.close(); window.close(); } };
-window.addEventListener('pagehide', () => socket.close());
+browser.LiveSmithUI = { requestClose() { audition.stop(true); socket.close(); window.close(); } };
+document.addEventListener('visibilitychange', () => { if (document.hidden) audition.stop(); });
+window.addEventListener('pagehide', () => { audition.stop(true); socket.close(); });

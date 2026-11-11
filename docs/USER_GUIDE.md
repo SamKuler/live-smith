@@ -425,6 +425,15 @@ imported into Live or dragged from a supported native window. An explicit run
 requested through the model also saves a MIDI artifact with its tool version
 shown as the source.
 
+MIDI 预览上方提供播放/暂停、停止、循环、速度、音量和播放位置。试听使用本机基础
+合成音色，channel 10 按标准 MIDI 打击乐音高合成；Live 工程中的乐器和效果仍由
+Live 播放。试听保留 MIDI 的速度地图，速度倍率可整体加快或放慢。暂停后继续播放
+会从原音乐位置恢复；播放结束后可重新播放。
+
+循环播放时运行工具会继续播放旧结果，新有效结果在下一轮开始时接入。空结果和运行
+失败会停止声音。切换输入、工具版本或打开历史结果、移除相关产物、断线、隐藏或关闭
+窗口也会停止试听。过密音符会显示提示，MIDI 仍可保存或导出到 Live 播放。
+
 Selecting a preset applies its parameters and seed. Open **Preset and seed
 options** to save the current settings. **New preset** and **Save as new preset**
 ask for a name and create a new entry. **Update preset** opens the selected

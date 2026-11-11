@@ -139,6 +139,15 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
   let data: MidiPianoRollData | undefined;
   let start = 0;
   let span = 1;
+  let playbackBeat: number | undefined;
+  const playhead = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+  playhead.classList.add('piano-roll-playhead'); playhead.setAttribute('aria-hidden', 'true');
+  playhead.setAttribute('y1', '0'); playhead.setAttribute('y2', '100%');
+  function updatePlayhead() {
+    playhead.style.display = playbackBeat === undefined || playbackBeat < start || playbackBeat > start + span ? 'none' : '';
+    const x = ((playbackBeat ?? 0) - start) / span * 640;
+    playhead.setAttribute('x1', String(x)); playhead.setAttribute('x2', String(x));
+  }
   const total = () => Math.max(1, data?.durationBeats ?? 1);
   const clamp = () => { span = Math.max(.25, Math.min(total(), span)); start = Math.max(0, Math.min(total() - span, start)); };
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 }).format(value);
@@ -163,6 +172,7 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
     focus.textContent = input.focusLabel?.() ?? t("Focus notes"); focus.disabled = data.notes.length === 0;
     full.textContent = t("Full view");
     renderMidiPreview(svg, data, { ...midiScale(data), startBeat: start, beats: span }, t);
+    svg.append(playhead); updatePlayhead();
   }
   function zoom(nextSpan: number) {
     span = Math.max(.25, Math.min(total(), nextSpan)); render();
@@ -183,6 +193,7 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
   }, { passive: false });
   return {
     element: root,
+    setPlaybackPosition(beat: number | undefined) { playbackBeat = beat; updatePlayhead(); },
     update(value: MidiPianoRollData, resetView = false) {
       const first = !data; data = value;
       if (first || resetView) focusNotes();

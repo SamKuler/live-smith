@@ -58,6 +58,8 @@ Once a Profile is saved, switch models from the composer. Live Smith supports
 English and 简体中文. Open it in a **Live dialog**, your **System browser**, or a
 **Separate window (macOS)**. On macOS 14 or later, the separate window lets you
 drag saved MIDI and audio from chat into Live.
+Interactive MIDI tools let you adjust parameters, generate notes, audition them
+with local synthesized sounds, and save MIDI for reuse or import into Live.
 
 The [user guide](docs/USER_GUIDE.md) covers the interface, saved work, attachments,
 tools and day-to-day workflows.
