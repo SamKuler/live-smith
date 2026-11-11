@@ -7,7 +7,7 @@ import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 import { createMidiAudition } from './midi-audition.js';
 import { createMidiAuditionControls } from './midi-audition-controls.js';
 type Preset = { id: string; name: string };
-type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
+type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[]; deletedResultIds: string[] };
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
@@ -184,6 +184,7 @@ function editPreset(preset?: Preset) {
 function loadPage(value: Page, reload: boolean) {
   if (!reload && value.state.tool.id !== state?.tool.id) return;
   const selectedRun = !reload && page?.state.tool.id === value.state.tool.id ? get<HTMLSelectElement>('runs').value : '';
+  audition.reconcileDeletedResults(value.deletedResultIds);
   page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state);
   choices('version', value.versions.map(item => ({ id: item.id, label: `${item.name} · v${item.version}` })), value.state.tool.id);
   versionPicker.disabled = switchingVersion;

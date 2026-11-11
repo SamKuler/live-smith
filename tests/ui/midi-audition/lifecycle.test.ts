@@ -86,3 +86,37 @@ test('loop replacement cuts 64 late release tails before admitting 64 early voic
   assert.deepEqual(owners[0]!.cuts, [2.01]); assert.equal(owners[0]!.notes.length, 128);
   assert.equal(player.snapshot().result?.resultId, 'early'); player.stop();
 });
+
+test('same-result Save metadata updates current and queued identities without restarting audio', async () => {
+  const { player, owners } = fixture(); const first = result(); player.setResult(first); player.setLoop(true); await player.play();
+  player.setResult({ ...first, saved: { artifactRef: 'midi_one', runId: first.resultId } });
+  assert.equal(player.snapshot().result?.saved?.artifactRef, 'midi_one'); assert.equal(owners[0]!.disposed, 0);
+  player.setResult(first); assert.equal(player.snapshot().result?.saved?.artifactRef, 'midi_one');
+  const next = result('two'); player.setResult(next); player.setResult({ ...next, saved: { artifactRef: 'midi_two', runId: next.resultId } });
+  player.setResult(next); owners[0]!.tick(2);
+  assert.equal(player.snapshot().result?.saved?.artifactRef, 'midi_two'); assert.equal(owners.length, 1); player.stop();
+});
+
+for (const deleted of ['current', 'pending'] as const) test(`deleting ${deleted} result stops audio and rejects its stale saved or unsaved snapshots`, async () => {
+  const { player, owners } = fixture(); const first = { ...result(), saved: { artifactRef: 'midi_one', runId: 'one' } };
+  const second = { ...result('two'), saved: { artifactRef: 'midi_two', runId: 'two' } };
+  player.setResult(first); player.setLoop(true); await player.play(); player.setResult(second);
+  player.reconcileDeletedResults([deleted === 'current' ? 'one' : 'two']);
+  assert.equal(owners[0]!.disposed, 1); assert.equal(player.snapshot().status, 'stopped');
+  const retained = deleted === 'current' ? 'two' : 'one';
+  assert.equal(player.snapshot().result?.resultId, retained);
+  player.setResult(deleted === 'current' ? first : second); player.setResult(result(deleted === 'current' ? 'one' : 'two'));
+  player.reconcileDeletedResults([]);
+  assert.equal(player.snapshot().result?.resultId, retained); assert.equal(owners.length, 1);
+  await player.play(); assert.equal(owners.length, 2); player.stop();
+});
+
+test('unrelated tombstones keep looping and deletion remains authoritative after clearing retained results', async () => {
+  const { player, owners } = fixture(); player.setResult(result()); player.setLoop(true); await player.play();
+  player.reconcileDeletedResults(['other']); assert.equal(player.snapshot().status, 'playing'); assert.equal(owners[0]!.disposed, 0);
+  player.stop(true); player.reconcileDeletedResults(['one']);
+  player.setResult(result()); assert.equal(player.snapshot().result, undefined);
+  player.setResult({ ...result(), saved: { artifactRef: 'midi_one', runId: 'one' } });
+  assert.equal(owners[0]!.disposed, 1); assert.equal(player.snapshot().result, undefined);
+  player.setResult(result()); assert.equal(player.snapshot().result, undefined);
+});

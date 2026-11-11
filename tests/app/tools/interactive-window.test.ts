@@ -247,11 +247,13 @@ test('deleting saved MIDI clears its tool result and recovery action while a new
   assert.equal(h.state.snapshot().status, 'idle');
   assert.equal(h.state.snapshot().result, undefined);
   assert.deepEqual((await h.state.page()).runs, []);
+  assert.deepEqual((await h.state.page()).deletedResultIds, [result.resultId]);
   assert.equal((await listToolRunReceipts(h.directory, h.session.id)).some(run => run.id === saved.runId), true);
   await assert.rejects(h.state.operate('recover', { runId: saved.runId }));
   const next = await h.state.operate('run', {}) as { resultId: string };
   const nextSaved = await h.state.operate('save', { resultId: next.resultId }) as { artifactRef: string };
   assert.notEqual(nextSaved.artifactRef, saved.artifactRef);
+  assert.deepEqual((await h.state.page()).deletedResultIds, [result.resultId]);
 });
 
 test('deleting the current tool revokes its instance and preserves its saved MIDI', async t => {

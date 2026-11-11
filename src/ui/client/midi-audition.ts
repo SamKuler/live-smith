@@ -11,6 +11,7 @@ export function createMidiAudition(options: { changed(): void; failed(message: s
   let status: AuditionStatus = 'stopped';
   let generation = 0, speed = 1, volume = .6, loop = false;
   let offset = 0, anchor = 0, cursor = 0, finishAt: number | undefined;
+  const deletedResults = new Set<string>();
 
   function position() {
     if (!current) return 0;
@@ -85,6 +86,16 @@ export function createMidiAudition(options: { changed(): void; failed(message: s
     if (status !== 'playing' && status !== 'starting') return;
     offset = position(); release(); status = 'paused'; options.changed();
   }
+  function reconcileDeletedResults(ids: readonly string[]) {
+    for (const id of ids) deletedResults.add(id);
+    const deleted = (score: Score | undefined) => score !== undefined && deletedResults.has(score.result.resultId);
+    const currentDeleted = deleted(current), pendingDeleted = deleted(pending);
+    if (!currentDeleted && !pendingDeleted) return;
+    release(); status = 'stopped'; offset = 0;
+    current = pending && !pendingDeleted ? pending : currentDeleted ? undefined : current;
+    pending = undefined;
+    options.changed();
+  }
   return {
     snapshot() {
       const seconds = position();
@@ -92,7 +103,11 @@ export function createMidiAudition(options: { changed(): void; failed(message: s
         beat: current?.timing.beatAtSeconds(seconds) ?? 0, loop, speed, volume };
     },
     setResult(result: InteractiveToolResult) {
-      if (result.resultId === current?.result.resultId || result.resultId === pending?.result.resultId) return;
+      const existing = [current, pending].find(score => score?.result.resultId === result.resultId);
+      const saved = result.saved ?? existing?.result.saved;
+      result = { ...result, ...(saved ? { saved } : {}) };
+      if (deletedResults.has(result.resultId)) return;
+      if (existing) { existing.result = result; options.changed(); return; }
       const next = { result, timing: createAuditionScore(result.output, result.midiFile) };
       if (!next.timing.notes.length) { stop(true); current = next; options.changed(); return; }
       if (status === 'playing' && loop) {
@@ -100,6 +115,7 @@ export function createMidiAudition(options: { changed(): void; failed(message: s
         catch (reason) { fail(reason); current = next; options.changed(); }
       } else { stop(true); current = next; options.changed(); }
     },
+    reconcileDeletedResults,
     play,
     pause,
     stop,

@@ -74,9 +74,11 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       readSessionArtifactDeletions(options.storageDirectory, options.sessionId),
     ]));
     await check();
+    const deletedMidiIds = new Set(deletions.filter(entry => entry.artifact.kind === 'midi').map(entry => entry.artifact.id));
     return { versions: tools.filter(tool => tool.version.groupId === groupId).map(tool => ({ id: tool.id, name: tool.label, version: tool.version.number })),
       inputs: midi.map(item => ({ id: item.id, label: item.label })), presets,
-      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletions.some(entry => entry.artifact.kind === 'midi' && entry.artifact.id === run.outputMidiId)).map(run => ({ id: run.id, createdAt: run.createdAt, saved: midi.some(item => item.id === run.outputMidiId) })) };
+      deletedResultIds: receipts.filter(run => deletedMidiIds.has(run.outputMidiId)).map(run => run.id),
+      runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletedMidiIds.has(run.outputMidiId)).map(run => ({ id: run.id, createdAt: run.createdAt, saved: midi.some(item => item.id === run.outputMidiId) })) };
   }
   // Restore controls from the latest admitted run; recovery remains an explicit user operation.
   const previous = (await listToolRunReceipts(options.storageDirectory, options.sessionId)).filter(run => run.toolArtifactId === instance.artifact.id).sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
