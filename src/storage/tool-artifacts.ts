@@ -1,3 +1,4 @@
+import { isMidiFileSettings, type MidiFileSettings } from "../attachments/midi-file-settings.js";
 import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId, readSessionArtifactDeletions } from "./artifact-deletions.js";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -78,7 +79,8 @@ export interface SaveToolPresetInput extends ToolMutation {
 }
 
 /** Historical identity; the receipt owns the note snapshot independently. */
-export type ToolRunInputSource = { kind: "artifact" | "attachment"; id: string };
+export type ToolRunInputSource = { kind: "artifact"; id: string };
+type LegacyToolRunInputSource = ToolRunInputSource | { kind: "attachment"; id: string };
 
 export interface ToolRunReceiptSummary {
   id: string;
@@ -96,9 +98,11 @@ export interface ToolRunReceipt extends ToolRunReceiptSummary {
   source: string;
   parameters: JsonObject;
   seed: number;
-  inputSource?: ToolRunInputSource;
+  inputSource?: LegacyToolRunInputSource;
   input: ToolMidiSnapshot | null;
   output: ToolMidiSnapshot;
+  /** Absent on V1 legacy receipts: encode at 960 PPQN with the original writer rules. */
+  midiFile?: MidiFileSettings;
 }
 
 export interface SaveToolRunReceiptInput extends ToolMutation {
@@ -109,6 +113,8 @@ export interface SaveToolRunReceiptInput extends ToolMutation {
   inputSource?: ToolRunInputSource;
   input: ToolMidiSnapshot | null;
   output: ToolMidiSnapshot;
+  /** Absent on V1 legacy receipts: encode at 960 PPQN with the original writer rules. */
+  midiFile?: MidiFileSettings;
   outputMidiId: string;
   outputLabel: string;
 }
@@ -299,11 +305,13 @@ export async function saveToolRunReceipt(directory: string, sessionId: string, r
   const values = snapshotToolJsonObject({
     parameters: request.parameters, seed: request.seed, input: request.input, output: request.output,
     ...(request.inputSource === undefined ? {} : { inputSource: request.inputSource }),
+    ...(request.midiFile === undefined ? {} : { midiFile: request.midiFile }),
   }, TOOL_ALGORITHM_LIMITS.inputBytes + TOOL_ALGORITHM_LIMITS.outputBytes, "Interactive tool run data is invalid or too large.");
-  if (!isRunValues(values)) throw new ToolArtifactStorageError("Interactive tool run data is invalid.");
+  if (!isRunValues(values) || values.inputSource?.kind === "attachment") throw new ToolArtifactStorageError("Interactive tool run data is invalid.");
   const runValues = {
     parameters: snapshotToolParameters(values.parameters), seed: values.seed, input: values.input, output: values.output,
     ...(values.inputSource === undefined ? {} : { inputSource: values.inputSource }),
+    ...(values.midiFile === undefined ? {} : { midiFile: values.midiFile }),
   };
   return withStorageTransaction(directory, async () => {
     throwIfAborted(signal);
@@ -631,14 +639,14 @@ function isRunSummary(value: unknown, id: string): value is ToolRunReceiptSummar
     (value.status === "pending" || value.status === "completed") && isDate(value.createdAt);
 }
 
-type RunValues = Pick<ToolRunReceipt, "parameters" | "seed" | "inputSource" | "input" | "output">;
-function pickRunValues({ parameters, seed, inputSource, input, output }: RunValues): RunValues {
-  return { parameters, seed, ...(inputSource === undefined ? {} : { inputSource }), input, output };
+type RunValues = Pick<ToolRunReceipt, "parameters" | "seed" | "inputSource" | "input" | "output" | "midiFile">;
+function pickRunValues({ parameters, seed, inputSource, input, output, midiFile }: RunValues): RunValues {
+  return { parameters, seed, ...(inputSource === undefined ? {} : { inputSource }), input, output, ...(midiFile === undefined ? {} : { midiFile }) };
 }
 
 function isRunValues(value: Record<string, unknown>): value is RunValues {
-  const { parameters, seed, inputSource, input, output } = value;
-  return isPlainJsonObject(parameters) && isToolSeed(seed) && isToolMidiSnapshot(output) &&
+  const { parameters, seed, inputSource, input, output, midiFile } = value;
+  return (midiFile === undefined || isMidiFileSettings(midiFile)) && isPlainJsonObject(parameters) && isToolSeed(seed) && isToolMidiSnapshot(output) &&
     (input === null ? inputSource === undefined : isToolMidiSnapshot(input) && isPlainJsonObject(inputSource) &&
       hasExactKeys(inputSource, ["kind", "id"]) && (inputSource.kind === "artifact" || inputSource.kind === "attachment") &&
       isSafeStorageId(inputSource.id));
@@ -654,6 +662,7 @@ async function readRunRecord(directory: string, sessionId: string, id: string): 
       !hasExactKeys(snapshot, [
         "parameters", "seed", "input", "output", "toolVersion", "definitionSha256", "protocolVersion", "source",
         ...(Object.hasOwn(snapshot, "inputSource") ? ["inputSource"] : []),
+        ...(Object.hasOwn(snapshot, "midiFile") ? ["midiFile"] : []),
       ]) || !isArtifactVersion(snapshot.toolVersion, header.toolArtifactId) || !isDigest(snapshot.definitionSha256) ||
       snapshot.protocolVersion !== 1 || !isToolSource(snapshot.source) || !isRunValues(snapshot)) throw new ToolArtifactStorageError();
   return {

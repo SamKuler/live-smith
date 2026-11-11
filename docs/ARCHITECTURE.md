@@ -9,16 +9,36 @@
 
 `interactive-instance.ts` 绑定 Session、Live Set 和精确工具版本。预览接纳时复制参数、
 seed 与 Session MIDI 输入，独占结果 ID；后续预览等待旧算法进程退出后再启动。
-输入从已校验 MIDI 解析结果投影为音符快照，保留重叠与原始时值，原文件字节独立保存。
-输出复用 MIDI writer 的音域、时序、数量与同音重叠规则。预览可以为空，永久 MIDI
-至少含一个音符。
+输入接纳读取已校验原始字节，再投影为音符快照。宿主独立持有 `MidiFileSettings`
+version 1：源 PPQN 与按 tick 排序的 tempo/meter 事件数组；数组顺序保留同 tick
+事件顺序，速度保留整数微秒/四分音符，拍号保留四个原始字节。Format 0 的地图或
+Format 1 第一轨的全局地图可以继承。算法的 MIDI input/output 只收发音符，宿主在算法返回后重新附加地图。
+`generate({input, parameters, seed, timing})` 的 `timing.ticksPerQuarterNote` 提供源
+PPQN；生成器收到 960。独立 runtime 调用省略 timing 时在接纳边界补为 960，该边界
+统一校验 PPQN 为 1–32767 整数。算法可按该精度计算整数 tick，tempo/meter 仍由
+宿主持有。
+输出缩短到地图事件之前、源轨×通道与可选指挥轨合计超过 32 轨时明确拒绝。
+
+控制器、音色切换、弯音、两类触后、SysEx、其他元数据、表现性释键力度及同音重叠、
+未配对释键在 runner 前由 `InteractiveMidiError` 拒绝；窗口与模型/MCP 使用同一
+接纳函数。错误公开固定可本地化原因，原文件保留完整字节并继续支持读取与导出。
+常规 note-off 0/64 和 note-on velocity 0 归一化为 note-off 0。音符轨按轨×通道
+拆分，空轨省略；缺失或空轨名合成轨名，新结果移除轨名开头的 BOM 字符，文本解码后写为 UTF-8，每轨只接受起点处
+一个最多 120 字符的名称。输出统一为 SMF Format 1；各轨 EOT 使用输出段落终点，源独立轨尾归一化。
+
+变换输出的音符位置、长度与段落终点须能由源 PPQN 的整数 tick 表示；生成器延续
+960 PPQN 舍入。预览显示最终写入的 tick 数据。输出复用 MIDI writer 的音域、
+时序、数量与同音重叠规则。预览可以为空，永久 MIDI 至少含一个音符。
 
 预览只保留在实例内。保存先以预分配 MIDI ID 写入运行回执，再发布 MIDI，最后更新
 完成状态。Stop 或关闭会从 Session mutation fence 移除尚未接纳的保存或恢复请求。
 已确认的持久回执代表接受保存，此后 Stop 或关闭仍会等待该发布完成；
 实际 Session 与 Set 权限仍在 Session mutation fence 和最终元数据写入处检查。
 未知提交结果保留 run ID，显式恢复核对同一回执、MIDI 摘要及工具来源，避免重复文件。
-MIDI 已发布而回执完成写入失败时返回已保存文件与 pending 状态。
+MIDI 已发布而回执完成写入失败时返回已保存文件与 pending 状态。新回执的可选
+`midiFile` 字段固定完整宿主时序信息，恢复仅依赖回执。缺少该字段的旧 V1 回执
+继续使用原 960 PPQN 编码，保持历史字节与摘要。新写入的输入来源只接受 artifact；
+历史 attachment 来源仅在旧回执解码中保留。
 
 Extension activation 拥有一个共享 QuickJS runner，模型、MCP 与独立工具实例共同
 使用两个执行名额。每次执行启动独立的 Node 子进程，在 QuickJS 中进行同步 JSON

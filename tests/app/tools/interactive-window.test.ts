@@ -1,3 +1,7 @@
+import { saveMidiArtifact, readMidiArtifact } from "../../../src/storage/midi-artifacts.js";
+import { parseStandardMidi } from "../../../src/attachments/midi.js";
+import { createHostAbortController } from "../../../src/runtime/host.js";
+import { midiBytes, meta, endTrack, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import { listToolRunReceipts } from "../../../src/storage/tool-artifacts.js";
 import assert from 'node:assert/strict';
@@ -295,4 +299,22 @@ test('deletion clears the current MIDI input before a concurrent Stop finishes c
     output.resolve({ durationBeats: 1, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }] });
     await Promise.allSettled([reconciliation, rejected]);
   }
+});
+
+
+test('tool HTTP export returns the persisted conductor map and source resolution exactly', async t => {
+  const h = await interactiveWindowFixture(t, 'transform');
+  t.mock.method(h.options.runner, 'run', async (request: Parameters<typeof h.options.runner.run>[0]) => request.input);
+  const bytes = midiBytes({ division: 1000, tracks: [[...meta(0, 0x51, [7, 161, 33]), ...meta(0, 0x58, [7, 3, 24, 8]), ...endTrack(2000)], noteTrack({ startTicks: 1, durationTicks: 1 })] });
+  const source = await saveMidiArtifact(h.directory, h.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' }, serverId: 'host', toolName: 'source', label: 'Map', bytes, signal: createHostAbortController().signal });
+  await h.state.operate('input', { id: source.id });
+  const preview = await h.state.operate('run', {}) as { resultId: string };
+  const saved = await h.state.operate('save', { resultId: preview.resultId }) as { artifactRef: string };
+  const url = new URL(h.bridge.url); url.pathname = `/midi/${saved.artifactRef}`;
+  const response = await fetch(url); assert.equal(response.status, 200);
+  const exported = new Uint8Array(await response.arrayBuffer());
+  assert.deepEqual(exported, (await readMidiArtifact(h.directory, h.session.id, saved.artifactRef)).bytes);
+  const parsed = parseStandardMidi(exported);
+  assert.equal(parsed.ticksPerQuarterNote, 1000);
+  assert.deepEqual(parsed.tracks[0]!.events, parseStandardMidi(bytes).tracks[0]!.events);
 });

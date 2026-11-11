@@ -24,12 +24,19 @@ export class ToolAlgorithmError extends Error {
   }
 }
 
+export interface ToolAlgorithmTiming {
+  /** Integer PPQN resolution, 1–32767. */
+  ticksPerQuarterNote: number;
+}
+
 export interface ToolAlgorithmRequest {
-  /** Defines synchronous generate({ input, parameters, seed }). */
+  /** Defines synchronous generate({ input, parameters, seed, timing }). */
   source: string;
   input: ToolAlgorithmJson;
   parameters: ToolAlgorithmJson;
   /** Unsigned 32-bit integer; also initializes Math.random. */
   seed: number;
+  /** Omitted timing uses 960 PPQN. The host retains ownership of tempo and meter maps. */
+  timing?: ToolAlgorithmTiming;
   signal?: AbortSignal;
 }

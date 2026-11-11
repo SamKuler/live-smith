@@ -228,3 +228,22 @@ test("cleanup failures expose safe errors and always release admitted jobs", { s
   ]), [1, 1]);
   assert.deepEqual(await readdir(stage), []);
 });
+
+
+test("isolated generate receives the admitted timing and defaults omitted timing to 960 PPQN", async t => {
+  const { runtime } = await fixture(t);
+  const source = "function generate({timing,input,parameters,seed}) { return {timing, tick:1/timing.ticksPerQuarterNote,input,parameters,seed}; }";
+  for (const ppq of [undefined, 1, 480, 1920, 32767]) {
+    const result = await runtime.run(request(source, ppq === undefined ? {} : { timing: { ticksPerQuarterNote: ppq } }));
+    assert.deepEqual(result, { timing: { ticksPerQuarterNote: ppq ?? 960 }, tick: 1 / (ppq ?? 960), input: null, parameters: {}, seed: 123 });
+  }
+});
+
+test("invalid timing is rejected by runtime admission before child execution", async t => {
+  const { runtime, stage } = await fixture(t);
+  for (const timing of [null, true, [], {}, { ticksPerQuarterNote: 480, tempo: 120 }, { ticksPerQuarterNote: 0 }, { ticksPerQuarterNote: -1 }, { ticksPerQuarterNote: 1.5 },
+    { ticksPerQuarterNote: 32768 }, { ticksPerQuarterNote: NaN }, { ticksPerQuarterNote: "480" }]) {
+    await assert.rejects(runtime.run(request("function generate(){throw new Error('executed')}", { timing } as unknown as Partial<ToolAlgorithmRequest>)), code("invalid_input"));
+  }
+  assert.deepEqual(await readdir(stage), []);
+});

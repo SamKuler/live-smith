@@ -1,6 +1,7 @@
 import type { NoteDescription } from "@ableton-extensions/sdk";
 import { Buffer } from "node:buffer";
 import { throwIfAborted } from "../runtime/host.js";
+import { isMidiFileSettings, type MidiFileSettings } from "./midi-file-settings.js";
 import { AttachmentProcessingError } from "./contracts.js";
 
 export interface MidiWriteTrack {
@@ -13,23 +14,47 @@ export interface MidiWriteTrack {
 const PPQ = 960;
 interface NoteEvent { tick: number; pitch: number; velocity: number; off: boolean }
 
-/** Writes note-only SMF format 1, rounding beat positions to 1/960 of a beat. */
+/** Writes SMF format 1. Omitted settings preserve the legacy 960 PPQN byte encoding. */
 export function writeStandardMidi(input: {
   tracks: readonly MidiWriteTrack[];
   durationBeats: number;
   signal?: AbortSignal;
+  midiFile?: MidiFileSettings;
 }): Uint8Array {
   throwIfAborted(input.signal);
   if (!Number.isFinite(input.durationBeats) || input.durationBeats <= 0 || input.durationBeats > 100_000 ||
       !Array.isArray(input.tracks) || input.tracks.length < 1 || input.tracks.length > 32) {
     throw invalid("Choose 1–32 MIDI tracks and a positive duration of at most 100000 beats.");
   }
-  const endTick = Math.round(input.durationBeats * PPQ);
-  if (!endTick) throw invalid("MIDI duration must span at least one tick at 960 ticks per beat.");
+  const midiFile = input.midiFile;
+  if (midiFile !== undefined && !isMidiFileSettings(midiFile)) throw invalid("Invalid MIDI file timing settings.");
+  const ppq = midiFile?.ticksPerQuarterNote ?? PPQ;
+  const globals = midiFile?.globalEvents ?? [];
+  const trackCount = input.tracks.length + Number(globals.length > 0);
+  if (trackCount > 32) throw invalid("MIDI output including its tempo map may contain at most 32 tracks.");
+  const endTick = Math.round(input.durationBeats * ppq);
+  if (globals.some(event => event.tick > endTick)) throw invalid("MIDI output must include its complete tempo map.");
+  if (!endTick) throw invalid("MIDI duration must span at least one tick at the selected resolution.");
   const header = Buffer.alloc(14);
   header.write("MThd"); header.writeUInt32BE(6, 4); header.writeUInt16BE(1, 8);
-  header.writeUInt16BE(input.tracks.length, 10); header.writeUInt16BE(PPQ, 12);
+  header.writeUInt16BE(trackCount, 10); header.writeUInt16BE(ppq, 12);
   const chunks = [header];
+  if (globals.length) {
+    const body: number[] = [];
+    let previous = 0;
+    for (const event of globals) {
+      body.push(...variableLength(event.tick - previous), 0xff);
+      if (event.type === "tempo") {
+        const tempo = event.microsecondsPerQuarterNote;
+        body.push(0x51, 3, tempo >>> 16, tempo >>> 8 & 255, tempo & 255);
+      } else body.push(0x58, 4, event.numerator, event.denominatorPower, event.clocksPerMetronomeClick, event.thirtySecondNotesPerQuarter);
+      previous = event.tick;
+    }
+    body.push(...variableLength(endTick - previous), 0xff, 0x2f, 0);
+    const chunk = Buffer.alloc(8);
+    chunk.write("MTrk"); chunk.writeUInt32BE(body.length, 4);
+    chunks.push(chunk, Buffer.from(body));
+  }
   let noteCount = 0;
   for (const track of input.tracks) {
     if (typeof track.name !== "string" || Buffer.byteLength(track.name, "utf8") > 4096 ||
@@ -48,10 +73,10 @@ export function writeStandardMidi(input: {
           !Number.isFinite(note.duration) || note.duration <= 0) {
         throw invalid("MIDI notes require pitch 0–127, velocity 1–127, a non-negative start and a positive duration.");
       }
-      const start = Math.round(note.startTime * PPQ);
-      const end = Math.round((note.startTime + note.duration) * PPQ);
+      const start = Math.round(note.startTime * ppq);
+      const end = Math.round((note.startTime + note.duration) * ppq);
       if (end <= start || end > endTick || start >= endTick) {
-        throw invalid("Each MIDI note must span at least one tick and fit inside the section after rounding to 960 ticks per beat.");
+        throw invalid("Each MIDI note must span at least one tick and fit inside the section at the selected resolution.");
       }
       if (start < (pitchEnds.get(note.pitch) ?? 0)) {
         throw invalid("Notes of the same pitch cannot overlap within one MIDI track and channel.");
@@ -77,6 +102,7 @@ export function writeStandardMidi(input: {
 }
 
 function variableLength(value: number): number[] {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 0x0fffffff) throw invalid("A MIDI event delta exceeds the Standard MIDI File limit.");
   const bytes = [value & 0x7f];
   for (let remaining = value >>> 7; remaining; remaining >>>= 7) bytes.unshift((remaining & 0x7f) | 0x80);
   return bytes;

@@ -33,9 +33,9 @@ export type StandardMidiEvent = StandardMidiNote | EventPosition & (
   | { type: "poly_pressure"; channel: number; pitch: number; pressure: number }
   | { type: "channel_pressure"; channel: number; pressure: number }
   | { type: "unmatched_note_off"; channel: number; pitch: number; velocity: number }
-  | { type: "tempo"; microsecondsPerQuarterNote: number; bpm: number }
+  | { type: "tempo"; microsecondsPerQuarterNote: number; bpm: number; byteLength?: number }
   | { type: "time_signature"; numerator: number; denominator: number;
-      denominatorPower: number; clocksPerMetronomeClick: number; thirtySecondNotesPerQuarter: number }
+      denominatorPower: number; clocksPerMetronomeClick: number; thirtySecondNotesPerQuarter: number; byteLength?: number }
   | { type: "key_signature"; sharpsOrFlats: number; mode: "major" | "minor" }
   | { type: "sequence_number"; sequenceNumber: number }
   | { type: "channel_prefix"; channel: number }
@@ -382,13 +382,13 @@ function parseMeta(
     requireLength(3);
     const microsecondsPerQuarterNote = data[0]! * 65536 + data[1]! * 256 + data[2]!;
     if (microsecondsPerQuarterNote === 0) throw invalidMidi();
-    return { type: "tempo", ...position, microsecondsPerQuarterNote, bpm: 60_000_000 / microsecondsPerQuarterNote };
+    return { type: "tempo", ...position, microsecondsPerQuarterNote, bpm: 60_000_000 / microsecondsPerQuarterNote, ...(data.byteLength === 3 ? {} : { byteLength: data.byteLength }) };
   }
   if (metaType === 0x58) {
     requireLength(4);
     if (data[0] === 0) throw invalidMidi();
     return { type: "time_signature", ...position, numerator: data[0]!, denominator: 2 ** data[1]!,
-      denominatorPower: data[1]!, clocksPerMetronomeClick: data[2]!, thirtySecondNotesPerQuarter: data[3]! };
+      denominatorPower: data[1]!, clocksPerMetronomeClick: data[2]!, thirtySecondNotesPerQuarter: data[3]!, ...(data.byteLength === 4 ? {} : { byteLength: data.byteLength }) };
   }
   if (metaType === 0x59) {
     requireLength(2);

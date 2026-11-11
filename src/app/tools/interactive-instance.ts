@@ -1,3 +1,4 @@
+import type { MidiFileSettings } from "../../attachments/midi-file-settings.js";
 import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
 import { interactiveStorage } from "./interactive-storage.js";
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted } from "../../runtime/host.js";
@@ -9,11 +10,11 @@ import { isToolSeed, type JsonObject, type ToolMidiSnapshot } from "../../tools/
 import { parseToolParameters, snapshotToolParameters } from "../../tools/parameters.js";
 import { sessionMutationFence } from "../session/session-fences.js";
 import { sessionMutationFenceKey } from "../session/session-mutation-fence.js";
-import { interactiveMidiInput, validateInteractiveMidi } from "./interactive-midi.js";
+import { finalizeInteractiveMidi, interactiveMidiInput, validateInteractiveMidi } from "./interactive-midi.js";
 import type { InteractiveAlgorithmRunner } from "./interactive-runner.js";
 
 export interface InteractivePreviewRequest { parameters: JsonObject; seed: number; inputArtifactId?: string }
-export interface InteractivePreviewResult { resultId: string; output: ToolMidiSnapshot; parameters: JsonObject; seed: number }
+export interface InteractivePreviewResult { resultId: string; output: ToolMidiSnapshot; midiFile?: MidiFileSettings; parameters: JsonObject; seed: number }
 export interface InteractiveSavedResult { artifact: MidiArtifact; runId: string; receiptStatus: "pending" | "completed" }
 type RunResult = InteractivePreviewResult & { input: ToolMidiSnapshot | null; inputArtifactId?: string; outputMidiId: string; label: string };
 export interface InteractiveToolAuthority {
@@ -58,7 +59,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
     // retains its Session fence and verifies the actual Set/Session independently of request cancellation.
     await assertInteractiveToolAuthority({ storageDirectory: input.storageDirectory, sessionId: input.sessionId,
       projectKey: input.projectKey, assertLiveSetCurrent: input.assertLiveSetCurrent });
-    const { bytes } = validateInteractiveMidi(receipt.output, true);
+    const { bytes } = validateInteractiveMidi(receipt.output, true, receipt.midiFile);
     const artifact = await interactiveStorage(() => publishToolMidiArtifact(input.storageDirectory, input.sessionId, {
       id: receipt.outputMidiId, toolArtifactId: receipt.toolArtifactId, runId: receipt.id, label: receipt.outputLabel, bytes,
       signal: createHostAbortController().signal, assertCurrent: input.assertLiveSetCurrent, projectKey: input.projectKey,
@@ -89,19 +90,21 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
         await assertInteractiveToolAuthority({ ...input, signal });
         await assertSource();
         let snapshot: ToolMidiSnapshot | null = null;
+        let midiFile: MidiFileSettings = { version: 1, ticksPerQuarterNote: 960, globalEvents: [] };
         if (saved.definition.inputKind === "midi") {
           if (!inputArtifactId) throw new Error("Choose a MIDI artifact from this Session.");
-          snapshot = interactiveMidiInput((await interactiveStorage(() => readMidiArtifact(input.storageDirectory, input.sessionId, inputArtifactId, signal), signal)).parsed);
+          const source = await interactiveStorage(() => readMidiArtifact(input.storageDirectory, input.sessionId, inputArtifactId, signal), signal);
+          ({ snapshot, midiFile } = interactiveMidiInput(source.parsed, source.bytes));
         } else if (inputArtifactId !== undefined) throw new Error("This tool does not accept MIDI input.");
-        const output = validateInteractiveMidi(await input.runner.run({ source: saved.definition.source,
-          parameters, seed, input: snapshot ? JSON.parse(JSON.stringify(snapshot)) : null, signal })).snapshot;
+        const output = finalizeInteractiveMidi(await input.runner.run({ source: saved.definition.source,
+          parameters, seed, timing: { ticksPerQuarterNote: midiFile.ticksPerQuarterNote }, input: snapshot ? JSON.parse(JSON.stringify(snapshot)) : null, signal }), midiFile, snapshot !== null).snapshot;
         throwIfAborted(signal); assertOpen();
         await assertInteractiveToolAuthority({ ...input, signal });
         await assertSource();
         if (ownEpoch !== epoch) throw new Error("This preview was replaced.");
-        result = { resultId: createStorageId("run"), output, parameters, seed, input: snapshot,
+        result = { resultId: createStorageId("run"), output, midiFile, parameters, seed, input: snapshot,
           ...(inputArtifactId ? { inputArtifactId } : {}), outputMidiId: createStorageId("midi"), label: saved.artifact.label };
-        return { resultId: result.resultId, output: JSON.parse(JSON.stringify(output)), parameters: snapshotToolParameters(parameters), seed };
+        return { resultId: result.resultId, output: JSON.parse(JSON.stringify(output)), midiFile: JSON.parse(JSON.stringify(midiFile)), parameters: snapshotToolParameters(parameters), seed };
       })();
       active = { controller, done };
       void done.finally(() => { if (active?.done === done) active = undefined; }).catch(() => {});
@@ -112,7 +115,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
       if (!result || result.resultId !== resultId) return Promise.reject(new Error("Choose this instance's current preview result."));
       if (saving) return saving.resultId === resultId ? saving.done : Promise.reject(new Error("Another result is being saved."));
       const captured = result;
-      const { bytes } = validateInteractiveMidi(captured.output, true);
+      const { bytes } = validateInteractiveMidi(captured.output, true, captured.midiFile);
       const controller = createHostAbortController();
       const signal = input.signal ? combineHostAbortSignals([input.signal, controller.signal]) : controller.signal;
       const done = withFence(signal, async () => {
@@ -122,7 +125,7 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
         const receipt = await interactiveStorage(() => saveToolRunReceipt(input.storageDirectory, input.sessionId, {
           id: captured.resultId, toolArtifactId: input.toolArtifactId, parameters: captured.parameters, seed: captured.seed,
           ...(captured.inputArtifactId ? { inputSource: { kind: "artifact", id: captured.inputArtifactId } as const } : {}),
-          input: captured.input, output: captured.output, outputMidiId: captured.outputMidiId, outputLabel: captured.label,
+          input: captured.input, output: captured.output, ...(captured.midiFile ? { midiFile: captured.midiFile } : {}), outputMidiId: captured.outputMidiId, outputLabel: captured.label,
           signal, projectKey: input.projectKey, assertCurrent: input.assertLiveSetCurrent,
         }), signal);
         return publish(receipt);

@@ -12,7 +12,7 @@ import {
 } from "./tool-algorithm-contract.js";
 
 export { TOOL_ALGORITHM_LIMITS, ToolAlgorithmError } from "./tool-algorithm-contract.js";
-export type { ToolAlgorithmJson, ToolAlgorithmRequest, ToolAlgorithmErrorCode } from "./tool-algorithm-contract.js";
+export type { ToolAlgorithmJson, ToolAlgorithmRequest, ToolAlgorithmTiming, ToolAlgorithmErrorCode } from "./tool-algorithm-contract.js";
 
 declare const __LIVE_SMITH_TOOL_RUNNER_SCRIPT__: string;
 
@@ -138,11 +138,19 @@ function encodeRequest(request: ToolAlgorithmRequest): string {
   try {
     assertJson(request.input, new Set(), 0);
     assertJson(request.parameters, new Set(), 0);
-    const data = JSON.stringify({ input: request.input, parameters: request.parameters, seed: request.seed });
+    const timing = request.timing === undefined ? { ticksPerQuarterNote: 960 } : request.timing;
+    assertJson(timing, new Set(), 0);
+    if (timing === null || typeof timing !== "object" || Array.isArray(timing) || Object.keys(timing).length !== 1 ||
+        !Number.isInteger(timing.ticksPerQuarterNote) || timing.ticksPerQuarterNote < 1 || timing.ticksPerQuarterNote > 32767) {
+      throw failure("invalid_input", "Algorithm timing requires an integer ticksPerQuarterNote from 1 to 32767.");
+    }
+    const payload = { input: request.input, parameters: request.parameters, seed: request.seed, timing };
+    const data = JSON.stringify(payload);
     if (Buffer.byteLength(data) > limits.inputBytes) throw new Error("input limit");
-    return JSON.stringify({ source: request.source, input: request.input, parameters: request.parameters, seed: request.seed });
-  } catch {
-    throw failure("invalid_input", "Algorithm input and parameters must be finite, acyclic JSON within 8 MiB and 128 levels.");
+    return JSON.stringify({ source: request.source, ...payload });
+  } catch (error) {
+    if (error instanceof ToolAlgorithmError) throw error;
+    throw failure("invalid_input", "Algorithm input, parameters and timing must be finite, acyclic JSON within 8 MiB and 128 levels.");
   }
 }
 

@@ -397,8 +397,21 @@ source in chunks, repair an algorithm error, and save the next version.
 Choose **Artifacts → This chat → Tools**, select a version and choose **Open tool**.
 Each window has its own input, parameters, seed and preview. For a transformer,
 choose a saved MIDI artifact from the same Session under **Input MIDI**. The
-tool works with notes and beat timing, and the original file keeps its other
-MIDI events. Open **Preset and seed options** beside **Preset** to enter a seed
+tool works with notes and beat timing. Transformers retain source PPQN precision and
+the global tempo/meter map from Format 0 or the first track of Format 1. The host
+preserves that map even when the algorithm returns entirely new notes. Use whole
+source ticks for transformed timing and keep the output long enough for the map.
+Generators use 960 ticks per beat; preview reflects the saved timing. Tool algorithms receive
+that resolution through `timing.ticksPerQuarterNote` so they can calculate whole ticks.
+
+Controller events, pitch bend, pressure, program changes, SysEx, unsupported metadata,
+expressive release velocities and ambiguous same-pitch overlaps produce a specific
+error before the algorithm runs. The original file remains available for reading and
+export. Standard releases (note-off 0/64 or note-on velocity 0) normalize to note-off 0.
+Each note-bearing source track/channel becomes an output track; empty tracks are omitted,
+missing names are generated, leading BOM characters are removed, names are written as UTF-8, and output track endings use
+the section length. Each source track may have one initial name of at most 120 characters.
+Output uses SMF Format 1. The 32-track output limit includes a conductor track when a tempo/meter map is present. Open **Preset and seed options** beside **Preset** to enter a seed
 or choose **New seed** for another variation.
 
 **Run** creates a temporary preview. Editing parameters keeps the last preview

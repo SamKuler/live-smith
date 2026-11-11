@@ -1,3 +1,6 @@
+import { saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
+import { createHostAbortController } from "../../../src/runtime/host.js";
+import { midiBytes, event, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -11,8 +14,8 @@ import { ToolAlgorithmError } from '../../../src/runtime/tool-algorithm-contract
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
-async function setup(t: test.TestContext, systemLocale = false) {
-  const fixture = await interactiveWindowFixture(t);
+async function setup(t: test.TestContext, systemLocale = false, example = "drum") {
+  const fixture = await interactiveWindowFixture(t, example);
   if (systemLocale) fixture.state.updateLanguage('system');
   const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
@@ -287,5 +290,21 @@ test('deletion refreshes the real tool window catalog and clears export controls
   button('save').click();
   await waitForCondition(() => !dom.window.document.getElementById('export')!.hidden);
   assert.notEqual(fixture.state.snapshot().result!.saved!.artifactRef, saved.artifactRef);
+  assert.deepEqual(errors, []);
+});
+
+
+test('real transformer document localizes source rejection and retains the original artifact', async t => {
+  const { fixture, dom, errors } = await setup(t, true, 'transform');
+  const source = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
+    serverId: 'host', toolName: 'source', label: 'Sensitive source name', signal: createHostAbortController().signal,
+    bytes: midiBytes({ tracks: [[...event(0, 0xb0, 64, 127), ...noteTrack()]] }) });
+  fixture.bridge.publish(true);
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  await waitForCondition(() => [...picker.options].some(option => option.value === source.id));
+  picker.value = source.id; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => dom.window.document.getElementById('error')!.textContent?.includes('控制器事件') === true);
+  assert.equal(fixture.state.snapshot().input, null);
+  assert.equal(fixture.state.snapshot().result, undefined);
   assert.deepEqual(errors, []);
 });

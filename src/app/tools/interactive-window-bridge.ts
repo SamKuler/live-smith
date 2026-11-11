@@ -1,3 +1,4 @@
+import { InteractiveMidiError } from "./interactive-midi-error.js";
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { URL } from 'node:url';
@@ -85,7 +86,7 @@ export async function startInteractiveWindowBridge(options: {
             if (error instanceof InteractiveSaveUnknownError) {
               send({ id, error: error.message, outcomeUnknown: true, runId: error.runId });
             } else {
-              send({ id, error: error instanceof InteractivePreviewError ? error.message : 'The operation could not finish. Refresh the tool or try again.' });
+              send({ id, error: error instanceof InteractivePreviewError || error instanceof InteractiveMidiError ? error.message : 'The operation could not finish. Refresh the tool or try again.' });
             }
           }
           finally { inFlight.delete(id); }

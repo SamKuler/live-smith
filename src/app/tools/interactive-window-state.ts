@@ -1,3 +1,4 @@
+import { InteractiveMidiError } from "./interactive-midi-error.js";
 import { isSessionArtifactDeleted, readSessionArtifactDeletions } from "../../storage/artifact-deletions.js";
 import { createHostAbortController } from "../../runtime/host.js";
 import { ToolAlgorithmError, type ToolAlgorithmErrorCode } from "../../runtime/tool-algorithm-contract.js";
@@ -11,7 +12,7 @@ import { parseToolParameters, snapshotToolParameters } from '../../tools/paramet
 import { isSafeStorageId } from '../../storage/id.js';
 import { isArtifactLabel } from '../../agent/artifact-contracts.js';
 import type { InteractiveToolState } from '../../tools/author-contract.js';
-import { interactiveMidiInput } from './interactive-midi.js';
+import { interactiveMidiInput, validateInteractiveMidi } from './interactive-midi.js';
 import { interactiveStorage } from './interactive-storage.js';
 
 export class InteractiveSaveUnknownError extends Error {
@@ -64,7 +65,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     if (instance.definition.inputKind !== 'midi' || !isSafeStorageId(id)) throw new Error('Choose a saved MIDI.');
     const source = await readMidiArtifact(options.storageDirectory, options.sessionId, id);
     await check(); if (admitted !== generation) throw new Error("Input replaced.");
-    state.input = { ref: { kind: 'artifact', id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed) };
+    state.input = { ref: { kind: 'artifact', id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed, source.bytes).snapshot };
   }
   async function catalog() {
     const [tools, midi, presets, receipts, deletions] = await interactiveStorage(() => Promise.all([
@@ -156,7 +157,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const failure = error instanceof ToolAlgorithmError ? new InteractivePreviewError(error.code) : error;
           if (current === generation && !closed) {
             state.status = 'error';
-            state.error = failure instanceof InteractivePreviewError ? failure.message : 'The preview could not finish. Review the parameters and try again.';
+            state.error = failure instanceof InteractivePreviewError || failure instanceof InteractiveMidiError ? failure.message : 'The preview could not finish. Review the parameters and try again.';
             notify();
           }
           throw failure;
@@ -171,7 +172,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const saved = await (method === 'save' ? instance.save(id) : instance.recover(id));
           const result = { artifactRef: saved.artifact.id, runId: saved.runId };
           const receipt = method === 'recover' ? await interactiveStorage(() => readToolRunReceipt(options.storageDirectory, options.sessionId, id)) : undefined;
-          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, output: receipt.output, parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(); }
+          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(); }
           return { ...result, receiptStatus: saved.receiptStatus };
         } catch (error) { if (!closed && current === generation) { state.status = 'error'; if (isStorageCommitOutcomeUnknownError(error)) unresolvedRunId = id; notify(); } if (isStorageCommitOutcomeUnknownError(error)) throw new InteractiveSaveUnknownError(id); throw error; }
       }

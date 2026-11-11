@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import process from "node:process";
 import { newQuickJSWASMModuleFromVariant } from "quickjs-emscripten-core";
 import variant = require("@jitl/quickjs-singlefile-cjs-release-sync");
-import { TOOL_ALGORITHM_LIMITS as limits } from "./tool-algorithm-contract.js";
+import { TOOL_ALGORITHM_LIMITS as limits, type ToolAlgorithmTiming } from "./tool-algorithm-contract.js";
 
 // This program executes in a separate Node process. Only JSON and source text
 // enter QuickJS; its context receives no native callbacks or module loader.
@@ -15,7 +15,7 @@ async function main(): Promise<void> {
     chunks.push(chunk);
   }
   const job = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
-    source: string; input: unknown; parameters: unknown; seed: number;
+    source: string; input: unknown; parameters: unknown; seed: number; timing: ToolAlgorithmTiming;
   };
   const module = await newQuickJSWASMModuleFromVariant(variant.default);
   const runtime = module.newRuntime();
@@ -29,7 +29,7 @@ async function main(): Promise<void> {
   });
   const context = runtime.newContext();
   try {
-    const data = context.newString(JSON.stringify({ input: job.input, parameters: job.parameters, seed: job.seed }));
+    const data = context.newString(JSON.stringify({ input: job.input, parameters: job.parameters, seed: job.seed, timing: job.timing }));
     context.setProp(context.global, "__job", data);
     data.dispose();
     const setup = context.evalCode(`(() => {
@@ -87,7 +87,7 @@ async function main(): Promise<void> {
     if (setup.error) { setup.error.dispose(); throw new Error("setup failed"); }
     const invoke = setup.value;
     try {
-      const compiled = context.evalCode(`${job.source}\n;typeof generate === 'function' ? generate : (() => { throw new TypeError('Define synchronous generate({input, parameters, seed}).'); })`, "tool-algorithm.js");
+      const compiled = context.evalCode(`${job.source}\n;typeof generate === 'function' ? generate : (() => { throw new TypeError('Define synchronous generate({input, parameters, seed, timing}).'); })`, "tool-algorithm.js");
       if (compiled.error) {
         sendGuestError(compiled.error);
         compiled.error.dispose();
