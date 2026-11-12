@@ -83,13 +83,11 @@ function createArtifactLibraryView(deps: Dependencies) {
   const status = element("p", "field-hint"); status.setAttribute("role", "status");
   const feedback = element("div", "artifact-list-feedback");
   const retryList = element("button", "secondary", () => t("Retry")); retryList.type = "button"; retryList.hidden = true;
-  const clearFilters = element("button", "secondary", () => t("Clear filters")); clearFilters.type = "button"; clearFilters.hidden = true;
-  feedback.append(status, retryList, clearFilters); feedback.hidden = true;
+  feedback.append(status, retryList); feedback.hidden = true;
   function listStatus(message: LocalizedText, mode: "loading" | "empty" | "error" | "notice" = "notice") {
     bindings.text(status, message); status.hidden = false; feedback.hidden = false;
     retryList.hidden = mode !== "error";
-    clearFilters.hidden = mode !== "empty" || !query && !kind;
-    emptyDetail.hidden = true;
+    syncWorkspace();
   }
   const controls = element("div", "artifact-controls");
   const searchField = element("label", "artifact-search"); searchField.htmlFor = "artifactSearch";
@@ -118,9 +116,16 @@ function createArtifactLibraryView(deps: Dependencies) {
   scopeControls.append(...scopeButtons);
   const chooser = element("button", "secondary artifact-catalog-toggle", () => t("Browse artifacts")); chooser.type = "button";
   chooser.setAttribute("aria-controls", catalog.id); chooser.setAttribute("aria-expanded", "false");
-  function showCatalog(open: boolean) { workspace.classList.toggle("catalog-open", open); chooser.setAttribute("aria-expanded", String(open)); }
+  function syncWorkspace() {
+    const hasDetail = detail.firstElementChild !== emptyDetail;
+    workspace.classList.toggle("has-detail", hasDetail);
+    chooser.hidden = !hasDetail;
+    chooser.setAttribute("aria-expanded", String(!hasDetail || workspace.classList.contains("catalog-open")));
+    emptyDetail.hidden = !feedback.hidden;
+  }
+  function showCatalog(open: boolean) { workspace.classList.toggle("catalog-open", open); syncWorkspace(); }
   chooser.addEventListener("click", () => showCatalog(!workspace.classList.contains("catalog-open")));
-  content.addEventListener("keydown", (event) => { if (event.key === "Escape" && workspace.classList.contains("catalog-open")) { event.preventDefault(); event.stopPropagation(); showCatalog(false); chooser.focus(); } });
+  content.addEventListener("keydown", (event) => { if (event.key === "Escape" && !chooser.hidden && workspace.classList.contains("catalog-open")) { event.preventDefault(); event.stopPropagation(); showCatalog(false); chooser.focus(); } });
   const filters = element("div", "artifact-filters"); filters.setAttribute("role", "group");
   bindings.attribute(filters, "aria-label", () => t("Artifact type"));
   for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["tool", "Tools"]] as const) {
@@ -176,12 +181,12 @@ function createArtifactLibraryView(deps: Dependencies) {
   });
   pages.append(load, previous, next);
   controls.append(searchField, filters, pages);
-  catalog.append(controls, choices, capture);
+  catalog.append(controls, feedback, choices, capture);
   detail.append(emptyDetail);
   workspace.append(catalog, detail);
   const workspaceHeader = element("div", "artifact-workspace-header");
   workspaceHeader.append(scopeControls, chooser);
-  content.append(workspaceHeader, feedback, workspace);
+  content.append(workspaceHeader, workspace);
   const artifactLabel = (artifact: SessionArtifact) => artifact.version ? `${artifact.label} · v${artifact.version.number}` : artifact.label;
   function sourceLabel(ref: ArtifactRef): string {
     for (const item of [...rows.values()].map((row) => row.artifact()).concat(snapshot?.artifacts ?? [])) {
@@ -196,11 +201,11 @@ function createArtifactLibraryView(deps: Dependencies) {
   const operationPending = () => pending || Boolean(listRead);
   const currentPage = () => scope === "library" ? libraryPage : snapshot;
   function syncBusy() {
+    syncWorkspace();
     const page = currentPage();
     load.disabled = operationPending(); previous.disabled = operationPending() || !page?.offset;
     next.disabled = operationPending() || !page || page.offset + 24 >= page.total;
     retryList.disabled = operationPending();
-    clearFilters.disabled = pending;
     for (const button of detail.querySelectorAll<HTMLButtonElement>("[data-artifact-transfer]")) button.disabled = operationPending();
     for (const button of detail.querySelectorAll<HTMLButtonElement>("[data-artifact-write]")) button.disabled = operationPending() || busy;
     for (const row of rows.values()) row.syncBusy();
@@ -249,7 +254,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       const unavailable = scope === "chat" && snapshot?.unavailableCount;
       if (!total) listStatus(() => requestedQuery || requestedKind ? t("No matching artifacts.") : t(scope === "library" ? "No favorites yet." : "No saved artifacts yet."), "empty");
       else if (unavailable) listStatus(() => t("Some saved artifacts are unavailable."));
-      else { status.hidden = true; feedback.hidden = true; emptyDetail.hidden = false; }
+      else { status.hidden = true; feedback.hidden = true; syncWorkspace(); }
     } catch (error) { if (isCurrentRead()) {
       if (selectedKey && !rows.has(selectedKey)) renderSnapshot();
       listStatus(() => error instanceof Error ? error.message : t("Saved artifacts are unavailable."), "error");
@@ -1060,7 +1065,6 @@ function createArtifactLibraryView(deps: Dependencies) {
     syncBusy();
   }
   retryList.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
-  clearFilters.addEventListener("click", resetFilters);
   load.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
   previous.addEventListener("click", () => { revealedArtifact = undefined; void read(Math.max(0, (currentPage()?.offset ?? 0) - 24)); });
   next.addEventListener("click", () => { revealedArtifact = undefined; void read((currentPage()?.offset ?? 0) + 24); });

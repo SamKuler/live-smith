@@ -1678,3 +1678,58 @@ test('tool artifact opens the selected immutable revision from the Tools filter 
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test("empty catalog recovery remains available and refresh errors retain a selected preview", async () => {
+  const s = await setup(false, []); const { h } = s;
+  const original = h.window.fetch;
+  let failed = false;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/session-artifacts" && failed) return { ok: false, json: async () => ({ error: "Catalog failed." }) };
+    return original(input, init);
+  } });
+  try {
+    await s.open();
+    const feedback = h.document.querySelector<HTMLElement>(".artifact-list-feedback")!;
+    const workspace = h.document.querySelector<HTMLElement>(".artifact-workspace")!;
+    assert.equal(feedback.hidden, false);
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-empty-detail")!.hidden, true);
+    assert.equal(workspace.classList.contains("has-detail"), false);
+    h.click('[data-artifact-kind="audio"]'); await h.settle();
+    h.click('[data-artifact-kind=""]'); await h.settle();
+    assert.equal(h.document.querySelector('[data-artifact-kind=""]')!.getAttribute("aria-pressed"), "true");
+    failed = true; action(h, "Refresh artifacts"); await h.settle();
+    assert.match(feedback.textContent!, /Catalog failed/);
+    failed = false; action(h, "Retry"); await h.settle();
+    assert.equal([...feedback.querySelectorAll("button")].find(node => node.textContent === "Retry")!.hidden, true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+
+  const retained = await setup();
+  try {
+    await retained.open();
+    const preview = retained.h.document.querySelector(".artifact-card");
+    Object.defineProperty(retained.h.window, "fetch", { configurable: true, value: async () => ({ ok: false, json: async () => ({ error: "Catalog failed." }) }) });
+    action(retained.h, "Refresh artifacts"); await retained.h.settle();
+    assert.equal(retained.h.document.querySelector(".artifact-card"), preview);
+    assert.equal(retained.h.document.querySelector(".artifact-workspace")!.classList.contains("has-detail"), true);
+    assert.deepEqual(retained.h.errors, []);
+  } finally { retained.h.close(); }
+});
+
+test("Escape leaves an empty filtered catalog without focusing its hidden browse control", async () => {
+  const s = await setup(false, [artifacts[1]!]); const { h } = s;
+  try {
+    await s.open();
+    h.click('.artifact-catalog-toggle');
+    h.click('[data-artifact-kind="midi"]'); await h.settle();
+    const chooser = h.document.querySelector<HTMLButtonElement>('.artifact-catalog-toggle')!;
+    assert.equal(chooser.hidden, true);
+    const filter = h.document.querySelector<HTMLButtonElement>('[data-artifact-kind="midi"]')!;
+    filter.focus();
+    filter.dispatchEvent(new h.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(h.document.getElementById('artifactsPage')!.hidden, true);
+    assert.equal(h.document.getElementById('chatPage')!.hidden, false);
+    assert.notEqual(h.document.activeElement, chooser);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

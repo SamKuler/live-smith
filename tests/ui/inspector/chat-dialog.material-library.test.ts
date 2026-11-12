@@ -323,7 +323,7 @@ test('failed Library preview retries the selected item instead of keeping a fail
   } finally { h.close(); }
 });
 
-for (const language of ['en', 'zh-CN'] as const) test(`list feedback exposes type no-match, clear and list retry outside the narrow hidden catalog (${language})`, async () => {
+for (const language of ['en', 'zh-CN'] as const) test(`empty catalog exposes type no-match, All selection and list retry (${language})`, async () => {
   const { h, requests, click, waitButton } = await setup([], language);
   const original = h.window.fetch; let fail = true;
   try {
@@ -333,9 +333,9 @@ for (const language of ['en', 'zh-CN'] as const) test(`list feedback exposes typ
     h.click('[data-artifact-kind="tool"]');
     const feedback = () => h.document.querySelector<HTMLElement>('.artifact-list-feedback')!;
     await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No matching artifacts.' : '没有匹配的产物。'), 'Expected kind no-match');
-    assert.equal(feedback().closest('#artifactCatalog'), null);
-    const clear = [...feedback().querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === (language === 'en' ? 'Clear filters' : '清除筛选'))!;
-    assert.equal(clear.hidden, false); clear.click();
+    assert.equal(h.document.querySelector('.artifact-workspace')!.classList.contains('has-detail'), false);
+    assert.equal(h.document.querySelector<HTMLButtonElement>('.artifact-catalog-toggle')!.hidden, true);
+    h.click('[data-artifact-kind=""]');
     await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No favorites yet.' : '还没有收藏。'), 'Expected cleared no-items');
     Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
       if (fail && new URL(String(target)).pathname === '/material-library' && JSON.parse(String(init?.body)).action === 'list') { fail = false; throw new Error('List failed'); }
@@ -343,7 +343,7 @@ for (const language of ['en', 'zh-CN'] as const) test(`list feedback exposes typ
     } });
     await waitButton(language === 'en' ? 'Refresh artifacts' : '刷新产物');
     click(language === 'en' ? 'Refresh artifacts' : '刷新产物');
-    await waitForCondition(() => [...feedback().querySelectorAll<HTMLButtonElement>('button')].some(button => !button.hidden && !button.disabled && button !== clear), 'Expected list retry');
+    await waitForCondition(() => [...feedback().querySelectorAll<HTMLButtonElement>('button')].some(button => !button.hidden && !button.disabled), 'Expected list retry');
     const retry = [...feedback().querySelectorAll<HTMLButtonElement>('button')].find(button => !button.hidden)!;
     retry.click();
     await waitForCondition(() => feedback().textContent?.includes(language === 'en' ? 'No favorites yet.' : '还没有收藏。'), 'Expected recovered no-items');
@@ -369,4 +369,21 @@ for (const action of ['remove', 'use'] as const) test(`pending Library ${action 
     assert.deepEqual(ownedReads, []);
     assert.deepEqual(h.errors, []);
   } finally { held.release(); h.close(); }
+});
+
+test("Library empty search restores its preview when the search field is cleared", async () => {
+  const { h, click } = await setup([midiMaterial]);
+  try {
+    await h.settle(); click("Material Library"); await h.settle();
+    h.input("#artifactSearch", "missing material");
+    await waitForCondition(() => h.document.querySelector(".artifact-workspace")!.classList.contains("has-detail") === false, "Expected an empty search result");
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-empty-detail")!.hidden, true);
+    assert.equal(h.document.querySelector(".artifact-workspace")!.classList.contains("has-detail"), false);
+    h.input("#artifactSearch", ""); await h.settle();
+    await waitForCondition(() => Boolean(h.document.querySelector(".artifact-detail .midi-preview")), "Expected restored Library preview");
+    assert.equal(h.document.querySelector<HTMLInputElement>("#artifactSearch")!.value, "");
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-list-feedback")!.hidden, true);
+    assert.equal(h.document.querySelector(".artifact-workspace")!.classList.contains("has-detail"), true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
 });
