@@ -1,0 +1,84 @@
+.score-workspace {
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  min-width: 0;
+  height: 100%;
+  background: var(--color-canvas);
+}
+
+.score-workspace-toolbar,
+.score-note-properties {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-2);
+  padding: var(--spacing-3) var(--spacing-4);
+  border-bottom: 1px solid var(--color-divider);
+}
+
+.score-workspace-toolbar h1 {
+  flex: 1 1 180px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-heading);
+  margin: 0;
+}
+
+.score-workspace-toolbar output {
+  color: var(--color-muted);
+  font-size: var(--text-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.score-workspace-toolbar select {
+  width: auto;
+  max-width: 220px;
+  text-overflow: ellipsis;
+}
+
+.score-note-properties label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--spacing-2);
+  color: var(--color-muted);
+  font-size: var(--text-label);
+}
+
+.score-note-properties input,
+.score-note-properties select {
+  width: 5em;
+}
+
+.score-error {
+  margin: 0;
+  padding: var(--spacing-2) var(--spacing-4);
+  color: var(--color-danger);
+}
+
+.score-canvas-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--spacing-4);
+  overscroll-behavior: contain;
+}
+
+.score-canvas {
+  min-width: 0;
+}
+
+.score-canvas [data-note-id] {
+  cursor: pointer;
+}
+
+.score-canvas [data-note-id]:focus-visible {
+  outline: 1px solid var(--color-focus);
+  outline-offset: 3px;
+}
+
+.score-canvas-scroll[data-draggable-notes='true'] [data-note-id] {
+  cursor: grab;
+  touch-action: none;
+}

@@ -21,6 +21,12 @@
 对应一个源 MIDI 音符，休止符保留空来源。MIDI backing 由宿主持有，`documentView()`
 只提供 MusicXML、格式版本与修订号。原生 MusicXML 文档使用自身记谱身份和延音关系。
 
+`src/ui/client/score/workspace.ts` 组合编辑控件与谱面画布，接受宿主提供的版本化操作接口。
+`binding.ts` 使用声部、小节内精确时间、谱表、书写音高和音头索引建立双向唯一映射；
+无法唯一命中的音符仍可从选择列表编辑。`canvas.ts` 复用 OSMD 排版，保留原视口和焦点，
+选择变化只更新高亮。字符串声部仅在排版副本中规范化，原文档保持原值。
+组件共用主题 token、i18n、Shift 范围选择与修饰键多选；谱面、源 MIDI 与撤销状态由宿主统一确认。
+
 ## 交互式 MIDI 工具
 
 `src/tools/` 定义不可变工具正文、参数 Schema、音符快照和 UI SDK 作者契约。
