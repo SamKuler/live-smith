@@ -1,0 +1,286 @@
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { throwIfAborted } from '../runtime/host.js';
+import { inspectScoreDocument } from '../score/document.js';
+import { snapshotScoreDocument } from '../score/snapshot.js';
+import type { ScoreDocument } from '../score/types.js';
+import { hasExactKeys } from '../tools/contracts.js';
+import { isPlainJsonObject } from '../tools/parameters.js';
+import { isSafeStorageId, requireSafeStorageId } from './id.js';
+import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from './persistence.js';
+import { listSessions, persistTransientSessionInTransaction } from './sessions.js';
+import {
+  listStoredChildren, openStoredRangeReader, readStoredBytes, removeStoredEntry, removeStoredTree,
+  storedEntry, storedTreeExists, writeStoredBytes,
+} from './sqlite.js';
+
+export const SCORE_DRAFT_ROOT = 'live-smith-score-drafts';
+const maximumHeaderBytes = 8 * 1024;
+
+export interface ScoreOriginalMetadata {
+  name: string;
+  mediaType: string;
+  sha256: string;
+  byteLength: number;
+}
+
+export interface ScoreDraftSummary {
+  id: string;
+  sessionId: string;
+  title: string;
+  revision: number;
+  updatedAt: string;
+  original?: ScoreOriginalMetadata;
+}
+
+export interface ScoreDraftMutation {
+  projectKey?: string;
+  signal?: AbortSignal;
+  /** Recheck operation ownership immediately before the SQLite mutation. */
+  assertCurrent?(): void;
+}
+
+export interface CreateScoreDraftInput extends ScoreDraftMutation {
+  /** Reserved by the caller so an unknown commit can be retried under the same identity. */
+  id: string;
+  document: ScoreDocument;
+  original?: { name: string; bytes: Uint8Array; mediaType: string };
+}
+
+export interface SaveScoreDraftInput extends ScoreDraftMutation {
+  document: ScoreDocument;
+  expectedRevision: number;
+}
+
+export class ScoreDraftStorageError extends Error {
+  constructor(message = 'Saved score draft data is unavailable or invalid.') {
+    super(message); this.name = 'ScoreDraftStorageError';
+  }
+}
+
+export async function createScoreDraft(directory: string | undefined, sessionId: string, input: CreateScoreDraftInput): Promise<ScoreDraftSummary> {
+  requireDirectory(directory);
+  const { id, projectKey } = input;
+  const key = draftKey(sessionId, id);
+  const document = snapshotScoreDocument(input.document);
+  const original = snapshotOriginal(input.original);
+  const current = publicationGuard(input);
+  current();
+  return withStorageTransaction(directory, async transaction => {
+    await requireSession(directory, sessionId, true, projectKey);
+    current();
+    if (await storedEntry(directory, key)) {
+      const existing = await readDraftRecord(directory, sessionId, id);
+      if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original)) {
+        throw new ScoreDraftStorageError('This score draft ID already has a different saved snapshot.');
+      }
+      if (existing.summary.original) await readOriginalRecord(directory, sessionId, id, existing.summary.original);
+      current();
+      return existing.summary;
+    }
+    const summary = summarize(sessionId, id, document, original?.metadata);
+    const bytes = recordBytes(summary, document);
+    await persistTransientSessionInTransaction(transaction, directory, sessionId);
+    let createdOriginal = false;
+    try {
+      const sourceKey = originalKey(sessionId, id);
+      const previousOriginal = await storedEntry(directory, sourceKey);
+      if (previousOriginal) {
+        if (!original) throw new ScoreDraftStorageError('This score draft ID already owns an original file.');
+        await readOriginalRecord(directory, sessionId, id, original.metadata);
+      } else if (original) {
+        await writeStoredBytes(directory, sourceKey, original.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+        createdOriginal = true;
+      }
+      await writeStoredBytes(directory, key, bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+      return summary;
+    } catch (error) {
+      // A confirmed local original can be compensated only when draft publication
+      // is known to have failed. Unknown outcomes retain every possible owner.
+      if (createdOriginal && !isStorageCommitOutcomeUnknownError(error)) {
+        try {
+          if (!await storedEntry(directory, key)) await removeStoredEntry(directory, originalKey(sessionId, id));
+        } catch { /* Preserve the original when the owning record cannot be checked. */ }
+      }
+      throw error;
+    }
+  });
+}
+
+export async function listScoreDrafts(directory: string | undefined, sessionId: string): Promise<ScoreDraftSummary[]> {
+  if (!directory) return [];
+  requireDirectory(directory);
+  return withStorageTransaction(directory, async () => {
+    await requireSession(directory, sessionId);
+    const root = `${sessionRoot(sessionId)}/drafts`;
+    const names = await listStoredChildren(directory, root);
+    const summaries: ScoreDraftSummary[] = [];
+    for (const name of names) {
+      const id = name.endsWith('.jsonl') ? name.slice(0, -6) : '';
+      requireSafeStorageId(id, 'Score draft ID');
+      summaries.push(await readDraftSummary(directory, sessionId, id));
+    }
+    return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
+  });
+}
+
+export async function readScoreDraft(directory: string | undefined, sessionId: string, id: string): Promise<{ summary: ScoreDraftSummary; document: ScoreDocument }> {
+  requireDirectory(directory);
+  return withStorageTransaction(directory, async () => {
+    await requireSession(directory, sessionId);
+    return readDraftRecord(directory, sessionId, id);
+  });
+}
+
+export async function saveScoreDraft(directory: string | undefined, sessionId: string, id: string, input: SaveScoreDraftInput): Promise<ScoreDraftSummary> {
+  requireDirectory(directory);
+  const key = draftKey(sessionId, id);
+  const { expectedRevision, projectKey } = input;
+  const document = snapshotScoreDocument(input.document);
+  if (!isRevision(expectedRevision)) throw new ScoreDraftStorageError('The expected score revision is invalid.');
+  const current = publicationGuard(input);
+  current();
+  return withStorageTransaction(directory, async transaction => {
+    await requireSession(directory, sessionId, true, projectKey);
+    const previous = await readDraftRecord(directory, sessionId, id);
+    current();
+    if (document.revision === previous.summary.revision && isDeepStrictEqual(document, previous.document) && expectedRevision <= document.revision) {
+      return previous.summary;
+    }
+    if (expectedRevision !== previous.summary.revision || document.revision <= previous.summary.revision) {
+      throw new ScoreDraftStorageError('The score draft revision changed. Reload before saving.');
+    }
+    const summary = summarize(sessionId, id, document, previous.summary.original);
+    await persistTransientSessionInTransaction(transaction, directory, sessionId);
+    await writeStoredBytes(directory, key, recordBytes(summary, document), { storage: 'file', assertCurrent: current });
+    return summary;
+  });
+}
+
+export async function readScoreOriginal(directory: string | undefined, sessionId: string, id: string): Promise<{ metadata: ScoreOriginalMetadata; bytes: Buffer } | undefined> {
+  requireDirectory(directory);
+  return withStorageTransaction(directory, async () => {
+    await requireSession(directory, sessionId);
+    const summary = await readDraftSummary(directory, sessionId, id);
+    return summary.original ? readOriginalRecord(directory, sessionId, id, summary.original) : undefined;
+  });
+}
+
+export async function deleteScoreDraft(directory: string | undefined, sessionId: string, id: string, options: ScoreDraftMutation = {}): Promise<boolean> {
+  requireDirectory(directory);
+  const key = draftKey(sessionId, id), sourceKey = originalKey(sessionId, id);
+  const { projectKey } = options;
+  const current = publicationGuard(options);
+  return withStorageTransaction(directory, async () => {
+    await requireSession(directory, sessionId, true, projectKey);
+    current();
+    const removed = await removeStoredEntry(directory, key, current);
+    const originalRemoved = await removeStoredEntry(directory, sourceKey, current);
+    return removed || originalRemoved;
+  });
+}
+
+/** Includes retained originals from interrupted creation under the Session owner. */
+export async function hasSessionScoreContent(directory: string | undefined, sessionId: string): Promise<boolean> {
+  return directory !== undefined && storedTreeExists(directory, sessionRoot(sessionId));
+}
+
+export async function deleteSessionScoreDrafts(directory: string | undefined, sessionId: string): Promise<void> {
+  if (!directory) return;
+  const root = sessionRoot(sessionId);
+  await withStorageTransaction(directory, async () => { await removeStoredTree(directory, root); });
+}
+
+export async function listSessionScoreDraftDirectoryIds(directory: string | undefined): Promise<string[]> {
+  if (!directory) return [];
+  const ids = await listStoredChildren(directory, SCORE_DRAFT_ROOT);
+  if (ids.some(id => !isSafeStorageId(id))) throw new ScoreDraftStorageError();
+  return ids;
+}
+
+function publicationGuard(options: ScoreDraftMutation): () => void {
+  const { signal, assertCurrent } = options;
+  return () => { throwIfAborted(signal); assertCurrent?.(); };
+}
+function requireDirectory(directory: string | undefined): asserts directory is string {
+  if (!directory || !isAbsolute(directory)) throw new ScoreDraftStorageError('Score draft storage is unavailable.');
+}
+async function requireSession(directory: string, sessionId: string, writable = false, projectKey?: string): Promise<void> {
+  requireSafeStorageId(sessionId, 'Session ID');
+  const session = (await listSessions(directory, projectKey)).find(entry => entry.id === sessionId);
+  if (!session || writable && session.archivedAt) throw new ScoreDraftStorageError('The owning Session is unavailable for score drafts.');
+}
+function sessionRoot(sessionId: string): string { return `${SCORE_DRAFT_ROOT}/${requireSafeStorageId(sessionId, 'Session ID')}`; }
+function draftKey(sessionId: string, id: string): string { return `${sessionRoot(sessionId)}/drafts/${requireSafeStorageId(id, 'Score draft ID')}.jsonl`; }
+function originalKey(sessionId: string, id: string): string { return `${sessionRoot(sessionId)}/originals/${requireSafeStorageId(id, 'Score draft ID')}.bin`; }
+function hash(bytes: Uint8Array): string { return createHash('sha256').update(bytes).digest('hex'); }
+function isRevision(value: unknown): value is number { return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0; }
+function isText(value: unknown, maximumBytes: number): value is string {
+  return typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= maximumBytes && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+function isOriginal(value: unknown): value is ScoreOriginalMetadata {
+  return isPlainJsonObject(value) && hasExactKeys(value, ['name', 'mediaType', 'sha256', 'byteLength']) &&
+    isText(value.name, 1024) && isText(value.mediaType, 256) && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256) &&
+    typeof value.byteLength === 'number' && Number.isSafeInteger(value.byteLength) && value.byteLength > 0;
+}
+function snapshotOriginal(value: CreateScoreDraftInput['original']): { metadata: ScoreOriginalMetadata; bytes: Buffer } | undefined {
+  if (value === undefined) return undefined;
+  if (!(value.bytes instanceof Uint8Array)) throw new ScoreDraftStorageError('The original score file is invalid.');
+  const bytes = Buffer.from(value.bytes);
+  const metadata = { name: value.name, mediaType: value.mediaType, sha256: hash(bytes), byteLength: bytes.length };
+  if (!isOriginal(metadata)) throw new ScoreDraftStorageError('The original score file is invalid.');
+  return { metadata, bytes };
+}
+function summarize(sessionId: string, id: string, document: ScoreDocument, original?: ScoreOriginalMetadata): ScoreDraftSummary {
+  const title = Array.from(inspectScoreDocument(document).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim() || 'Untitled score').slice(0, 256).join('');
+  return { id, sessionId, title, revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
+}
+function parseSummary(value: unknown, sessionId: string, id: string): ScoreDraftSummary {
+  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...(Object.hasOwn(value, 'original') ? ['original'] : [])]) ||
+      value.id !== id || value.sessionId !== sessionId || !isText(value.title, 1024) || !isRevision(value.revision) ||
+      typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt)) || value.original !== undefined && !isOriginal(value.original)) {
+    throw new ScoreDraftStorageError();
+  }
+  return value as unknown as ScoreDraftSummary;
+}
+function parseJson(bytes: Buffer): unknown {
+  try { return JSON.parse(bytes.toString('utf8')); } catch { throw new ScoreDraftStorageError(); }
+}
+function splitRecord(bytes: Buffer): number {
+  const split = bytes.indexOf(10);
+  if (split < 1 || split >= maximumHeaderBytes) throw new ScoreDraftStorageError();
+  return split;
+}
+function recordBytes(summary: ScoreDraftSummary, document: ScoreDocument): Buffer {
+  const prefix = Buffer.from(JSON.stringify(summary) + '\n');
+  if (prefix.length > maximumHeaderBytes) throw new ScoreDraftStorageError();
+  return Buffer.concat([prefix, Buffer.from(JSON.stringify(document))]);
+}
+async function readDraftRecord(directory: string, sessionId: string, id: string): Promise<{ summary: ScoreDraftSummary; document: ScoreDocument }> {
+  const key = draftKey(sessionId, id);
+  if (!await storedEntry(directory, key)) throw new ScoreDraftStorageError();
+  const bytes = await readStoredBytes(directory, key);
+  const split = splitRecord(bytes);
+  const summary = parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
+  const document = snapshotScoreDocument(parseJson(bytes.subarray(split + 1)));
+  if (summary.revision !== document.revision || summary.title !== summarize(sessionId, id, document).title) throw new ScoreDraftStorageError();
+  return { summary, document };
+}
+async function readDraftSummary(directory: string, sessionId: string, id: string): Promise<ScoreDraftSummary> {
+  const reader = await openStoredRangeReader(directory, draftKey(sessionId, id));
+  try {
+    const bytes = await reader.readRange(0, maximumHeaderBytes);
+    const split = splitRecord(bytes);
+    if (split + 1 >= reader.entry.byteLength) throw new ScoreDraftStorageError();
+    return parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
+  } finally { await reader.close(); }
+}
+async function readOriginalRecord(directory: string, sessionId: string, id: string, metadata: ScoreOriginalMetadata): Promise<{ metadata: ScoreOriginalMetadata; bytes: Buffer }> {
+  const key = originalKey(sessionId, id), entry = await storedEntry(directory, key);
+  if (!entry || entry.byteLength !== metadata.byteLength || entry.sha256 !== metadata.sha256) {
+    throw new ScoreDraftStorageError('The original score file is unavailable or has different content.');
+  }
+  return { metadata: { ...metadata }, bytes: await readStoredBytes(directory, key) };
+}

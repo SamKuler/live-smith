@@ -9,6 +9,7 @@ import { listAudioJobs } from "../../storage/audio-jobs.js";
 import { loadSessionEventSummaries, type SessionEvent } from "../../storage/events.js";
 import { hasSessionMidiContent } from "../../storage/midi-artifacts.js";
 import { hasSessionToolContent } from "../../storage/tool-artifacts.js";
+import { hasSessionScoreContent } from "../../storage/score-drafts.js";
 import { createStorageId } from "../../storage/id.js";
 import {
   createSession,
@@ -235,7 +236,8 @@ export async function sessionSummaries(
           storageDirectory !== undefined && (await listAudioJobs(storageDirectory, session.id)).length > 0;
         if (!hasContent) {
           hasContent = await hasSessionMidiContent(storageDirectory, session.id) ||
-            await hasSessionToolContent(storageDirectory, session.id);
+            await hasSessionToolContent(storageDirectory, session.id) ||
+            await hasSessionScoreContent(storageDirectory, session.id);
         }
       }
     } catch {

@@ -16,6 +16,7 @@ import {
 import { isStorageCommitOutcomeUnknownError } from "../../storage/persistence.js";
 import { deleteSession, listSessions } from "../../storage/sessions.js";
 import { deleteSessionToolArtifacts, listSessionToolArtifactDirectoryIds } from "../../storage/tool-artifacts.js";
+import { deleteSessionScoreDrafts, listSessionScoreDraftDirectoryIds } from "../../storage/score-drafts.js";
 import { ChatBridgeCommandOutcomeUnknownError } from "../chat/chat-bridge.js";
 import type { SessionStateInvalidation } from "./session-state-events.js";
 
@@ -45,6 +46,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
     await deleteSessionMidiArtifacts(storageDirectory, sessionId);
     await deleteSessionDeviceParameters(storageDirectory, sessionId);
     await deleteSessionToolArtifacts(storageDirectory, sessionId);
+    await deleteSessionScoreDrafts(storageDirectory, sessionId);
     await deleteSessionArtifactDeletions(storageDirectory, sessionId);
   };
 
@@ -117,6 +119,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
       ...await listSessionMidiArtifactDirectoryIds(storageDirectory),
       ...await listSessionDeviceParameterDirectoryIds(storageDirectory),
       ...await listSessionToolArtifactDirectoryIds(storageDirectory),
+      ...await listSessionScoreDraftDirectoryIds(storageDirectory),
       ...await listSessionArtifactDeletionDirectoryIds(storageDirectory),
       ...await listSessionAttachmentDirectoryIds(
         storageDirectory,

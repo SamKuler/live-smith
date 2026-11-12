@@ -68,6 +68,7 @@ import { AudioArtifactNotFoundError,readSessionAudioArtifact,readSessionAudioArt
 import { listAudioJobs } from "../storage/audio-jobs.js";
 import { hasSessionMidiContent } from "../storage/midi-artifacts.js";
 import { hasSessionToolContent } from "../storage/tool-artifacts.js";
+import { hasSessionScoreContent } from "../storage/score-drafts.js";
 import { searchSessions } from "./session/session-search.js";
 import {
   createHostAbortController,
@@ -2888,7 +2889,8 @@ export async function createAgentRuntime(
             if (hasEvents) return undefined;
             if (storageDirectory !== undefined && (await listAudioJobs(storageDirectory, current.id)).length) return undefined;
             if (await hasSessionMidiContent(storageDirectory, current.id) ||
-                await hasSessionToolContent(storageDirectory, current.id)) return undefined;
+                await hasSessionToolContent(storageDirectory, current.id) ||
+                await hasSessionScoreContent(storageDirectory, current.id)) return undefined;
             const attachments = await listPendingSessionAttachments(
               storageDirectory,
               current.id,

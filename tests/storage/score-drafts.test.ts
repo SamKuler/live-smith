@@ -1,0 +1,250 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execPath } from 'node:process';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createSessionLifecycle } from '../../src/app/session/session-lifecycle.js';
+import { sessionSummaries } from '../../src/app/context/session-context.js';
+import { createHostAbortController } from '../../src/runtime/host.js';
+import { createScoreDocument } from '../../src/score/document.js';
+import { createScoreEditor } from '../../src/score/editor.js';
+import { importMidiScore } from '../../src/score/midi.js';
+import type { ScoreDocument } from '../../src/score/types.js';
+import { StorageCommitOutcomeUnknownError } from '../../src/storage/persistence.js';
+import { MEDIA_DIRECTORY_NAME } from '../../src/storage/media-files.js';
+import { readSessionStorageUsage } from '../../src/storage/session-usage.js';
+import { createSession, deleteSession, setSessionArchived } from '../../src/storage/sessions.js';
+import { listStoredEntries, readStoredBytes, writeStoredBytes, withStorageDatabase } from '../../src/storage/sqlite.js';
+import {
+  createScoreDraft, deleteScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal,
+  saveScoreDraft, SCORE_DRAFT_ROOT,
+} from '../../src/storage/score-drafts.js';
+import { midiBytes, noteTrack } from '../attachments/support/midi-test-helpers.js';
+import { interceptStoredMutationSetup, interceptStoredWrites } from './support/sqlite-fault-test-helpers.js';
+
+async function setup(t: test.TestContext) {
+  const directory = await fs.mkdtemp(join(tmpdir(), 'live-smith-score-drafts-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const newSession = () => createSession(directory, {
+    title: '', projectKey: 'set', scope: { kind: 'track', identity: '10', label: 'Keys' },
+  }, { transient: true });
+  return { directory, session: await newSession(), newSession };
+}
+const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+const draftKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/drafts/${id}.jsonl`;
+const originalKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/originals/${id}.bin`;
+
+test('a draft owns exact XML and complete MIDI backing across reopen while preserving original bytes', async t => {
+  const h = await setup(t);
+  const bytes = midiBytes({ tracks: [noteTrack({ pitch: 60 })] });
+  const { document } = await importMidiScore(bytes, { title: 'Performance' });
+  const expected = JSON.parse(JSON.stringify(document));
+  const originalBytes = Buffer.from(bytes);
+  const pending = createScoreDraft(h.directory, h.session.id, {
+    id: 'draft-1', document, original: { name: 'Performance.mid', mediaType: 'audio/midi', bytes }, projectKey: 'set',
+  });
+  bytes.fill(0); document.xml = 'mutated'; document.midi!.performance.tracks[0]!.events.length = 0;
+  const summary = await pending;
+  assert.equal(summary.revision, 0);
+  assert.deepEqual(await readScoreDraft(h.directory, h.session.id, summary.id), { summary, document: expected });
+  const original = await readScoreOriginal(h.directory, h.session.id, summary.id);
+  assert.ok(original); assert.deepEqual(original.bytes, originalBytes); assert.deepEqual(original.metadata, summary.original);
+  original.bytes.fill(0);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, originalBytes);
+  const editor = createScoreEditor(expected);
+  const noteId = expected.midi.bindings[0].noteId;
+  const updated = editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0);
+  const saved = await saveScoreDraft(h.directory, h.session.id, summary.id, { expectedRevision: 0, document: updated });
+  const restart = `import {readScoreDraft,readScoreOriginal} from './src/storage/score-drafts.ts';
+    const [directory,sessionId,id]=process.argv.slice(1);
+    console.log(JSON.stringify({draft:await readScoreDraft(directory,sessionId,id),original:Array.from((await readScoreOriginal(directory,sessionId,id)).bytes)}));`;
+  const reopened = JSON.parse(execFileSync(execPath, ['--import', 'tsx', '--input-type=module', '-e', restart, h.directory, h.session.id, summary.id], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8',
+  }));
+  assert.deepEqual(reopened.draft, { summary: saved, document: updated });
+  assert.deepEqual(reopened.original, Array.from(originalBytes));
+  const storage = await withStorageDatabase(h.directory, db => db.prepare('SELECT media_object FROM entries WHERE path LIKE ?').all(`${SCORE_DRAFT_ROOT}/%`));
+  assert.equal(storage.length, 2); assert.ok(storage.every(row => typeof row.media_object === 'string'));
+});
+
+test('revision CAS accepts coalesced saves and exact retry, rejecting stale and conflicting writes', async t => {
+  const h = await setup(t), document = emptyScore();
+  const first = await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document });
+  assert.deepEqual(await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document }), first);
+  const updated = { ...document, revision: 4, xml: document.xml.replace('Sketch', 'Next sketch') };
+  const summary = await saveScoreDraft(h.directory, h.session.id, first.id, { expectedRevision: 0, document: updated });
+  assert.deepEqual(await saveScoreDraft(h.directory, h.session.id, first.id, { expectedRevision: 0, document: updated }), summary);
+  await assert.rejects(saveScoreDraft(h.directory, h.session.id, first.id, { expectedRevision: 0, document: { ...updated, revision: 5 } }), /revision/);
+  await assert.rejects(saveScoreDraft(h.directory, h.session.id, first.id, { expectedRevision: 4, document: { ...updated, xml: document.xml } }), /revision/);
+  await assert.rejects(saveScoreDraft(h.directory, h.session.id, first.id, { expectedRevision: 4, document }), /revision/);
+  assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), [summary]);
+  assert.equal(await readScoreOriginal(h.directory, h.session.id, first.id), undefined);
+  const results = await Promise.allSettled(['A', 'B'].map(title => saveScoreDraft(h.directory, h.session.id, first.id, {
+    expectedRevision: 4, document: { ...updated, revision: 5, xml: updated.xml.replace('Next sketch', title) },
+  })));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(results.filter(result => result.status === 'rejected').length, 1);
+  const winner = results.find(result => result.status === 'fulfilled')!;
+  if (winner.status !== 'fulfilled') throw new Error('save unavailable');
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, first.id)).summary, winner.value);
+});
+
+test('lost commit acknowledgements reconcile reserved IDs without overwriting original data', async t => {
+  const h = await setup(t), document = emptyScore();
+  const request = { id: 'draft-1', document, original: { name: 'source.musicxml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } };
+  let interrupted = originalKey(h.session.id);
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (interrupted && writes.some(write => write.key === interrupted)) { interrupted = ''; throw new Error('lost acknowledgement'); }
+  } });
+  try {
+    await assert.rejects(createScoreDraft(h.directory, h.session.id, request), StorageCommitOutcomeUnknownError);
+    assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), []);
+    interrupted = draftKey(h.session.id);
+    await assert.rejects(createScoreDraft(h.directory, h.session.id, request), StorageCommitOutcomeUnknownError);
+    const created = await createScoreDraft(h.directory, h.session.id, request);
+    assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+    const updated = { ...document, revision: 1 };
+    interrupted = draftKey(h.session.id);
+    await assert.rejects(saveScoreDraft(h.directory, h.session.id, created.id, { expectedRevision: 0, document: updated }), StorageCommitOutcomeUnknownError);
+    assert.equal((await saveScoreDraft(h.directory, h.session.id, created.id, { expectedRevision: 0, document: updated })).revision, 1);
+    assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, created.id))!.bytes, request.original.bytes);
+    await assert.rejects(createScoreDraft(h.directory, h.session.id, { ...request, document: updated, original: { ...request.original, bytes: Buffer.from('different') } }), /different/);
+  } finally { restore(); }
+});
+
+test('writable Session ownership, project and current checks reject publication', async t => {
+  const h = await setup(t), document = emptyScore();
+  const request = { id: 'draft-1', document, original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } };
+  await assert.rejects(createScoreDraft(h.directory, 'deleted-session', request), /Session/);
+  await assert.rejects(createScoreDraft(h.directory, h.session.id, { ...request, projectKey: 'other' }), /Session/);
+  await assert.rejects(createScoreDraft(h.directory, h.session.id, { ...request, assertCurrent() { throw new Error('obsolete'); } }), /obsolete/);
+  assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+  await createScoreDraft(h.directory, h.session.id, request);
+  await setSessionArchived(h.directory, h.session.id, true);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+  await assert.rejects(saveScoreDraft(h.directory, h.session.id, 'draft-1', { expectedRevision: 0, document: { ...document, revision: 1 } }), /Session/);
+  await assert.rejects(deleteScoreDraft(h.directory, h.session.id, 'draft-1'), /Session/);
+});
+
+test('freshness is checked after async file staging immediately before SQLite publication', async t => {
+  const h = await setup(t), document = emptyScore();
+  for (const match of [originalKey(h.session.id), draftKey(h.session.id)]) {
+    let current = true;
+    const interception = interceptStoredMutationSetup(t, key => key === match, () => { current = false; });
+    try {
+      await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+        original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) },
+        assertCurrent() { if (!current) throw new Error('obsolete publication'); },
+      }), /obsolete publication/);
+      assert.equal(interception.fired(), true);
+      assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+    } finally { interception.restore(); }
+  }
+});
+
+test('failed record publication preserves the previous complete document and original', async t => {
+  const h = await setup(t), document = emptyScore();
+  const summary = await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+    original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } });
+  const restore = interceptStoredWrites(t, { beforeWrite(write) { if (write.key === draftKey(h.session.id)) throw new Error('disk failure'); } });
+  try {
+    await assert.rejects(saveScoreDraft(h.directory, h.session.id, summary.id, { expectedRevision: 0, document: { ...document, revision: 1 } }), /disk failure/);
+    assert.deepEqual(await readScoreDraft(h.directory, h.session.id, summary.id), { summary, document });
+    assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, Buffer.from(document.xml));
+  } finally { restore(); }
+});
+
+test('interrupted draft deletion retains the original until the same deletion is retried', async t => {
+  const h = await setup(t), document = emptyScore();
+  await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+    original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } });
+  let deletingDraft = false, interrupted = false;
+  const restore = interceptStoredWrites(t, {
+    beforeDelete(key) { if (!interrupted && key === draftKey(h.session.id)) deletingDraft = true; },
+    afterCommit() { if (deletingDraft) { deletingDraft = false; interrupted = true; throw new Error('lost delete acknowledgement'); } },
+  });
+  try {
+    await assert.rejects(deleteScoreDraft(h.directory, h.session.id, 'draft-1'), StorageCommitOutcomeUnknownError);
+    assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), []);
+    assert.deepEqual(await readStoredBytes(h.directory, originalKey(h.session.id)), Buffer.from(document.xml));
+    assert.equal(await deleteScoreDraft(h.directory, h.session.id, 'draft-1'), true);
+    assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+  } finally { restore(); }
+});
+
+test('catalogue reads stay bounded and original recovery survives a damaged score body', async t => {
+  const h = await setup(t), document = emptyScore();
+  const summary = await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+    original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } });
+  const bytes = await readStoredBytes(h.directory, draftKey(h.session.id));
+  const split = bytes.indexOf(10);
+  await writeStoredBytes(h.directory, draftKey(h.session.id), Buffer.concat([bytes.subarray(0, split + 1), Buffer.from('x'.repeat(200_000))]), { storage: 'file' });
+  const probe = await fs.open(join(h.directory, 'read-probe'), 'w+');
+  const prototype = Object.getPrototypeOf(probe) as { read(...args: unknown[]): Promise<unknown> };
+  const read = prototype.read;
+  await probe.close();
+  const ranges: Array<{ length: number; offset: number }> = [];
+  const interception = t.mock.method(prototype, 'read', function(this: unknown, ...args: unknown[]) {
+    ranges.push({ length: Number(args[2]), offset: Number(args[3]) });
+    return Reflect.apply(read, this, args);
+  });
+  try {
+    assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), [summary]);
+    assert.deepEqual(ranges, [{ length: 8192, offset: 0 }]);
+  } finally { interception.mock.restore(); }
+  await assert.rejects(readScoreDraft(h.directory, h.session.id, summary.id));
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, Buffer.from(document.xml));
+});
+
+test('whole document and original reads reject same-size corrupted media through their saved digests', async t => {
+  const h = await setup(t), document = emptyScore();
+  const summary = await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+    original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } });
+  const entry = (await listStoredEntries(h.directory, `${SCORE_DRAFT_ROOT}/${h.session.id}/drafts`))[0]!;
+  const bytes = await readStoredBytes(h.directory, entry.key);
+  const corrupted = Buffer.from(bytes.toString().replace('work-title>Sketch', 'work-title>Alter!'));
+  assert.equal(corrupted.length, bytes.length);
+  await fs.writeFile(join(h.directory, MEDIA_DIRECTORY_NAME, entry.sha256), corrupted);
+  await assert.rejects(readScoreDraft(h.directory, h.session.id, summary.id));
+  const original = Buffer.from(document.xml.replace('work-title>Sketch', 'work-title>Alter!'));
+  await fs.writeFile(join(h.directory, MEDIA_DIRECTORY_NAME, summary.original!.sha256), original);
+  await assert.rejects(readScoreOriginal(h.directory, h.session.id, summary.id));
+});
+
+test('Session usage, empty-state detection, draft deletion and orphan cleanup own all draft files', async t => {
+  const h = await setup(t), document = emptyScore();
+  const summary = await createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document,
+    original: { name: 'original.xml', mediaType: 'application/xml', bytes: Buffer.from(document.xml) } });
+  assert.equal((await sessionSummaries(h.directory, [h.session]))[0]!.hasContent, true);
+  const usage = await readSessionStorageUsage(h.directory); assert.equal(usage.available, true);
+  if (!usage.available) throw new Error('usage unavailable');
+  const entries = await listStoredEntries(h.directory, `${SCORE_DRAFT_ROOT}/${h.session.id}`);
+  assert.equal(usage.sessions[0]!.mediaBytes, entries.reduce((sum, entry) => sum + entry.byteLength, 0));
+  assert.equal(await deleteScoreDraft(h.directory, h.session.id, summary.id), true);
+  assert.equal(await deleteScoreDraft(h.directory, h.session.id, summary.id), false);
+  assert.deepEqual(await listStoredEntries(h.directory, `${SCORE_DRAFT_ROOT}/${h.session.id}`), []);
+  await createScoreDraft(h.directory, h.session.id, { id: summary.id, document });
+  const lifecycle = createSessionLifecycle({ storageDirectory: h.directory,
+    withSessionMutation: async (_id, _signal, operation) => operation(), notifySessionStateChanged() {} });
+  await lifecycle.remove(h.session.id, createHostAbortController().signal, () => {});
+  assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+  const sibling = await h.newSession();
+  await createScoreDraft(h.directory, sibling.id, { id: 'orphan', document });
+  await deleteSession(h.directory, sibling.id);
+  await lifecycle.reconcileStartupOrphans();
+  assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+  assert.deepEqual(await readSessionStorageUsage(h.directory), { available: true, sessions: [], media: [] });
+});
+
+test('invalid structural documents and unsafe identities cannot publish storage records', async t => {
+  const h = await setup(t), document = emptyScore();
+  for (const bad of [{ ...document, revision: -1 }, { ...document, format: 'other' }, { ...document, version: 2 }, { ...document, xml: '<broken>' }]) {
+    await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: 'draft-1', document: bad as ScoreDocument }));
+  }
+  await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: '../escape', document }));
+  assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
+});

@@ -367,7 +367,7 @@ export interface StoredFileWriter {
   readonly byteLength: number;
   append(bytes: Uint8Array): Promise<void>;
   readRange(offset: number, length: number): Promise<Buffer>;
-  publish(key: string, options?: { createOnly?: boolean }): Promise<StoredEntry>;
+  publish(key: string, options?: { createOnly?: boolean; assertCurrent?(): void }): Promise<StoredEntry>;
   abort(): Promise<void>;
 }
 interface ReaderBinding { db: DatabaseSync; entry: StoredEntry; media: fs.FileHandle | undefined; validate(): void }
@@ -456,7 +456,9 @@ export async function readStoredBytes(directory:string,key:string):Promise<Buffe
 export async function readStoredText(directory:string,key:string):Promise<string> {return (await readStoredBytes(directory,key)).toString("utf8");}
 export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:{
   createOnly?: boolean;
-} & ({ storage?: undefined; assertCurrent?(): void } | { storage: "file" }) = {}):Promise<void> {
+  storage?: "file";
+  assertCurrent?(): void;
+} = {}):Promise<void> {
   if (options.storage === "file") {
     const writer=await createStoredFileWriter(directory,{expectedByteLength:bytes.byteLength});
     try { await writer.append(bytes); await writer.publish(key,options); } finally { await writer.abort(); }
@@ -531,7 +533,10 @@ export async function createStoredFileWriter(directory:string,expected:{expected
           if(old)cleanup.push(String(old));
           cleanup.push(identity.sha256);
           await stage.publish(identity);
-          return await withStorageDatabase(root,db=>transaction(db,()=>registerMedia(db,normalized,identity,options.createOnly===true)));
+          return await withStorageDatabase(root,db=>transaction(db,()=>{
+            options.assertCurrent?.();
+            return registerMedia(db,normalized,identity,options.createOnly===true);
+          }));
         } finally {await stage.abort();await collectMedia(root,cleanup);}
       });
     },

@@ -8,6 +8,7 @@ import { withStorageTransaction } from "./persistence.js";
 import { listSessionsInTransaction } from "./sessions.js";
 import { readStoredText, withStorageDatabase } from "./sqlite.js";
 import { TOOL_ARTIFACT_ROOT } from "./tool-artifacts.js";
+import { SCORE_DRAFT_ROOT } from "./score-drafts.js";
 
 export type SessionStorageUsage = { available: false } | {
   available: true;
@@ -18,7 +19,7 @@ export type SessionStorageUsage = { available: false } | {
 const sessionTrees = new Set([
   "live-smith-attachments", "live-smith-audio", "live-smith-audio-artifacts",
   "live-smith-midi", "live-smith-device-parameters",
-  TOOL_ARTIFACT_ROOT, ARTIFACT_DELETION_ROOT,
+  TOOL_ARTIFACT_ROOT, ARTIFACT_DELETION_ROOT, SCORE_DRAFT_ROOT,
 ]);
 
 // These keys follow the associated-data boundary in Session lifecycle deletion.
