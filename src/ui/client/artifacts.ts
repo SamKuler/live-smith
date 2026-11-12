@@ -5,7 +5,7 @@ import type { MaterialPage, MaterialSummary } from "../../storage/material-libra
 import { isMaterialLibraryResponse } from "./wire-contracts/material-library.js";
 import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import "./chat-artifact-preview.js";
-import { createMidiPianoRoll } from "./midi-piano-roll.js";
+import { createMidiPreview } from "./midi-preview.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 import { artifactKey, type ArtifactSelection, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact, SessionArtifacts, MidiPartPreview } from "../../app/session/session-artifacts.js";
@@ -60,6 +60,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   let loadedMaterial: string | undefined;
   let libraryConfirmation: AbortController | undefined;
   let materialPlayer: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
+  let materialMidiPreview: ReturnType<typeof createMidiPreview> | undefined;
   const materialRows = new Map<string, HTMLButtonElement>();
   let revealedArtifact: SessionArtifact | undefined;
   let pending = false;
@@ -303,6 +304,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   function clearMaterialPreview(clearSelection = false) {
     materialRead?.abort(); materialRead = undefined;
     materialPlayer?.dispose(); materialPlayer = undefined;
+    materialMidiPreview?.dispose(); materialMidiPreview = undefined;
     loadedMaterial = undefined;
     libraryConfirmation?.abort(); libraryConfirmation = undefined;
     if (clearSelection) selectedMaterial = undefined;
@@ -439,24 +441,34 @@ function createArtifactLibraryView(deps: Dependencies) {
         () => t("{notes} notes · {parts} parts · {beats} beats", {
           notes: String(midi.noteCount), parts: String(midi.parts.length), beats: String(midi.durationBeats),
         })));
-      const materialRoll = createMidiPianoRoll({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview") });
-      body.append(materialRoll.element); materialRoll.update(midi, true);
+      let partSelect: HTMLSelectElement | undefined;
+      const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"),
+        onViewChange() { renderNotes(); } });
+      function renderNotes(reset = false) {
+        if (partSelect) {
+          partSelect.options[0]!.disabled = materialRoll.view === "staff";
+          if (materialRoll.view === "staff" && !partSelect.value) { partSelect.value = midi.parts[0]!.id; reset = true; }
+        }
+        const part = midi.parts.find(candidate => candidate.id === partSelect?.value) ?? (midi.parts.length === 1 ? midi.parts[0] : undefined);
+        const preview = part ? { ...midi, parts: [part], notes: midi.notes.filter(note => note.partId === part.id),
+          durationBeats: part.durationBeats, noteCount: part.noteCount, sourceTrackIndex: part.sourceTrackIndex } : midi;
+        materialRoll.update(preview, reset);
+      }
+      materialMidiPreview = materialRoll;
+      body.append(materialRoll.element);
       if (midi.parts.length > 1) {
         const partLabel = element("label", "artifact-preview-part");
         partLabel.append(element("span", "", () => t("Preview part")));
-        const select = element("select", "");
+        const select = element("select", ""); partSelect = select;
         const all = element("option", "", () => t("All source parts")); all.value = ""; select.append(all);
         for (const part of midi.parts) {
           const option = element("option", "", () => `${part.sourceTrackName || `${t("Track")} ${part.sourceTrackIndex + 1}`} · ${t("Channel")} ${part.channel}`);
           option.value = part.id; select.append(option);
         }
-        select.addEventListener("change", () => {
-          const part = midi.parts.find(candidate => candidate.id === select.value);
-          materialRoll.update(part ? { ...midi, parts: [part], notes: midi.notes.filter(note => note.partId === part.id),
-            durationBeats: part.durationBeats, noteCount: part.noteCount } : midi, true);
-        });
+        select.addEventListener("change", () => renderNotes(true));
         partLabel.append(select); body.insertBefore(partLabel, materialRoll.element);
       }
+      renderNotes(true);
     } else if (entry.kind === "tool") {
       body.append(element("p", "field-hint", entry.tool.description), element("p", "field-hint",
         () => t(entry.tool.inputKind === "midi" ? "Requires MIDI input" : "No MIDI input required")));
@@ -473,7 +485,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   function createCard(artifact: SessionArtifact) {
       let toolOpen: HTMLButtonElement | undefined;
       let player: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
-      let pianoRoll: ReturnType<typeof createMidiPianoRoll> | undefined;
+      let pianoRoll: ReturnType<typeof createMidiPreview> | undefined;
       let plottedPartId: string | undefined;
       let partSelect: HTMLSelectElement | undefined;
       let midiSummary: HTMLParagraphElement | undefined;
@@ -485,13 +497,21 @@ function createArtifactLibraryView(deps: Dependencies) {
       let cardSuspended = false;
       const previewStatus = element("p", "field-hint"); previewStatus.setAttribute("role", "status"); previewStatus.hidden = true;
       const retryPreview = button("Retry preview", () => { void readPart(); }); retryPreview.hidden = true;
+      function normalizePreviewPart() {
+        if (!partSelect) return false;
+        partSelect.options[0]!.disabled = pianoRoll?.view === "staff";
+        if (pianoRoll?.view !== "staff" || partSelect.value) return false;
+        partSelect.value = artifact.midi!.parts[0]!.id;
+        return true;
+      }
       const previewMidi = (value: SessionArtifact) => {
         const partId = partSelect?.value;
-        if (!value.midi || !partId) return value.midi;
+        if (!value.midi) return;
+        if (!partId) return value.midi.parts.length === 1 ? { ...value.midi, sourceTrackIndex: value.midi.parts[0]!.sourceTrackIndex } : value.midi;
         const part = value.midi.parts.find((part) => part.id === partId)!;
         const notes = partPreview?.partId === part.id ? partPreview.notes : value.midi.notes.filter((note) => note.partId === part.id);
         return { ...value.midi, notes, noteCount: part.noteCount, parts: [part], durationBeats: part.durationBeats,
-          omittedNoteCount: part.noteCount - notes.length };
+          omittedNoteCount: part.noteCount - notes.length, sourceTrackIndex: part.sourceTrackIndex };
       };
       const card = element("article", "artifact-card");
       async function readPart() {
@@ -624,7 +644,8 @@ function createArtifactLibraryView(deps: Dependencies) {
           partSelect.addEventListener("change", () => { void readPart(); }); label.append(partSelect); midiPreview.append(label, previewStatus, retryPreview);
         }
         midiSummary = element("p", "field-hint"); midiPreview.append(midiSummary);
-        pianoRoll = createMidiPianoRoll({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview") });
+        pianoRoll = createMidiPreview({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview"),
+          onViewChange() { if (normalizePreviewPart()) void readPart(); else update(artifact); } });
         midiPreview.append(pianoRoll.element);
         omitted = element("p", "field-hint"); midiPreview.append(omitted);
         const parts = element("details", "artifact-details"); parts.append(element("summary", "", () => t("Source parts")));
@@ -680,6 +701,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
       function update(value: SessionArtifact) {
           artifact = value; bindings.text(source, () => t(value.sourceLabel)); renderHistory(value);
+          if (normalizePreviewPart()) { void readPart(); return; }
           if (toolOpen && toolSource) toolOpen.hidden = isDeleted({ kind: "tool", id: toolSource });
           const latestImport = value.history?.find((record) => record.action === "import");
           const importedVersion = value.versions?.find((version) => version.id === latestImport?.artifact.id);
@@ -717,7 +739,8 @@ function createArtifactLibraryView(deps: Dependencies) {
           if (pianoRoll && midi) {
             const partId = partSelect?.value ?? "";
             // Keep the viewport on metadata/locale refresh; a different part starts at its notes.
-            if (!previewLoading && !previewError) { pianoRoll.update(midi, plottedPartId !== partId); plottedPartId = partId; }
+            if (previewLoading) pianoRoll.update({ ...midi, notes: [] });
+            else if (!previewError) { pianoRoll.update(midi, plottedPartId !== partId); plottedPartId = partId; }
             pianoRoll.element.style.visibility = previewLoading ? "hidden" : "";
             pianoRoll.element.hidden = Boolean(previewError);
             previewStatus.hidden = !previewLoading && !previewError;
@@ -738,7 +761,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           cardSuspended = true; player?.suspend(); parameterView?.suspend(); diff?.dispose();
           previewRead?.abort(); previewRead = undefined; previewLoading = false;
         },
-        dispose() { previewRead?.abort(); favoriteRead?.abort(); diff?.dispose(); parameterView?.dispose(); player?.dispose(); card.remove(); },
+        dispose() { previewRead?.abort(); favoriteRead?.abort(); diff?.dispose(); parameterView?.dispose(); player?.dispose(); pianoRoll?.dispose(); card.remove(); },
       };
   }
   function createRow(initial: SessionArtifact) {
@@ -753,6 +776,12 @@ function createArtifactLibraryView(deps: Dependencies) {
     let confirmation: AbortController | undefined;
     const owner = sessionId!;
     const key = groupKey(initial);
+    const needsMidiDetail = (value: SessionArtifact) => Boolean(value.midi &&
+      (value.midi.omittedNoteCount || value.midi.notationTiming === undefined));
+    function retainMidiDetail(value: SessionArtifact) {
+      return artifact.ref.id === value.ref.id && artifact.midi?.omittedNoteCount === 0
+        ? { ...value, midi: artifact.midi } : value;
+    }
     const row = element("article", "artifact-item");
     const expand = button(initial.version?.groupLabel ?? initial.label, () => {
       activate(key); showCatalog(false); focusDetail();
@@ -780,9 +809,10 @@ function createArtifactLibraryView(deps: Dependencies) {
     const toolbar = element("div", "artifact-version-toolbar");
     const label = element("label", "artifact-version-field"); label.append(element("span", "", () => t("Version")));
     const version = element("select", "artifact-version-select"); label.append(version);
+    const awaitingVersion = () => Boolean(versionRead && (version.value || artifact.ref.id) !== artifact.ref.id || artifact.midi?.omittedNoteCount);
     const ancestry = element("p", "field-hint artifact-version-source");
     const primary = button("Default", () => {
-      if (!artifact.version || versionRead) return;
+      if (!artifact.version || awaitingVersion()) return;
       void select({ action: "primary", group: { kind: artifact.ref.kind, id: artifact.version.groupId },
         candidate: artifact.primary && artifactKey(artifact.primary) === artifactKey(artifact.ref) ? null : artifact.ref }, artifact);
     });
@@ -874,7 +904,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     function cancelConfirmation() { confirmation?.abort(); confirmation = undefined; }
     function cancelRead() { versionRead?.abort(); versionRead = undefined; version.value = artifact.ref.id; readStatus.hidden = true; retryRead.hidden = true; }
     function syncRowBusy() {
-      more.disabled = primary.disabled = operationPending() || busy || Boolean(versionRead);
+      more.disabled = primary.disabled = operationPending() || busy || awaitingVersion();
       if (more.disabled) closeMenu();
       card?.syncBusy();
     }
@@ -910,7 +940,9 @@ function createArtifactLibraryView(deps: Dependencies) {
       bindings.text(ancestry, () => artifact.version?.derivedFromId
         ? parent ? t("v{version} · based on v{base}", { version: String(artifact.version.number), base: String(parent.number) }) : t("Source version unavailable")
         : artifact.version ? t(artifact.version.number === 1 ? "v{version} · original" : "v{version} · alternative", { version: String(artifact.version.number) }) : "");
-      if (versionRead || artifact.midi?.omittedNoteCount) { if (card) { card.pause(); card.element.hidden = true; } return; }
+      if (awaitingVersion()) {
+        if (card) { card.pause(); card.element.hidden = true; } return;
+      }
       const identity = artifactKey(artifact.ref);
       if (!card || cardKey !== identity) { card?.dispose(); card = createCard(artifact); cardKey = identity; card.element.querySelector(".artifact-provenance")!.append(ancestry); body.append(card.element); }
       card.element.hidden = false; card.update(artifact); syncBusy();
@@ -919,8 +951,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       if (!opened || !current(owner) || isDeleted({ kind: artifact.ref.kind, id })) return;
       if (id !== artifact.ref.id) { closeMenu(); cancelConfirmation(); }
       versionRead?.abort(); versionRead = undefined; readStatus.hidden = true; retryRead.hidden = true;
-      if (id === artifact.ref.id && !artifact.midi?.omittedNoteCount) { render(); return; }
-      if (id === head.ref.id && !head.midi?.omittedNoteCount) { artifact = head; render(); return; }
+      if (id === artifact.ref.id && !needsMidiDetail(artifact)) { render(); return; }
+      if (id === head.ref.id && !needsMidiDetail(head)) { artifact = head; render(); return; }
       const controller = new window.AbortController(); versionRead = controller;
       readStatus.hidden = false; bindings.text(readStatus, () => t("Loading version…")); render();
       try {
@@ -933,7 +965,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       } catch (error) {
         if (!current(owner) || !row.isConnected || versionRead !== controller) return;
         bindings.text(readStatus, () => error instanceof Error ? error.message : t("Saved version is unavailable."));
-        retryRead.hidden = !artifact.midi?.omittedNoteCount;
+        retryRead.hidden = !needsMidiDetail(artifact);
       } finally {
         if (current(owner) && row.isConnected && versionRead === controller) { versionRead = undefined; render(); }
       }
@@ -944,17 +976,17 @@ function createArtifactLibraryView(deps: Dependencies) {
         const previousId = artifact.ref.id;
         head = value;
         if (artifact.ref.id === value.ref.id) {
-          artifact = { ...value, ...(artifact.midi?.omittedNoteCount === 0 && value.midi?.omittedNoteCount ? { midi: artifact.midi } : {}) };
+          artifact = retainMidiDetail(value);
         } else if (value.versions && !value.versions.some((entry) => entry.id === artifact.ref.id)) {
           cancelConfirmation(); artifact = value;
         }
         else artifact = { ...artifact, history: value.history ?? [], ...(value.versions ? { versions: value.versions } : {}) };
         if (value.primary) artifact.primary = value.primary; else delete artifact.primary;
         render();
-        if (opened && artifact.ref.id !== previousId && artifact.midi?.omittedNoteCount) void readVersion(artifact.ref.id);
+        if (opened && artifact.ref.id !== previousId && needsMidiDetail(artifact)) void readVersion(artifact.ref.id);
       },
-      open(value?: SessionArtifact) { if (opened && !value) return; closeMenu(); cancelConfirmation(); cancelRead(); artifact = value ?? head; opened = true; detail.replaceChildren(body); render();
-        if (artifact.midi?.omittedNoteCount) void readVersion(artifact.ref.id);
+      open(value?: SessionArtifact) { if (opened && !value) return; closeMenu(); cancelConfirmation(); cancelRead(); artifact = retainMidiDetail(value ?? head); opened = true; detail.replaceChildren(body); render();
+        if (needsMidiDetail(artifact)) void readVersion(artifact.ref.id);
       },
       close() { opened = false; closeMenu(); cancelConfirmation(); cancelRead(); card?.dispose(); card = undefined; cardKey = ""; body.remove(); render(); },
       browse(id: string) { focusDetail(); return readVersion(id); },
@@ -964,7 +996,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       resume() {
         if (!opened) return;
         render();
-        if (artifact.midi?.omittedNoteCount && !versionRead) void readVersion(artifact.ref.id);
+        if (needsMidiDetail(artifact) && !versionRead) void readVersion(artifact.ref.id);
       },
       dispose() { closeMenu(); cancelConfirmation(); cancelRead(); card?.dispose(); body.remove(); row.remove(); },
     };
@@ -1053,7 +1085,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   }
   return {
     render() {
-      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); renderSnapshot(); }
+      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); materialMidiPreview?.refresh(); renderSnapshot(); }
       const state = deps.getState();
       const nextDeleted = (state.deletedArtifacts ?? []).map(artifactKey);
       const deletedKey = JSON.stringify(nextDeleted);

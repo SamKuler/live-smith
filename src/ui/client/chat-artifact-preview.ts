@@ -2,7 +2,7 @@ import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import { artifactKey, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact } from "../../app/session/session-artifacts.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
-import { createMidiPianoRoll } from "./midi-piano-roll.js";
+import { createMidiPreview } from "./midi-preview.js";
 import type { PluginResultActions } from "./plugin-results.js";
 import { isSessionArtifactDetail } from "./wire-contracts/artifacts.js";
 import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/parameters/contracts.js";
@@ -42,7 +42,8 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     const partLabel = node("label", "chat-artifact-part");
     partLabel.append(node("span", "", () => t("Preview part")));
     const part = node("select", ""); partLabel.append(part); partLabel.hidden = true;
-    const roll = createMidiPianoRoll({ id: `chat-midi-${owner}-${ref.id}`, label: () => t("Saved MIDI note preview") });
+    const roll = createMidiPreview({ id: `chat-midi-${owner}-${ref.id}`, label: () => t("Saved MIDI note preview"),
+      onViewChange() { renderNotes(); } });
     preview.append(partLabel, roll.element); preview.hidden = true;
     const controls = node("div", "artifact-actions"); controls.hidden = true;
     let artifact: SessionArtifact | undefined;
@@ -84,9 +85,13 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     function renderNotes(reset = false) {
       if (!artifact?.midi) return;
       const midi = artifact.midi;
-      const selected = midi.parts.find((entry) => entry.id === part.value);
+      part.options[0]!.disabled = roll.view === "staff";
+      if (roll.view === "staff" && midi.parts.length > 1 && !part.value) { part.value = midi.parts[0]!.id; reset = true; }
+      const selected = midi.parts.find((entry) => entry.id === part.value) ?? (midi.parts.length === 1 ? midi.parts[0] : undefined);
       roll.update({ notes: selected ? midi.notes.filter((note) => note.partId === selected.id) : midi.notes,
-        durationBeats: selected?.durationBeats ?? midi.durationBeats }, reset);
+        durationBeats: selected?.durationBeats ?? midi.durationBeats,
+        ...(midi.notationTiming ? { notationTiming: midi.notationTiming } : {}),
+        ...(selected ? { sourceTrackIndex: selected.sourceTrackIndex } : {}) }, reset);
     }
     async function load() {
       if (!current() || controller) return;
@@ -133,7 +138,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
       refreshLocale() { if (bindings.refresh(root)) renderNotes(); },
       suspend() { suspended = true; controller?.abort(); controller = undefined; observer?.disconnect(); },
       resume() { if (!suspended || disposed) return; suspended = false; if (!artifact) observe(); },
-      dispose() { disposed = true; controller?.abort(); observer?.disconnect(); },
+      dispose() { disposed = true; controller?.abort(); observer?.disconnect(); roll.dispose(); },
     };
   }
   return {

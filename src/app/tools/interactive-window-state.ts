@@ -65,7 +65,8 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     if (instance.definition.inputKind !== 'midi' || !isSafeStorageId(id)) throw new Error('Choose a saved MIDI.');
     const source = await readMidiArtifact(options.storageDirectory, options.sessionId, id);
     await check(); if (admitted !== generation) throw new Error("Input replaced.");
-    return { ref: { kind: 'artifact' as const, id }, label: source.artifact.label, midi: interactiveMidiInput(source.parsed, source.bytes).snapshot };
+    const { snapshot, midiFile } = interactiveMidiInput(source.parsed, source.bytes);
+    return { ref: { kind: 'artifact' as const, id }, label: source.artifact.label, midi: snapshot, midiFile };
   }
   async function catalog() {
     const [tools, midi, presets, receipts, deletions] = await interactiveStorage(() => Promise.all([
@@ -77,7 +78,6 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     const deletedMidiIds = new Set(deletions.filter(entry => entry.artifact.kind === 'midi').map(entry => entry.artifact.id));
     return { versions: tools.filter(tool => tool.version.groupId === groupId).map(tool => ({ id: tool.id, name: tool.label, version: tool.version.number })),
       inputs: midi.map(item => ({ id: item.id, label: item.label })), presets,
-      deletedResultIds: receipts.filter(run => deletedMidiIds.has(run.outputMidiId)).map(run => run.id),
       runs: receipts.filter(run => run.toolArtifactId === instance.artifact.id && !deletedMidiIds.has(run.outputMidiId)).map(run => ({ id: run.id, createdAt: run.createdAt, saved: midi.some(item => item.id === run.outputMidiId) })) };
   }
   // Restore controls from the latest admitted run; recovery remains an explicit user operation.
@@ -175,7 +175,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           const saved = await (method === 'save' ? instance.save(id) : instance.recover(id));
           const result = { artifactRef: saved.artifact.id, runId: saved.runId };
           const receipt = method === 'recover' ? await interactiveStorage(() => readToolRunReceipt(options.storageDirectory, options.sessionId, id)) : undefined;
-          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(true); }
+          if (!closed && current === generation) { unresolvedRunId = undefined; if (receipt) state.result = { resultId: id, input: receipt.input, output: validateInteractiveMidi(receipt.output, true, receipt.midiFile).snapshot, ...(receipt.midiFile ? { midiFile: receipt.midiFile } : {}), parameters: receipt.parameters, seed: receipt.seed, saved: result }; else if (state.result?.resultId === id) state.result.saved = result; state.status = 'saved'; notify(true); }
           return { ...result, receiptStatus: saved.receiptStatus };
         } catch (error) { if (!closed && current === generation) { state.status = 'error'; if (isStorageCommitOutcomeUnknownError(error)) unresolvedRunId = id; notify(); } if (isStorageCommitOutcomeUnknownError(error)) throw new InteractiveSaveUnknownError(id); throw error; }
       }

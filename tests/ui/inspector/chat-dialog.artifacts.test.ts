@@ -5,6 +5,7 @@ import type { MidiArtifactDiff } from "../../../src/app/midi/midi-artifact-diff.
 import type { SessionArtifact } from "../../../src/app/session/session-artifacts.js";
 import type { ArtifactSelection } from "../../../src/agent/artifact-contracts.js";
 import { cloneState, commandCalls, createDialogHarness, jsonCalls, stateFixture, waitForCondition } from "../support/chat-dialog.test-harness.js";
+import { installNotationDom } from "../tools/support/notation-dom.js";
 
 const artifacts: SessionArtifact[] = [
   { ref: { kind: "midi", id: "midi-a" }, label: "Piano variation", createdAt: "2026-10-03T00:00:00Z", sourceLabel: "MIDI generator",
@@ -45,8 +46,11 @@ async function setup(defer = false, entries: SessionArtifact[] = artifacts, lang
         artifacts: [...groups.values()].slice(body.offset, body.offset + 24).map(withVersions), total: groups.size, offset: body.offset, unavailableCount: 0,
         ...(continuation ? { continuation } : {}), ...(body.kind ? { kind: body.kind } : {}) }) };
     }
-    if (path === "/session-artifact") return { ok: true, json: async () => ({ sessionId: body.sessionId,
-      artifact: withVersions(entries.find((entry) => entry.ref.id === body.artifact.id)!) }) };
+    if (path === "/session-artifact") {
+      const artifact = withVersions(entries.find((entry) => entry.ref.id === body.artifact.id)!);
+      return { ok: true, json: async () => ({ sessionId: body.sessionId, artifact: { ...artifact,
+        ...(artifact.midi ? { midi: { ...artifact.midi, notationTiming: artifact.midi.notationTiming ?? { ticksPerQuarterNote: 480, timeSignatures: [] } } } : {}) } }) };
+    }
     if (path === "/midi-artifact-preview") {
       const artifact = entries.find((entry) => entry.ref.id === body.artifactRef)!;
       const part = artifact.midi!.parts.find((entry) => entry.id === body.partId)!;
@@ -100,6 +104,100 @@ function action(h: Awaited<ReturnType<typeof setup>>["h"], text: string) {
   const button = [...h.document.querySelectorAll<HTMLButtonElement>("#artifactLibrary button")].find((button) => button.textContent === text)!;
   assert.ok(button, text); button.click();
 }
+
+test("small MIDI reads notation detail once and retains it through catalog refresh and reopening", async () => {
+  const s = await setup(); const { h } = s;
+  const originalFetch = h.window.fetch;
+  let reads = 0;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    const response = await originalFetch(input, init);
+    if (new URL(String(input)).pathname !== "/session-artifact") return response;
+    reads++;
+    const detail = await response.json();
+    return { ok: true, json: async () => ({ ...detail, artifact: { ...detail.artifact,
+      midi: { ...detail.artifact.midi, notationTiming: { ticksPerQuarterNote: 480,
+        timeSignatures: [{ tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 }] } } } }) };
+  } });
+  try {
+    await s.open();
+    await waitForCondition(() => reads === 1, "Expected exact notation timing for a small MIDI artifact");
+    await h.settle();
+    const preview = h.document.querySelector(".artifact-midi-preview-section .midi-preview")!;
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-tab");
+    action(h, "Refresh artifacts"); await h.settle();
+    assert.equal(reads, 1);
+    assert.equal(h.document.querySelector(".artifact-midi-preview-section .midi-preview"), preview);
+    assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-midi-preview-section .midi-preview-mode")!.value, "guitar-tab");
+    h.click('button.artifact-open[data-artifact-key="audio:audio-b"]');
+    h.click('button.artifact-open[data-artifact-key="midi:midi-a"]'); await h.settle();
+    assert.equal(reads, 1);
+    assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60", "64"]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("artifact staff selection reads one source part and hides stale merged notes until that read finishes", async () => {
+  const first = artifacts[0]!.midi!.parts[0]!;
+  const second = { ...first, id: "track-1-channel-2", sourceTrackIndex: 1, channel: 2, noteCount: 1 };
+  const source: SessionArtifact = { ...artifacts[0]!, midi: { ...artifacts[0]!.midi!,
+    parts: [{ ...first, noteCount: 1 }, second], notes: [artifacts[0]!.midi!.notes[0]!,
+      { ...artifacts[0]!.midi!.notes[1]!, partId: second.id }] } };
+  const s = await setup(false, [source]); const { h } = s; installNotationDom(h.window);
+  const originalFetch = h.window.fetch;
+  const held = Promise.withResolvers<void>();
+  let partRead: string | undefined;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/midi-artifact-preview") {
+      partRead = JSON.parse(String(init?.body)).partId; await held.promise;
+    }
+    return originalFetch(input, init);
+  } });
+  try {
+    await s.open();
+    const part = h.document.querySelector<HTMLSelectElement>(".artifact-preview-part select")!;
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "staff");
+    assert.equal(part.value, first.id); assert.equal(part.options[0]!.disabled, true);
+    assert.equal(partRead, first.id);
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .midi-preview")!.style.visibility, "hidden");
+    held.resolve(); await h.settle();
+    await waitForCondition(() => Boolean(h.document.querySelector(".artifact-midi-preview-section .midi-staff svg")), "Expected a single source-part score");
+    assert.deepEqual([...new Set([...h.document.querySelectorAll(".artifact-midi-preview-section .midi-staff [data-score-pitches]")]
+      .flatMap(note => (note.getAttribute("data-score-pitches") || "").split(",").filter(Boolean)))], ["60"]);
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "piano-roll");
+    assert.equal(part.options[0]!.disabled, false); assert.equal(part.value, first.id);
+    assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60"]);
+    h.select(".artifact-preview-part select", second.id); await h.settle();
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "staff");
+    assert.equal(part.value, second.id); assert.equal(part.options[0]!.disabled, true);
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "piano-roll");
+    assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["64"]);
+    h.select(".artifact-preview-part select", "");
+    assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60", "64"]);
+    assert.deepEqual(h.errors, []);
+  } finally { held.resolve(); h.close(); }
+});
+
+test("artifact MIDI guitar modes retain selection through catalog refresh and release a closed preview", async () => {
+  const s = await setup(); const { h } = s;
+  try {
+    await s.open(); h.click('button.artifact-open[data-artifact-key="midi:midi-a"]');
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-fretboard");
+    const fretboard = h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .guitar-fretboard")!;
+    assert.equal(fretboard.hidden, false);
+    assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-tab");
+    const tab = h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .guitar-tab")!;
+    assert.equal(tab.hidden, false);
+    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60", "64"]);
+    action(h, "Refresh artifacts"); await h.settle();
+    assert.equal(h.document.querySelector(".artifact-midi-preview-section .guitar-tab"), tab);
+    assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-midi-preview-section .midi-preview-mode")!.value, "guitar-tab");
+    h.click('button.artifact-open[data-artifact-key="audio:audio-b"]');
+    assert.equal(fretboard.isConnected, false);
+    assert.equal(fretboard.querySelector("g[data-pitch]"), null);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
 
 test("artifact browsing keeps source selection out of the timeline and prepares only a draft", async () => {
   const s = await setup(); const { h } = s;
@@ -705,7 +803,9 @@ for (const next of ['latest', 'session'] as const) test(`a cancelled version rea
   let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
   let signal: AbortSignal | undefined;
   Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (input: string, init?: RequestInit) => {
-    if (new URL(String(input)).pathname === '/session-artifact') { signal = init?.signal ?? undefined; await gate; }
+    if (new URL(String(input)).pathname === '/session-artifact' && JSON.parse(String(init?.body)).artifact.id === 'midi-a') {
+      signal = init?.signal ?? undefined; await gate;
+    }
     return originalFetch(input, init);
   } });
   try {

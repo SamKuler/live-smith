@@ -1,0 +1,46 @@
+@import "./guitar-preview.css";
+@import "./staff-preview.css";
+
+.midi-preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); margin-bottom: var(--spacing-2); }
+.midi-preview-toolbar > .midi-preview-switch { margin-bottom: 0; }
+.midi-preview-mode { margin-left: auto; width: auto; max-width: 100%; }
+.midi-preview { width: 100%; min-width: 0; }
+.midi-preview[hidden], .midi-preview [hidden] { display: none; }
+
+.midi-preview-switch { @apply flex min-w-0 flex-wrap gap-1 mb-2; }
+.midi-preview-switch button { @apply min-h-0 border-transparent bg-transparent px-2 py-1 text-small text-muted; }
+.midi-preview-switch button[aria-pressed="true"] { @apply border-border bg-pane-raised text-text; }
+
+.piano-roll-chart { @apply m-0 grid min-w-0 gap-y-1; grid-template-columns: 38px minmax(0, 1fr); grid-template-rows: var(--piano-roll-height, 144px) 18px auto; }
+.piano-roll-canvas { @apply block h-full w-full bg-canvas; grid-column: 2; grid-row: 1; }
+.piano-roll-keyboard { @apply relative overflow-hidden; grid-column: 1; grid-row: 1; }
+.piano-roll-key { @apply absolute inset-x-0 flex items-center justify-end bg-muted pr-1 text-compact text-field; border-bottom: 1px solid var(--color-quiet); }
+.piano-roll-key.accidental { @apply bg-field; width: 62%; border: 1px solid var(--color-canvas); }
+.piano-roll-beats { @apply relative text-small text-muted; grid-column: 2; grid-row: 2; font-variant-numeric: tabular-nums; }
+.piano-roll-beats span { @apply absolute whitespace-nowrap; }
+.piano-roll-row { fill: var(--color-canvas); }
+.piano-roll-row.accidental { fill: var(--color-field); }
+.piano-roll-grid { stroke: var(--color-border); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.piano-roll-grid.minor { stroke: var(--color-divider); }
+.piano-roll-note { fill: var(--color-accent); }
+.piano-roll-note:focus-visible { outline: 2px solid var(--color-text); outline-offset: 2px; }
+.piano-roll-scale { @apply text-small text-muted; grid-column: 1 / -1; }
+.piano-roll-note.before { fill: transparent; stroke: var(--color-muted); stroke-width: 1; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
+.piano-roll-note.after { fill: var(--color-accent); opacity: .85; }
+
+@layer components {
+.midi-piano-roll { @apply grid min-w-0 gap-2; }
+.piano-roll-controls { @apply flex flex-wrap items-center gap-1; }
+.piano-roll-controls button { @apply min-h-0 px-2 py-1 text-small; }
+.piano-roll-span { @apply min-w-12 text-center text-small text-muted; }
+.piano-roll-focus { margin-left: auto; }
+input.piano-roll-position { @apply m-0 h-4 w-full min-w-0 border-0 bg-transparent p-0; appearance: none; cursor: grab; }
+input.piano-roll-position:active { cursor: grabbing; }
+.piano-roll-position::-webkit-slider-runnable-track { height: 8px; border-radius: 3px; background: var(--color-field); }
+.piano-roll-position::-moz-range-track { height: 8px; border-radius: 3px; background: var(--color-field); }
+.piano-roll-position::-webkit-slider-thumb { appearance: none; width: max(18px, var(--piano-roll-thumb-width)); height: 8px; border: 0; border-radius: 3px; background: var(--color-muted); }
+.piano-roll-position::-moz-range-thumb { width: max(18px, var(--piano-roll-thumb-width)); height: 8px; border: 0; border-radius: 3px; background: var(--color-muted); }
+.piano-roll-position:focus-visible::-webkit-slider-thumb { background: var(--color-text); }
+.piano-roll-position:focus-visible::-moz-range-thumb { background: var(--color-text); }
+input.piano-roll-position[hidden] { display: none; }
+}

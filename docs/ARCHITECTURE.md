@@ -68,26 +68,54 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 周期、来源与 Live Set。预设快照保存当前参数和 seed，已显示结果保留运行时快照。
 宿主错误、运行回执恢复与界面重载由可信文档显示。
 
-可信窗口的 `midi-audition.ts` 独占试听快照、暂停位置、循环替换及异步播放代次。
-`midi-audition-timing.ts` 将已校验 MIDI 的完整 tempo 地图积分为秒；首个 tempo
-之前使用 120 BPM，变速倍率作用于整个时间轴，跨速度事件的音符分别积分起止时间。
-`midi-audition-audio.ts` 用本地 Tone 15.1.22 的独立 Context、Clock 与合成器排程，
-每 25 ms 接纳后续音符；声音以独立声部身份播放，GM channel 10 使用基础打击乐。
-限幅器与软饱和处理混音峰值，音量和停止 gate 位于两者之后。含 25 ms 释音的同时声部上限
-为 64，循环跨界的释音也计入预算；过密结果保留保存与导出能力。声部按音源种类复用，
-整个播放期间的节点数有界，资源规模随同时发声需求变化，长片段保持事件排程。
-Tone 类从独立模块导入，默认 context 仅在同步构造或触发期间绑定当前 owner，
-其余时间使用无资源 context。实际节点显式绑定 owner，定时源使用 timeout，沿用窗口 CSP。
+`midi-preview.ts` 的 `createMidiPreview` 拥有钢琴卷帘、吉他指板、六线谱和五线谱的视图选择，
+供聊天内联 MIDI、产物详情、素材库和工具预览复用，默认显示钢琴卷帘。
+`midi-piano-roll.ts` 管理钢琴卷帘绘制、缩放和定位；`tool-midi-preview.ts` 负责工具
+原始输入/结果的状态绑定和比较坐标域，供可信窗口与作者 SDK 共用。
+组件共享 `styles/components/midi-preview.css`、主题 token 和 i18n。
+`action-preview` 与 `midi-artifact-diff-view` 继续使用钢琴卷帘呈现 before/after 修改图层。
+每个工具结果携带运行时的输入快照；历史结果恢复后，比较视图沿用该快照，当前输入选择继续用于下一次运行。
 
-有效新结果在活动循环的下一轮起点替换：旧声部的独立 gate 在边界静音并释放可听预算，
-原声源完成最多 25 ms 的剩余释音后才可复用，防止新包络放出旧尾音。
-Run 期间可以保留正在播放的旧循环；空结果、
-运行失败、Stop、输入或版本切换、打开历史结果、断线、产物删除、页面隐藏与关闭均停止
-声音。暂停保留音乐位置，恢复会补齐跨暂停点音符的剩余时长。停止使挂起的 context
-resume 失效，并回收当前图和时钟。试听控件按元素身份更新，钢琴卷帘播放头独立移动。
-窗口目录通过持久 MIDI 删除记录和运行回执发布已删除结果 ID，试听 owner 据此协调
-当前与待替换快照，并在窗口生命周期内拒绝这些结果的过期快照。同一结果的保存回执
-更新其元数据并保留播放位置；受删除影响的声音停止后，有效的后续结果由用户重新播放。
+作者通过 `LiveSmithTool.ui.mountMidiPreview(target, options?)` 挂载预览。
+`options.view` 接受 `piano-roll`、`guitar-fretboard`、`guitar-tab` 或 `staff`，默认钢琴卷帘，
+组件内可切换视图。吉他指板提供拍点选择与前后音符导航；六线谱扩展既有 SVG 时间轴，
+按原始 beat 保留弦、品位和时值并复用缩放平移，支持任意 MIDI 起音与时长。
+两种吉他视图共用确定性参考指法：1–6 弦开放 MIDI 音高为 64、59、55、50、45、40，
+支持 0–24 品。分配考虑重叠音的持续占弦，越界及占弦冲突的音符保留明确反馈。
+指法作为显示投影保留原 MIDI；手位、跨度和实际演奏可行性由演奏者判断。
+
+`notation/score.ts` 选择显示网格、来源拍号与逻辑页；`notation/voices.ts` 将同起止音符
+合为和弦，每个谱表最多分配 4 个独立节奏声部。`notation/rhythm.ts` 在各声部内拆分
+时值、休止和延音线，长音按自身声部的节奏边界记谱；`notation/musicxml.ts` 序列化
+MusicXML。网格和音名拼写使用有界的本地推导，原 MIDI 音符与时间保持精确。
+`midi-staff-view.ts` 按需加载 OpenSheetMusicDisplay 2.3.0，由 OSMD 负责谱表布局、
+自动换行、符干、符尾、符杠和连接线。逻辑段固定为 8 小节，密集内容依据记谱事件预算
+拆页；每页随窗口宽度自动排成多行，在最高 640px 的视口内纵向滚动。
+`notation/interaction.ts` 通过 OSMD 的完整音符着色接口同步符头、符干、符杠及延音线。
+逻辑页边缘的延音使用同一引擎的半延音排版，页内 MusicXML 保留完整的延音配对。
+
+五线谱绑定所选实际来源 part；从全部 part 进入时默认首个 part，并禁用 All，退出后
+恢复 All 选项。工具原始输入与结果分别保存 part 选择。
+`attachments/midi-notation.ts` 定义源 PPQN、轨道索引与拍号事件；工具输入和结果的
+`midiFile` 提供对应来源。谱面跟随真实拍号变更，缺省 4/4，支持分母 1、2、4、8、16、32。
+自动、1/16、1/32 和三连音精度仅影响只读谱面投影；当前网格无法表示拍号边界时显示
+错误并允许调整精度，超出声部或密度范围时显示对应提示。
+MusicXML 音高以 octave 0 为下界；MIDI 0–11 的分轨提供钢琴卷帘查看入口，原音高保持精确。
+
+MusicXML 结构语义参考 W3C 的 [voice](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/voice/)、
+[chord](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/chord/)、
+[tie](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/tie/) 和
+[rest](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/rest/) 定义；
+节奏分组参考 [LilyPond 符杠分组文档](https://lilypond.org/doc/v2.26/Documentation/notation/beams.html)
+与 [Dorico 记谱操作手册](https://archive.steinberg.help/dorico_pro/v2/en/Dorico_Pro_2_Operation_Manual_en.pdf)。
+
+目标须为当前作者文档普通 DOM 树（light DOM）中已连接的 `HTMLElement`；返回只读根元素
+与幂等 `dispose()`。组件订阅当前工具状态和 locale，多实例各自保存选择与缩放状态。显式销毁或 DOM 移除释放订阅。
+SDK 通过受限消息桥报告嵌入组件是否存在，宿主校验当前 frame 来源和消息结构后隐藏
+重复的默认预览；全部移除或页面重载后恢复默认预览。沿用默认预览的工具继续使用
+宿主布局。该接口沿用现有沙箱和 MIDI 快照权限边界。
+保存后的 MIDI 通过既有导入或原生拖拽入口进入 Live，
+由目标轨道上的乐器和效果播放。
 
 原生启动协议区分 `chat` 与 `tool` 固定文档角色，校验原始 origin、路径及 token。
 工具窗口系统关闭直接结束该独立子进程；原生文件选择仅对可信聊天主 frame 开放，
@@ -1579,10 +1607,11 @@ identities. Whole-part uniform transposition matches pitch-sorted notes with
 identical timing, length and velocity before multiset and mutual unique
 single-property matching. The dedicated difference view selects one part and
 uses `ui/client/midi-piano-roll.ts` for before/after overlays; it retains the
-canonical source relationship separately from the comparison baseline. The same
-read-only piano-roll component renders ordinary previews, owns beat zoom and
-horizontal navigation, and clips drawing to its visible beat interval. It accepts
-notes and presentation labels without storage, Session or Live dependencies.
+canonical source relationship separately from the comparison baseline. Ordinary
+previews use `ui/client/midi-preview.ts` to select piano-roll, guitar or staff views.
+The piano-roll component owns beat zoom and horizontal navigation, clips drawing
+to its visible beat interval, and accepts notes and presentation labels without
+storage, Session or Live dependencies.
 Metadata and locale refreshes preserve the viewport; selecting another part resets
 the view to its first notes.
 `midi-import-dialog.ts` owns transient import fields, automatic observation,
@@ -3740,7 +3769,8 @@ Session 数据、Send、待审批操作、Stop、存储互斥和 Live 写入队�
 每次 `GET /chat` 创建独立文档视图。页面 URL 中的可选 `sessionId` 恢复当前工程内
 有效、未归档的 Session 选择。Session ID 格式错误返回请求错误；不存在、其他工程
 或已归档的选择沿用默认 Session 解析。
-客户端随当前 Session 更新 URL，刷新或复制页面时创建新 owner 并恢复该选择。
+系统浏览器中的客户端随当前 Session 更新 URL，刷新或复制页面时创建新 owner 并恢复该选择。
+原生窗口与 Live 内对话框保持宿主授权的初始文档地址，会话切换通过视图请求完成。
 `viewId` 仅由页面配置、HTTP 头和事件连接持有；`/chat` 查询参数接受 `token` 与
 `sessionId`。同一文档短暂断线后继续连接自己的视图。
 最后一个事件连接断开且全部在途请求结束后，视图保留五分钟，再释放 claims、

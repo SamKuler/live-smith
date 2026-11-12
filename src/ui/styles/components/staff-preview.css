@@ -1,0 +1,8 @@
+.midi-staff { display: grid; gap: var(--spacing-2); min-width: 0; }
+.staff-controls { gap: var(--spacing-2); }
+.staff-range { color: var(--color-muted); font-size: var(--text-small); font-variant-numeric: tabular-nums; }
+.staff-grid { margin-left: auto; width: auto; max-width: 100%; }
+.staff-scroll { min-width: 0; max-height: 640px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--color-scrollbar-thumb) transparent; }
+.staff-score { color: var(--color-text); }
+.staff-score svg { display: block; }
+.staff-aligned { color: var(--color-muted); font-size: var(--text-small); }

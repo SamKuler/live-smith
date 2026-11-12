@@ -2,13 +2,11 @@ import { autoUpdate, computePosition, flip, offset, shift, size } from '@floatin
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
 import type { InteractiveToolState } from '../../tools/author-contract.js';
 import { isImeKeyboardEvent } from './ime-keyboard.js';
-import { createMidiPianoRoll } from './midi-piano-roll.js';
+import { createToolMidiPreview } from './tool-midi-preview.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
-import { createMidiAudition } from './midi-audition.js';
-import { createMidiAuditionControls } from './midi-audition-controls.js';
 type Preset = { id: string; name: string };
-type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[]; deletedResultIds: string[] };
-const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
+type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
+const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string; i18n: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
 const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale(): void; updateToolTitle(name: string): void } }).LiveSmithHostAdapter;
@@ -16,7 +14,7 @@ const get = <T extends HTMLElement>(id: string) => document.getElementById(id) a
 let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0, frameGeneration = 0;
 let unresolvedRunId: string | undefined;
 let runRequest = 0;
-let savedId: string | undefined, previewId: string | undefined, frameToolId: string | undefined;
+let savedId: string | undefined, frameToolId: string | undefined;
 const pending = new Map<string, { resolve(value: unknown): void; reject(error: Error): void }>();
 const socket = new WebSocket(`${location.origin.replace('http:', 'ws:')}/channel?token=${encodeURIComponent(config.token)}`);
 const frameOrigin = new window.URL(config.sandboxUrl).origin;
@@ -40,24 +38,15 @@ let stopPositioning: (() => void) | undefined;
 let presetBusy = false;
 let switchingVersion = false;
 const t = (text: string, values?: Record<string, string>) => localization.t(text, values);
-const piano = createMidiPianoRoll({ id: 'tool-midi-preview', label: () => t('MIDI preview') });
 const preview = get('preview');
-const audition = createMidiAudition({ changed: renderAudition, failed: message => error(message) });
-const auditionControls = createMidiAuditionControls({ audition, t, position: beat => piano.setPlaybackPosition(beat) });
-preview.append(auditionControls.element, piano.element);
-let previewLocale: string | undefined;
-function renderAudition() {
-  const result = audition.snapshot().result;
-  if (result && (result.resultId !== previewId || previewLocale !== state?.locale)) {
-    piano.update({ notes: result.output.tracks.flatMap(track => track.notes), durationBeats: result.output.durationBeats });
-    previewId = result.resultId; previewLocale = state?.locale;
-  }
-  preview.hidden = !result;
-  if (!result) previewId = undefined;
-  auditionControls.render();
+const midiPreview = createToolMidiPreview({ id: 'tool-midi-preview' });
+preview.append(midiPreview.element);
+let embeddedMidiPreview = false;
+function renderPreview() {
+  if (state) midiPreview.update(state);
+  preview.hidden = embeddedMidiPreview || midiPreview.element.hidden;
 }
 function call<T = unknown>(method: string, params: unknown = {}): Promise<T> {
-  if (method === 'stop' || method === 'input' || method === 'version' || method === 'recover') audition.stop(true);
   if (socket.readyState !== 1) return Promise.reject(new Error(t('This tool window has disconnected. Reopen it from the artifact library.')));
   if (method === 'stop' || method === 'input' || method === 'version') ++runRequest;
   const id = String(++serial);
@@ -67,7 +56,6 @@ const error = (reason: unknown) => { get('error').textContent = t(typeof reason 
 const act = (operation: () => Promise<unknown>) => { get('error').textContent = ''; void operation().catch(error); };
 const post = (value: unknown) => frame.contentWindow?.postMessage(value, frameOrigin);
 function render(next: InteractiveToolState) {
-  const sourceChanged = state && (state.tool.id !== next.tool.id || state.input?.ref.id !== next.input?.ref.id);
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
   localization.configure(page?.uiLanguage ?? next.locale);
@@ -91,10 +79,7 @@ function render(next: InteractiveToolState) {
   const emptyResult = next.status === 'ready' && next.result && !next.result.output.tracks.some(track => track.notes.length);
   get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: 'Ready', running: 'Running…', ready: 'Preview', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
   if (next.error) error(next.error);
-  if (sourceChanged) audition.stop(true);
-  if (next.result) audition.setResult(next.result);
-  else if (!(next.status === 'running' && audition.snapshot().status === 'playing' && audition.snapshot().loop)) audition.stop(true);
-  renderAudition();
+  renderPreview();
   savedId = next.result?.saved?.artifactRef;
   updateExport();
   if (next.tool.id === frameToolId) post({ jsonrpc: '2.0', method: 'tool/state', params: next });
@@ -184,7 +169,6 @@ function editPreset(preset?: Preset) {
 function loadPage(value: Page, reload: boolean) {
   if (!reload && value.state.tool.id !== state?.tool.id) return;
   const selectedRun = !reload && page?.state.tool.id === value.state.tool.id ? get<HTMLSelectElement>('runs').value : '';
-  audition.reconcileDeletedResults(value.deletedResultIds);
   page = value; unresolvedRunId = value.unresolvedRunId; get('recover').hidden = !unresolvedRunId; render(value.state);
   choices('version', value.versions.map(item => ({ id: item.id, label: `${item.name} · v${item.version}` })), value.state.tool.id);
   versionPicker.disabled = switchingVersion;
@@ -196,6 +180,7 @@ function loadPage(value: Page, reload: boolean) {
   if (reload) reloadFrame();
 }
 function reloadFrame() {
+  embeddedMidiPreview = false; renderPreview();
   ++frameGeneration; frameToolId = page?.state.tool.id; get('uiError').textContent = ''; get('uiStatus').hidden = true;
   const replacement = frame.cloneNode(false) as HTMLIFrameElement; frame.replaceWith(replacement); frame = replacement; frame.style.height = '240px';
   frame.src = config.sandboxUrl;
@@ -205,12 +190,19 @@ window.addEventListener('message', event => {
   const message = event.data;
   if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0') return;
   if (message.method === 'ui/notifications/sandbox-proxy-ready') {
-    const html = `<!doctype html><style>${config.authorStyles}</style><script>${config.sdk}<` + `/script>${page.html}`;
+    const html = `<!doctype html><style>${config.authorStyles}</style><script>${config.i18n}<` + `/script><script>${config.sdk}<` + `/script>${page.html}`;
     post({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: { html } }); return;
   }
   if (message.method === 'tool/ready') { post({ jsonrpc: '2.0', method: 'tool/state', params: state }); return; }
+  if (message.method === 'tool/ui') {
+    if (Object.keys(message).sort().join(',') === 'jsonrpc,method,params' && message.params && !Array.isArray(message.params) &&
+      Object.keys(message.params).join(',') === 'midiPreview' && typeof message.params.midiPreview === 'boolean') {
+      embeddedMidiPreview = message.params.midiPreview; renderPreview();
+    }
+    return;
+  }
   if (message.method === 'tool/size') {
-    if (message.params && Object.keys(message.params).join(',') === 'height' && Number.isInteger(message.params.height) && message.params.height >= 160 && message.params.height <= 1600) frame.style.height = `${message.params.height}px`;
+    if (message.params && Object.keys(message.params).join(',') === 'height' && Number.isInteger(message.params.height) && message.params.height >= 1 && message.params.height <= 1600) frame.style.height = `${message.params.height}px`;
     return;
   }
   if (message.method === 'tool/error') {
@@ -246,7 +238,6 @@ socket.addEventListener('message', event => {
   if (message.error) entry.reject(new Error(message.error)); else entry.resolve(message.result);
 });
 socket.addEventListener('close', () => {
-  audition.stop(true);
   ++runRequest;
   const message = 'This tool window has disconnected. Reopen it from the artifact library.';
   for (const entry of pending.values()) entry.reject(new Error(message));
@@ -378,6 +369,5 @@ function renderRunSelection() {
 }
 get('runs').addEventListener('change', renderRunSelection);
 const drag = createNativeArtifactDragButton(() => savedId ? { sessionId: config.sessionId, artifact: { kind: 'midi', id: savedId } } : undefined); if (drag) get('drag').append(drag);
-browser.LiveSmithUI = { requestClose() { audition.stop(true); socket.close(); window.close(); } };
-document.addEventListener('visibilitychange', () => { if (document.hidden) audition.stop(); });
-window.addEventListener('pagehide', () => { audition.stop(true); socket.close(); });
+browser.LiveSmithUI = { requestClose() { socket.close(); window.close(); } };
+window.addEventListener('pagehide', () => { midiPreview.dispose(); socket.close(); });

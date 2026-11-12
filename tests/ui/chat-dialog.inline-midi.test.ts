@@ -7,6 +7,7 @@ import type { MidiActionPreview } from "../../src/agent/action-preview.js";
 import type { SessionArtifact } from "../../src/app/session/session-artifacts.js";
 import type { ChatSessionEvent } from "../../src/ui/chat-state.js";
 import { cloneState, createDialogHarness, jsonCalls, stateFixture, waitForCondition, type DialogHarness } from "./support/chat-dialog.test-harness.js";
+import { installNotationDom } from "./tools/support/notation-dom.js";
 
 const preview: MidiActionPreview = { kind: "midi-notes", actionIndex: 0, status: "proposed", targetLabel: "Bass clip",
   range: { coordinate: "clip-beats", start: 0, end: 32 },
@@ -57,6 +58,11 @@ test("saved MIDI renders inline, preserves its part and viewport on refresh, and
     h.click(".chat-midi-preview .piano-roll-zoom-in");
     const svg = card.querySelector("svg"); const span = card.querySelector(".piano-roll-span")!.textContent;
     assert.deepEqual([...card.querySelectorAll(".piano-roll-note")].map((note) => note.getAttribute("data-pitch")), ["72"]);
+    h.input(".chat-midi-preview .piano-roll-position", "4");
+    h.select(".chat-midi-preview .midi-preview-mode", "guitar-tab");
+    h.select(".chat-midi-preview .midi-preview-mode", "piano-roll");
+    assert.equal(card.querySelector<HTMLInputElement>(".piano-roll-position")!.value, "4");
+    assert.equal(card.querySelector(".piano-roll-span")!.textContent, span);
     const focus = card.querySelector<HTMLButtonElement>(".piano-roll-zoom-in")!; focus.focus();
     const next = event("next-inspection", "tool_call", "Inspect the destination", { name: "inspect_track" });
     await publish(h, [output, next]);
@@ -75,6 +81,73 @@ test("saved MIDI renders inline, preserves its part and viewport on refresh, and
     button(card, "Open artifact").click(); await h.settle();
     assert.equal(h.document.getElementById("artifactsPage")!.hidden, false);
     assert.equal(h.document.querySelector("#artifact-preview-midi-saved-midi")?.getAttribute("id"), "artifact-preview-midi-saved-midi");
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("inline MIDI guitar modes follow the selected source part and survive history refresh", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const h = await createDialogHarness(state);
+  const original = h.window.fetch;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/session-artifact") return { ok: true, json: async () => ({ sessionId: "session-1", artifact: saved }) };
+    return original(input, init);
+  } });
+  try {
+    const output = event("saved-result", "tool_result", "Saved", { name: "save_midi_artifact", outcome: "success", artifacts: [saved.ref] });
+    await publish(h, [output]);
+    await waitForCondition(() => Boolean(h.document.querySelector(".chat-midi-preview .piano-roll-note")), "Expected inline saved notes");
+    const card = h.document.querySelector<HTMLElement>(".chat-midi-preview")!;
+    h.select(".chat-midi-preview .midi-preview-mode", "guitar-fretboard");
+    const fretboard = card.querySelector<HTMLElement>(".guitar-fretboard")!;
+    assert.equal(fretboard.hidden, false);
+    assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["48"]);
+    h.select(".chat-artifact-part select", "part-2");
+    assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["72"]);
+    h.select(".chat-midi-preview .midi-preview-mode", "guitar-tab");
+    const tab = card.querySelector<HTMLElement>(".guitar-tab")!;
+    assert.equal(tab.hidden, false);
+    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["72"]);
+    await publish(h, [output, event("assistant", "assistant", "Saved lead.")]);
+    assert.equal(h.document.querySelector(".chat-midi-preview"), card);
+    assert.equal(card.querySelector<HTMLSelectElement>(".midi-preview-mode")!.value, "guitar-tab");
+    assert.equal(card.querySelector<HTMLSelectElement>(".chat-artifact-part select")!.value, "part-2");
+    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["72"]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("inline staff notation selects a real source part and restores the All option in other modes", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const h = await createDialogHarness(state); installNotationDom(h.window);
+  const original = h.window.fetch;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/session-artifact") return { ok: true, json: async () => ({ sessionId: "session-1", artifact: saved }) };
+    return original(input, init);
+  } });
+  try {
+    await publish(h, [event("saved-result", "tool_result", "Saved", { name: "save_midi_artifact", outcome: "success", artifacts: [saved.ref] })]);
+    await waitForCondition(() => Boolean(h.document.querySelector(".chat-midi-preview .piano-roll-note")), "Expected saved MIDI");
+    const part = h.document.querySelector<HTMLSelectElement>(".chat-artifact-part select")!;
+    h.select(".chat-midi-preview .midi-preview-mode", "staff");
+    assert.equal(part.value, "part-1"); assert.equal(part.options[0]!.disabled, true);
+    h.select(".chat-midi-preview .midi-preview-mode", "piano-roll");
+    assert.equal(part.value, "part-1"); assert.equal(part.options[0]!.disabled, false);
+    assert.deepEqual([...h.document.querySelectorAll(".chat-midi-preview .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["48"]);
+    h.select(".chat-artifact-part select", "part-2");
+    h.select(".chat-midi-preview .midi-preview-mode", "staff");
+    assert.equal(part.value, "part-2"); assert.equal(part.options[0]!.disabled, true);
+    await waitForCondition(() => {
+      const status = h.document.querySelector<HTMLElement>(".chat-midi-preview .midi-staff [role=status]")!;
+      assert.equal(status.hidden, true, status.textContent ?? "Staff rendering failed");
+      return Boolean(h.document.querySelector(".chat-midi-preview .midi-staff svg"));
+    }, "Expected staff SVG for the selected source part");
+    assert.deepEqual([...new Set([...h.document.querySelectorAll(".chat-midi-preview .midi-staff [data-score-pitches]")]
+      .flatMap(note => (note.getAttribute("data-score-pitches") || "").split(",").filter(Boolean)))], ["72"]);
+    h.select(".chat-midi-preview .midi-preview-mode", "piano-roll");
+    assert.deepEqual([...h.document.querySelectorAll(".chat-midi-preview .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["72"]);
+    h.select(".chat-artifact-part select", "");
+    assert.deepEqual([...h.document.querySelectorAll(".chat-midi-preview .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["48", "72"]);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

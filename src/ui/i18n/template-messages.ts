@@ -103,7 +103,7 @@ export const templateMessages: Record<string, string> = {
   "Zoom in": "放大",
   "Zoom out": "缩小",
   "{beats} beats": "{beats} 拍",
-  "Scroll piano roll": "横向移动钢琴卷帘",
+  "Scroll MIDI timeline": "横向移动 MIDI 时间轴",
   "Beats {start}–{end}": "第 {start}–{end} 拍",
   "Beats {start}–{end} · {low}–{high}": "第 {start}–{end} 拍 · {low}–{high}",
   "Chat shortcuts": "聊天快捷入口",

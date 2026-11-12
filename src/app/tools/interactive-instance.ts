@@ -13,11 +13,12 @@ import { sessionMutationFence } from "../session/session-fences.js";
 import { sessionMutationFenceKey } from "../session/session-mutation-fence.js";
 import { finalizeInteractiveMidi, interactiveMidiInput, validateInteractiveMidi } from "./interactive-midi.js";
 import type { InteractiveAlgorithmRunner } from "./interactive-runner.js";
+import type { InteractiveToolResult } from "../../tools/author-contract.js";
 
 export interface InteractivePreviewRequest { parameters: JsonObject; seed: number; inputArtifactId?: string }
-export interface InteractivePreviewResult { resultId: string; output: ToolMidiSnapshot; midiFile?: MidiFileSettings; parameters: JsonObject; seed: number }
+export type InteractivePreviewResult = Omit<InteractiveToolResult, "saved">;
 export interface InteractiveSavedResult { artifact: MidiArtifact; runId: string; receiptStatus: "pending" | "completed" }
-type RunResult = InteractivePreviewResult & { input: ToolMidiSnapshot | null; inputArtifactId?: string; outputMidiId: string; label: string };
+type RunResult = InteractivePreviewResult & { inputArtifactId?: string; outputMidiId: string; label: string };
 export interface InteractiveToolAuthority {
   storageDirectory: string; sessionId: string; projectKey: string;
   assertLiveSetCurrent(): void; signal?: AbortSignal;
@@ -107,7 +108,8 @@ export async function createInteractiveToolInstance(options: InteractiveToolAuth
         if (ownEpoch !== epoch) throw new Error("This preview was replaced.");
         result = { resultId: createStorageId("run"), output, midiFile, parameters, seed, input: snapshot,
           ...(inputArtifactId ? { inputArtifactId } : {}), outputMidiId: createStorageId("midi"), label: saved.artifact.label };
-        return { resultId: result.resultId, output: JSON.parse(JSON.stringify(output)), midiFile: JSON.parse(JSON.stringify(midiFile)), parameters: snapshotToolParameters(parameters), seed };
+        return { resultId: result.resultId, input: snapshot ? JSON.parse(JSON.stringify(snapshot)) : null,
+          output: JSON.parse(JSON.stringify(output)), midiFile: JSON.parse(JSON.stringify(midiFile)), parameters: snapshotToolParameters(parameters), seed };
       })();
       active = { controller, done };
       void done.finally(() => { if (active?.done === done) active = undefined; }).catch(() => {});

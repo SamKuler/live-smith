@@ -1,4 +1,5 @@
-import type { InteractiveToolState, InteractiveToolUiSdk } from '../../tools/author-contract.js';
+import type { InteractiveToolState, InteractiveToolUiSdk, ToolMidiView } from '../../tools/author-contract.js';
+import { createToolMidiPreview } from './tool-midi-preview.js';
 let state: InteractiveToolState | undefined;
 let serial = 0;
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
@@ -15,7 +16,9 @@ window.addEventListener('message', event => {
   if (event.source !== parent || event.data?.jsonrpc !== '2.0') return;
   const message = event.data;
   if (message.method === 'tool/state') {
-    state = clone(message.params); document.documentElement.lang = state!.locale; readyResolve(clone(state!));
+    state = clone(message.params); document.documentElement.lang = state!.locale;
+    const localization = window.LiveSmithI18n as (NonNullable<typeof window.LiveSmithI18n> & { configure(locale: string): boolean }) | undefined;
+    localization?.configure(state!.locale); readyResolve(clone(state!));
     for (const listener of listeners) { try { listener(clone(state!)); } catch (error) { report(error); } }
   } else if (typeof message.id === 'number') {
     const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id);
@@ -30,7 +33,46 @@ function report(error: unknown) {
 }
 window.addEventListener('error', event => report(event.message));
 window.addEventListener('unhandledrejection', event => report(event.reason));
+const components = new Set<ReturnType<InteractiveToolUiSdk['ui']['mountMidiPreview']>>();
+let componentSerial = 0, announcedPreview = false;
+let componentObserver: MutationObserver | undefined;
+function notifyComponents() {
+  const midiPreview = components.size > 0;
+  if (midiPreview === announcedPreview) return;
+  announcedPreview = midiPreview;
+  parent.postMessage({ jsonrpc: '2.0', method: 'tool/ui', params: { midiPreview } }, '*');
+}
+function mountMidiPreview(target: HTMLElement, options?: { view?: ToolMidiView }) {
+  if (!(target instanceof HTMLElement) || target.getRootNode() !== document) {
+    throw new Error("Mount the MIDI preview in a connected element in this tool document's light DOM.");
+  }
+  const view = options?.view ?? 'piano-roll';
+  if (!['piano-roll', 'guitar-fretboard', 'guitar-tab', 'staff'].includes(view)) throw new Error('Choose a supported MIDI view.');
+  const component = createToolMidiPreview({ id: `live-smith-midi-${++componentSerial}`, view });
+  const render = (next: InteractiveToolState) => component.update(next);
+  const handle = Object.freeze({
+    element: component.element,
+    dispose() {
+      if (!components.delete(handle)) return;
+      listeners.delete(render); component.dispose(); component.element.remove();
+      if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; }
+      notifyComponents();
+    },
+  });
+  target.append(component.element); components.add(handle); listeners.add(render);
+  if (state) render(clone(state));
+  if (!componentObserver) {
+    componentObserver = new MutationObserver(() => {
+      for (const mounted of components) if (mounted.element.getRootNode() !== document) mounted.dispose();
+    });
+    componentObserver.observe(document.documentElement, { childList: true, subtree: true });
+  }
+  notifyComponents();
+  return handle;
+}
+window.addEventListener('pagehide', () => { for (const component of components) component.dispose(); });
 const sdk: InteractiveToolUiSdk = {
+  ui: Object.freeze({ mountMidiPreview }),
   ready: () => ready.then(clone),
   getState() { if (!state) throw new Error('Await LiveSmithTool.ready() first.'); return clone(state); },
   setParameters: (parameters, seed) => call('parameters', { parameters, seed: seed ?? state?.seed ?? 0 }) as Promise<InteractiveToolState>,
@@ -49,7 +91,7 @@ function watchSize() {
   const measure = () => {
     const body = document.body;
     const style = window.getComputedStyle(body);
-    const height = Math.max(160, Math.min(1600, Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0))));
+    const height = Math.max(1, Math.min(1600, Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0))));
     if (height !== lastHeight) { lastHeight = height; parent.postMessage({ jsonrpc: '2.0', method: 'tool/size', params: { height } }, '*'); }
   };
   measure();

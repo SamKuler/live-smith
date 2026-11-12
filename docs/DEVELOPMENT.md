@@ -108,13 +108,45 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 间距和基础控件样式。可在一组控件的容器上使用 `.tool-fields`，在垂直排列的标签上
 使用 `.tool-field`，并用 `aria-pressed` 表示切换按钮的状态。作者 HTML 中的 CSS
 可覆盖默认样式，也可用 SVG、Canvas 和动画实现专用界面。窗口提供版本、MIDI 输入、
-预设、种子、运行、保存和导出，作者页面负责工具自己的参数与可视化。
-可信窗口统一提供本地 MIDI 试听，Tone 与音色合成随客户端打包。`tests/ui/midi-audition/`
-覆盖 tempo 积分、播放生命周期及真实工具文档的控件事件；DOM 测试使用音频替身。
-检查实际合成时，将生产 `createAuditionAudio` 绑定到 Tone `OfflineContext`，通过
-其真实 `OfflineAudioContext` 渲染短 fixture，测量 PCM 发声窗口、循环、重叠音和停止
-后的静音。先完成 render 再 dispose 图，并检查节点断开与 context 回收；离线调度先于
-PCM 渲染，提前断开图会抹掉已排程声音。浏览器布局和实际 Web Audio 检查独立于 JSDOM。
+预设、种子、运行、保存、导出和统一音符预览，作者页面负责工具参数与专用交互。
+作者页面可调用 `LiveSmithTool.ui.mountMidiPreview(target, options?)`，把统一 MIDI 预览放入自己的
+布局。`target` 必须已连接到当前作者文档的普通 DOM 树（light DOM）。返回值提供只读 `element: HTMLElement`
+和 `dispose(): void`；`element` 是组件根节点。组件自动跟随工具状态和界面语言，支持
+输入/结果切换、缩放、定位与全曲范围；比较绑定结果中的 `input` 快照。每次挂载都有
+独立的视图状态。`dispose()` 可重复调用，移除组件 DOM 后也会释放订阅。
+`options` 的类型为 `{ view?: 'piano-roll' | 'guitar-fretboard' | 'guitar-tab' | 'staff' }`，
+默认视图为钢琴卷帘，组件内可随时切换。吉他指板支持选择拍点及前后音符导航，六线谱
+按真实 beat 显示弦与品位，悬停或键盘聚焦音符可查看时值，并复用时间轴缩放与平移。
+
+两种吉他视图共用确定性的参考指法：标准六弦，1–6 弦开放音的 MIDI 音高依次为
+64、59、55、50、45、40，品位范围为 0–24。映射按音符持续时间处理占弦，越界或
+占弦冲突导致无法表示的音符会显示反馈。参考指法用于查看音高与弦位的对应关系；
+实际演奏仍需判断手位和跨度。视图保留原 MIDI 音符与时间。
+
+`staff` 提供所选来源 part 的只读五线谱。从全部 part 进入时默认首个 part，五线谱期间
+禁用 All，退出后恢复原选择；工具原始输入与结果分别保存 part 选择。谱面以 8 小节
+为逻辑段，密集内容按事件预算拆页，OSMD 根据窗口宽度自动换行，最高 640px 的视口
+支持纵向滚动。每个谱表支持最多 4 个独立节奏声部，同起止音符合为和弦。
+谱面精度可选自动、1/16、1/32 或三连音，仅调整显示量化，原 MIDI 保留精确时值。
+谱面跟随来源拍号变更，缺省 4/4；支持分母 1、2、4、8、16、32。当前精度无法表示
+拍号边界时显示错误并允许切换精度。源 PPQN 与拍号经 `MidiNotationTiming` 传入，
+工具输入与结果通过 `midiFile` 提供对应元数据。
+`notation/{score,rhythm,voices,musicxml}.ts` 负责有界的显示适配，`midi-staff-view.ts`
+通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
+```js
+const preview = LiveSmithTool.ui.mountMidiPreview(document.getElementById("preview"));
+// 页面主动结束该预览时释放组件。
+preview.dispose();
+```
+
+存在嵌入预览时，窗口隐藏默认预览；全部移除或作者页面重载后恢复默认预览。
+通用表单使用标准 HTML 控件和既有注入样式。`midi-preview.ts` 的 `createMidiPreview`
+统一四种视图，供聊天内联 MIDI、产物详情、素材库和工具预览复用。
+`tool-midi-preview.ts` 负责工具原始输入/结果的状态绑定；宿主与作者 SDK 共用这一层。
+组件样式由 `styles/components/midi-preview.css` 提供，沿用相同主题 token 和本地化。
+操作预览和产物差异视图继续通过钢琴卷帘显示 before/after 修改图层。
+DOM 测试覆盖坐标域、缩放和定位交互。
+发声验证使用保存后导入或拖入 Live 的 MIDI，并检查目标轨道上的乐器和效果。
 完整的隔离、参数与持久化边界见[架构文档](ARCHITECTURE.md#交互式-midi-工具)。
 
 本地测试包含独立运行器、真实 SQLite 存储、模型工具调用、浏览器脚本和受限消息桥。

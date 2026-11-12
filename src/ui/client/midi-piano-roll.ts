@@ -1,3 +1,5 @@
+import type { MidiNotationTiming } from "../../attachments/midi-notation.js";
+
 export interface PianoRollNote {
   pitch: number;
   startTime: number;
@@ -10,6 +12,8 @@ export interface PianoRollNote {
 export interface MidiPianoRollData {
   notes: readonly PianoRollNote[];
   durationBeats: number;
+  notationTiming?: MidiNotationTiming;
+  sourceTrackIndex?: number;
   /** Fix comparison views to the same pitch domain while their visible notes change. */
   pitchRange?: { low: number; high: number };
 }
@@ -22,11 +26,13 @@ function midiScale(midi: MidiPianoRollData): MidiScale {
   return { low: low > high ? 60 : Math.floor(low / 12) * 12,
     high: low > high ? 71 : Math.min(127, Math.ceil((high + 1) / 12) * 12 - 1), beats: Math.max(1, midi.durationBeats) };
 }
-function midiNoteName(pitch: number): string {
+export function midiNoteName(pitch: number): string {
   return `${["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][pitch % 12]}${Math.floor(pitch / 12) - 2}`;
 }
 function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: MidiScale,
   t: (text: string, values?: Record<string, string>) => string) {
+  const focusedKey = svg.contains(document.activeElement) ? document.activeElement?.getAttribute("data-note-key") : null;
+  let focusedReplacement: SVGElement | undefined;
   const ns = "http://www.w3.org/2000/svg";
   const node = (tag: string, attributes: Record<string, number | string>, text?: string) => {
     const element = document.createElementNS(ns, tag);
@@ -94,28 +100,52 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
     label.style.transform = `translateX(${beat === end ? -100 : beat === start ? 0 : -50}%)`;
     ticks.append(label);
   }
-  for (const note of midi.notes) {
+  for (const [index, note] of midi.notes.entries()) {
     const left = Math.max(start, note.startTime);
     const right = Math.min(end, note.startTime + note.duration);
     if (right <= left) continue;
+    const description = note.description ?? t("Pitch {pitch} · beat {beat} · length {length}", {
+      pitch: `${midiNoteName(note.pitch)} (${note.pitch})`, beat: number(note.startTime + 1), length: number(note.duration),
+    });
+    const key = JSON.stringify([index, note.pitch, note.startTime, note.duration, note.layer ?? null]);
     const rectangle = node("rect", { x: x(left), y: y(note.pitch) + row * .1,
       width: Math.min(640 - x(left), Math.max(1, (right - left) / scale.beats * 640)), height: Math.max(1, row * .8), rx: 1,
-      class: `piano-roll-note${note.layer ? ` ${note.layer}` : ""}`, "data-pitch": note.pitch });
+      class: `piano-roll-note${note.layer ? ` ${note.layer}` : ""}`, "data-pitch": note.pitch,
+      role: "img", tabindex: 0, "aria-label": description, "data-note-key": key });
     (rectangle as SVGElement).style.opacity = String(note.muted ? .25 : note.velocity === undefined ? .8 : .3 + note.velocity / 127 * .7);
-    rectangle.append(node("title", {}, note.description ?? t("Pitch {pitch} · beat {beat} · length {length}", {
-      pitch: `${midiNoteName(note.pitch)} (${note.pitch})`, beat: number(note.startTime + 1), length: number(note.duration),
-    })));
+    rectangle.append(node("title", {}, description));
+    if (key === focusedKey) focusedReplacement = rectangle as SVGElement;
     svg.append(rectangle);
   }
   caption.textContent = t("Beats {start}–{end} · {low}–{high}", {
     start: number(start + 1), end: number(end + 1), low: midiNoteName(scale.low), high: midiNoteName(scale.high),
   });
+  if (focusedKey) {
+    if (focusedReplacement) focusedReplacement.focus({ preventScroll: true });
+    else {
+      const root = figure.parentElement!;
+      const position = root.querySelector<HTMLInputElement>(".piano-roll-position")!;
+      const focus = root.querySelector<HTMLButtonElement>(".piano-roll-focus")!;
+      const full = root.querySelector<HTMLButtonElement>(".piano-roll-full")!;
+      (!position.hidden ? position : !focus.disabled ? focus : full).focus({ preventScroll: true });
+    }
+  }
 }
 
 
 /** A read-only note viewport. Callers supply notes and presentation labels, not host or storage services. */
 export function createMidiPianoRoll(input: { id: string; label(): string; focusLabel?(): string }) {
-  const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values) ?? text;
+  return createMidiTimeline({ ...input, render: (svg, data, range, t) => renderMidiPreview(svg, data, { ...midiScale(data), ...range }, t) });
+}
+
+export interface MidiTimelineRange { startBeat: number; beats: number }
+export function createMidiTimeline(input: {
+  id: string; label(): string; focusLabel?(): string;
+  render(svg: SVGSVGElement, data: MidiPianoRollData, range: MidiTimelineRange,
+    translate: (text: string, values?: Record<string, string>) => string): void;
+}) {
+  const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
+    ?? Object.entries(values ?? {}).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), text);
   const root = document.createElement("div"); root.className = "midi-piano-roll";
   const controls = document.createElement("div"); controls.className = "piano-roll-controls";
   const makeButton = (className: string, action: () => void) => {
@@ -139,15 +169,6 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
   let data: MidiPianoRollData | undefined;
   let start = 0;
   let span = 1;
-  let playbackBeat: number | undefined;
-  const playhead = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-  playhead.classList.add('piano-roll-playhead'); playhead.setAttribute('aria-hidden', 'true');
-  playhead.setAttribute('y1', '0'); playhead.setAttribute('y2', '100%');
-  function updatePlayhead() {
-    playhead.style.display = playbackBeat === undefined || playbackBeat < start || playbackBeat > start + span ? 'none' : '';
-    const x = ((playbackBeat ?? 0) - start) / span * 640;
-    playhead.setAttribute('x1', String(x)); playhead.setAttribute('x2', String(x));
-  }
   const total = () => Math.max(1, data?.durationBeats ?? 1);
   const clamp = () => { span = Math.max(.25, Math.min(total(), span)); start = Math.max(0, Math.min(total() - span, start)); };
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 }).format(value);
@@ -164,15 +185,14 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
     const bounds = { start: number(start + 1), end: number(start + span + 1) };
     position.max = String(total() - span); position.value = String(start); position.hidden = span >= total();
     position.style.setProperty("--piano-roll-thumb-width", `${span / total() * 100}%`);
-    position.setAttribute("aria-label", t("Scroll piano roll")); position.setAttribute("aria-valuetext", t("Beats {start}–{end}", bounds));
+    position.setAttribute("aria-label", t("Scroll MIDI timeline")); position.setAttribute("aria-valuetext", t("Beats {start}–{end}", bounds));
     width.textContent = t("{beats} beats", { beats: number(span) });
     zoomOut.disabled = span >= total(); zoomIn.disabled = span <= .25;
     zoomOut.setAttribute("aria-label", t("Zoom out")); zoomOut.title = t("Zoom out");
     zoomIn.setAttribute("aria-label", t("Zoom in")); zoomIn.title = t("Zoom in");
     focus.textContent = input.focusLabel?.() ?? t("Focus notes"); focus.disabled = data.notes.length === 0;
     full.textContent = t("Full view");
-    renderMidiPreview(svg, data, { ...midiScale(data), startBeat: start, beats: span }, t);
-    svg.append(playhead); updatePlayhead();
+    input.render(svg, data, { startBeat: start, beats: span }, t);
   }
   function zoom(nextSpan: number) {
     span = Math.max(.25, Math.min(total(), nextSpan)); render();
@@ -193,7 +213,7 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
   }, { passive: false });
   return {
     element: root,
-    setPlaybackPosition(beat: number | undefined) { playbackBeat = beat; updatePlayhead(); },
+    refresh: render,
     update(value: MidiPianoRollData, resetView = false) {
       const first = !data; data = value;
       if (first || resetView) focusNotes();

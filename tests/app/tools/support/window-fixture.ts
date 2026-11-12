@@ -16,12 +16,10 @@ import { toolAlgorithmFixture } from '../../../runtime/support/tool-algorithm-ha
 import type { renderInteractiveToolDocument } from '../../../../src/ui/interactive-tool-document.js';
 import type { ToolDefinition } from '../../../../src/tools/contracts.js';
 
-export async function toolDocumentFixture(directory: string, audioFixture?: string) {
+export async function toolDocumentFixture(directory: string) {
   const [sdk, client, styles, toolStyles, authorStyles] = await Promise.all([
     buildClientScript('src/ui/client/interactive-tool-sdk.ts', false),
-    audioFixture ? build({ entryPoints: ['src/ui/client/interactive-tool-window.ts'], bundle: true, format: 'iife', platform: 'browser', write: false,
-      plugins: [{ name: 'audio-fixture', setup(build) { build.onResolve({ filter: /^\.\/midi-audition-audio\.js$/ }, () => ({ path: audioFixture })); } }],
-    }).then(result => result.outputFiles[0]!.text) : buildClientScript('src/ui/client/interactive-tool-window.ts', false),
+    buildClientScript('src/ui/client/interactive-tool-window.ts', false),
     compileUiStyles('src/ui/styles/chat.css', false),
     compileUiStyles('src/ui/styles/tool.css', false),
     compileUiStyles('src/ui/styles/tool-author.css', false),
@@ -32,10 +30,10 @@ export async function toolDocumentFixture(directory: string, audioFixture?: stri
   const render = (createRequire(import.meta.url)(file) as { renderInteractiveToolDocument: typeof renderInteractiveToolDocument }).renderInteractiveToolDocument;
   return { render, sdk, client };
 }
-export async function interactiveWindowFixture(t: { after(fn: () => Promise<void>): void }, example = 'drum', locale: 'en' | 'zh-CN' = 'en', native = false, audioFixture?: string) {
+export async function interactiveWindowFixture(t: { after(fn: () => Promise<void>): void }, example = 'drum', locale: 'en' | 'zh-CN' = 'en', native = false) {
   const directory = await mkdtemp(join(tmpdir(), 'interactive-window-'));
   const cleanups: Array<() => Promise<void>> = [];
-  const document = await toolDocumentFixture(directory, audioFixture);
+  const document = await toolDocumentFixture(directory);
   const { runtime } = await toolAlgorithmFixture({ after(fn) { cleanups.push(fn); } });
   const session = await createSession(directory, { title: 'Interactive tools', projectKey: 'fixture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const definition = JSON.parse(await readFile(`tests/ui/tools/fixtures/${example}.json`, 'utf8')) as ToolDefinition;

@@ -11,6 +11,8 @@ import { waitForCondition as wait } from '../support/chat-dialog.test-harness.js
 import type { InteractiveToolUiSdk } from '../../../src/tools/author-contract.js';
 import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
 import { ToolAlgorithmError } from '../../../src/runtime/tool-algorithm-contract.js';
+import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
+import { installNotationDom } from './support/notation-dom.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
@@ -134,7 +136,7 @@ test('preset options create, update and rename, save as, apply and remove real s
   await waitForCondition(() => preset.value !== '' && preset.value !== id);
   const otherId = preset.value;
   change(preset, id);
-  await waitForCondition(() => fixture.state.snapshot().seed === 81 && !toggle.disabled);
+  await waitForCondition(() => fixture.state.snapshot().seed === 81 && !remove.disabled);
 
   toggle.click();
   remove.focus(); remove.click();
@@ -244,6 +246,199 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   assert.equal(fixture.state.snapshot().status, 'idle');
 });
 
+async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awaited<ReturnType<typeof interactiveWindowFixture>>) {
+  const document = dom.window.document;
+  const frame = document.getElementById('generated') as HTMLIFrameElement;
+  const sourceWindow = frame.contentWindow!;
+  const origin = new URL(frame.src).origin;
+  const ui = new JSDOM('<div id="first"></div><div id="second"></div>', { runScripts: 'outside-only', url: 'about:blank' });
+  t.after(async () => ui.window.close());
+  const proxy = { postMessage(data: unknown) { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: sourceWindow, origin, data })); } };
+  Object.defineProperty(ui.window, 'parent', { value: proxy });
+  sourceWindow.postMessage = (data: unknown) => { ui.window.dispatchEvent(new ui.window.MessageEvent('message', { source: proxy as unknown as Window, origin: 'null', data })); };
+  const config = (dom.window as unknown as { __LIVE_SMITH_TOOL__: { i18n: string } }).__LIVE_SMITH_TOOL__;
+  ui.window.eval(config.i18n); ui.window.eval(fixture.document.sdk);
+  const sdk = (ui.window as unknown as { LiveSmithTool: InteractiveToolUiSdk }).LiveSmithTool;
+  return { ui, sdk, proxy };
+}
+
+test('embedded SDK previews share state and locale, keep independent views, and restore the host preview on disposal or reload', async t => {
+  const { fixture, dom, button, errors } = await setup(t, true, 'transform');
+  const document = dom.window.document;
+  const picker = document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => !button('run').disabled);
+  const { ui, sdk, proxy } = await connectAuthoredSdk(t, dom, fixture);
+  const ready = await sdk.ready();
+  await sdk.setParameters({ ...ready.parameters, transpose: 12, timeScale: 2, humanize: 0 });
+  const result = await sdk.run();
+  assert.equal(document.getElementById('preview')!.hidden, false);
+  assert.throws(() => sdk.ui.mountMidiPreview(ui.window.document.createElement('div')), /connected element/);
+  const shadowHost = ui.window.document.createElement('div'); ui.window.document.body.append(shadowHost);
+  const shadow = shadowHost.attachShadow({ mode: 'open' });
+  const shadowTarget = ui.window.document.createElement('div'); shadow.append(shadowTarget);
+  assert.throws(() => sdk.ui.mountMidiPreview(shadowTarget), /light DOM/);
+  const first = sdk.ui.mountMidiPreview(ui.window.document.getElementById('first')!);
+  const second = sdk.ui.mountMidiPreview(ui.window.document.getElementById('second')!);
+  assert.equal(document.getElementById('preview')!.hidden, true);
+  const pitches = (element: HTMLElement) => [...element.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch')));
+  const choice = (element: HTMLElement, side: string) => element.querySelector<HTMLButtonElement>(`button[id$="-${side}"]`)!;
+  assert.deepEqual(pitches(first.element), [72, 76, 79]);
+  assert.equal(choice(first.element, 'original').textContent, '原始 MIDI');
+  choice(first.element, 'original').click();
+  assert.deepEqual(pitches(first.element), [60, 64, 67]);
+  assert.deepEqual(pitches(second.element), [72, 76, 79]);
+  first.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
+  const span = first.element.querySelector('.piano-roll-span')!.textContent;
+  assert.notEqual(span, second.element.querySelector('.piano-roll-span')!.textContent);
+  await sdk.save(result.resultId);
+  assert.equal(first.element.querySelector('.piano-roll-span')!.textContent, span);
+  assert.equal(choice(first.element, 'original').getAttribute('aria-pressed'), 'true');
+  fixture.state.updateLanguage('en');
+  await waitForCondition(() => choice(second.element, 'original').textContent === 'Original MIDI');
+  assert.equal(choice(first.element, 'original').textContent, 'Original MIDI');
+  ui.window.document.getElementById('first')!.remove();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.getElementById('preview')!.hidden, true);
+  fixture.state.updateLanguage('zh-CN');
+  await waitForCondition(() => choice(second.element, 'original').textContent === '原始 MIDI');
+  assert.equal(choice(first.element, 'original').textContent, 'Original MIDI');
+  first.dispose(); second.dispose(); second.dispose();
+  assert.equal(document.getElementById('preview')!.hidden, false);
+  assert.deepEqual(pitches(document.getElementById('preview')!), [72, 76, 79]);
+  const moved = sdk.ui.mountMidiPreview(ui.window.document.getElementById('second')!);
+  shadow.append(moved.element);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(moved.element.isConnected, false);
+  assert.equal(document.getElementById('preview')!.hidden, false);
+  sdk.ui.mountMidiPreview(ui.window.document.getElementById('second')!);
+  assert.equal(document.getElementById('preview')!.hidden, true);
+  button('reload').click();
+  assert.equal(document.getElementById('preview')!.hidden, false);
+  proxy.postMessage({ jsonrpc: '2.0', method: 'tool/ui', params: { midiPreview: true } });
+  assert.equal(document.getElementById('preview')!.hidden, false);
+  assert.equal(document.getElementById('export')!.hidden, false);
+  assert.deepEqual(errors, []);
+});
+
+test('staff previews show one real tool part and remember original and result choices independently', async t => {
+  const { fixture, dom, errors } = await setup(t, false, 'transform');
+  const source = await saveMidiArtifact(fixture.directory, fixture.session.id, {
+    source: { kind: 'model', profileId: 'fixture', model: 'fixture' }, serverId: 'host', toolName: 'fixture', label: 'Two parts',
+    signal: createHostAbortController().signal,
+    bytes: writeStandardMidi({ durationBeats: 4, tracks: [
+      { name: 'First', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] },
+      { name: 'Second', channel: 2, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 90 }] },
+    ] }),
+  });
+  await fixture.state.reconcileArtifacts();
+  const input = dom.window.document.getElementById('input') as HTMLSelectElement;
+  await waitForCondition(() => [...input.options].some(option => option.value === source.id));
+  input.value = source.id; input.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => fixture.state.snapshot().input?.ref.id === source.id);
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready();
+  const preview = sdk.ui.mountMidiPreview(ui.window.document.getElementById('first')!, { view: 'staff' });
+  const mode = preview.element.querySelector<HTMLSelectElement>('.midi-preview-mode')!;
+  const part = preview.element.querySelector<HTMLSelectElement>('.midi-preview-part')!;
+  const change = (select: HTMLSelectElement, value: string) => { select.value = value; select.dispatchEvent(new ui.window.Event('change', { bubbles: true })); };
+  const scorePitches = () => [...new Set([...preview.element.querySelectorAll('[data-score-pitches]')]
+    .flatMap(note => (note.getAttribute('data-score-pitches') || '').split(',').filter(Boolean).map(Number)))].sort((a, b) => a - b);
+  const waitPitches = (expected: number) => waitForCondition(() => JSON.stringify(scorePitches()) === JSON.stringify([expected]));
+  const side = (value: string) => preview.element.querySelector<HTMLButtonElement>(`button[id$="-${value}"]`)!.click();
+  await waitForCondition(() => sdk.getState().input?.ref.id === source.id && !preview.element.hidden);
+  const state = sdk.getState();
+  assert.equal(part.hidden, false); assert.equal(part.value, '0'); assert.equal(part.options[0]!.disabled, true);
+  await waitPitches(60);
+  change(part, '1'); await waitPitches(67);
+  await sdk.setParameters({ ...state.parameters, transpose: 12, timeScale: 1, humanize: 0 });
+  const result = await sdk.run();
+  await waitForCondition(() => sdk.getState().result?.resultId === result.resultId);
+  assert.equal(part.value, '0'); await waitPitches(72);
+  change(part, '1'); await waitPitches(79);
+  side('original'); assert.equal(part.value, '1'); await waitPitches(67);
+  change(part, '0'); await waitPitches(60);
+  side('result'); assert.equal(part.value, '1'); await waitPitches(79);
+  change(mode, 'piano-roll');
+  assert.equal(part.options[0]!.disabled, false); assert.equal(part.value, '1');
+  assert.deepEqual([...preview.element.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch'))), [79]);
+  change(part, '');
+  assert.deepEqual([...preview.element.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch'))), [72, 79]);
+  change(mode, 'staff'); assert.equal(part.value, '0'); await waitPitches(72);
+  side('original'); assert.equal(part.value, '0'); await waitPitches(60);
+  assert.deepEqual(sdk.getState().input, state.input);
+  assert.deepEqual(sdk.getState().result?.input, state.input?.midi);
+  preview.dispose(); assert.deepEqual(errors, []);
+});
+
+test('embedded Guitar views preserve independent modes and beat position while comparing captured input with output', async t => {
+  const { fixture, dom, button, errors } = await setup(t, true, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => !button('run').disabled);
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  const ready = await sdk.ready();
+  await sdk.setParameters({ ...ready.parameters, transpose: 12, timeScale: 2, humanize: 0 });
+  await sdk.run();
+  const savedState = JSON.stringify(sdk.getState());
+  const first = sdk.ui.mountMidiPreview(ui.window.document.getElementById('first')!, { view: 'guitar-fretboard' });
+  const second = sdk.ui.mountMidiPreview(ui.window.document.getElementById('second')!, { view: 'guitar-tab' });
+  const mode = (element: HTMLElement) => element.querySelector<HTMLSelectElement>('.midi-preview-mode')!;
+  const change = (element: HTMLInputElement | HTMLSelectElement, value: string) => {
+    element.value = value; element.dispatchEvent(new ui.window.Event('change'));
+  };
+  const shownPitches = (element: HTMLElement) => [...element.querySelectorAll('[data-pitch]')].map(note => Number(note.getAttribute('data-pitch')));
+  const fretboard = first.element.querySelector<HTMLElement>('.guitar-fretboard')!;
+  const tab = first.element.querySelector<HTMLElement>('.guitar-tab')!;
+  assert.equal(mode(first.element).value, 'guitar-fretboard');
+  assert.equal(mode(second.element).value, 'guitar-tab');
+  assert.deepEqual(shownPitches(fretboard), [72]);
+  const beat = fretboard.querySelector<HTMLInputElement>('input[type="number"]')!;
+  change(beat, '3');
+  assert.deepEqual(shownPitches(fretboard), [76]);
+  first.element.querySelector<HTMLButtonElement>('button[id$="-original"]')!.click();
+  assert.equal(beat.value, '3');
+  assert.deepEqual(shownPitches(fretboard), [67]);
+  change(mode(first.element), 'guitar-tab');
+  assert.equal(fretboard.hidden, true);
+  assert.equal(tab.hidden, false);
+  assert.deepEqual(shownPitches(tab), [60, 64, 67]);
+  assert.deepEqual(shownPitches(second.element.querySelector<HTMLElement>('.guitar-tab')!), [72, 76, 79]);
+  change(mode(first.element), 'piano-roll');
+  assert.deepEqual(shownPitches(first.element.querySelector<HTMLElement>('.midi-piano-roll')!), [60, 64, 67]);
+  change(mode(first.element), 'guitar-fretboard');
+  assert.equal(beat.value, '3');
+  assert.deepEqual(shownPitches(fretboard), [67]);
+  assert.equal(JSON.stringify(sdk.getState()), savedState);
+  fixture.state.updateLanguage('en');
+  await waitForCondition(() => mode(first.element).getAttribute('aria-label') === 'MIDI view');
+  assert.equal(mode(first.element).selectedOptions[0]!.textContent, 'Guitar fretboard');
+  assert.equal(mode(second.element).selectedOptions[0]!.textContent, 'Guitar tablature');
+  assert.equal(beat.value, '3');
+  first.dispose(); second.dispose();
+  assert.equal(dom.window.document.getElementById('preview')!.hidden, false);
+  assert.deepEqual(errors, []);
+});
+
+test('only the current authored frame can publish the exact embedded-preview notification', async t => {
+  const { dom, button, errors } = await setup(t);
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  const frame = dom.window.document.getElementById('generated') as HTMLIFrameElement;
+  const origin = new URL(frame.src).origin;
+  const preview = dom.window.document.getElementById('preview')!;
+  const message = { jsonrpc: '2.0', method: 'tool/ui', params: { midiPreview: true } };
+  const send = (data: unknown, source = frame.contentWindow!, from = origin) => dom.window.dispatchEvent(new dom.window.MessageEvent('message', { data, source, origin: from }));
+  send(message, dom.window as unknown as Window);
+  send(message, frame.contentWindow!, 'https://foreign.example');
+  send({ ...message, id: 1 });
+  send({ ...message, params: { midiPreview: true, extra: true } });
+  send({ ...message, params: { midiPreview: 'true' } });
+  assert.equal(preview.hidden, false);
+  send(message); assert.equal(preview.hidden, true);
+  send({ ...message, params: { midiPreview: false } }); assert.equal(preview.hidden, false);
+  assert.deepEqual(errors, []);
+});
+
 test('system language resolves through the existing browser locale into both trusted controls and the authored SDK', async t => {
   const { dom, button } = await setup(t, true);
   assert.equal(button('run').textContent, '运行');
@@ -286,6 +481,7 @@ test('deletion refreshes the real tool window catalog and clears export controls
   await waitForCondition(() => runs.options.length === 1 && dom.window.document.getElementById('export')!.hidden);
   assert.equal(button('save').disabled, true);
   assert.equal(dom.window.document.getElementById('savedResults')!.hidden, true);
+  assert.equal(dom.window.document.getElementById('preview')!.hidden, true);
   assert.equal(dom.window.document.getElementById('recover')!.hidden, true);
   button('run').click();
   await waitForCondition(() => !button('save').disabled);
@@ -308,6 +504,74 @@ test('real transformer document localizes source rejection and retains the origi
   await waitForCondition(() => dom.window.document.getElementById('error')!.textContent?.includes('控制器事件') === true);
   assert.equal(fixture.state.snapshot().input, null);
   assert.equal(fixture.state.snapshot().result, undefined);
+  assert.deepEqual(errors, []);
+});
+
+for (const chinese of [false, true]) test(`transformer compares original and result in one shared note viewport (${chinese ? 'zh-CN' : 'en'})`, async t => {
+  const { fixture, dom, button, errors } = await setup(t, chinese, 'transform');
+  const document = dom.window.document;
+  const picker = document.getElementById('input') as HTMLSelectElement;
+  const pitches = () => [...document.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch')));
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => pitches().length === 3);
+  assert.deepEqual(pitches(), [60, 64, 67]);
+  assert.equal(document.getElementById('tool-midi-preview-comparison')!.hidden, true);
+  const input = fixture.state.snapshot().input;
+  await fixture.state.operate('parameters', { parameters: { ...fixture.state.snapshot().parameters, transpose: 12, timeScale: 2, humanize: 0 }, seed: 0 });
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  assert.deepEqual(pitches(), [72, 76, 79]);
+  assert.equal(document.getElementById('tool-midi-preview-comparison')!.hidden, false);
+  assert.equal(button('tool-midi-preview-original').textContent, chinese ? '原始 MIDI' : 'Original MIDI');
+  assert.equal(button('tool-midi-preview-result').textContent, chinese ? '结果' : 'Result');
+  document.querySelector<HTMLButtonElement>('.piano-roll-full')!.click();
+  const resultScale = document.querySelector('.piano-roll-scale')!.textContent;
+  button('tool-midi-preview-original').click();
+  assert.deepEqual(pitches(), [60, 64, 67]);
+  assert.equal(button('tool-midi-preview-original').getAttribute('aria-pressed'), 'true');
+  assert.equal(document.querySelector('.piano-roll-scale')!.textContent, resultScale);
+  document.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
+  const zoomed = document.querySelector('.piano-roll-scale')!.textContent;
+  button('tool-midi-preview-result').click();
+  assert.equal(document.querySelector('.piano-roll-scale')!.textContent, zoomed);
+  assert.equal(button('tool-midi-preview-result').getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(fixture.state.snapshot().input, input);
+  button('save').click(); await waitForCondition(() => !document.getElementById('export')!.hidden);
+  assert.equal(document.getElementById('tool-midi-preview-comparison')!.hidden, false);
+  picker.value = ''; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => button('run').disabled);
+  assert.equal(document.getElementById('preview')!.hidden, true);
+  assert.deepEqual(errors, []);
+});
+
+test('restoring a result compares its captured input while the next run keeps the current input selection', async t => {
+  const { fixture, dom, button, errors } = await setup(t, false, 'transform');
+  const document = dom.window.document;
+  const picker = document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => !button('run').disabled);
+  const original = fixture.state.snapshot().input!;
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  button('save').click(); await waitForCondition(() => !document.getElementById('export')!.hidden);
+  const saved = fixture.state.snapshot().result!.saved!;
+  const other = await saveMidiArtifact(fixture.directory, fixture.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' },
+    serverId: 'host', toolName: 'source', label: 'Other source', signal: createHostAbortController().signal,
+    bytes: midiBytes({ tracks: [noteTrack({ pitch: 36 })] }) });
+  await fixture.state.reconcileArtifacts();
+  await waitForCondition(() => [...picker.options].some(option => option.value === other.id));
+  picker.value = other.id; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => fixture.state.snapshot().input?.ref.id === other.id);
+  await deleteStoredSessionArtifacts(fixture.directory, fixture.session.id, { artifact: { kind: 'midi', id: original.ref.id }, scope: 'version' }, () => {});
+  await fixture.state.reconcileArtifacts();
+  const runs = document.getElementById('runs') as HTMLSelectElement;
+  runs.value = saved.runId; runs.dispatchEvent(new dom.window.Event('change'));
+  button('restore').click();
+  await waitForCondition(() => !document.getElementById('export')!.hidden);
+  button('tool-midi-preview-original').click();
+  assert.deepEqual([...document.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch'))), [60, 64, 67]);
+  assert.deepEqual(fixture.state.snapshot().result!.input, original.midi);
+  assert.equal(picker.value, other.id);
+  button('run').click(); await waitForCondition(() => !button('save').disabled);
+  assert.deepEqual(fixture.state.snapshot().result!.input, fixture.state.snapshot().input!.midi);
   assert.deepEqual(errors, []);
 });
 

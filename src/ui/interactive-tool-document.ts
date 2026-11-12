@@ -10,7 +10,8 @@ declare const __LIVE_SMITH_TOOL_AUTHOR_STYLES__: string;
 export interface ToolDocumentConfiguration { token: string; instanceId: string; sandboxUrl: string; sessionId: string; native: boolean }
 
 export function renderInteractiveToolDocument(configuration: ToolDocumentConfiguration): string {
-  const data = JSON.stringify({ ...configuration, sdk: __LIVE_SMITH_TOOL_SDK_SCRIPT__, authorStyles: __LIVE_SMITH_TOOL_AUTHOR_STYLES__ }).replaceAll('<', '\\u003c');
+  const i18n = __LIVE_SMITH_TOOL_I18N_SCRIPT__.replace("__UI_I18N__", serializeUiI18nData());
+  const data = JSON.stringify({ ...configuration, sdk: __LIVE_SMITH_TOOL_SDK_SCRIPT__, authorStyles: __LIVE_SMITH_TOOL_AUTHOR_STYLES__, i18n }).replaceAll('<', '\\u003c');
   return `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Live Smith</title>
 <style>${__LIVE_SMITH_CHAT_STYLES__}
@@ -84,7 +85,7 @@ ${__LIVE_SMITH_TOOL_STYLES__}</style></head>
   </footer>
 </main>
 <script>window.__LIVE_SMITH_TOOL__=${data};window.__LIVE_SMITH_BRIDGE__={nativeArtifactDrag:${configuration.native},hostMode:${JSON.stringify(configuration.native ? "native" : "browser")}};</script>
-<script>${__LIVE_SMITH_TOOL_I18N_SCRIPT__.replace("__UI_I18N__", serializeUiI18nData())}
+<script>${i18n}
 ${__LIVE_SMITH_TOOL_HOST_SCRIPT__}</script><script>${__LIVE_SMITH_TOOL_WINDOW_SCRIPT__}</script>
 </body></html>`;
 }

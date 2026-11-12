@@ -1,0 +1,79 @@
+import { XMLBuilder } from 'fast-xml-parser';
+import type { StaffScorePage } from './score.js';
+import { StaffScoreError } from './rhythm.js';
+
+type XmlNode = Record<string, unknown>;
+const node = (name: string, children: XmlNode[] = [], attributes?: Record<string, string | number>): XmlNode => ({
+  [name]: children, ...(attributes ? { ':@': Object.fromEntries(Object.entries(attributes).map(([key, value]) => [`@_${key}`, value])) } : {}),
+});
+const text = (name: string, value: string | number) => node(name, [{ '#text': value }]);
+const DIVISIONS = 96;
+const durationTypes = { w: 'whole', h: 'half', q: 'quarter', '8': 'eighth', '16': '16th', '32': '32nd', '64': '64th' };
+
+/** MusicXML adapter for the bounded, read-only MIDI score projection. */
+export function scoreMusicXml(page: StaffScorePage): string {
+  const clefs: Array<'treble' | 'bass'> = page.usesTreble && page.usesBass ? ['treble', 'bass'] : [page.usesBass ? 'bass' : 'treble'];
+  const measures = page.measures.map((measure, measureIndex) => {
+    const content: XmlNode[] = [];
+    const previous = page.measures[measureIndex - 1];
+    const meterChanged = !previous || previous.numerator !== measure.numerator || previous.denominator !== measure.denominator;
+    const attributes: XmlNode[] = [];
+    if (measureIndex === 0) attributes.push(text('divisions', DIVISIONS), node('key', [text('fifths', 0)]));
+    if (meterChanged) attributes.push(node('time', [text('beats', measure.numerator), text('beat-type', measure.denominator)]));
+    if (measureIndex === 0) {
+      attributes.push(text('staves', clefs.length));
+      clefs.forEach((clef, index) => attributes.push(node('clef', [text('sign', clef === 'treble' ? 'G' : 'F'), text('line', clef === 'treble' ? 2 : 4)], { number: index + 1 })));
+    }
+    if (attributes.length) content.push(node('attributes', attributes));
+    const barDuration = Math.round((measure.endBeat - measure.startBeat) * DIVISIONS);
+    for (const [voiceIndex, voice] of measure.voices.entries()) {
+      if (voiceIndex) content.push(node('backup', [text('duration', barDuration)]));
+      const staff = clefs.indexOf(voice.clef) + 1;
+      const empty = voice.events.every(event => event.pitches.length === 0);
+      if (empty) {
+        const activePeer = measure.voices.some(peer => peer.clef === voice.clef && peer.events.some(event => event.pitches.length));
+        const firstVoice = measure.voices.find(peer => peer.clef === voice.clef);
+        content.push(node('note', [node('rest', [], { measure: 'yes' }), text('duration', barDuration), text('voice', voice.id), text('staff', staff)],
+          activePeer || firstVoice !== voice ? { 'print-object': 'no' } : undefined));
+        continue;
+      }
+      for (const [eventIndex, event] of voice.events.entries()) {
+        const previousEvent = voice.events[eventIndex - 1], nextEvent = voice.events[eventIndex + 1];
+        const tupletStart = event.tuplet && previousEvent?.tuplet?.groupId !== event.tuplet.groupId;
+        const tupletEnd = event.tuplet && nextEvent?.tuplet?.groupId !== event.tuplet.groupId;
+        for (const [pitchIndex, pitch] of (event.pitches.length ? event.pitches : [undefined]).entries()) {
+          const values: XmlNode[] = [], notations: XmlNode[] = [];
+          if (pitchIndex) values.push(node('chord'));
+          if (pitch) {
+            // MusicXML pitch octaves begin at 0 (MIDI 12); keep the source pitch exact.
+            if (pitch.pitch < 12) throw new StaffScoreError('This part contains notes below the staff notation range. View them in Piano Roll.');
+            const step = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'][pitch.pitch % 12]!;
+            const sharp = [1, 3, 6, 8, 10].includes(pitch.pitch % 12);
+            values.push(node('pitch', [text('step', step), ...(sharp ? [text('alter', 1)] : []), text('octave', Math.floor(pitch.pitch / 12) - 1)]));
+          } else values.push(node('rest'));
+          values.push(text('duration', Math.round(event.durationBeats * DIVISIONS)));
+          // A score fragment contains complete tie pairs. Page-edge continuations
+          // are drawn by the engraving adapter using the source event flags.
+          const firstEvent = measureIndex === 0 && eventIndex === 0;
+          const lastEvent = measureIndex === page.measures.length - 1 && eventIndex === voice.events.length - 1;
+          if (pitch) for (const [active, type] of [[pitch.tieFromPrevious && !firstEvent, 'stop'], [pitch.tieToNext && !lastEvent, 'start']] as const) if (active) {
+            values.push(node('tie', [], { type })); notations.push(node('tied', [], { type }));
+          }
+          values.push(text('voice', voice.id), text('type', durationTypes[event.duration]));
+          for (let dot = 0; dot < event.dots; dot++) values.push(node('dot'));
+          if (event.tuplet) values.push(node('time-modification', [text('actual-notes', event.tuplet.numNotes), text('normal-notes', event.tuplet.notesOccupied), text('normal-type', 'eighth')]));
+          values.push(text('staff', staff));
+          if (pitchIndex === 0) {
+            if (tupletStart) notations.push(node('tuplet', [], { type: 'start', number: 1 }));
+            if (tupletEnd) notations.push(node('tuplet', [], { type: 'stop', number: 1 }));
+          }
+          if (notations.length) values.push(node('notations', notations));
+          content.push(node('note', values));
+        }
+      }
+    }
+    return node('measure', content, { number: measure.number, ...(measure.endBeat - measure.startBeat < measure.numerator * 4 / measure.denominator - 1e-7 ? { implicit: 'yes' } : {}) });
+  });
+  const document = node('score-partwise', [node('part-list', [node('score-part', [text('part-name', 'MIDI')], { id: 'P1' })]), node('part', measures, { id: 'P1' })], { version: '4.0' });
+  return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLBuilder({ preserveOrder: true, ignoreAttributes: false, suppressEmptyNode: true }).build([document]);
+}

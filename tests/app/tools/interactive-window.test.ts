@@ -247,13 +247,11 @@ test('deleting saved MIDI clears its tool result and recovery action while a new
   assert.equal(h.state.snapshot().status, 'idle');
   assert.equal(h.state.snapshot().result, undefined);
   assert.deepEqual((await h.state.page()).runs, []);
-  assert.deepEqual((await h.state.page()).deletedResultIds, [result.resultId]);
   assert.equal((await listToolRunReceipts(h.directory, h.session.id)).some(run => run.id === saved.runId), true);
   await assert.rejects(h.state.operate('recover', { runId: saved.runId }));
   const next = await h.state.operate('run', {}) as { resultId: string };
   const nextSaved = await h.state.operate('save', { resultId: next.resultId }) as { artifactRef: string };
   assert.notEqual(nextSaved.artifactRef, saved.artifactRef);
-  assert.deepEqual((await h.state.page()).deletedResultIds, [result.resultId]);
 });
 
 test('deleting the current tool revokes its instance and preserves its saved MIDI', async t => {
@@ -304,12 +302,22 @@ test('deletion clears the current MIDI input before a concurrent Stop finishes c
 });
 
 
-test('tool HTTP export returns the persisted conductor map and source resolution exactly', async t => {
+test('tool input exposes source timing before Run and HTTP export retains the conductor map exactly', async t => {
   const h = await interactiveWindowFixture(t, 'transform');
   t.mock.method(h.options.runner, 'run', async (request: Parameters<typeof h.options.runner.run>[0]) => request.input);
-  const bytes = midiBytes({ division: 1000, tracks: [[...meta(0, 0x51, [7, 161, 33]), ...meta(0, 0x58, [7, 3, 24, 8]), ...endTrack(2000)], noteTrack({ startTicks: 1, durationTicks: 1 })] });
+  const bytes = midiBytes({ division: 1000, tracks: [[...meta(0, 0x51, [7, 161, 33]), ...meta(0, 0x58, [7, 3, 24, 8]),
+    ...meta(1000, 0x58, [3, 2, 24, 8]), ...endTrack(2000)], noteTrack({ startTicks: 1, durationTicks: 1 })] });
   const source = await saveMidiArtifact(h.directory, h.session.id, { source: { kind: 'model', profileId: 'p', model: 'm' }, serverId: 'host', toolName: 'source', label: 'Map', bytes, signal: createHostAbortController().signal });
   await h.state.operate('input', { id: source.id });
+  const inputTiming = { version: 1, ticksPerQuarterNote: 1000, globalEvents: [
+    { type: 'tempo', tick: 0, microsecondsPerQuarterNote: 500001 },
+    { type: 'time_signature', tick: 0, numerator: 7, denominatorPower: 3, clocksPerMetronomeClick: 24, thirtySecondNotesPerQuarter: 8 },
+    { type: 'time_signature', tick: 1000, numerator: 3, denominatorPower: 2, clocksPerMetronomeClick: 24, thirtySecondNotesPerQuarter: 8 },
+  ] };
+  assert.equal(h.state.snapshot().result, undefined);
+  assert.deepEqual(h.state.snapshot().input?.midiFile, inputTiming);
+  await h.state.operate('stop', {});
+  assert.deepEqual(h.state.snapshot().input?.midiFile, inputTiming);
   const preview = await h.state.operate('run', {}) as { resultId: string };
   const saved = await h.state.operate('save', { resultId: preview.resultId }) as { artifactRef: string };
   const url = new URL(h.bridge.url); url.pathname = `/midi/${saved.artifactRef}`;
@@ -319,6 +327,10 @@ test('tool HTTP export returns the persisted conductor map and source resolution
   const parsed = parseStandardMidi(exported);
   assert.equal(parsed.ticksPerQuarterNote, 1000);
   assert.deepEqual(parsed.tracks[0]!.events, parseStandardMidi(bytes).tracks[0]!.events);
+  const reopened = await createInteractiveWindowState({ ...h.options, changed() {} });
+  t.after(() => reopened.close());
+  assert.equal(reopened.snapshot().result, undefined);
+  assert.deepEqual(reopened.snapshot().input?.midiFile, inputTiming);
 });
 
 test('saving and recovering publish catalog invalidation for every Session consumer', async t => {

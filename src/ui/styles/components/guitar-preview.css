@@ -1,0 +1,39 @@
+.guitar-fretboard { @apply grid min-w-0 gap-2; }
+.guitar-beat-controls { display: grid; grid-template-columns: auto auto auto minmax(64px, 1fr); gap: var(--spacing-2); }
+.guitar-beat-controls > button { @apply flex items-center justify-center p-0; width: var(--spacing-control-compact); height: var(--spacing-control-compact); }
+.guitar-beat-label { @apply flex items-center gap-2 text-small text-muted; }
+.guitar-beat-label input { @apply min-h-0 w-16 px-2 py-1 text-small; font-variant-numeric: tabular-nums; }
+input.guitar-beat-position { @apply m-0 h-4 w-full min-w-0 border-0 bg-transparent p-0; appearance: none; cursor: pointer; }
+.guitar-beat-position::-webkit-slider-runnable-track { height: 3px; border-radius: 2px; background: var(--color-border-hover); }
+.guitar-beat-position::-moz-range-track { height: 3px; border-radius: 2px; background: var(--color-border-hover); }
+.guitar-beat-position::-webkit-slider-thumb { appearance: none; width: 10px; height: 10px; margin-top: -3.5px; border-radius: 50%; border: 0; background: var(--color-text); }
+.guitar-beat-position::-moz-range-thumb { width: 10px; height: 10px; border-radius: 50%; border: 0; background: var(--color-text); }
+.guitar-fretboard-figure { @apply m-0 grid min-w-0 gap-2; }
+.guitar-neck { display: grid; grid-template-columns: 36px minmax(0, 1fr); min-width: 0; }
+.guitar-string-labels { position: relative; }
+.guitar-string-label { @apply absolute left-0 right-1 flex items-center justify-end gap-2 text-label text-muted; transform: translateY(-50%); font-family: var(--font-code); font-weight: var(--font-weight-semibold); }
+.guitar-string-index { @apply text-compact text-quiet; font-weight: normal; }
+.guitar-string-label.active { color: var(--color-accent); }
+.guitar-fretboard-scroll { @apply min-w-0 overflow-x-auto; max-width: 100%; scrollbar-width: thin; scrollbar-color: var(--color-scrollbar-thumb) transparent; }
+.guitar-fretboard-scroll svg { @apply block; width: 1032px; height: 208px; }
+.guitar-neck-surface { fill: var(--color-field); }
+.guitar-string { stroke: var(--color-border-hover); vector-effect: non-scaling-stroke; }
+.guitar-string.active { stroke: var(--color-quiet); }
+.guitar-fret-wire { stroke: var(--color-border); stroke-width: 1; }
+.guitar-nut { stroke: var(--color-muted); stroke-width: 4; }
+.guitar-inlay { fill: var(--color-border-hover); }
+.guitar-fret-number { fill: var(--color-muted); font-family: var(--font-code); font-size: 11px; }
+.guitar-finger { fill: var(--color-accent); stroke: var(--color-field); stroke-width: 2; }
+.guitar-fretboard g[data-note-key]:is(:hover, :focus-visible) .guitar-finger { stroke: var(--color-text); }
+.guitar-finger-label { fill: var(--color-accent-ink); font-family: var(--font-code); font-size: 11px; font-weight: var(--font-weight-semibold); }
+.guitar-unassigned { @apply m-0 text-small text-muted; overflow-wrap: anywhere; }
+.guitar-tab-clef { position: absolute; left: 8px; top: 44px; width: 18px; white-space: normal; overflow-wrap: anywhere; text-align: center; font-size: 17px; line-height: 20px; font-weight: var(--font-weight-semibold); color: var(--color-muted); }
+.guitar-tab-chart .guitar-string { stroke: var(--color-quiet); stroke-width: .65; }
+.guitar-tab-duration { fill: var(--color-accent); opacity: 0; }
+.guitar-tab-onset { stroke: var(--color-muted); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.guitar-tab-label-background { fill: var(--color-canvas); }
+.guitar-tab-fret { fill: var(--color-text); font-family: var(--font-ui); font-weight: var(--font-weight-medium); font-variant-numeric: tabular-nums; }
+.guitar-tab-note:is(:hover, :focus-visible) .guitar-tab-fret { fill: var(--color-accent); }
+.guitar-tab-note:is(:hover, :focus-visible) .guitar-tab-duration { opacity: .85; }
+.guitar-tab-highlight .guitar-tab-fret { fill: var(--color-accent); }
+.guitar-tab-highlight .guitar-tab-duration { opacity: .85; }

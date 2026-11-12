@@ -5,12 +5,14 @@ import type { MaterialLibraryRequest } from "../../../src/app/session/material-l
 import type { SessionArtifact } from "../../../src/app/session/session-artifacts.js";
 import type { MaterialSummary } from "../../../src/storage/material-library.js";
 import { commandCalls, createDialogHarness, stateFixture, waitForCondition } from "../support/chat-dialog.test-harness.js";
+import { installNotationDom } from "../tools/support/notation-dom.js";
 
 const date = "2026-10-03T00:00:00.000Z";
 const origin = { sessionId: "deleted-chat", artifactId: "original", version: 1, createdAt: date, sourceLabel: "Interactive MIDI tool" };
 const id = (seed: string) => `material_${seed.repeat(64)}_snapshot`;
 const note = { partId: "track-0-channel-1", pitch: 60, startTime: 0, duration: 1, velocity: 90 };
 const midi: NonNullable<SessionArtifact["midi"]> = { durationBeats: 1, noteCount: 1, notes: [note], omittedNoteCount: 0,
+  notationTiming: { ticksPerQuarterNote: 480, timeSignatures: [] },
   parts: [{ id: note.partId, sourceTrackIndex: 0, channel: 1, durationBeats: 1, noteCount: 1 }] };
 const saved: SessionArtifact = { ref: { kind: "midi", id: "midi-a" }, label: "Lead line", createdAt: date,
   sourceLabel: "Interactive MIDI tool", version: { number: 1, groupId: "midi-a", groupLabel: "Lead line" }, midi };
@@ -27,7 +29,7 @@ const copiedTool: SessionArtifact = { ref: { kind: "tool", id: "tool-copied" }, 
   sourceLabel: "Material Library", version: { groupId: "tool-copied", groupLabel: toolMaterial.label, number: 1 },
   tool: { description: "Builds harmony from MIDI.", inputKind: "midi" } };
 
-async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" = "en") {
+async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" = "en", midiPreview = midi) {
   const state = stateFixture();
   state.openSettingsOnLoad = false;
   state.settings.uiLanguage = language;
@@ -72,7 +74,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
       }
       case "inspect": {
         const entry = available.find(entry => entry.id === input.id)!;
-        return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
+        return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi: midiPreview } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
       }
       case "use": {
         const artifact = input.id === toolMaterial.id ? copiedTool : copiedMidi;
@@ -106,14 +108,60 @@ test("favorite the visible version, preview retained MIDI without copying, and o
     assert.ok(detail().querySelector("[aria-label='Saved MIDI note preview']"));
     assert.deepEqual(ownedReads, []);
     assert.equal(requests.filter(entry => entry.action === "use").length, 0);
+    h.click(".artifact-detail .piano-roll-zoom-in");
+    h.input(".artifact-detail .piano-roll-position", "0.25");
+    const pianoSpan = detail().querySelector(".piano-roll-span")!.textContent;
+    h.select(".artifact-detail .midi-preview-mode", "guitar-fretboard");
+    const fretboard = detail().querySelector<HTMLElement>(".guitar-fretboard")!;
+    assert.equal(fretboard.hidden, false);
+    assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
+    h.select(".artifact-detail .midi-preview-mode", "guitar-tab");
+    const tab = detail().querySelector<HTMLElement>(".guitar-tab")!;
+    assert.equal(tab.hidden, false);
+    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
+    h.select(".artifact-detail .midi-preview-mode", "piano-roll");
+    assert.equal(detail().querySelector<HTMLInputElement>(".piano-roll-position")!.value, "0.25");
+    assert.equal(detail().querySelector(".piano-roll-span")!.textContent, pianoSpan);
+    assert.deepEqual(ownedReads, []);
+    assert.equal(requests.filter(entry => entry.action === "use").length, 0);
 
     const useButton = [...detail().querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Use in this chat")!;
     useButton.click(); useButton.click();
     await waitButton("Import into Live");
     assert.deepEqual(requests.filter(entry => entry.action === "use"), [{ action: "use", sessionId: "session-1", id: midiMaterial.id }]);
     assert.deepEqual(ownedReads, ["midi-copied"]);
+    assert.equal(fretboard.isConnected, false);
+    assert.equal(fretboard.querySelector("g[data-pitch]"), null);
     assert.match(detail().textContent!, /Export/u);
     assert.equal(commandCalls(h).length, 0);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("Library staff notation keeps source parts separate and retains the chosen part when leaving staff", async () => {
+  const second = { ...note, partId: "track-1-channel-2", pitch: 67 };
+  const preview = { ...midi, noteCount: 2, notes: [note, second], parts: [...midi.parts,
+    { id: second.partId, sourceTrackIndex: 1, channel: 2, durationBeats: 1, noteCount: 1 }] };
+  const material = { ...midiMaterial, midi: { noteCount: 2, durationBeats: 1 } };
+  const { h, click, waitButton, detail } = await setup([material], "en", preview); installNotationDom(h.window);
+  try {
+    await waitButton("Remove from Library"); click("Material Library"); await waitButton("Use in this chat");
+    const part = detail().querySelector<HTMLSelectElement>(".artifact-preview-part select")!;
+    h.select(".artifact-detail .midi-preview-mode", "staff");
+    assert.equal(part.value, note.partId); assert.equal(part.options[0]!.disabled, true);
+    await waitForCondition(() => Boolean(detail().querySelector(".midi-staff svg")), "Expected the Library source-part score");
+    assert.deepEqual([...new Set([...detail().querySelectorAll(".midi-staff [data-score-pitches]")]
+      .flatMap(note => (note.getAttribute("data-score-pitches") || "").split(",").filter(Boolean)))], ["60"]);
+    h.select(".artifact-detail .midi-preview-mode", "piano-roll");
+    assert.equal(part.options[0]!.disabled, false);
+    assert.deepEqual([...detail().querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60"]);
+    h.select(".artifact-preview-part select", second.partId);
+    h.select(".artifact-detail .midi-preview-mode", "staff");
+    assert.equal(part.value, second.partId);
+    h.select(".artifact-detail .midi-preview-mode", "piano-roll");
+    assert.deepEqual([...detail().querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["67"]);
+    h.select(".artifact-preview-part select", "");
+    assert.deepEqual([...detail().querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60", "67"]);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
