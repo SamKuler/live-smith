@@ -1,4 +1,4 @@
-import { GUITAR_MAX_FRET, GUITAR_OPEN_PITCHES, mapGuitarNotes, type GuitarMappedNote } from "./guitar-note-mapping.js";
+import { GUITAR_MAX_FRET, GUITAR_OPEN_PITCHES, mapGuitarNotes, type GuitarMappedNote } from "../../score/guitar.js";
 import { midiNoteName, type MidiPianoRollData } from "./midi-piano-roll.js";
 
 type Translate = (text: string, values?: Record<string, string>) => string;

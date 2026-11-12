@@ -5,7 +5,7 @@ import { createMidiNotation } from './midi-notation-view.js';
 import { createScoreFile, isScoreView, type ScoreExportOptions } from './notation/export.js';
 import { saveScoreFile } from './notation/save-file.js';
 import { createScoreExportMenu } from './notation/export-menu.js';
-import { GuitarNotationError } from './notation/guitar.js';
+import { GuitarNotationError } from '../../score/projection/guitar.js';
 import { throwIfAborted } from '../../runtime/cancellation.js';
 export { isScoreView } from './notation/export.js';
 

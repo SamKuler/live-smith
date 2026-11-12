@@ -5,7 +5,7 @@ import { isImeKeyboardEvent } from './ime-keyboard.js';
 import { createToolMidiPreview } from './tool-midi-preview.js';
 import { exportToolScore } from './tool-score-export.js';
 import { isToolScoreExportRequest } from './wire-contracts/tool-score-export.js';
-import { GuitarNotationError } from './notation/guitar.js';
+import { GuitarNotationError } from '../../score/projection/guitar.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 type Preset = { id: string; name: string };
 type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };

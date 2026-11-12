@@ -2,9 +2,11 @@ import { XMLBuilder } from 'fast-xml-parser';
 import type { StaffScorePage } from './score.js';
 import { StaffScoreError } from './rhythm.js';
 import { validateGuitarProjection } from './guitar.js';
-import { GUITAR_OPEN_PITCHES } from '../guitar-note-mapping.js';
+import { GUITAR_OPEN_PITCHES } from '../guitar.js';
 export type ScoreView = 'staff' | 'guitar-tab';
 export interface ScoreMusicXmlOptions { view?: ScoreView; guitarPositions?: ReadonlyMap<number, { string: number; fret: number }>; title?: string }
+export interface ScoreProjectionBinding { noteId: string; sourceIds: string[] }
+interface EditableScoreOptions extends ScoreMusicXmlOptions { partId: string; partName: string; sourceIds: readonly string[] }
 
 type XmlNode = Record<string, unknown>;
 const node = (name: string, children: XmlNode[] = [], attributes?: Record<string, string | number>): XmlNode => ({
@@ -14,9 +16,25 @@ const text = (name: string, value: string | number) => node(name, [{ '#text': va
 const DIVISIONS = 96;
 const durationTypes = { w: 'whole', h: 'half', q: 'quarter', '8': 'eighth', '16': '16th', '32': '32nd', '64': '64th' };
 
-/** MusicXML adapter for the bounded, read-only MIDI score projection. */
+/** MusicXML adapter shared by read-only previews and source-bound editable scores. */
 export function scoreMusicXml(page: StaffScorePage, options: ScoreMusicXmlOptions = {}): string {
+  return encodeScore(page, options).xml;
+}
+
+export function editableScoreMusicXml(page: StaffScorePage, options: EditableScoreOptions): { xml: string; bindings: ScoreProjectionBinding[] } {
+  return encodeScore(page, options, options);
+}
+
+function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source?: EditableScoreOptions): { xml: string; bindings: ScoreProjectionBinding[] } {
   const tab = options.view === 'guitar-tab';
+  const bindings: ScoreProjectionBinding[] = [];
+  let serial = 0;
+  const identity = (indices: readonly number[]): Record<string, string> => {
+    if (!source) return {};
+    const noteId = `${source.partId}-note-${++serial}`;
+    bindings.push({ noteId, sourceIds: indices.map(index => source.sourceIds[index]!) });
+    return { id: noteId };
+  };
   if (tab) validateGuitarProjection(page, options.guitarPositions);
   const clefs: Array<'treble' | 'bass'> = page.usesTreble && page.usesBass ? ['treble', 'bass'] : [page.usesBass ? 'bass' : 'treble'];
   const measures = page.measures.map((measure, measureIndex) => {
@@ -43,14 +61,14 @@ export function scoreMusicXml(page: StaffScorePage, options: ScoreMusicXmlOption
         const activePeer = measure.voices.some(peer => (tab || peer.clef === voice.clef) && peer.events.some(event => event.pitches.length));
         const firstVoice = measure.voices.find(peer => (tab || peer.clef === voice.clef));
         content.push(node('note', [node('rest', [], { measure: 'yes' }), text('duration', barDuration), text('voice', voice.id), text('staff', staff)],
-          activePeer || firstVoice !== voice ? { 'print-object': 'no' } : undefined));
+          { ...identity([]), ...(activePeer || firstVoice !== voice ? { 'print-object': 'no' } : {}) }));
         continue;
       }
       for (const [eventIndex, event] of voice.events.entries()) {
         const previousEvent = voice.events[eventIndex - 1], nextEvent = voice.events[eventIndex + 1];
         const tupletStart = event.tuplet && previousEvent?.tuplet?.groupId !== event.tuplet.groupId;
         const tupletEnd = event.tuplet && nextEvent?.tuplet?.groupId !== event.tuplet.groupId;
-        const pitches = tab ? event.pitches.flatMap(pitch => pitch.sourceIndices.map(index => ({ ...pitch, sourceIndices: [index] }))) : event.pitches;
+        const pitches = tab || source ? event.pitches.flatMap(pitch => pitch.sourceIndices.map(index => ({ ...pitch, sourceIndices: [index] }))) : event.pitches;
         for (const [pitchIndex, pitch] of (pitches.length ? pitches : [undefined]).entries()) {
           const values: XmlNode[] = [], notations: XmlNode[] = [];
           if (pitchIndex) values.push(node('chord'));
@@ -83,12 +101,13 @@ export function scoreMusicXml(page: StaffScorePage, options: ScoreMusicXmlOption
             if (tupletEnd) notations.push(node('tuplet', [], { type: 'stop', number: 1 }));
           }
           if (notations.length) values.push(node('notations', notations));
-          content.push(node('note', values));
+          content.push(node('note', values, identity(pitch?.sourceIndices ?? [])));
         }
       }
     }
     return node('measure', content, { number: measure.number, ...(measure.endBeat - measure.startBeat < measure.numerator * 4 / measure.denominator - 1e-7 ? { implicit: 'yes' } : {}) });
   });
-  const document = node('score-partwise', [...(options.title ? [node('work', [text('work-title', options.title)])] : []), node('part-list', [node('score-part', [text('part-name', 'MIDI')], { id: 'P1' })]), node('part', measures, { id: 'P1' })], { version: '4.0' });
-  return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLBuilder({ preserveOrder: true, ignoreAttributes: false, suppressEmptyNode: true }).build([document]);
+  const partId = source?.partId ?? 'P1';
+  const document = node('score-partwise', [...(options.title ? [node('work', [text('work-title', options.title)])] : []), node('part-list', [node('score-part', [text('part-name', source?.partName ?? 'MIDI')], { id: partId })]), node('part', measures, { id: partId })], { version: '4.0' });
+  return { xml: '<?xml version="1.0" encoding="UTF-8"?>' + new XMLBuilder({ preserveOrder: true, ignoreAttributes: false, suppressEmptyNode: true }).build([document]), bindings };
 }

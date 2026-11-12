@@ -1,5 +1,26 @@
 # Live Smith Architecture
 
+## 乐谱文档与编辑内核
+
+`src/score/` 使用完整 MusicXML 文档保存音符、谱表、声部、歌词、奏法和外部扩展信息。
+`xml.ts` 通过 xmldom 解析与序列化，`index.ts` 以 Fraction 建立精确节拍、移调和调弦索引。
+`files.ts` 接纳 UTF-8、带 BOM 的 UTF-16，以及按首个 rootfile 读取的 MXL；压缩内容仅在
+内存中展开，并由 adm-zip 检查完整性与解压大小。
+
+`editor.ts` 拥有单调修订和完整撤销历史。音高、弦品、歌词、奏法、休止符输入、和弦加音
+及删除经过同一批次入口；失败保留原文档。持续音的编辑覆盖其延音片段，和弦首音移除时
+保留声部游标跨度、符杠与连音组的编辑层。新音符使用独立身份，删除后的选择不能命中新音符。
+
+`midi.ts` 将 MIDI 投影为多声部 MusicXML，并为每个记谱片段保留精确来源身份。
+`midi-performance.ts` 复用现有 SMF 解析循环保存完整原始事件，使用 midi-file 写出；
+源 meta 与 SysEx 保留 payload，时间保持源 PPQN 的整数 tick。显示量化与演奏时间分别保存。
+`midi-sync.ts` 在完整编辑批次结束时验证源音符配对，音高修改保留演奏偏移、力度和未修改事件；
+新增输入按源 tick 精度落点。XML 和 MIDI 共同提交、撤销与重做。
+
+`snapshotScoreDocument` 是持久数据与编辑器初始化共用的校验入口。有音高的记谱片段精确
+对应一个源 MIDI 音符，休止符保留空来源。MIDI backing 由宿主持有，`documentView()`
+只提供 MusicXML、格式版本与修订号。原生 MusicXML 文档使用自身记谱身份和延音关系。
+
 ## 交互式 MIDI 工具
 
 `src/tools/` 定义不可变工具正文、参数 Schema、音符快照和 UI SDK 作者契约。
@@ -90,9 +111,9 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 支持 0–24 品。分配考虑重叠音的持续占弦，越界及占弦冲突的音符保留明确反馈。
 指法作为显示投影保留原 MIDI；手位、跨度和实际演奏可行性由演奏者判断。
 
-`notation/score.ts` 选择显示网格、来源拍号与逻辑页；`notation/voices.ts` 将同起止音符
-合为和弦，五线谱每个谱表最多分配 4 个独立节奏声部，六线谱单谱表最多分配 6 个。`notation/rhythm.ts` 在各声部内拆分
-时值、休止和延音线，长音按自身声部的节奏边界记谱；`notation/musicxml.ts` 序列化
+`src/score/projection/score.ts` 选择显示网格、来源拍号与逻辑页；`src/score/projection/voices.ts` 将同起止音符
+合为和弦，五线谱每个谱表最多分配 4 个独立节奏声部，六线谱单谱表最多分配 6 个。`src/score/projection/rhythm.ts` 在各声部内拆分
+时值、休止和延音线，长音按自身声部的节奏边界记谱；`src/score/projection/musicxml.ts` 序列化
 MusicXML。网格和音名拼写使用有界的本地推导，原 MIDI 音符与时间保持精确。
 `midi-notation-view.ts` 统一五线谱与六线谱，按需加载 OpenSheetMusicDisplay 2.3.0，由 OSMD 负责谱表布局、
 自动换行、符干、符尾、符杠和连接线。逻辑段固定为 8 小节，密集内容依据记谱事件预算
@@ -108,7 +129,7 @@ MusicXML。网格和音名拼写使用有界的本地推导，原 MIDI 音符与
 错误并允许调整精度，超出声部或密度范围时显示对应提示。
 MusicXML 音高以 octave 0 为下界；MIDI 0–11 的分轨提供钢琴卷帘查看入口，原音高保持精确。
 
-`notation/guitar.ts` 将同一参考指法接入六线谱 MusicXML；OSMD 负责其节奏、自动换行
+`src/score/projection/guitar.ts` 将同一参考指法接入六线谱 MusicXML；OSMD 负责其节奏、自动换行
 与分页。量化后同一物理弦上的不同原始音符若重叠，统一拒绝该投影并提示更细精度
 或五线谱，保留原指法与完整音符。`notation/export-menu.ts` 为两种记谱视图提供统一导出入口，
 `notation/export.ts` 从所选实际来源 part 汇集完整小节，独立于 8 小节预览窗口。

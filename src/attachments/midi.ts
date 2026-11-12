@@ -75,7 +75,27 @@ export interface StandardMidiParseOptions {
   signal?: AbortSignal;
 }
 
-/** The two callers share SMF decoding; artifacts retain stricter admission limits. */
+/** Complete SMF events before text extraction and note pairing projections. */
+export type RawStandardMidiEvent = { index: number; tick: number } & (
+  | { kind: "channel"; status: number; data: number[] }
+  | { kind: "meta"; metaType: number; data: Uint8Array }
+  | { kind: "sysex"; status: 0xf0 | 0xf7; data: Uint8Array }
+);
+
+/** Uses the same admission, cancellation and decoding loop as text extraction. */
+export function parseStandardMidiWithEvents(bytes: Uint8Array, options: StandardMidiParseOptions = {}): {
+  midi: ParsedStandardMidi; tracks: RawStandardMidiEvent[][];
+} {
+  const tracks: RawStandardMidiEvent[][] = [];
+  const parser = parseFile(bytes, options, (trackIndex, event) => {
+    (tracks[trackIndex] ??= []).push(event);
+  });
+  let result = parser.next();
+  while (!result.done) result = parser.next();
+  return { midi: result.value, tracks };
+}
+
+/** Shared SMF decoding retains stricter admission limits for artifacts. */
 export function parseStandardMidi(
   bytes: Uint8Array,
   options: StandardMidiParseOptions = {},
@@ -182,6 +202,7 @@ interface ParseState {
 function* parseFile(
   bytes: Uint8Array,
   options: StandardMidiParseOptions,
+  consumeEvent?: (trackIndex: number, event: RawStandardMidiEvent) => void,
 ): Generator<void, ParsedStandardMidi> {
   throwIfAborted(options.signal);
   if (!(bytes instanceof Uint8Array) || bytes.byteLength < 22 || bytes.byteLength > MAX_MIDI_ATTACHMENT_BYTES) {
@@ -196,6 +217,9 @@ function* parseFile(
   const format = header.uint16();
   const trackCount = header.uint16();
   const division = header.uint16();
+  if (artifact && format === 2) {
+    throw invalidMidi("MIDI artifacts support formats 0 and 1. Format 2 contains independent sequences; retain the original file or select an independent sequence.");
+  }
   const trackLimit = artifact ? 32 : MAX_MIDI_ATTACHMENT_TRACKS;
   if ((format !== 0 && format !== 1 && (artifact || format !== 2)) ||
       trackCount < 1 || trackCount > trackLimit || format === 0 && trackCount !== 1) {
@@ -215,7 +239,7 @@ function* parseFile(
   const tracks: StandardMidiTrack[] = [];
   for (let index = 0; index < trackCount; index++) {
     if (cursor.ascii(4) !== "MTrk") throw invalidMidi();
-    const track = yield* parseTrack(cursor.slice(cursor.uint32()), index, division, state);
+    const track = yield* parseTrack(cursor.slice(cursor.uint32()), index, division, state, consumeEvent);
     tracks.push(track);
   }
   if (!cursor.done()) throw invalidMidi();
@@ -237,6 +261,7 @@ function* parseTrack(
   index: number,
   division: number,
   state: ParseState,
+  consumeEvent?: (trackIndex: number, event: RawStandardMidiEvent) => void,
 ): Generator<void, StandardMidiTrack> {
   const cursor = new MidiCursor(bytes);
   const active = new Map<number, { entries: StandardMidiNote[]; head: number }>();
@@ -274,6 +299,8 @@ function* parseTrack(
       const channel = (status & 0x0f) + 1;
       const first = cursor.dataByte();
       const second = type === 0xc0 || type === 0xd0 ? 0 : cursor.dataByte();
+      consumeEvent?.(index, { index: track.eventCount - 1, tick, kind: "channel", status,
+        data: type === 0xc0 || type === 0xd0 ? [first] : [first, second] });
       channels.add(channel);
       if (type === 0x80 || type === 0x90) {
         const key = (channel - 1) * 128 + first;
@@ -318,6 +345,7 @@ function* parseTrack(
     } else if (status === 0xff) {
       const metaType = cursor.dataByte();
       const data = cursor.slice(cursor.variableLength());
+      consumeEvent?.(index, { index: track.eventCount - 1, tick, kind: "meta", metaType, data: Uint8Array.from(data) });
       if (metaType === 0x2f) {
         if (data.byteLength !== 0 || !cursor.done()) throw invalidMidi();
         ended = true;
@@ -333,7 +361,8 @@ function* parseTrack(
       track.events.push(event);
     } else if (status === 0xf0 || status === 0xf7) {
       const byteLength = cursor.variableLength();
-      cursor.skip(byteLength);
+      const data = cursor.slice(byteLength);
+      consumeEvent?.(index, { index: track.eventCount - 1, tick, kind: "sysex", status, data: Uint8Array.from(data) });
       track.events.push({ type: "sysex", ...position, status, byteLength });
     } else {
       throw invalidMidi();
@@ -426,7 +455,6 @@ class MidiCursor {
     this.offset += length;
     return data;
   }
-  skip(length: number): void { this.require(length); this.offset += length; }
   variableLength(): number {
     let value = 0;
     for (let index = 0; index < 4; index++) {

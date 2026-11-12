@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createStaffScorePage, StaffScoreError, type StaffScoreEvent, type StaffScoreGrid, type StaffScoreMeasure } from '../../../src/ui/client/notation/score.js';
+import { createStaffScorePage, StaffScoreError, type StaffScoreEvent, type StaffScoreGrid, type StaffScoreMeasure } from '../../../src/score/projection/score.js';
 import type { MidiPianoRollData } from '../../../src/ui/client/midi-piano-roll.js';
 
 const note = (pitch: number, startTime: number, duration: number) => ({ pitch, startTime, duration });

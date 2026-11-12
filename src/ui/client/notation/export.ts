@@ -1,35 +1,16 @@
 import type { MidiPianoRollData } from '../midi-piano-roll.js';
-import { createStaffScorePage, StaffScoreError, type StaffScoreGrid, type StaffScorePage } from './score.js';
-import { scoreMusicXml, type ScoreView } from './musicxml.js';
-import { prepareGuitarNotation } from './guitar.js';
+import { StaffScoreError, type StaffScoreGrid } from '../../../score/projection/score.js';
+import { completeScore } from '../../../score/projection/complete.js';
+export { completeScore } from '../../../score/projection/complete.js';
+import { scoreMusicXml, type ScoreView } from '../../../score/projection/musicxml.js';
+import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
 import { throwIfAborted } from '../../../runtime/cancellation.js';
 
 export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: 'pdf' | 'svg' | 'musicxml' }
 export interface ScoreFile { name: string; format: ScoreExportOptions['format']; bytes: Uint8Array }
 export const scoreMediaTypes = { pdf: 'application/pdf', svg: 'image/svg+xml', musicxml: 'application/vnd.recordare.musicxml+xml' } as const;
 export const isScoreView = (view: string): view is ScoreView => view === 'staff' || view === 'guitar-tab';
-const MAX_MEASURES = 1024;
-const MAX_EVENTS = 65_536;
-const tooLong = () => new StaffScoreError('This score is too long to export. Shorten the MIDI clip and try again.');
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
-
-/** Collect complete source measures; logical preview pages never truncate a document. */
-export async function completeScore(data: MidiPianoRollData, options: Pick<ScoreExportOptions, 'grid' | 'view'>, signal?: AbortSignal): Promise<StaffScorePage> {
-  let combined: StaffScorePage | undefined, startBeat = 0, work = 0;
-  do {
-    throwIfAborted(signal);
-    const page = createStaffScorePage(data, { startBeat, ...options, barCount: 8 });
-    for (const measure of page.measures) for (const voice of measure.voices)
-      for (const event of voice.events) work += 1 + event.pitches.length;
-    if (!combined) combined = { ...page, measures: [...page.measures] };
-    else combined.measures.push(...page.measures);
-    if (combined.measures.length > MAX_MEASURES || work > MAX_EVENTS) throw tooLong();
-    if (page.nextStartBeat === null) break;
-    startBeat = page.nextStartBeat;
-    await nextTask();
-  } while (true);
-  return { ...combined, previousStartBeat: null, nextStartBeat: null };
-}
 
 export function scoreFileName(title: string, format: ScoreExportOptions['format']): string {
   const clean = title.normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100) || 'MIDI';

@@ -1,5 +1,5 @@
 import type { ScoreView } from './musicxml.js';
-import type { MidiPianoRollData } from '../midi-piano-roll.js';
+import type { ScoreProjectionInput } from './types.js';
 import { eventsForVoice, StaffScoreError, NOTATION_EPSILON, type StaffScoreEvent } from './rhythm.js';
 import { assignNotationVoices } from './voices.js';
 export { StaffScoreError, type StaffScoreEvent, type StaffScorePitch } from './rhythm.js';
@@ -33,7 +33,7 @@ const EPSILON = NOTATION_EPSILON;
 const DENSITY_ERROR = 'This notation page is too dense. Choose a coarser score resolution.';
 interface Meter { start: number; numerator: number; denominator: number; length: number; number: number }
 
-function meters(data: MidiPianoRollData): Meter[] {
+function meters(data: ScoreProjectionInput): Meter[] {
   const timing = data.notationTiming;
   const all = timing?.timeSignatures ?? [];
   const track = all.some(event => event.sourceTrackIndex === data.sourceTrackIndex) ? data.sourceTrackIndex
@@ -60,7 +60,7 @@ function meters(data: MidiPianoRollData): Meter[] {
   return values;
 }
 
-function chooseGrid(data: MidiPianoRollData, requested: StaffScoreGrid, timing: Meter[]): StaffScorePage['grid'] {
+function chooseGrid(data: ScoreProjectionInput, requested: StaffScoreGrid, timing: Meter[]): StaffScorePage['grid'] {
   if (requested !== 'auto') return requested;
   let selected: StaffScorePage['grid'] = '1/16', error = Infinity;
   for (const [grid, quantum] of [['1/16', .25], ['1/32', .125], ['triplet', 1 / 3]] as const) {
@@ -91,7 +91,7 @@ function measureAt(timing: Meter[], beat: number): Omit<StaffScoreMeasure, 'voic
 }
 
 /** Bounded display projection; source timing and notes remain unchanged. */
-export function createStaffScorePage(data: MidiPianoRollData,
+export function createStaffScorePage(data: ScoreProjectionInput,
   options: { view?: ScoreView; startBeat?: number | undefined; barCount: number; grid: StaffScoreGrid }): StaffScorePage {
   const timing = meters(data);
   const grid = chooseGrid(data, options.grid, timing);

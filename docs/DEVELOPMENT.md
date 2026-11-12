@@ -133,7 +133,7 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 谱面跟随来源拍号变更，缺省 4/4；支持分母 1、2、4、8、16、32。当前精度无法表示
 拍号边界时显示错误并允许切换精度。源 PPQN 与拍号经 `MidiNotationTiming` 传入，
 工具输入与结果通过 `midiFile` 提供对应元数据。
-`notation/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
+`src/score/projection/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
 通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
 两种记谱视图共用 PDF、SVG、MusicXML 导出菜单；导出从当前输入或结果的所选来源
 part 汇集完整小节。PDF 为 A4 纵向白底黑色矢量页面，SVG 将这些页面纵向堆叠为

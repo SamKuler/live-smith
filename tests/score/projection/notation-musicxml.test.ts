@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
-import { createStaffScorePage } from '../../../src/ui/client/notation/score.js';
-import { scoreMusicXml } from '../../../src/ui/client/notation/musicxml.js';
-import { StaffScoreError } from '../../../src/ui/client/notation/rhythm.js';
+import { createStaffScorePage } from '../../../src/score/projection/score.js';
+import { scoreMusicXml } from '../../../src/score/projection/musicxml.js';
+import { StaffScoreError } from '../../../src/score/projection/rhythm.js';
 import type { MidiPianoRollData } from '../../../src/ui/client/midi-piano-roll.js';
 
 type Element = Record<string, any>;
@@ -105,7 +105,7 @@ test('empty 3/4 measures encode one complete-measure rest instead of three beat 
 });
 
 test('TAB MusicXML preserves physical string/fret pitch, six sustained voices and title escaping', async () => {
-  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const { prepareGuitarNotation } = await import('../../../src/score/projection/guitar.js');
   const data = { durationBeats: 8, notes: [n(40,0,4), n(50,0,3), n(55,0,2), n(59,0,1.5), n(64,0,1), n(69,0,.5)] };
   const positions = prepareGuitarNotation(data);
   const page = createStaffScorePage(data, { grid:'auto', barCount:8 });
@@ -129,14 +129,14 @@ test('TAB MusicXML preserves physical string/fret pitch, six sustained voices an
 });
 
 test('guitar preparation reports every unmapped source note and leaves original MIDI intact', async () => {
-  const { prepareGuitarNotation, GuitarNotationError } = await import('../../../src/ui/client/notation/guitar.js');
+  const { prepareGuitarNotation, GuitarNotationError } = await import('../../../src/score/projection/guitar.js');
   const data = Object.freeze({ durationBeats:1, notes:Object.freeze([Object.freeze(n(39,0,1)),Object.freeze(n(89,0,1))]) });
   assert.throws(() => prepareGuitarNotation(data as unknown as MidiPianoRollData), error => error instanceof GuitarNotationError && error.count===2 && error.range===2);
   assert.deepEqual(data.notes.map(note=>note.pitch),[39,89]);
 });
 
 test('TAB preserves equal-pitch source notes on separate physical strings', async () => {
-  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const { prepareGuitarNotation } = await import('../../../src/score/projection/guitar.js');
   const data = { durationBeats:1, notes:[n(64,0,1),n(64,0,1)] };
   const xml = scoreMusicXml(createStaffScorePage(data,{grid:'auto',barCount:8}),{view:'guitar-tab',guitarPositions:prepareGuitarNotation(data)});
   const parsed = new XMLParser({ignoreAttributes:false}).parse(xml)['score-partwise'].part.measure;
@@ -147,7 +147,7 @@ test('TAB preserves equal-pitch source notes on separate physical strings', asyn
 });
 
 test('TAB rejects source fingering collisions introduced by notation quantization', async () => {
-  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const { prepareGuitarNotation } = await import('../../../src/score/projection/guitar.js');
   const data = Object.freeze({durationBeats:1,notes:Object.freeze([Object.freeze(n(64,0,.01)),Object.freeze(n(65,.02,.01))])});
   const original = JSON.stringify(data);
   const positions = prepareGuitarNotation(data as unknown as MidiPianoRollData);
@@ -158,7 +158,7 @@ test('TAB rejects source fingering collisions introduced by notation quantizatio
 });
 
 test('TAB accepts adjacent same-string notes and tied source fragments without changing fingering', async () => {
-  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const { prepareGuitarNotation } = await import('../../../src/score/projection/guitar.js');
   for (const data of [
     {durationBeats:2,notes:[n(64,0,1),n(65,1,1)]},
     {durationBeats:48,notes:[n(64,0,40)]},

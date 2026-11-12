@@ -1,5 +1,5 @@
-import type { MidiPianoRollData } from '../midi-piano-roll.js';
-import { mapGuitarNotes } from '../guitar-note-mapping.js';
+import type { ScoreProjectionInput } from './types.js';
+import { mapGuitarNotes } from '../guitar.js';
 import type { StaffScorePage } from './score.js';
 import { NOTATION_EPSILON, StaffScoreError } from './rhythm.js';
 
@@ -8,7 +8,7 @@ export class GuitarNotationError extends StaffScoreError {
 }
 
 /** Keep source indices stable across projection, pagination and export. */
-export function prepareGuitarNotation(data: MidiPianoRollData): ReadonlyMap<number, { string: number; fret: number }> {
+export function prepareGuitarNotation(data: ScoreProjectionInput): ReadonlyMap<number, { string: number; fret: number }> {
   const mapped = mapGuitarNotes(data.notes);
   const failed = mapped.filter(note => !('position' in note));
   if (failed.length) {

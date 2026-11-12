@@ -1,5 +1,5 @@
 import type * as Osmd from 'opensheetmusicdisplay';
-import type { StaffScorePage } from './score.js';
+import type { StaffScorePage } from '../../../score/projection/score.js';
 
 type IdentifiedTie = Osmd.GraphicalTie['vfTies'][number] & { setStartNoteId(id: string): void };
 

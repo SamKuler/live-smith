@@ -6,7 +6,7 @@ import {
   mapGuitarNotes,
   type GuitarMappedNote,
   type GuitarSourceNote,
-} from '../../../src/ui/client/guitar-note-mapping.js';
+} from '../../src/score/guitar.js';
 
 function note(pitch: number, startTime = 0, duration = 1): GuitarSourceNote {
   return { pitch, startTime, duration };

@@ -1,0 +1,157 @@
+import Fraction from 'fraction.js';
+import type { Document, Element } from '@xmldom/xmldom';
+import { child, childElements, childText } from './xml.js';
+import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
+import { notationChildren } from './notations.js';
+
+const stepOffsets = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
+export interface IndexedScoreNote {
+  view: ScoreNote;
+  element: Element;
+  tuning: readonly (number | undefined)[] | undefined;
+  transpose: number;
+  divisions: string;
+}
+
+function decimal(value: string | undefined, label: string): Fraction {
+  if (value === undefined || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value.trim()) || !Number.isFinite(Number(value))) {
+    throw new ScoreError('invalid-musicxml', `MusicXML ${label} must be a finite decimal.`);
+  }
+  return new Fraction(value.trim());
+}
+function positive(value: string | undefined, label: string): Fraction {
+  const result = decimal(value, label);
+  if (result.compare(0) <= 0) throw new ScoreError('invalid-musicxml', `MusicXML ${label} must be positive.`);
+  return result;
+}
+function integer(value: string | undefined, fallback: number, label: string, minimum = 1): number {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum) throw new ScoreError('invalid-musicxml', `MusicXML ${label} is invalid.`);
+  return parsed;
+}
+
+export function pitchToMidi(pitch: WrittenPitch): number {
+  if (!Object.hasOwn(stepOffsets, pitch.step) || !Number.isSafeInteger(pitch.octave) || pitch.octave < 0 || pitch.octave > 9 ||
+      pitch.alter !== undefined && !Number.isFinite(pitch.alter)) throw new ScoreError('invalid-edit', 'Choose a valid written pitch.');
+  return (pitch.octave + 1) * 12 + stepOffsets[pitch.step] + (pitch.alter ?? 0);
+}
+
+export function readPitch(element: Element, prefix = ''): WrittenPitch {
+  const step = childText(element, `${prefix}step`), octave = Number(childText(element, `${prefix}octave`));
+  const alterText = childText(element, `${prefix}alter`);
+  const pitch = { step: step as WrittenPitch['step'], octave,
+    ...(alterText === undefined ? {} : { alter: decimal(alterText, 'pitch alteration').valueOf() }) };
+  pitchToMidi(pitch); return pitch;
+}
+
+export function midiToPitch(value: number): WrittenPitch {
+  if (!Number.isInteger(value) || value < 12 || value > 127) throw new ScoreError('invalid-edit', 'Choose a pitch supported by staff notation and MIDI.');
+  const steps: WrittenPitch['step'][] = ['C', 'C', 'D', 'D', 'E', 'F', 'F', 'G', 'G', 'A', 'A', 'B'];
+  const step = steps[value % 12]!, alter = value % 12 - stepOffsets[step];
+  return { step, octave: Math.floor(value / 12) - 1, ...(alter ? { alter } : {}) };
+}
+
+export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote> } {
+  const root = document.documentElement!;
+  const partList = child(root, 'part-list');
+  if (!partList) throw new ScoreError('invalid-musicxml', 'MusicXML requires a part list.');
+  const declarations = childElements(partList, 'score-part');
+  const declared = new Map(declarations.map(part => [part.getAttribute('id'), childText(part, 'part-name') ?? '']));
+  if (declared.size !== declarations.length || declared.has(null) || declared.has('')) throw new ScoreError('invalid-musicxml', 'MusicXML part IDs must be unique and nonempty.');
+  const work = child(root, 'work');
+  const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [] };
+  const indexed = new Map<string, IndexedScoreNote>();
+  for (const part of childElements(root, 'part')) {
+    const id = part.getAttribute('id');
+    if (!id || !declared.has(id)) throw new ScoreError('invalid-musicxml', 'Each MusicXML part must match its part list entry.');
+    const result: ScoreIndex['parts'][number] = { id, name: declared.get(id)!, measures: [] }; view.parts.push(result);
+    let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = { beats: 4, beatType: 4 };
+    const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, number>();
+    for (const [measureIndex, measure] of childElements(part, 'measure').entries()) {
+      let cursor = new Fraction(0), extent = new Fraction(0), previousOnset: Fraction | undefined, previousDuration: Fraction | undefined;
+      for (const entry of childElements(measure)) {
+        if (entry.namespaceURI !== root.namespaceURI) continue;
+        if (entry.localName === 'attributes') {
+          const value = childText(entry, 'divisions'); if (value !== undefined) divisions = positive(value, 'divisions');
+          const time = child(entry, 'time');
+          if (time) {
+            const beats = childText(time, 'beats');
+            if (child(time, 'senza-misura')) meter = null;
+            else if (beats !== undefined) {
+              const total = beats.split('+').reduce((sum, n) => sum + integer(n, 4, 'meter'), 0);
+              meter = { beats: total, beatType: integer(childText(time, 'beat-type'), 4, 'meter denominator') };
+            }
+          }
+          for (const transpose of childElements(entry, 'transpose')) {
+            const staff = integer(transpose.getAttribute('number') ?? undefined, 0, 'transpose staff');
+            const chromatic = decimal(childText(transpose, 'chromatic'), 'chromatic transposition');
+            const octave = decimal(childText(transpose, 'octave-change') ?? '0', 'octave transposition');
+            if (octave.d !== 1n) throw new ScoreError('invalid-musicxml', 'MusicXML octave transposition must be an integer.');
+            if (staff === 0) transpositions.clear();
+            transpositions.set(staff, chromatic.add(octave.mul(12)).valueOf());
+          }
+          for (const details of childElements(entry, 'staff-details')) {
+            const staff = integer(details.getAttribute('number') ?? undefined, 1, 'staff number');
+            const values = childElements(details, 'staff-tuning');
+            const prior = tunings.get(staff);
+            const lines = integer(childText(details, 'staff-lines'), prior?.length ?? 5, 'staff lines');
+            const strings: (number | undefined)[] = prior?.length === lines ? [...prior] : Array.from({ length: lines });
+            const assigned = new Set<number>();
+            for (const tuning of values) {
+              const line = integer(tuning.getAttribute('line') ?? undefined, 1, 'tuning line');
+              if (line > lines || assigned.has(line)) throw new ScoreError('invalid-musicxml', 'MusicXML tuning lines must be distinct and within the staff.');
+              assigned.add(line);
+              strings[lines - line] = pitchToMidi(readPitch(tuning, 'tuning-'));
+            }
+            tunings.set(staff, strings);
+          }
+          continue;
+        }
+        if (entry.localName === 'backup' || entry.localName === 'forward') {
+          const offset = positive(childText(entry, 'duration'), 'duration').div(divisions);
+          cursor = entry.localName === 'backup' ? cursor.sub(offset) : cursor.add(offset);
+          if (cursor.compare(0) < 0) throw new ScoreError('invalid-musicxml', 'MusicXML backup moves before its measure.');
+          if (cursor.compare(extent) > 0) extent = cursor;
+          previousOnset = undefined; previousDuration = undefined; continue;
+        }
+        if (entry.localName !== 'note') continue;
+        const grace = !!child(entry, 'grace'), chord = !!child(entry, 'chord');
+        const duration = grace ? new Fraction(0) : positive(childText(entry, 'duration'), 'note duration').div(divisions);
+        if (chord && !previousOnset) throw new ScoreError('invalid-musicxml', 'A chord note requires a preceding note.');
+        if (chord && duration.compare(previousDuration!) > 0) throw new ScoreError('invalid-musicxml', 'A chord tone cannot be longer than its leading note.');
+        const onset = chord ? previousOnset! : cursor;
+        if (!chord) { previousOnset = onset; previousDuration = duration; cursor = cursor.add(duration); }
+        if (onset.add(duration).compare(extent) > 0) extent = onset.add(duration);
+        const pitchElement = child(entry, 'pitch');
+        const pitch = pitchElement ? readPitch(pitchElement) : undefined;
+        const rest = !!child(entry, 'rest'), unpitched = !!child(entry, 'unpitched');
+        if (Number(rest) + Number(unpitched) + Number(!!pitch) !== 1) throw new ScoreError('invalid-musicxml', 'A note must contain one pitch, rest or unpitched value.');
+        const staff = integer(childText(entry, 'staff'), 1, 'note staff');
+        const technical = notationChildren(entry, 'technical');
+        const tabValue = (name: string): string | undefined => {
+          const values = new Set(technical.flatMap(container => childElements(container, name).map(value => value.textContent?.trim() ?? '')));
+          if (values.size > 1) throw new ScoreError('unsupported-musicxml', 'Conflicting TAB positions require separate voices.');
+          return [...values][0];
+        };
+        const stringValue = tabValue('string'), fretValue = tabValue('fret');
+        const transpose = transpositions.get(staff) ?? transpositions.get(0) ?? 0;
+        const note: ScoreNote = { id: entry.getAttribute('id')!, partId: id, measureIndex,
+          voice: childText(entry, 'voice') ?? '1', staff, kind: rest ? 'rest' : pitch ? 'pitched' : 'unpitched',
+          at: start.add(onset).toFraction(), duration: duration.toFraction(), chord, grace,
+          ...(pitch ? { pitch, midiPitch: pitchToMidi(pitch) + transpose } : {}),
+          ...(stringValue !== undefined && fretValue !== undefined ? { tab: {
+            string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),
+          } } : {}),
+        };
+        view.notes.push(note); indexed.set(note.id, { view: note, element: entry, tuning: tunings.get(staff), transpose, divisions: divisions.toFraction() });
+      }
+      const span = extent.compare(0) > 0 ? extent : meter ? new Fraction(meter.beats * 4, meter.beatType) : new Fraction(0);
+      result.measures.push({ number: measure.getAttribute('number') ?? String(measureIndex + 1), at: start.toFraction(), duration: span.toFraction(), meter: meter ? { ...meter } : null });
+      start = start.add(span);
+    }
+  }
+  if (!view.parts.length || view.parts.length !== declared.size) throw new ScoreError('invalid-musicxml', 'MusicXML must contain all declared parts.');
+  return { view, notes: indexed };
+}

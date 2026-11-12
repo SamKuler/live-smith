@@ -1,9 +1,9 @@
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import type { MidiPianoRollData } from './midi-piano-roll.js';
 import { midiNoteName } from './midi-piano-roll.js';
-import { createStaffScorePage, StaffScoreError, type StaffScoreGrid, type StaffScorePage } from './notation/score.js';
-import { prepareGuitarNotation, GuitarNotationError } from './notation/guitar.js';
-import { scoreMusicXml, type ScoreView } from './notation/musicxml.js';
+import { createStaffScorePage, StaffScoreError, type StaffScoreGrid, type StaffScorePage } from '../../score/projection/score.js';
+import { prepareGuitarNotation, GuitarNotationError } from '../../score/projection/guitar.js';
+import { scoreMusicXml, type ScoreView } from '../../score/projection/musicxml.js';
 import { drawScoreEdgeTies } from './notation/edge-ties.js';
 import { bindScoreInteraction, type ScoreNoteBinding } from './notation/interaction.js';
 

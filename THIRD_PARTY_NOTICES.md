@@ -5,6 +5,10 @@ and their license notices.
 
 ## Document parser
 
+- `@xmldom/xmldom` 0.9.12 — Copyright 2019–present Christopher J. Brody and other contributors; Copyright 2012–2017 @jindw and other contributors
+- `fraction.js` 5.3.4 — Copyright (c) 2025 Robert Eisele
+- `adm-zip` 0.6.1 — Copyright (c) 2012 Another-D-Mention Software and other contributors
+- `midi-file` 1.2.4 — Copyright © 2016 Carter Thaxton
 - `fflate` 0.8.3 — Copyright (c) 2026 Arjun Barrett
 - `fast-xml-parser` 5.12.0 — Copyright (c) 2017 Amit Kumar Gupta
 - `@nodable/entities` 3.1.0 — authored by Amit Gupta
