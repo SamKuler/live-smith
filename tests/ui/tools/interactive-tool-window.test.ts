@@ -253,8 +253,14 @@ async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awai
   const frame = document.getElementById('generated') as HTMLIFrameElement;
   const sourceWindow = frame.contentWindow!;
   const origin = new URL(frame.src).origin;
-  const ui = new JSDOM('<div id="first"></div><div id="second"></div>', { runScripts: 'outside-only', url: 'about:blank' });
-  t.after(async () => ui.window.close());
+  const errors: Error[] = [];
+  const virtualConsole = new VirtualConsole(); virtualConsole.on('jsdomError', error => errors.push(error));
+  const ui = new JSDOM('<div id="first"></div><div id="second"></div>', { runScripts: 'outside-only', url: 'about:blank', virtualConsole });
+  t.after(async () => {
+    ui.window.dispatchEvent(new ui.window.Event('pagehide')); ui.window.close();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(errors, []);
+  });
   const proxy = { postMessage(data: unknown) { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: sourceWindow, origin, data })); } };
   Object.defineProperty(ui.window, 'parent', { value: proxy });
   sourceWindow.postMessage = (data: unknown) => { ui.window.dispatchEvent(new ui.window.MessageEvent('message', { source: proxy as unknown as Window, origin: 'null', data })); };

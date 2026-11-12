@@ -3816,13 +3816,13 @@ async function rawHttpStatus(
     socket.once("connect", resolve);
     socket.once("error", reject);
   });
-  socket.write([
+  const requestHeaders = [
     `POST ${requestPath} HTTP/1.1`,
     ...headers,
     "",
     "",
-  ].join("\r\n"));
-  socket.end(NodeBuffer.from(body));
+  ].join("\r\n");
+  socket.end(NodeBuffer.concat([NodeBuffer.from(requestHeaders), NodeBuffer.from(body)]));
   await new Promise<void>((resolve, reject) => {
     socket.once("end", resolve);
     socket.once("error", reject);
