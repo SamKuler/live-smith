@@ -76,3 +76,22 @@ test('comparison notes retain the exact before or after focus identity and descr
   h.view.update(JSON.parse(JSON.stringify(data)), false);
   assert.equal(h.dom.window.document.activeElement?.getAttribute('aria-label'), 'Updated note: C3, beat 1, length 2');
 });
+
+test('fractional panning displays whole-beat ticks and bounds while retaining exact notes and sub-beat zoom', t => {
+  const data = { durationBeats: 32, notes: [{ pitch: 60, startTime: 5.125, duration: .375, velocity: 90 }] };
+  const h = harness(t, data);
+  const position = h.view.element.querySelector<HTMLInputElement>('.piano-roll-position')!;
+  position.value = '5.1057'; position.dispatchEvent(new h.dom.window.Event('input'));
+  assert.equal(position.value, '5.1057');
+  assert.deepEqual([...h.view.element.querySelectorAll('.piano-roll-beats span')].map(tick => tick.textContent), ['9', '13', '17', '21']);
+  assert.equal(h.view.element.querySelector('.piano-roll-scale')!.textContent, 'Beats 6–22 · C3–B3');
+  assert.equal(position.getAttribute('aria-valuetext'), 'Beats 6–22');
+  assert.equal(h.note(60).getAttribute('aria-label'), 'Pitch C3 (60) · beat 6.125 · length 0.375');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.refresh();
+  assert.equal(h.view.element.querySelector('.piano-roll-scale')!.textContent, '第 6–22 拍 · C3–B3');
+  for (let index = 0; index < 6; index++) h.view.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
+  assert.equal(h.view.element.querySelector('.piano-roll-span')!.textContent, '0.25 拍');
+  assert.ok([...h.view.element.querySelectorAll('.piano-roll-beats span')].every(tick => Number.isInteger(Number(tick.textContent))));
+  assert.equal(h.note(60).getAttribute('aria-label'), '音高 C3 (60) · 拍位置 6.125 · 时长 0.375');
+  assert.deepEqual(data.notes, [{ pitch: 60, startTime: 5.125, duration: .375, velocity: 90 }]);
+});

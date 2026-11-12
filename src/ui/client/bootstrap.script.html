@@ -173,7 +173,7 @@
           const details = document.getElementById("appConfirmationDetails");
           const actions = plan ? activeAppConfirmation.actions ??= factories.createActionDetails() : null;
           for (const child of [...details.children]) if (child !== actions?.element) child.remove();
-          for (const preview of previews || []) details.insertBefore(actionPreview.render(preview), actions?.element.parentNode === details ? actions.element : null);
+          for (const preview of actionPreview.renderAll(previews, plan)) details.insertBefore(preview, actions?.element.parentNode === details ? actions.element : null);
           if (actions) { actions.render(plan); if (actions.element.parentNode !== details) details.append(actions.element); }
           for (const group of plan ? [] : groups || []) {
             const heading = document.createElement("h3");
@@ -496,7 +496,7 @@
 
         const sessionTimeline = factories.createSessionTimeline({
           attachmentViewer,
-          renderActionPreview: actionPreview.render,
+          renderActionPreviews: actionPreview.renderAll,
           refreshActionPreviews: actionPreview.refreshLocale,
           artifactPreviews: chatArtifactPreviews,
           getState,

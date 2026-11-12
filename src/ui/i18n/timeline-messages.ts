@@ -86,6 +86,7 @@ export const timelineMessages: Record<string, string> = {
   "Context compacted": "上下文已压缩",
   "Before": "更改前",
   "Proposed after": "拟议更改后",
+  "Proposed notes": "拟写入音符",
   "No notes.": "没有音符。",
   "Proposed changes": "拟议更改",
   "Observed value labels": "观测到的值标签",

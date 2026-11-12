@@ -8,7 +8,7 @@
         getWebSearchUpdates,
         getPendingConfirmation,
         getPendingUserMessage,
-        renderActionPreview,
+        renderActionPreviews,
         refreshActionPreviews,
         artifactPreviews,
         editMessageDraft,
@@ -2952,9 +2952,9 @@
         const actionPlan = proposed?.applyOperation?.plan || confirm?.plan;
         const latest = [...events].reverse().find((event) => event.applyOperation);
         const previews = proposed?.applyOperation?.previews || confirm?.previews || [];
-        const previewKey = JSON.stringify(previews);
-        if (view.previewKey !== previewKey) { view.previews.replaceChildren(...previews.map(renderActionPreview)); view.previewKey = previewKey; }
-        view.previews.hidden = previews.length === 0;
+        const previewKey = JSON.stringify([previews, actionPlan]);
+        if (view.previewKey !== previewKey) { view.previews.replaceChildren(...renderActionPreviews(previews, actionPlan)); view.previewKey = previewKey; }
+        view.previews.hidden = view.previews.childElementCount === 0;
         refreshActionPreviews?.(view.previews);
         view.description.textContent = proposed?.content || confirm?.message || "";
         view.description.hidden = Boolean(actionPlan) || !view.description.textContent || Boolean(confirm?.groups?.length);
@@ -3017,7 +3017,7 @@
         card.setAttribute("aria-describedby", message.id);
 
         card.append(title);
-        for (const preview of confirm.previews || []) card.append(renderActionPreview(preview));
+        card.append(...renderActionPreviews(confirm.previews, confirm.plan));
         const review = document.createElement("div");
         makeDetailScrollable(review, t("Proposed changes"));
         review.append(message);

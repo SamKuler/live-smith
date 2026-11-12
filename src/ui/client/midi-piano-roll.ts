@@ -41,6 +41,7 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
     return element;
   };
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumSignificantDigits: 5 }).format(value);
+  const beatNumber = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 0 }).format(value);
   const figure = svg.parentElement!;
   const axis = (tag: string, className: string) => {
     let value = figure.querySelector<HTMLElement>(`.${className}`);
@@ -88,14 +89,10 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
   for (let beat = Math.ceil(start / minorStep) * minorStep; beat < end; beat += minorStep) {
     svg.append(node("line", { x1: x(beat), x2: x(beat), y1: 0, y2: height, class: "piano-roll-grid minor" }));
   }
-  const step = 2 ** Math.ceil(Math.log2(scale.beats / 4));
-  const beats = new Set([start, end]);
-  for (let beat = Math.ceil(start / step) * step; beat < end - step / 3; beat += step) {
-    if (beat > start + step / 3) beats.add(beat);
-  }
-  for (const beat of [...beats].sort((a, b) => a - b)) {
+  const step = Math.max(1, 2 ** Math.ceil(Math.log2(scale.beats / 4)));
+  for (let beat = Math.ceil(start / step) * step; beat <= end; beat += step) {
     svg.append(node("line", { x1: x(beat), x2: x(beat), y1: 0, y2: height, class: "piano-roll-grid" }));
-    const label = document.createElement("span"); label.textContent = number(beat + 1);
+    const label = document.createElement("span"); label.textContent = beatNumber(beat + 1);
     label.style.left = `${(beat - start) / scale.beats * 100}%`;
     label.style.transform = `translateX(${beat === end ? -100 : beat === start ? 0 : -50}%)`;
     ticks.append(label);
@@ -118,7 +115,7 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
     svg.append(rectangle);
   }
   caption.textContent = t("Beats {start}–{end} · {low}–{high}", {
-    start: number(start + 1), end: number(end + 1), low: midiNoteName(scale.low), high: midiNoteName(scale.high),
+    start: beatNumber(start + 1), end: beatNumber(end + 1), low: midiNoteName(scale.low), high: midiNoteName(scale.high),
   });
   if (focusedKey) {
     if (focusedReplacement) focusedReplacement.focus({ preventScroll: true });
@@ -172,6 +169,7 @@ function createMidiTimeline(input: {
   const total = () => Math.max(1, data?.durationBeats ?? 1);
   const clamp = () => { span = Math.max(.25, Math.min(total(), span)); start = Math.max(0, Math.min(total() - span, start)); };
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 }).format(value);
+  const beatNumber = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 0 }).format(value);
   function focusNotes() {
     span = Math.min(total(), 16);
     const first = data?.notes.reduce((value, note) => Math.min(value, note.startTime), Infinity) ?? Infinity;
@@ -182,7 +180,7 @@ function createMidiTimeline(input: {
     if (!data) return;
     clamp();
     svg.setAttribute("aria-label", input.label());
-    const bounds = { start: number(start + 1), end: number(start + span + 1) };
+    const bounds = { start: beatNumber(start + 1), end: beatNumber(start + span + 1) };
     position.max = String(total() - span); position.value = String(start); position.hidden = span >= total();
     position.style.setProperty("--piano-roll-thumb-width", `${span / total() * 100}%`);
     position.setAttribute("aria-label", t("Scroll MIDI timeline")); position.setAttribute("aria-valuetext", t("Beats {start}–{end}", bounds));

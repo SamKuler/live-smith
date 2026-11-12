@@ -4,6 +4,7 @@ import { URL } from "node:url";
 import { captureLiveActionPreflightObservation } from "../../src/live/preflight.js";
 import { midiPreviewFixture } from "../live/support/action-preview.test-harness.js";
 import type { MidiActionPreview } from "../../src/agent/action-preview.js";
+import type { AgentPlan } from "../../src/agent/actions.js";
 import type { SessionArtifact } from "../../src/app/session/session-artifacts.js";
 import type { ChatSessionEvent } from "../../src/ui/chat-state.js";
 import { cloneState, createDialogHarness, jsonCalls, stateFixture, waitForCondition, type DialogHarness } from "./support/chat-dialog.test-harness.js";
@@ -426,13 +427,15 @@ test("Manual review sends only the decision, reuses its card, and never labels a
 test("a directly created MIDI Clip exposes its captured score through one disclosure", async () => {
   const fixture = midiPreviewFixture(); fixture.track.arrangementClips.length = 0;
   const notes = Array.from({ length: 42 }, (_, index) => ({ pitch: 55 + index % 12, startTime: Math.floor(index / 3) * 2, duration: 2, velocity: 96 }));
-  const observation = await captureLiveActionPreflightObservation(fixture.context, {
+  const action: AgentPlan["actions"][number] = {
     type: "create_midi_clip", name: "G Major Pop Progression", startBeat: 0, durationBeats: 32, notes,
-  }, { track: fixture.track });
+  };
+  const observation = await captureLiveActionPreflightObservation(fixture.context, action, { track: fixture.track });
   assert.equal(observation.preview?.kind, "midi-notes");
   const state = stateFixture(); state.openSettingsOnLoad = false;
   state.events = [event("create-request", "apply_requested", "Create a 32-beat Clip with 42 notes", {
-    applyOperation: { id: "create-operation", status: "proposed", previews: [observation.preview!] },
+    applyOperation: { id: "create-operation", status: "proposed", previews: [observation.preview!],
+      plan: { message: "Create a 32-beat Clip", actions: [action] } },
   }), event("create-result", "apply_result", "Created G Major Pop Progression with 42 notes", {
     applyOperation: { id: "create-operation", status: "applied" },
   })];
@@ -443,6 +446,7 @@ test("a directly created MIDI Clip exposes its captured score through one disclo
     step.querySelector<HTMLElement>(":scope > summary")!.click();
     const review = step.querySelector<HTMLElement>('[data-operation-id="create-operation"]')!;
     assert.equal(review.closest("details:not([open])"), null);
+    assert.equal(review.querySelectorAll(".action-preview").length, 1);
     button(review, "Full view").click();
     assert.equal(review.querySelectorAll(".piano-roll-note").length, 42);
     assert.equal(review.querySelector(".piano-roll-span")!.textContent, "32 beats");
@@ -451,5 +455,94 @@ test("a directly created MIDI Clip exposes its captured score through one disclo
     assert.match(review.textContent!, /No notes/);
     step.querySelector<HTMLElement>(":scope > summary")!.click(); assert.equal(step.open, false);
     assert.equal(fixture.writes, 0); assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+const composedMidiPlan: AgentPlan = { message: "Write chords and melody", actions: [
+  { type: "create_midi_track", name: "Zimmer Chords", ref: "chords" },
+  { type: "create_midi_clip", trackRef: "chords", startBeat: 64, durationBeats: 32, name: "Chord progression",
+    notes: [{ pitch: 33, startTime: 0, duration: 8, velocity: 90 }, { pitch: 60, startTime: 24.25, duration: 7.5, velocity: 96 }] },
+  { type: "create_session_midi_clip", trackRef: "chords", slotIndex: 0, durationBeats: 4, name: "Melody",
+    notes: [{ pitch: 72, startTime: .5, duration: 1.25, velocity: 96 }] },
+] };
+
+for (const status of ["applied", "partial", "failed"] as const) test(`a saved multi-action ${status} plan previews its explicit MIDI without inventing observed notes`, async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const events = [event("write-request", "apply_requested", composedMidiPlan.message, {
+    applyOperation: { id: "write-operation", status: "proposed", plan: composedMidiPlan },
+  }), event("write-result", "apply_result", `Host outcome: ${status}`, { applyOperation: { id: "write-operation", status } })];
+  state.events = events;
+  const h = await createDialogHarness(state);
+  try {
+    const step = h.document.querySelector<HTMLDetailsElement>('[data-activity-step-id="write-operation"]')!;
+    step.querySelector<HTMLElement>(":scope > summary")!.click();
+    const cards = [...step.querySelectorAll<HTMLElement>(".action-preview")];
+    assert.equal(cards.length, 2);
+    assert.match(cards[0]!.textContent!, /Zimmer Chords/);
+    assert.match(cards[1]!.textContent!, /Melody/);
+    assert.equal(step.querySelector('.midi-preview-switch [data-side="before"]'), null);
+    button(cards[0]!, "Full view").click();
+    assert.deepEqual([...cards[0]!.querySelectorAll(".piano-roll-note")].map(note => Number(note.getAttribute("data-pitch"))), [33, 60]);
+    assert.equal(cards[0]!.querySelector(".piano-roll-span")!.textContent, "32 beats");
+    assert.match(cards[0]!.querySelector('[data-pitch="60"] title')!.textContent!, /25\.25.*7\.5/);
+    assert.deepEqual([...cards[1]!.querySelectorAll(".piano-roll-note")].map(note => Number(note.getAttribute("data-pitch"))), [72]);
+    const focus = cards[0]!.querySelector<HTMLButtonElement>(".piano-roll-zoom-in")!; focus.click(); focus.focus();
+    const svg = cards[0]!.querySelector("svg"); const span = cards[0]!.querySelector(".piano-roll-span")!.textContent;
+    await publish(h, [...events, event("later", "assistant", "Review the result")]);
+    assert.equal(step.querySelector(".action-preview"), cards[0]);
+    assert.equal(cards[0]!.querySelector("svg"), svg); assert.equal(cards[0]!.querySelector(".piano-roll-span")!.textContent, span);
+    assert.equal(h.document.activeElement, focus);
+    if (status === "applied") {
+      const localized = cloneState(h.readBootstrappedClientStateReference());
+      localized.settings.uiLanguage = "zh-CN"; localized.settings.uiLanguageRevision = "1";
+      h.setServerState(localized); h.emitServerEvent({ type: "session_state_invalidated", sessionId: "session-1" }); await h.settle();
+      assert.equal(step.querySelector(".action-preview"), cards[0]); assert.equal(cards[0]!.querySelector("svg"), svg);
+      assert.match(cards[0]!.textContent!, /轨道.*Zimmer Chords/);
+      assert.match(svg!.getAttribute("aria-label")!, /^拟写入音符/);
+      assert.equal(h.document.activeElement, focus);
+    }
+    assert.equal(step.dataset.status, status === "applied" ? "complete" : status);
+    assert.deepEqual(jsonCalls(h, "/confirm"), []); assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("multi-action Manual approval exposes the proposed MIDI while sending only the approval decision", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const h = await createDialogHarness(state); h.holdNextSend();
+  try {
+    h.input("#prompt", "Write chords and melody"); h.click("#sendButton");
+    await waitForCondition(() => h.sendIds.length === 1, "Expected send");
+    h.emitServerEvent({ type: "session_event", sendId: h.sendIds[0], sessionId: "session-1", event:
+      event("write-request", "apply_requested", composedMidiPlan.message, { applyOperation: { id: "write-operation", status: "proposed", plan: composedMidiPlan } }) });
+    h.emitServerEvent({ type: "confirm_request", sendId: h.sendIds[0], sessionId: "session-1", modelTurnEpoch: 0,
+      id: "confirmation-batch", operationId: "write-operation", confirmationGeneration: 1, kind: "apply",
+      message: composedMidiPlan.message, plan: composedMidiPlan, groups: [{ title: "Create", rows: ["Create track", "Write chords", "Write melody"] }] });
+    await h.settle();
+    const card = h.document.querySelector<HTMLElement>("[data-pending-confirmation]")!;
+    assert.equal(card.querySelectorAll(".action-preview").length, 2);
+    h.click(".confirm-buttons .primary"); await h.settle();
+    assert.deepEqual(jsonCalls(h, "/confirm"), [{ path: "/confirm", body: { id: "confirmation-batch", apply: true } }]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.releaseHeldSend(); await h.settle(); h.close(); }
+});
+
+test("a plan-backed segment preview retains source beat coordinates without inventing unchanged notes", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  state.events = [event("segment-request", "apply_requested", "Replace a phrase", { applyOperation: {
+    id: "segment-operation", status: "proposed", plan: { message: "Replace a phrase", actions: [{
+      type: "replace_midi_clip_segment", trackName: "Piano", clipName: "Long phrase", startBeat: 64,
+      segmentStartTime: 8, segmentDurationBeats: 8, notes: [{ pitch: 69, startTime: 10.5, duration: 1.25, velocity: 90 }],
+    }] },
+  } })];
+  const h = await createDialogHarness(state);
+  try {
+    const step = h.document.querySelector<HTMLDetailsElement>('[data-activity-step-id="segment-operation"]')!;
+    step.querySelector<HTMLElement>(":scope > summary")!.click();
+    const preview = step.querySelector<HTMLElement>(".action-preview")!;
+    assert.equal(preview.querySelectorAll(".piano-roll-note").length, 1);
+    assert.match(preview.querySelector('[data-pitch="69"] title')!.textContent!, /beat 11\.5.*length 1\.25/);
+    assert.match(preview.querySelector(".preview-coordinate")!.textContent!, /9–17/);
+    assert.equal(preview.querySelector(".midi-preview-switch"), null);
+    assert.deepEqual(jsonCalls(h, "/confirm"), []); assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

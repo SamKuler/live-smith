@@ -274,6 +274,13 @@ horizontally, focus the first notes or changes, or choose **Full view**. Long
 files initially show a 16-beat window near the first relevant note. **Preview
 part** selects one MIDI track/channel part to display. The saved file and export
 keep every part; **Import into Live** carries the part choice into the import dialog.
+Timeline ticks and visible-range summaries use whole beats; note details retain
+their precise positions and durations.
+
+Live action reviews show the proposed notes for each explicit MIDI write,
+including plans that create a track and its Clips together. Saved operation
+history retains these previews. **Before** comparison is available when an
+observed snapshot was captured; the operation status records the execution outcome.
 
 Ask in chat to create a MIDI idea and save it to the Session. Newly saved model
 and Plugin MIDI results appear in chat. Previously saved MIDI results stay
