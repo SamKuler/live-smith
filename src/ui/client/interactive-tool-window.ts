@@ -82,7 +82,7 @@ function render(next: InteractiveToolState) {
   const changed = next.result && (JSON.stringify(next.parameters) !== JSON.stringify(next.result.parameters) || next.seed !== next.result.seed);
   const missingInput = page?.inputKind === 'midi' && !next.input;
   const emptyResult = next.status === 'ready' && next.result && !next.result.output.tracks.some(track => track.notes.length);
-  get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: 'Ready', running: 'Running…', ready: 'Preview', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
+  get('status').textContent = missingInput ? t('Choose MIDI to run this tool.') : emptyResult ? t('No notes generated') : changed && next.status !== 'saving' ? t('Parameters changed · showing previous preview') : t({ idle: '', running: 'Running…', ready: '', saving: 'Saving…', saved: 'Saved', error: 'Review the tool and try again.' }[next.status]);
   if (next.error) error(next.error);
   renderPreview();
   savedId = next.result?.saved?.artifactRef;

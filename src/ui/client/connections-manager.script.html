@@ -260,7 +260,6 @@
             }
             container.append(fields);
           }
-          hint(container, "Values are write-only. Leave saved values blank to keep them, or select Clear on save.");
         }
 
         function renderStandaloneFields(form) {
@@ -396,7 +395,7 @@
             details.append(summary, fields);
             form.append(details);
           }
-          hint(fields, "OAuth cannot be combined with a manual Authorization header. Other headers remain scoped to this MCP resource.");
+          hint(fields, "OAuth cannot be combined with a manual Authorization header.");
           textField(fields, "Registered public client ID (optional)", "mcpOAuthClientId", current.oauth.clientId || "", (value) => {
             if (value) current.oauth.clientId = value; else delete current.oauth.clientId;
           }, { maxLength: 2048 });

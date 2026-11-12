@@ -23,7 +23,7 @@ test("approval mode help follows hover and keyboard focus without intercepting t
     control.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: h.document.body }));
     clock.advance(150);
     assert.equal(tip.hidden, true);
-    assert.equal(control.getAttribute("aria-describedby"), "approvalModeHint");
+    assert.equal(control.getAttribute("aria-describedby"), null);
 
     control.focus(); await h.settle();
     assert.equal(tip.hidden, false);
@@ -51,6 +51,43 @@ test("approval mode help follows hover and keyboard focus without intercepting t
   } finally { clock.restore(); h.close(); }
 });
 
+test("pointer selection keeps help dismissed through focus and hover until keyboard navigation resumes", async () => {
+  const state = stateFixture(); state.openSettingsOnLoad = false;
+  const h = await createDialogHarness(state);
+  const clock = installWindowClock(h.window);
+  try {
+    const control = h.document.querySelector<HTMLSelectElement>("#approvalMode")!;
+    control.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+    clock.advance(600); await h.settle();
+    const tip = h.document.querySelector<HTMLElement>('[role="tooltip"]')!;
+    assert.equal(tip.hidden, false);
+    const down = new h.window.MouseEvent("pointerdown", { bubbles: true, cancelable: true });
+    control.dispatchEvent(down);
+    assert.equal(tip.hidden, true);
+    assert.equal(down.defaultPrevented, false);
+    control.focus(); await h.settle();
+    assert.equal(tip.hidden, true, "Pointer focus must not reopen help before the click finishes");
+    control.click();
+    control.dispatchEvent(new h.window.MouseEvent("pointerout", { bubbles: true, relatedTarget: h.document.body }));
+    control.dispatchEvent(new h.window.MouseEvent("pointerover", { bubbles: true }));
+    clock.advance(1_000); await h.settle();
+    assert.equal(tip.hidden, true, "Returning from the native picker must not restart hover help");
+    h.select("#approvalMode", "everything"); await h.settle();
+    assert.equal(tip.hidden, true);
+    assert.equal(control.value, "everything");
+    assert.deepEqual(commandCalls(h).at(-1)?.body, {
+      kind: "set_session_approval_mode", sessionId: state.activeSessionId, approvalMode: "everything",
+    });
+    const prompt = h.document.querySelector<HTMLTextAreaElement>("#prompt")!;
+    prompt.focus();
+    prompt.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    control.focus(); await h.settle();
+    assert.equal(tip.hidden, false, "Keyboard focus still exposes help");
+    assert.ok(control.getAttribute("aria-describedby")?.split(/\s+/u).includes(tip.id));
+    assert.deepEqual(h.errors, []);
+  } finally { clock.restore(); h.close(); }
+});
+
 for (const interruption of ["leave", "pointerdown", "Escape", "pagehide"] as const) {
   test(`pending hover help is cancelled by ${interruption}`, async () => {
     const state = stateFixture(); state.openSettingsOnLoad = false;
@@ -66,7 +103,7 @@ for (const interruption of ["leave", "pointerdown", "Escape", "pagehide"] as con
       if (interruption === "pagehide") h.window.dispatchEvent(new h.window.Event("pagehide"));
       clock.advance(1_000);
       assert.equal(h.document.querySelector('[role="tooltip"]:not([hidden])'), null);
-      assert.equal(control.getAttribute("aria-describedby"), "approvalModeHint");
+      assert.equal(control.getAttribute("aria-describedby"), null);
       assert.deepEqual(commandCalls(h), []);
       assert.deepEqual(h.errors, []);
     } finally { clock.restore(); h.close(); }
@@ -136,7 +173,7 @@ test("approval hover help changes language while retaining the selector and save
     assert.equal(control.value, state.approvalMode);
     control.dispatchEvent(new h.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     assert.equal(tip.hidden, true);
-    assert.equal(control.getAttribute("aria-describedby"), "approvalModeHint");
+    assert.equal(control.getAttribute("aria-describedby"), null);
     assert.deepEqual(commandCalls(h), []);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }

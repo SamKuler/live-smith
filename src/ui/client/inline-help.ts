@@ -12,6 +12,7 @@ export function createInlineHelp() {
   let pending: HelpControl | undefined;
   let pinned = false;
   let pointerInside = false;
+  let pointerInput = false;
   let enterTimer: number | undefined;
   let leaveTimer: number | undefined;
   let stopPositioning: (() => void) | undefined;
@@ -84,7 +85,8 @@ export function createInlineHelp() {
   }
   function onPointerOver(event: Event) {
     const button = controlAt(event.target);
-    if (button && button !== active && button !== pending && !pinned && document.activeElement !== active) {
+    const selecting = button instanceof HTMLSelectElement && document.activeElement === button;
+    if (button && !selecting && button !== active && button !== pending && !pinned && document.activeElement !== active) {
       close();
       pending = button;
       enterTimer = window.setTimeout(() => {
@@ -106,7 +108,8 @@ export function createInlineHelp() {
   }
   function onFocusIn(event: FocusEvent) {
     const control = controlAt(event.target);
-    if (control && (!(control instanceof HTMLSelectElement) || control.matches(":focus-visible"))) open(control);
+    // Native selects may match :focus-visible after a pointer press.
+    if (control && !pointerInput && (!(control instanceof HTMLSelectElement) || control.matches(":focus-visible"))) open(control);
   }
   function onFocusOut(event: FocusEvent) {
     if (active && event.target === active && !pointerInside && !tip.contains(event.relatedTarget as Node | null)) close();
@@ -121,12 +124,14 @@ export function createInlineHelp() {
     else { open(button); pinned = true; }
   }
   function onOutside(event: PointerEvent) {
+    pointerInput = true;
     cancelOpen();
     if (active instanceof HTMLSelectElement && active === controlAt(event.target)) { close(); return; }
     if (active && !active.contains(event.target as Node) && !tip.contains(event.target as Node)) close();
   }
   function onKey(event: KeyboardEvent) {
     if (isImeKeyboardEvent(event)) return;
+    pointerInput = false;
     cancelOpen();
     if (active instanceof HTMLSelectElement && event.key !== "Escape") { close(); return; }
     if (event.key === "Escape" && active) { close(); event.preventDefault(); event.stopImmediatePropagation(); }

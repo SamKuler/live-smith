@@ -105,14 +105,14 @@
                   <div id="attachmentMenu" class="attachment-menu floating-surface" aria-label="Attachment options" hidden data-i18n-aria-label="Attachment options">
                     <div class="attachment-drop-hint">
                       <strong data-i18n="Drop or paste files">Drop or paste files</strong>
-                      <span data-i18n="Images, audio, MIDI, PDF, documents, and text files. Additional image and audio formats are converted when this browser can decode them. File browsing is not available in this Ableton window.">Images, audio, MIDI, PDF, documents, and text files. Additional image and audio formats are converted when this browser can decode them. File browsing is not available in this Ableton window.</span>
+                      <span data-i18n="Images, audio, MIDI, PDF, documents, and text files.">Images, audio, MIDI, PDF, documents, and text files.</span>
                     </div>
                     <span id="attachmentCapabilityHint" class="attachment-capability-hint" role="status" aria-live="polite" hidden></span>
                   </div>
                 </div>
                 <label class="approval-mode-label">
                   <span class="approval-mode-copy visually-hidden" data-i18n="Apply">Apply</span>
-                  <select id="approvalMode" name="approvalMode" class="approval-mode-select composer-select composer-control action-tooltip" data-tooltip="Manual asks before each edit plan. Low Risk applies lower-risk changes automatically and asks before protected changes. Accept Everything applies every validated change within the edit scope, including deletes and replacement writes." data-i18n-data-tooltip="Manual asks before each edit plan. Low Risk applies lower-risk changes automatically and asks before protected changes. Accept Everything applies every validated change within the edit scope, including deletes and replacement writes." aria-label="Apply approval mode" aria-describedby="approvalModeHint" onchange="LiveSmithUI.saveApprovalMode()" data-i18n-aria-label="Apply approval mode">
+                  <select id="approvalMode" name="approvalMode" class="approval-mode-select composer-select composer-control action-tooltip" data-tooltip="Manual asks before applying changes. Low Risk applies lower-risk changes automatically. Accept Everything also allows deletes and overwrites. All modes respect the edit scope." data-i18n-data-tooltip="Manual asks before applying changes. Low Risk applies lower-risk changes automatically. Accept Everything also allows deletes and overwrites. All modes respect the edit scope." aria-label="Apply approval mode" onchange="LiveSmithUI.saveApprovalMode()" data-i18n-aria-label="Apply approval mode">
                     <option value="manual" data-i18n="Manual">Manual</option>
                     <option value="low-risk" data-i18n="Low Risk">Low Risk</option>
                     <option value="everything" data-i18n="Accept Everything">Accept Everything</option>
@@ -156,7 +156,6 @@
                 <button id="sendButton" class="primary composer-send" data-action="send" type="button" aria-keyshortcuts="Enter Meta+Enter Control+Enter" aria-label="Send message" title="Send (Enter)" onclick="LiveSmithUI.handleSendButton()" data-i18n-title="Send (Enter)" data-i18n-aria-label="Send message"><span id="sendButtonLabel" class="send-button-label visually-hidden" data-i18n="Send">Send</span><svg class="send-button-icon send-button-send-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 20V4M5.5 10.5 12 4l6.5 6.5"></path></svg><svg class="send-button-icon send-button-stop-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="7" y="7" width="10" height="10" rx="1"></rect></svg></button>
               </div>
             </div>
-            <p id="approvalModeHint" class="approval-mode-hint" role="status" hidden></p>
             </div>
           </div>
         </section>
@@ -974,7 +973,6 @@
               <section id="sessionTools" class="settings-scope session-tools" aria-labelledby="sessionToolsHeading" aria-busy="false">
                 <div class="inspector-scope-header">
                   <h2 id="sessionToolsHeading" data-i18n="Session tools">Session tools</h2>
-                  <button type="button" id="sessionToolsHint" class="inline-help" aria-label="Session tools help" data-tooltip="Loading this list does not run any tools." data-i18n-aria-label="Session tools help" data-i18n-data-tooltip="Loading this list does not run any tools.">?</button>
                   <button id="loadSessionToolsButton" class="secondary inspector-heading-action" type="button" data-i18n="Load tools">Load tools</button>
                 </div>
                 <p id="sessionToolsStatus" class="field-hint" role="status" aria-live="polite"></p>
@@ -1009,7 +1007,6 @@
                     <details id="creativeBriefProposal" class="creative-brief-proposal" hidden>
                       <summary data-i18n="Model suggestion · not saved">Model suggestion · not saved</summary>
                       <pre id="creativeBriefProposalText"></pre>
-                      <p class="field-hint" data-i18n="Review and edit this suggestion, then save to accept.">Review and edit this suggestion, then save to accept.</p>
                       <button id="useCreativeBriefProposalButton" class="secondary" type="button" data-i18n="Edit suggestion">Edit suggestion</button>
                     </details>
                   </div>

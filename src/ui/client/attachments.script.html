@@ -212,8 +212,8 @@
       function imageCapabilityHint() {
         if (imageInputStatus() === "supported") return "";
         return imageInputStatus() === "unsupported"
-          ? t("The active model does not support image input. Documents and audio can still be attached.")
-          : t("Image input support for the active model is unverified. Documents and audio can still be attached.");
+          ? t("The active model does not support image input.")
+          : t("Image input support for the active model is unverified.");
       }
 
       function syncAttachAvailability() {

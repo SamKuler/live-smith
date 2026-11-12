@@ -461,7 +461,7 @@ test("first-run setup connects, selects a discovered model, and saves it for use
   }
 });
 
-test("Accept Everything saves without confirmation and remains visibly dangerous", async () => {
+test("Accept Everything and Manual save the selected policy without confirmation", async () => {
   const harness = await createDialogHarness();
   try {
     harness.select("#approvalMode", "everything");
@@ -477,15 +477,13 @@ test("Accept Everything saves without confirmation and remains visibly dangerous
     });
     const control = harness.document.querySelector<HTMLSelectElement>("#approvalMode");
     assert.equal(control?.value, "everything");
-    assert.equal(control?.classList.contains("is-everything"), true);
-    assert.match(
-      harness.document.querySelector("#approvalModeHint")?.textContent ?? "",
-      /including deletes and replacement writes/i,
-    );
 
     harness.select("#approvalMode", "manual");
     await harness.settle();
-    assert.equal(control?.classList.contains("is-everything"), false);
+    assert.equal(control?.value, "manual");
+    assert.deepEqual(commandCalls(harness).at(-1)?.body, {
+      kind: "set_session_approval_mode", sessionId: "session-1", approvalMode: "manual",
+    });
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();
@@ -1381,9 +1379,7 @@ test("a running Session can be left in the background and shows an unread comple
       false,
     );
     const approval = harness.document.querySelector<HTMLSelectElement>("#approvalMode")!;
-    const approvalDescription = harness.document.getElementById(approval.getAttribute("aria-describedby") ?? "");
-    assert.ok(approvalDescription);
-    assert.match(approvalDescription.textContent ?? "", /Low Risk auto-applies/i);
+    assert.equal(approval.value, "low-risk");
     assert.equal(
       harness.document.querySelector("#approvalModeLockHint"),
       null,

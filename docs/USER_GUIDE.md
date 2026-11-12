@@ -43,10 +43,11 @@ workspace. Open help, menus, and dialogs handle **Esc** first.
 ### Interface help
 
 Hover briefly over a **?** button or the approval selector to read its explanation.
-Hover help appears after 600 ms; keyboard focus shows it immediately.
+Hover help appears after 600 ms; keyboard focus shows it immediately. Opening or
+using the approval selector dismisses its help until you leave the control.
 Activate a **?** button to keep the explanation open. Press **Esc**, activate the button
 again, or click outside to close it. Longer explanations use expandable sections.
-Errors, the consequences of permission changes, and import data-loss warnings
+Errors, unavailable actions, and import data-loss warnings
 appear in the relevant view or confirmation.
 
 ## Sessions and creative brief

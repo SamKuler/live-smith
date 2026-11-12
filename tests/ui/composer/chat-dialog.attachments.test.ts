@@ -35,7 +35,7 @@ test("pasted plain text remains native and does not start an attachment upload",
   }
 });
 
-test("the attachment menu explains the supported drop and paste path without image capability", async () => {
+test("the attachment menu remains usable without image capability", async () => {
   const state = stateFixture();
   state.runtimeProfile!.inputCapabilityEvidence.image = "unsupported";
   const harness = await createDialogHarness(state);
@@ -46,12 +46,16 @@ test("the attachment menu explains the supported drop and paste path without ima
     assert.equal(menuButton?.disabled, false);
     assert.match(menuButton?.title ?? "", /does not support image input/i);
     harness.click("#attachmentMenuButton");
-    const menuText = harness.document.querySelector("#attachmentMenu")?.textContent ?? "";
-    assert.match(menuText, /drop or paste files/i);
-    assert.match(menuText, /images, audio, MIDI, PDF, documents, and text files/i);
-    assert.match(menuText, /file browsing is not available in this Ableton window/i);
-    assert.match(menuText, /active model does not support image input/i);
-    assert.equal(harness.document.querySelector("#attachSelectedAudioButton"), null);
+    const menu = harness.document.querySelector<HTMLElement>("#attachmentMenu")!;
+    const hint = harness.document.querySelector<HTMLElement>("#attachmentCapabilityHint")!;
+    assert.equal(menu.hidden, false);
+    assert.equal(menuButton?.getAttribute("aria-expanded"), "true");
+    assert.equal(hint.hidden, false);
+    assert.equal(hint.textContent, menuButton?.title);
+    harness.click("#attachmentMenuButton");
+    assert.equal(menu.hidden, true);
+    assert.equal(menuButton?.getAttribute("aria-expanded"), "false");
+    assert.deepEqual(harness.calls.filter(call => call.path === "/attachments"), []);
     assert.deepEqual(harness.errors, []);
   } finally {
     harness.close();

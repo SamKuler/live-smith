@@ -1862,14 +1862,6 @@
         if (control.classList.contains("is-everything") !== isEverything) {
           control.classList.toggle("is-everything", isEverything);
         }
-        const title = isEverything
-          ? t("Accept Everything auto-applies every validated change, including deletes and replacement writes.")
-          : control.value === "low-risk"
-            ? t("Low Risk auto-applies changes that are not deletes, Clip writes, Arrangement clears, or sample replacements.")
-            : t("Manual requests approval for every Apply request.");
-        const hint = document.getElementById("approvalModeHint");
-        setPropertyIfChanged(hint, "textContent", title);
-        setPropertyIfChanged(hint, "hidden", !isEverything);
       }
 
       function renderApprovalMode() {
