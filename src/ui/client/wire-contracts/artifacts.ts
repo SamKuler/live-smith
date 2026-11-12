@@ -1,4 +1,5 @@
 import { MAX_AUDIO_ASSET_BYTES, MAX_AUDIO_ASSET_DURATION_SECONDS } from "../../../audio-services/contracts.js";
+import { isMidiNotationTiming } from "../../../attachments/midi-notation.js";
 import { isArtifactRef, isArtifactVersion, MAX_MIDI_ARTIFACT_OVERVIEW_NOTES } from "../../../agent/artifact-contracts.js";
 import type { MidiPartPreview, SessionArtifact, SessionArtifactDetail, SessionArtifacts } from "../../../app/session/session-artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery } from "../../../app/session/search-contracts.js";
@@ -79,6 +80,7 @@ export function isArtifactAudioMetadata(value: unknown): value is NonNullable<Se
 
 export function isArtifactMidiPreview(value: unknown, maximumMidiNotes = MAX_SOURCE_NOTES): value is NonNullable<SessionArtifact["midi"]> {
   return record(value) && finite(value.durationBeats) && value.durationBeats > 0 && finite(value.noteCount) &&
+        (value.notationTiming === undefined || isMidiNotationTiming(value.notationTiming)) &&
         Number.isSafeInteger(value.noteCount) && value.noteCount <= MAX_SOURCE_NOTES &&
         finite(value.omittedNoteCount) && Number.isSafeInteger(value.omittedNoteCount) && Array.isArray(value.parts) && value.parts.length <= 512 &&
         value.parts.every((part) => record(part) && text(part.id, 64) && finite(part.sourceTrackIndex) && finite(part.channel) &&

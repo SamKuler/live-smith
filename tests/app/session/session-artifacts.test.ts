@@ -5,7 +5,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { execPath } from "node:process";
 import { audioStorageHarness as rawAudioStorageHarness, generationJobCases, waveBytes } from "../../storage/support/audio-storage-test-helpers.js";
-import { midiBytes, noteTrack, sequentialNotes } from "../../attachments/support/midi-test-helpers.js";
+import { midiBytes, noteTrack, sequentialNotes, meta, endTrack } from "../../attachments/support/midi-test-helpers.js";
 import { savePluginAudioArtifact } from "../../../src/storage/audio-artifacts.js";
 import { createAudioJob, loadAudioJob, updateAudioJob } from "../../../src/storage/audio-jobs.js";
 import { saveAudioAsset } from "../../../src/storage/audio-assets.js";
@@ -252,6 +252,33 @@ test("saved MIDI inspection pages exact notes without provider calls and rejects
   assert.equal(isSessionArtifactDetail({ ...exact, artifact: { ...exact.artifact, midi: {
     ...exact.artifact.midi, notes: Array(4097).fill(exact.artifact.midi!.notes[0]), noteCount: 4097,
   } } }), false);
+});
+
+test("exact MIDI details retain the source meter map while catalogs omit it and malformed wire timing is rejected", async t => {
+  const h = await audioStorageHarness(t);
+  const saved = await saveMidiArtifact(h.storage, h.session.id, { connectionId: "generator", serverId: "midi", toolName: "make",
+    label: "Changing meter", signal: h.signal, bytes: midiBytes({ division: 1000, tracks: [
+      [...meta(0, 0x58, [3, 2, 24, 8]), ...meta(3000, 0x58, [6, 3, 24, 8]), ...endTrack(3000)],
+      [...meta(1000, 0x58, [5, 2, 24, 8]), ...noteTrack({ durationTicks: 5000 })],
+    ] }) });
+  const input = { storageDirectory: h.storage, sessionId: h.session.id, signal: h.signal };
+  const listing = await listSessionArtifacts(input);
+  assert.equal(listing.artifacts[0]!.midi!.notationTiming, undefined);
+  const detail = await readSessionArtifact({ ...input, artifact: { kind: "midi", id: saved.id } });
+  const timing = detail.artifact.midi!.notationTiming!;
+  assert.deepEqual(timing, { ticksPerQuarterNote: 1000, timeSignatures: [
+    { tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 },
+    { tick: 1000, sourceTrackIndex: 1, numerator: 5, denominatorPower: 2 },
+    { tick: 3000, sourceTrackIndex: 0, numerator: 6, denominatorPower: 3 },
+  ] });
+  assert.equal(isSessionArtifactDetail(detail), true);
+  for (const notationTiming of [
+    { ...timing, ticksPerQuarterNote: 0 },
+    { ...timing, timeSignatures: [...timing.timeSignatures].reverse() },
+    ...[{ tick: -1 }, { tick: NaN }, { sourceTrackIndex: 32 }, { numerator: 0 }, { denominatorPower: 256 }]
+      .map(patch => ({ ...timing, timeSignatures: [{ ...timing.timeSignatures[0], ...patch }] })),
+  ]) assert.equal(isSessionArtifactDetail({ ...detail, artifact: { ...detail.artifact,
+    midi: { ...detail.artifact.midi, notationTiming } } }), false);
 });
 
 test("artifact commands admit only exact Session references and selection semantics", () => {

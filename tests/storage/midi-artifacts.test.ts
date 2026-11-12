@@ -83,6 +83,7 @@ test("bounded Standard MIDI parsing produces the exact Live note contract", () =
     parts: [{ id: "track-0-channel-1", sourceTrackIndex: 0, channel: 1, durationBeats: 1.5,
       notes: [{ pitch: 64, startTime: 0, duration: 1.5, velocity: 111 }] }],
     timing: { tempoEventCount: 0, timeSignatureEventCount: 0 },
+    notationTiming: { ticksPerQuarterNote: 480, timeSignatures: [] },
   });
 });
 
@@ -103,6 +104,9 @@ test("source parts retain stable track/channel identity, names, offsets and trac
       notes: [{ pitch: 48, startTime: 0, duration: 1, velocity: 96 }] },
   ]);
   assert.deepEqual(parsed.timing, { tempoEventCount: 1, timeSignatureEventCount: 1 });
+  assert.deepEqual(parsed.notationTiming, { ticksPerQuarterNote: 480, timeSignatures: [
+    { tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 },
+  ] });
   assert.equal(parsed.durationBeats, 4);
   assert.deepEqual(parseMidiArtifact(bytes), parsed);
 });
@@ -130,7 +134,7 @@ test("shared MIDI parsing preserves the exact multitrack Live projection and equ
     ],
     noteTrack({ pitch: 48, startTicks: 240, durationTicks: 240 }),
   ] });
-  const { parts: _parts, timing: _timing, ...projection } = parseMidiArtifact(bytes);
+  const { parts: _parts, timing: _timing, notationTiming: _notationTiming, ...projection } = parseMidiArtifact(bytes);
   assert.deepEqual(projection, {
     format: 1, trackCount: 3, ticksPerQuarterNote: 480, durationBeats: 2,
     notes: [
@@ -139,6 +143,24 @@ test("shared MIDI parsing preserves the exact multitrack Live projection and equ
       { pitch: 48, startTime: 0.5, duration: 0.5, velocity: 96 },
     ],
   });
+});
+
+test("notation timing retains changing and equal-tick meters from every source track", () => {
+  const bytes = midiBytes({ division: 1000, tracks: [
+    [...meta(0, 0x58, [3, 2, 24, 8]), ...meta(3000, 0x58, [6, 3, 24, 8]),
+      ...meta(0, 0x58, [7, 3, 24, 8]), ...endTrack(3000)],
+    [...meta(1000, 0x58, [5, 2, 24, 8]), ...noteTrack({ durationTicks: 5000 })],
+  ] });
+  const original = bytes.slice();
+  const parsed = parseMidiArtifact(bytes);
+  assert.deepEqual(parsed.notationTiming, { ticksPerQuarterNote: 1000, timeSignatures: [
+    { tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 },
+    { tick: 1000, sourceTrackIndex: 1, numerator: 5, denominatorPower: 2 },
+    { tick: 3000, sourceTrackIndex: 0, numerator: 6, denominatorPower: 3 },
+    { tick: 3000, sourceTrackIndex: 0, numerator: 7, denominatorPower: 3 },
+  ] });
+  assert.deepEqual(parsed.timing, { tempoEventCount: 0, timeSignatureEventCount: 4 });
+  assert.deepEqual(bytes, original);
 });
 
 test("artifact parsing keeps strict format/header, track/note/event/duration bounds and error messages", () => {

@@ -3,6 +3,8 @@ import test from "node:test";
 import { URL } from "node:url";
 import { runAgentFlow } from "../../../../src/app/agent-flow.js";
 import { readSessionAudioArtifact, savePluginAudioArtifact } from "../../../../src/storage/audio-artifacts.js";
+import { saveMidiArtifact } from "../../../../src/storage/midi-artifacts.js";
+import { midiBytes, meta, endTrack, noteTrack } from "../../../attachments/support/midi-test-helpers.js";
 import { createSession, listSessions } from "../../../../src/storage/sessions.js";
 import { isMaterialLibraryResponse } from "../../../../src/ui/client/wire-contracts/material-library.js";
 import type { ChatDialogState } from "../../../../src/ui/chat-state.js";
@@ -75,6 +77,21 @@ test("the Material Library bridge enforces active chat writes and streams exact 
       assert.deepEqual(removed, { sessionId: destination.id, removed: true });
       assert.equal((await fetch(file)).status, 404);
       assert.deepEqual((await readSessionAudioArtifact(h.storage, destination.id, used.artifact.id, h.signal)).bytes, bytes);
+      const midi = await saveMidiArtifact(h.storage, destination.id, { connectionId: "generator", serverId: "midi", toolName: "make",
+        label: "Changing meter", signal: h.signal, bytes: midiBytes({ division: 1000, tracks: [
+          [...meta(0, 0x58, [3, 2, 24, 8]), ...meta(3000, 0x58, [6, 3, 24, 8]), ...endTrack(3000)],
+          noteTrack({ durationTicks: 6000 }),
+        ] }) });
+      const midiFavorite = await (await post({ action: "favorite", sessionId: destination.id, artifact: { kind: "midi", id: midi.id } })).json();
+      assert.ok(isMaterialLibraryResponse(midiFavorite) && "favoriteId" in midiFavorite);
+      const midiDetail = await (await post({ action: "inspect", sessionId: destination.id, id: midiFavorite.favoriteId })).json();
+      assert.ok(isMaterialLibraryResponse(midiDetail) && "detail" in midiDetail);
+      assert.deepEqual(midiDetail.detail.midi?.notationTiming, { ticksPerQuarterNote: 1000, timeSignatures: [
+        { tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 },
+        { tick: 3000, sourceTrackIndex: 0, numerator: 6, denominatorPower: 3 },
+      ] });
+      assert.equal(isMaterialLibraryResponse({ ...midiDetail, detail: { ...midiDetail.detail,
+        midi: { ...midiDetail.detail.midi, notationTiming: { ticksPerQuarterNote: 0, timeSignatures: [] } } } }), false);
     },
   } } as never, interaction, { renderHtml: () => "<html></html>" });
 });

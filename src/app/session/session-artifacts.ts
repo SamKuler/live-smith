@@ -13,6 +13,7 @@ import { normalizeSearchQuery, searchTextMatches } from "./search-contracts.js";
 import { uiCatalogs } from "../../ui/i18n/messages.js";
 import { listDeviceParameterApplications, listDeviceParameterArtifacts, readDeviceParameterArtifact } from "../../storage/device-parameter-artifacts.js";
 import type { DeviceParameterSnapshot } from "../../agent/device-parameter-contracts.js";
+import type { MidiNotationTiming } from "../../attachments/midi-notation.js";
 
 export const ARTIFACT_PAGE_SIZE = 24;
 export interface ArtifactOperationRecord {
@@ -44,7 +45,7 @@ export interface SessionArtifact {
   history?: ArtifactOperationRecord[];
   audio?: { byteLength: number; durationSeconds: number; mediaType: "audio/wav" | "audio/mpeg"; sampleRate: number; channels: number; jobId?: string };
   midi?: { durationBeats: number; noteCount: number; parts: MidiArtifactPartSummary[];
-    notes: (MidiPreviewNote & { partId: string })[]; omittedNoteCount: number };
+    notes: (MidiPreviewNote & { partId: string })[]; omittedNoteCount: number; notationTiming?: MidiNotationTiming };
   tool?: { description: string; inputKind: "none" | "midi" };
   toolRun?: { toolArtifactId: string; runId: string; name?: string; version?: number };
   deviceParameters?: { parameterCount: number; target: DeviceParameterSnapshot["target"]; source: "captured" | "model" | "mcp"; parameters?: DeviceParameterSnapshot["parameters"] };
@@ -285,11 +286,14 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
 
 async function hydrateMidiArtifact(input: SessionInput, artifact: SessionArtifact, maximumNotes = MAX_MIDI_ARTIFACT_OVERVIEW_NOTES): Promise<SessionArtifact> {
   const { parsed } = await readMidiArtifact(input.storageDirectory, input.sessionId, artifact.ref.id, input.signal);
-  return { ...artifact, midi: midiArtifactPreview(parsed, maximumNotes) };
+  const midi = midiArtifactPreview(parsed, maximumNotes);
+  if (maximumNotes === MAX_MIDI_ARTIFACT_OVERVIEW_NOTES) delete midi.notationTiming;
+  return { ...artifact, midi };
 }
 
 export function midiArtifactPreview(parsed: ParsedMidiArtifact, maximumNotes: number): NonNullable<SessionArtifact["midi"]> {
   return { durationBeats: parsed.durationBeats, noteCount: parsed.notes.length,
+    notationTiming: parsed.notationTiming,
     parts: midiArtifactPartSummaries(parsed), notes: parsed.parts.flatMap((part) => part.notes.map((note) => ({ ...note, partId: part.id })))
       .sort((a, b) => a.startTime - b.startTime || a.pitch - b.pitch || a.partId.localeCompare(b.partId)).slice(0, maximumNotes),
     omittedNoteCount: Math.max(0, parsed.notes.length - maximumNotes) };

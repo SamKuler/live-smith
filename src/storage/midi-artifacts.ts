@@ -10,6 +10,7 @@ import { TextDecoder, isDeepStrictEqual } from "node:util";
 
 import { AttachmentProcessingError } from "../attachments/contracts.js";
 import { parseStandardMidi } from "../attachments/midi.js";
+import type { MidiNotationTiming } from "../attachments/midi-notation.js";
 import { isSafePluginId } from "../plugins/contracts.js";
 import { throwIfAborted } from "../runtime/host.js";
 import { isMissingFileError } from "./errors.js";
@@ -79,6 +80,7 @@ export interface ParsedMidiArtifact {
   notes: NoteDescription[];
   parts: MidiArtifactPart[];
   timing: { tempoEventCount: number; timeSignatureEventCount: number };
+  notationTiming: MidiNotationTiming;
 }
 
 /** A note-bearing SMF track/channel pair. Identity is independent of names. */
@@ -137,6 +139,10 @@ export function parseMidiArtifact(bytes: Uint8Array, signal?: AbortSignal): Pars
     trackCount,
     ticksPerQuarterNote,
     durationBeats,
+    notationTiming: { ticksPerQuarterNote, timeSignatures: midi.tracks.flatMap(track => track.events.flatMap(event =>
+      event.type === "time_signature" ? [{ tick: event.tick, sourceTrackIndex: track.index,
+        numerator: event.numerator, denominatorPower: event.denominatorPower }] : []))
+      .sort((left, right) => left.tick - right.tick || left.sourceTrackIndex - right.sourceTrackIndex) },
     parts: midi.tracks.flatMap((track) => [...new Set(track.notes.map((note) => note.channel))]
       .sort((a, b) => a - b).map((channel) => ({
         id: `track-${track.index}-channel-${channel}`,
