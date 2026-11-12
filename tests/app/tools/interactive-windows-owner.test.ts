@@ -106,7 +106,8 @@ test('native tool owner shares chat fences and closes on deletion while cancelli
   const signal = new AbortController().signal;
   const binding = { sessionId: session.id, artifact: { kind: 'midi' as const, id: saved.artifactRef } };
   await nativeInput!.authorizeArtifactClaim!(binding, signal);
-  const exported = await nativeInput!.prepareArtifact(binding, signal);
+  const prepareArtifact = nativeInput!.prepareArtifact; assert.ok(prepareArtifact);
+  const exported = await prepareArtifact(binding, signal);
   try { assert.deepEqual(new Uint8Array(await readFile(exported.filePath)), (await readMidiArtifact(directory, session.id, saved.artifactRef)).bytes); }
   finally { await exported.discard(); }
   const unsaved = await client!.call('run');

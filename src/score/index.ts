@@ -3,6 +3,7 @@ import type { Document, Element } from '@xmldom/xmldom';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
+import { uiMessage } from '../i18n/ui-message.js';
 
 const stepOffsets = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
@@ -16,19 +17,19 @@ export interface IndexedScoreNote {
 
 function decimal(value: string | undefined, label: string): Fraction {
   if (value === undefined || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value.trim()) || !Number.isFinite(Number(value))) {
-    throw new ScoreError('invalid-musicxml', `MusicXML ${label} must be a finite decimal.`);
+    throw new ScoreError('invalid-musicxml', uiMessage('MusicXML {label} must be a finite decimal.', { label: uiMessage(label) }));
   }
   return new Fraction(value.trim());
 }
 function positive(value: string | undefined, label: string): Fraction {
   const result = decimal(value, label);
-  if (result.compare(0) <= 0) throw new ScoreError('invalid-musicxml', `MusicXML ${label} must be positive.`);
+  if (result.compare(0) <= 0) throw new ScoreError('invalid-musicxml', uiMessage('MusicXML {label} must be positive.', { label: uiMessage(label) }));
   return result;
 }
 function integer(value: string | undefined, fallback: number, label: string, minimum = 1): number {
   if (value === undefined) return fallback;
   const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed < minimum) throw new ScoreError('invalid-musicxml', `MusicXML ${label} is invalid.`);
+  if (!Number.isSafeInteger(parsed) || parsed < minimum) throw new ScoreError('invalid-musicxml', uiMessage('MusicXML {label} is invalid.', { label: uiMessage(label) }));
   return parsed;
 }
 

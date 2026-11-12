@@ -42,6 +42,9 @@ static NSDictionary *readMessage(void) {
 @property(strong) NSMutableDictionary<NSString *, NSDictionary *> *claims;
 @property(strong) NSString *activeDrag;
 @property(strong) NSSavePanel *scoreSavePanel;
+@property(strong) NSAlert *confirmationPanel;
+@property(copy) void (^confirmationCompletion)(BOOL);
+@property(strong) NSDictionary<NSString *, NSString *> *confirmationLabels;
 @property(strong) NSTimer *parentWatch;
 @property(assign) pid_t parent;
 @property(assign) BOOL ready;
@@ -68,10 +71,11 @@ static NSDictionary *readMessage(void) {
   if (json) [self.webView evaluateJavaScript:[NSString stringWithFormat:@"window.LiveSmithNativeDrag?.receive(%@)", json] completionHandler:nil];
 }
 - (void)terminate {
-  self.allowClose = YES; [self cancelScoreSave]; [NSApp terminate:nil];
+  self.allowClose = YES; [self cancelConfirmation]; [self cancelScoreSave]; [NSApp terminate:nil];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   self.files = [NSMutableDictionary new]; self.claims = [NSMutableDictionary new];
+  self.confirmationLabels = @{@"confirm": @"Continue", @"cancel": @"Cancel"};
   self.window = [[ChatWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1040, 720)
     styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
     backing:NSBackingStoreBuffered defer:NO];
@@ -120,6 +124,7 @@ static NSDictionary *readMessage(void) {
     }
   });
 }
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation { [self cancelConfirmation]; }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
   if (self.ready || ![self allowedDocument:webView.URL]) return;
   [webView evaluateJavaScript:@"typeof window.LiveSmithUI?.requestClose === 'function'" completionHandler:^(id value, NSError *error) {
@@ -137,11 +142,13 @@ static NSDictionary *readMessage(void) {
   self.allowClose = YES;
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender {
+  [self cancelConfirmation];
   if (self.allowClose || [self.documentRole isEqual:@"tool"]) return YES;
   if (!self.ready) { [self cancelStartup]; return YES; }
   [self requestClose]; return NO;
 }
 - (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+  [self cancelConfirmation];
   if (self.allowClose || [self.documentRole isEqual:@"tool"]) return NSTerminateNow;
   if (!self.ready) { [self cancelStartup]; return NSTerminateNow; }
   [self requestClose]; return NSTerminateCancel;
@@ -160,8 +167,33 @@ static NSDictionary *readMessage(void) {
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)windowFeatures {
   [self openExternal:action]; return nil;
 }
+- (void)finishConfirmation:(BOOL)accepted {
+  void (^completion)(BOOL) = self.confirmationCompletion;
+  self.confirmationPanel = nil; self.confirmationCompletion = nil;
+  if (completion) completion(accepted);
+}
+- (void)cancelConfirmation {
+  NSAlert *panel = self.confirmationPanel;
+  if (!panel) return;
+  NSWindow *parent = panel.window.sheetParent;
+  if (parent) [parent endSheet:panel.window returnCode:NSAlertSecondButtonReturn];
+  if (self.confirmationPanel == panel) [self finishConfirmation:NO];
+}
+- (void)webView:(WKWebView *)webView runJavaScriptConfirmPanelWithMessage:(NSString *)message initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(BOOL))completionHandler {
+  if (!frame.mainFrame || ![self allowedDocument:frame.request.URL] || ![self allowedDocument:webView.URL] ||
+      self.allowClose || !self.window.visible || self.confirmationPanel) { completionHandler(NO); return; }
+  NSAlert *panel = [NSAlert new];
+  panel.messageText = self.window.title; panel.informativeText = message;
+  [panel addButtonWithTitle:self.confirmationLabels[@"confirm"]];
+  NSButton *cancel = [panel addButtonWithTitle:self.confirmationLabels[@"cancel"]]; cancel.keyEquivalent = @"\e";
+  self.confirmationPanel = panel; self.confirmationCompletion = completionHandler;
+  [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+    if (self.confirmationPanel != panel) return;
+    [self finishConfirmation:response == NSAlertFirstButtonReturn && !self.allowClose && [self allowedDocument:self.webView.URL]];
+  }];
+}
 - (void)webView:(WKWebView *)webView runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters initiatedByFrame:(WKFrameInfo *)frame completionHandler:(void (^)(NSArray<NSURL *> *))completionHandler {
-  if (!frame.mainFrame || ![self.documentRole isEqual:@"chat"] || ![self allowedDocument:frame.request.URL]) { completionHandler(nil); return; }
+  if (!frame.mainFrame || ![@[@"chat", @"score"] containsObject:self.documentRole] || ![self allowedDocument:frame.request.URL]) { completionHandler(nil); return; }
   NSOpenPanel *panel = [NSOpenPanel openPanel]; panel.allowsMultipleSelection = parameters.allowsMultipleSelection;
   panel.canChooseDirectories = parameters.allowsDirectories; panel.canChooseFiles = YES;
   [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) { completionHandler(response == NSModalResponseOK ? panel.URLs : nil); }];
@@ -177,8 +209,8 @@ static NSDictionary *readMessage(void) {
   self.scoreSavePanel = nil;
   [panel cancel:nil];
 }
-- (void)windowWillClose:(NSNotification *)notification { [self cancelScoreSave]; }
-- (void)applicationWillTerminate:(NSNotification *)notification { [self cancelScoreSave]; }
+- (void)windowWillClose:(NSNotification *)notification { [self cancelConfirmation]; [self cancelScoreSave]; }
+- (void)applicationWillTerminate:(NSNotification *)notification { [self cancelConfirmation]; [self cancelScoreSave]; }
 - (void)saveScoreFile:(NSDictionary *)body {
   id identifier = body[@"id"];
   if (![identifier isKindOfClass:NSString.class] || [identifier length] == 0 || [identifier length] > 128 ||
@@ -215,8 +247,8 @@ static NSDictionary *readMessage(void) {
 - (void)updateMenuLabels:(id)payload {
   if (![payload isKindOfClass:NSDictionary.class]) return;
   NSDictionary *labels = payload;
-  if (labels.count != self.localizedMenuItems.count) return;
-  for (NSString *key in self.localizedMenuItems) {
+  if (labels.count != self.localizedMenuItems.count + 2) return;
+  for (NSString *key in [self.localizedMenuItems.allKeys arrayByAddingObjectsFromArray:@[@"confirm", @"cancel"]]) {
     id title = labels[key];
     if (![title isKindOfClass:NSString.class] || [title length] == 0 || [title length] > 128) return;
   }
@@ -225,6 +257,11 @@ static NSDictionary *readMessage(void) {
     item.title = labels[key];
     item.submenu.title = labels[key];
   }
+  self.confirmationLabels = @{@"confirm": labels[@"confirm"], @"cancel": labels[@"cancel"]};
+  if (self.confirmationPanel) {
+    self.confirmationPanel.buttons[0].title = labels[@"confirm"];
+    self.confirmationPanel.buttons[1].title = labels[@"cancel"];
+  }
 }
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
   if (!message.frameInfo.mainFrame || ![self allowedDocument:message.frameInfo.request.URL] || ![self allowedDocument:self.webView.URL] || ![message.body isKindOfClass:NSDictionary.class]) return;
@@ -232,11 +269,11 @@ static NSDictionary *readMessage(void) {
   if ([message.name isEqualToString:@"scoreFile"]) { [self saveScoreFile:body]; return; }
   if ([message.name isEqualToString:@"live"]) {
     if ([body[@"method"] isEqual:@"close_and_send"]) [self terminate];
-    else if ([body[@"method"] isEqual:@"update_tool_title"] && [self.documentRole isEqual:@"tool"]) {
+    else if ([body[@"method"] isEqual:@"update_document_title"] && [@[@"tool", @"score"] containsObject:self.documentRole]) {
       id params = body[@"params"];
       if ([params isKindOfClass:NSArray.class] && [params count] == 1) {
         id name = [params firstObject];
-        if ([name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 120 && [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound)
+        if ([name isKindOfClass:NSString.class] && [name length] > 0 && [name length] + [@" — Live Smith" length] <= 160 && [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound)
           self.window.title = [name stringByAppendingString:@" — Live Smith"];
       }
     }
@@ -297,9 +334,9 @@ int main(void) {
     NSDictionary *request = readMessage();
     if (![request[@"protocol"] isEqual:@1] || ![request[@"url"] isKindOfClass:NSString.class]) return 1;
     NSString *role = request[@"role"] ?: @"chat", *title = request[@"title"] ?: @"Live Smith";
-    if (![@[@"chat", @"tool"] containsObject:role] || ![title isKindOfClass:NSString.class] || title.length > 160 || [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return 1;
+    if (![@[@"chat", @"tool", @"score"] containsObject:role] || ![title isKindOfClass:NSString.class] || title.length > 160 || [title rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return 1;
     NSURL *url = [NSURL URLWithString:request[@"url"]];
-    if (![url.scheme isEqual:@"http"] || ![@[@"127.0.0.1",@"localhost"] containsObject:url.host] || !url.port || ![url.path isEqual:[role isEqual:@"tool"] ? @"/tool" : @"/chat"] || url.user || url.password) return 1;
+    if (![url.scheme isEqual:@"http"] || ![@[@"127.0.0.1",@"localhost"] containsObject:url.host] || !url.port || ![url.path isEqual:[@"/" stringByAppendingString:role]] || url.user || url.password) return 1;
     NSApplication *app = NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyRegular];
     NativeChat *delegate = [NativeChat new]; delegate.chatURL = url; delegate.documentRole = role; delegate.documentTitle = title;
     if (![delegate allowedDocument:url]) return 1; app.delegate = delegate; [app run];

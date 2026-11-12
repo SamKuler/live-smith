@@ -60,6 +60,10 @@ export class ScoreDraftStorageError extends Error {
   }
 }
 
+export class ScoreDraftRevisionError extends ScoreDraftStorageError {
+  constructor() { super('The score draft revision changed. Reload before saving.'); this.name = 'ScoreDraftRevisionError'; }
+}
+
 export async function createScoreDraft(directory: string | undefined, sessionId: string, input: CreateScoreDraftInput): Promise<ScoreDraftSummary> {
   requireDirectory(directory);
   const { id, projectKey } = input;
@@ -150,7 +154,7 @@ export async function saveScoreDraft(directory: string | undefined, sessionId: s
       return previous.summary;
     }
     if (expectedRevision !== previous.summary.revision || document.revision <= previous.summary.revision) {
-      throw new ScoreDraftStorageError('The score draft revision changed. Reload before saving.');
+      throw new ScoreDraftRevisionError();
     }
     const summary = summarize(sessionId, id, document, previous.summary.original);
     await persistTransientSessionInTransaction(transaction, directory, sessionId);
@@ -234,12 +238,12 @@ function snapshotOriginal(value: CreateScoreDraftInput['original']): { metadata:
   return { metadata, bytes };
 }
 function summarize(sessionId: string, id: string, document: ScoreDocument, original?: ScoreOriginalMetadata): ScoreDraftSummary {
-  const title = Array.from(inspectScoreDocument(document).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim() || 'Untitled score').slice(0, 256).join('');
+  const title = Array.from(inspectScoreDocument(document).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join('');
   return { id, sessionId, title, revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
 }
 function parseSummary(value: unknown, sessionId: string, id: string): ScoreDraftSummary {
   if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...(Object.hasOwn(value, 'original') ? ['original'] : [])]) ||
-      value.id !== id || value.sessionId !== sessionId || !isText(value.title, 1024) || !isRevision(value.revision) ||
+      value.id !== id || value.sessionId !== sessionId || typeof value.title !== 'string' || Buffer.byteLength(value.title) > 1024 || /[\u0000-\u001f\u007f]/u.test(value.title) || !isRevision(value.revision) ||
       typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt)) || value.original !== undefined && !isOriginal(value.original)) {
     throw new ScoreDraftStorageError();
   }

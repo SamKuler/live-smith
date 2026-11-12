@@ -73,5 +73,9 @@ export function serializeMusicXml(document: Document): string {
     if (node.nodeType === 7 && node.nodeName === 'xml') document.removeChild(node);
     node = next;
   }
-  return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(document);
+  try {
+    return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(document, { requireWellFormed: true });
+  } catch {
+    throw new ScoreError('invalid-musicxml', 'MusicXML contains characters or markup that cannot be saved.');
+  }
 }

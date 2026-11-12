@@ -90,6 +90,23 @@ test('pending mutations block duplicate submissions and rejected edits retain th
   assert.equal(h.control('Delete note').disabled, false);
 });
 
+test('score shortcuts belong to the canvas and respect a child that already handled the event', async t => {
+  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
+  const toolbarControl = h.control('Set pitch');
+  for (const [key, ctrlKey] of [['a', true], ['Escape', false], ['Delete', false], ['Backspace', false], ['ArrowDown', false]] as const) {
+    toolbarControl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
+    await h.view.whenIdle();
+    assert.deepEqual([...h.view.selection()], ['melody']); assert.equal(h.calls.length, 0);
+  }
+  const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!;
+  canvas.addEventListener('keydown', event => event.preventDefault(), { once: true });
+  canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+  await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  await h.key('ArrowUp'); assert.equal(h.calls.length, 1);
+  toolbarControl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true }));
+  await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+});
+
 test('text-field keys keep native editing and newer host snapshots invalidate deleted selections', async t => {
   const h = harness(t); await h.view.whenIdle(); await h.clickNote('chord');
   const octave = h.view.element.querySelector<HTMLInputElement>('input[name=octave]')!;

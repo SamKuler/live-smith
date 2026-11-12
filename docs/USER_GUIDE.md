@@ -453,6 +453,8 @@ shown as the source.
 按当前原始输入或结果选择导出。PDF 使用白底黑色矢量谱面与 A4 纵向分页；SVG 将
 A4 页面纵向排列在一个独立文档中；MusicXML 以 UTF-8 保存完整记谱数据，供乐谱软件
 继续编辑。文件名和文件元数据保留标题，PDF 与 SVG 谱面正文显示乐谱内容。
+PDF 标准字体支持的文字可选取和搜索；其他文字段使用系统字体以 600 DPI 图像保留外观，
+这些文字段在 PDF 中仅供阅读。谱线和音符保持矢量，SVG 与 MusicXML 保留原始文字。
 原生窗口打开系统保存对话框，浏览器使用下载。导出最多处理 1024 个来源小节和
 65536 个记谱事件及符头的合计工作量，文件上限为 32 MiB；超出范围时显示错误，
 可缩短 MIDI 片段后重试。
@@ -483,6 +485,24 @@ use a separate native window on supported macOS versions, with a browser
 fallback on Windows. Use the system close button or close the browser tab to
 exit an unresponsive tool. **Reload interface** is available after an
 interface error. **Continue in chat** selects the exact tool version to revise.
+
+## 独立乐谱编辑器
+
+在 Live 的 MIDI 轨道上打开右键菜单，选择 **乐谱编辑器**。工作区独立于聊天窗口，
+同一会话再次打开时会回到已有窗口。macOS 可使用原生窗口，系统浏览器也可承载编辑器。
+
+**文件**菜单支持新建钢琴双谱表、吉他六线谱和低音谱表，设置标题、小节数和拍号，
+或导入 MIDI、MusicXML、XML、MXL。导入原件随草稿保存在本地；MIDI 保留原始演奏时间、
+力度及其他事件，谱面中的量化用于记谱。已保存乐谱列表用于切换当前会话的草稿。
+
+点击音符后可设置音高、添加和弦音或删除音符。选择休止符后设置音高可输入新音符。
+Shift 选择一段，Command/Ctrl 点击增减选择；谱面内的上下方向键按半音移调，配合
+Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。无法直接命中的
+谱面元素可通过工具栏的音符选择列表定位。
+
+每次编辑自动保存到当前草稿。保存失败时保留当前内容，可选择 **重试保存**，或先导出
+当前乐谱。**重新载入已保存乐谱**用于恢复磁盘中的版本，放弃未保存修改前会要求确认。
+导出菜单提供完整文档的 MusicXML、SVG 和 PDF，保留标题、作者与受支持的谱面标注。
 
 ## Audio services
 

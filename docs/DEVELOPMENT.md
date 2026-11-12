@@ -165,6 +165,18 @@ DOM 测试覆盖坐标域、缩放和定位交互。
 检查窗口布局时使用实际浏览器，检查 macOS 原生关闭与 MIDI 拖出时使用 Ableton Live
 宿主。窗口测试使用测试 Session；实际拖出前准备独立测试工程。
 
+### 乐谱编辑器验证
+
+`tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
+`tests/app/score/` 使用临时存储及真实 loopback HTTP/WebSocket 检查文件导入、草稿恢复、
+修订冲突、未知写入结果与窗口关闭；`tests/ui/score/` 驱动实际文档脚本和 OSMD，验证
+音符选择、控件、菜单键盘归属及编辑请求。原生程序的文件选择和系统确认框需另行在
+WKWebView 中验收，协议测试与编译只覆盖对应边界。
+
+浏览器验收包含导入 MIDI/MusicXML、修改音高、撤销重做、刷新恢复、新建和切换草稿，
+并检查宽窗口与 480px 窄窗口下的文件菜单位置。PDF、SVG 和 MusicXML 应从实际导出入口
+生成后重新读取；PDF 需渲染页面检查文字、符号与分页。
+
 ### MCP 服务验证
 
 对外 MCP 使用官方 Server 与 Node Adapter，官方 Client 用于互操作验证；

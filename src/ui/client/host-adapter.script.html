@@ -15,8 +15,8 @@
 
         return {
           canClose: isModal,
-          updateToolTitle(name) {
-            if (isNative && isWebKit) sendMessage({ method: "update_tool_title", params: [name] });
+          updateDocumentTitle(name) {
+            if (isNative && isWebKit) sendMessage({ method: "update_document_title", params: [name] });
           },
           refreshLocale() {
             if (!isNative || !isWebKit) return;
@@ -35,6 +35,8 @@
                 copy: t("Copy"),
                 paste: t("Paste"),
                 selectAll: t("Select All"),
+                confirm: t("Continue"),
+                cancel: t("Cancel"),
               }],
             });
             lastMenuLocale = locale;

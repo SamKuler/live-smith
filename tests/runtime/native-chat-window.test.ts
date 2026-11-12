@@ -31,6 +31,16 @@ async function waitFor<T>(read: () => T | undefined): Promise<T> {
 }
 const input = { sessionId: "session-one", artifact: { kind: "midi" as const, id: "midi-one" } };
 
+test('native score windows without artifact export authority reject drag preparation', async () => {
+  const p = processFixture();
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => p.child as unknown as ChildProcessWithoutNullStreams });
+  const window = await host.open({ url: url.replace('/chat?', '/score?'), role: 'score' });
+  try {
+    p.send({ type: 'prepare', id: 'unavailable', ...input });
+    assert.deepEqual(await waitFor(() => p.messages.find(message => message.id === 'unavailable')), { type: 'prepare_failed', id: 'unavailable' });
+  } finally { window.close(); await window.closed; }
+});
+
 test("native chat stages and removes its bundled app within the host temporary directory", async t => {
   const temporaryDirectory = await fs.mkdtemp(path.join(tmpdir(), "native-chat-host-"));
   t.after(() => fs.rm(temporaryDirectory, { recursive: true, force: true }));
@@ -43,6 +53,7 @@ test("native chat stages and removes its bundled app within the host temporary d
   });
   const window = await host.open({ url, prepareArtifact: async () => { throw new Error("Unexpected drag request"); } });
   try {
+    assert.deepEqual(p.messages[0], { protocol: 1, url, role: 'chat', title: 'Live Smith' });
     const app = path.join(executable, "..", "..", "..");
     assert.equal(path.dirname(path.dirname(app)), temporaryDirectory);
     assert.equal(path.basename(app), "Live Smith.app");
@@ -195,6 +206,43 @@ test('native tool role admits only its fixed route and bounded title, focus and 
   assert.equal(p.messages[0]!.role, 'tool'); assert.equal(p.messages[0]!.title, '节奏 — Live Smith');
   window.focus?.(); assert.deepEqual(p.messages.at(-1), { type: 'focus' });
   window.close(); await window.closed; assert.equal(p.child.killed, true);
+});
+
+test('native score role forwards its own route and title while rejecting role and token mismatches before launch', async () => {
+  const p = processFixture(); let launches = 0;
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: () => { launches++; return p.child as unknown as ChildProcessWithoutNullStreams; } });
+  const scoreUrl = url.replace('/chat?', '/score?');
+  const prepareArtifact = async () => { throw new Error('Unexpected file request'); };
+  await assert.rejects(host.open({ url: scoreUrl, prepareArtifact }));
+  for (const role of ['chat', 'tool'] as const) await assert.rejects(host.open({ url: scoreUrl, role, prepareArtifact }));
+  for (const target of [url, url.replace('/chat?', '/tool?'), scoreUrl.replace('/score?', '/score/part?'), `${scoreUrl}&token=second`, `${scoreUrl}&extra=value`, `${scoreUrl}#fragment`]) {
+    await assert.rejects(host.open({ url: target, role: 'score', prepareArtifact }));
+  }
+  for (const title of ['Bad\ntitle', 'x'.repeat(161)]) await assert.rejects(host.open({ url: scoreUrl, role: 'score', title, prepareArtifact }));
+  assert.equal(launches, 0);
+  const window = await host.open({ url: scoreUrl, role: 'score', title: '乐谱 — Live Smith', prepareArtifact });
+  assert.deepEqual(p.messages[0], { protocol: 1, url: scoreUrl, role: 'score', title: '乐谱 — Live Smith' });
+  window.focus?.(); assert.deepEqual(p.messages.at(-1), { type: 'focus' });
+  window.close(); await window.closed; assert.equal(p.child.killed, true);
+});
+
+test('native score startup cancellation aborts pending preparation and removes its staged executable', async () => {
+  const p = processFixture(false);
+  let executable = '', preparationSignal: AbortSignal | undefined;
+  const host = createNativeChatHost({ platform: 'darwin', osRelease: '23.0.0', capsule, launch: file => { executable = file; return p.child as unknown as ChildProcessWithoutNullStreams; } });
+  const opening = host.open({ url: url.replace('/chat?', '/score?'), role: 'score',
+    prepareArtifact: async (_input, signal) => {
+      preparationSignal = signal;
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    },
+  });
+  const rejected = assert.rejects(opening, { name: 'NativeChatCancelledError' });
+  await waitFor(() => p.messages.find(message => message.protocol === 1));
+  p.send({ type: 'prepare', id: 'pending-score-midi', ...input });
+  await waitFor(() => preparationSignal);
+  p.send({ type: 'cancelled' }); await rejected;
+  assert.equal(preparationSignal!.aborted, true); assert.equal(p.child.killed, true);
+  await assert.rejects(fs.stat(executable), { code: 'ENOENT' });
 });
 
 test('each cached token claim reauthorizes its prepared binding and failed reuse preserves a previously retained copy', async () => {

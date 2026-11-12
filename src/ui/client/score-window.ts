@@ -1,0 +1,263 @@
+import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../score-state.js';
+import type { UiMessage } from '../../i18n/ui-message.js';
+import { createScoreWorkspace } from './score/workspace.js';
+import { createScoreCanvas } from './score/canvas.js';
+import { createMusicXmlScoreFile, type ScoreFile } from './notation/export.js';
+import { createScoreExportMenu } from './notation/export-menu.js';
+import { saveScoreFile } from './notation/save-file.js';
+import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
+
+const browser = window as typeof window & {
+  __LIVE_SMITH_SCORE__: ScoreDocumentConfiguration;
+  LiveSmithUI?: { requestClose(): Promise<void> };
+  LiveSmithHostAdapter?: { refreshLocale(): void; updateDocumentTitle(name: string): void; closeWithResult(result: unknown): void };
+};
+const configuration = browser.__LIVE_SMITH_SCORE__;
+const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean };
+const t = (source: string) => localization.t(source);
+const scoreTitle = (title: string) => title || t('Untitled score');
+const root = document.getElementById('scoreWindow')!;
+const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/channel?token=${encodeURIComponent(configuration.token)}`);
+let snapshot: ScoreWindowSnapshot | undefined, workspace: ReturnType<typeof createScoreWorkspace> | undefined;
+let connected = false, serial = 0, fileBusy = false, fileMutation = false, closing = false, mutations = 0;
+let closeTask: Promise<void> | undefined, exportController: AbortController | undefined;
+let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
+let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
+const pending = new Map<string, { resolve(value: ScoreWindowSnapshot): void; reject(reason: Error): void }>();
+
+const controls = document.createElement('div'); controls.className = 'score-file-controls';
+const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
+const fileButton = button('File'); fileButton.setAttribute('aria-expanded', 'false'); fileButton.setAttribute('aria-controls', 'scoreFilePanel');
+const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true;
+const fileActions = document.createElement('div'); fileActions.className = 'score-file-actions';
+const newButton = button('New score'), importButton = button('Import score'); fileActions.append(newButton, importButton);
+const drafts = document.createElement('select'); drafts.name = 'score-draft';
+const draftField = field('Saved scores', drafts);
+const reload = button('Reload saved score'); reload.classList.add('score-reload');
+const upload = document.createElement('input'); upload.type = 'file'; upload.accept = '.mid,.midi,.xml,.musicxml,.mxl'; upload.hidden = true;
+const form = document.createElement('form'); form.className = 'score-new-form'; form.hidden = true;
+const title = document.createElement('input'); title.name = 'title'; title.required = true; title.maxLength = 240;
+const kind = document.createElement('select'); kind.name = 'kind';
+for (const [value, label] of [['piano', 'Piano'], ['guitar', 'Guitar'], ['bass', 'Bass']]) {
+  const option = document.createElement('option'); option.value = value!; option.dataset.text = label!; kind.append(option);
+}
+const measures = numberInput('measures', '8', 1, 1024), beats = numberInput('beats', '4', 1, 32);
+const beatType = document.createElement('select'); beatType.name = 'beatType';
+for (const value of [1, 2, 4, 8, 16, 32]) { const option = document.createElement('option'); option.value = option.textContent = String(value); beatType.append(option); }
+beatType.value = '4';
+const meter = document.createElement('div'); meter.className = 'score-meter'; meter.append(field('Beats', beats), field('Beat unit', beatType));
+const formActions = document.createElement('div'); formActions.className = 'score-form-actions';
+const cancelNew = button('Cancel'), create = button('Create score'); create.type = 'submit'; create.className = 'primary';
+formActions.append(cancelNew, create);
+form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
+panel.append(fileActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
+const saveState = document.createElement('span'); saveState.className = 'score-save-state';
+const retry = button('Retry save'); retry.hidden = true; saveState.append(retry);
+const exportMenu = createScoreExportMenu(format => { void exportScore(format); }); exportMenu.element.hidden = false;
+const cancelExport = button('Cancel export'); cancelExport.hidden = true;
+controls.append(fileControl, exportMenu.element, cancelExport, saveState);
+
+function button(label: string): HTMLButtonElement {
+  const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
+}
+function field(label: string, input: HTMLElement): HTMLLabelElement {
+  const element = document.createElement('label'), caption = document.createElement('span'); caption.dataset.text = label; caption.textContent = t(label); element.append(caption, input); return element;
+}
+function numberInput(name: string, value: string, min: number, max: number): HTMLInputElement {
+  const element = document.createElement('input'); element.type = 'number'; element.name = name; element.value = value; element.min = String(min); element.max = String(max); element.step = '1'; element.required = true; return element;
+}
+function showError(reason: unknown) {
+  const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : t('The score could not be updated. Try again.');
+  if (workspace) workspace.showError(new Error(message));
+  else { const status = document.getElementById('scoreStartup'); if (status) { status.textContent = message; status.setAttribute('role', 'alert'); } }
+}
+function updateControls() {
+  fileButton.disabled = !connected || !snapshot || fileBusy || closing;
+  retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
+  // Preserve the toolbar row while save state changes.
+  saveState.hidden = retry.hidden;
+  exportMenu.update(Boolean(exportController)); exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
+  cancelExport.hidden = !exportController;
+  if (workspace) {
+    workspace.element.inert = fileBusy || closing;
+    workspace.setReadOnly(!connected);
+  }
+}
+function translate() {
+  for (const node of controls.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
+  workspace?.translate(); exportMenu.update(Boolean(exportController));
+}
+function apply(next: ScoreWindowSnapshot) {
+  if (snapshot && next.sequence <= snapshot.sequence) return;
+  const rebuild = !workspace || next.draft.id !== snapshot?.draft.id || next.workspace.document.revision < (snapshot?.workspace.document.revision ?? 0);
+  snapshot = next; localization.configure(next.uiLanguage); browser.LiveSmithHostAdapter?.refreshLocale();
+  const title = scoreTitle(next.draft.title);
+  document.title = `${title} — Live Smith`; browser.LiveSmithHostAdapter?.updateDocumentTitle(title);
+  if (rebuild) {
+    exportController?.abort(); exportMenu.close(); closePanel();
+    workspace?.dispose();
+    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, canvas: createScoreCanvas,
+      actions: {
+        async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
+        async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
+      },
+    });
+    root.replaceChildren(workspace.element);
+  } else workspace!.update(next.workspace);
+  drafts.replaceChildren(...next.drafts.map(draft => { const option = document.createElement('option'); option.value = draft.id; option.textContent = scoreTitle(draft.title); return option; }));
+  drafts.value = next.draft.id;
+  translate(); updateControls();
+}
+function request(method: string, params: unknown = {}): Promise<ScoreWindowSnapshot> {
+  if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
+  const id = String(++serial);
+  return new Promise((resolve, reject) => {
+    pending.set(id, { resolve, reject });
+    try { socket.send(JSON.stringify({ id, instanceId: configuration.instanceId, method, params })); }
+    catch (reason) { pending.delete(id); reject(reason); }
+  });
+}
+async function mutate(method: string, params: unknown) {
+  ++mutations;
+  try { await request(method, params); return snapshot!.workspace; }
+  finally { --mutations; }
+}
+function closePanel(focus = false) {
+  ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
+  panel.hidden = true; form.hidden = true; fileActions.hidden = draftField.hidden = reload.hidden = false;
+  fileButton.setAttribute('aria-expanded', 'false'); if (focus) fileButton.focus();
+}
+function openPanel() {
+  if (fileButton.disabled) return;
+  stopPanelPositioning?.();
+  const generation = ++panelGeneration;
+  panel.hidden = false; fileButton.setAttribute('aria-expanded', 'true'); newButton.focus();
+  stopPanelPositioning = autoUpdate(fileButton, panel, () => {
+    void computePosition(fileButton, panel, {
+      strategy: 'fixed', placement: 'bottom-end',
+      middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8 }), size({ padding: 8,
+        apply({ availableHeight, availableWidth }) {
+          if (generation !== panelGeneration) return;
+          panel.style.maxHeight = `${Math.max(0, availableHeight)}px`;
+          panel.style.maxWidth = `${Math.max(0, availableWidth)}px`;
+        },
+      })],
+    }).then(({ x, y }) => {
+      if (generation === panelGeneration) Object.assign(panel.style, { left: `${x}px`, top: `${y}px` });
+    }).catch(reason => { if (generation === panelGeneration) showError(reason); });
+  });
+}
+function fileOperation(operation: () => Promise<unknown>, writesDocument = false): Promise<void> {
+  if (fileBusy || closing || !connected || !workspace) return fileIdle;
+  fileBusy = true; fileMutation = writesDocument; updateControls(); workspace.clearError();
+  fileIdle = (async () => {
+    try { await workspace!.whenIdle(); await operation(); closePanel(); }
+    catch (reason) { showError(reason); }
+    finally { fileBusy = false; fileMutation = false; updateControls(); if (snapshot) drafts.value = snapshot.draft.id; }
+  })();
+  return fileIdle;
+}
+async function exportScore(format: ScoreFile['format']) {
+  if (!snapshot || exportController || fileBusy || closing) return;
+  const controller = new window.AbortController(); exportController = controller; updateControls(); workspace?.clearError();
+  try {
+    await workspace?.whenIdle();
+    if (controller.signal.aborted) return;
+    const current = snapshot;
+    const file = await createMusicXmlScoreFile(current.workspace.document.xml, format, scoreTitle(current.draft.title), controller.signal);
+    if (!controller.signal.aborted) await saveScoreFile(file);
+  } catch (reason) { if (!controller.signal.aborted) showError(reason); }
+  finally { if (exportController === controller) exportController = undefined; updateControls(); }
+}
+async function save() {
+  if (!snapshot) return;
+  const { draft, workspace: state } = snapshot;
+  await request('save', { draftId: draft.id, expectedRevision: state.document.revision });
+  if (snapshot.saveState !== 'saved') throw new Error(t('The score could not be saved. Try again.'));
+}
+function requestClose(): Promise<void> {
+  if (closeTask) return closeTask;
+  closeTask = (async () => {
+    closing = true; exportController?.abort(); closePanel(); updateControls();
+    try {
+      await workspace?.whenIdle();
+      // An open/import may own the next document; wait for its complete response.
+      await fileIdle;
+      if (snapshot && (connected || snapshot.saveState === 'unsaved')) await save();
+      if (configuration.native) browser.LiveSmithHostAdapter?.closeWithResult({});
+      else { socket.close(); window.close(); }
+    } catch (reason) { closing = false; updateControls(); showError(reason); }
+    finally { closeTask = undefined; }
+  })();
+  return closeTask;
+}
+
+fileButton.addEventListener('click', () => { if (panel.hidden) openPanel(); else closePanel(); });
+newButton.addEventListener('click', () => {
+  fileActions.hidden = draftField.hidden = reload.hidden = true; form.hidden = false;
+  title.value = ''; title.placeholder = t('Untitled score'); title.focus();
+});
+cancelNew.addEventListener('click', () => { form.hidden = true; fileActions.hidden = draftField.hidden = reload.hidden = false; newButton.focus(); });
+form.addEventListener('submit', event => {
+  event.preventDefault(); if (!form.reportValidity()) return;
+  const options: NewScoreOptions = { title: title.value.trim(), kind: kind.value as NewScoreOptions['kind'], measures: Number(measures.value), meter: { beats: Number(beats.value), beatType: Number(beatType.value) } };
+  void fileOperation(() => request('create', options), true);
+});
+drafts.addEventListener('change', () => { const draftId = drafts.value; if (draftId !== snapshot?.draft.id) void fileOperation(() => request('open', { draftId })); });
+reload.addEventListener('click', () => {
+  if (snapshot?.saveState === 'unsaved' && !window.confirm(t('Discard unsaved changes and reload the saved score?'))) return;
+  void fileOperation(() => request('reload', { draftId: snapshot!.draft.id }));
+});
+importButton.addEventListener('click', () => { closePanel(); upload.click(); });
+upload.addEventListener('change', () => {
+  const file = upload.files?.[0]; upload.value = ''; if (!file) return;
+  void fileOperation(async () => {
+    if (file.size > 32 * 1024 * 1024) throw new Error(t('The score file exceeds the 32 MiB limit.'));
+    const controller = new window.AbortController(); importController = controller;
+    try {
+      const response = await window.fetch(`/import?token=${encodeURIComponent(configuration.token)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Score-Filename': encodeURIComponent(file.name) }, body: file, signal: controller.signal,
+      });
+      const result = await response.json() as ScoreWindowSnapshot | { error: UiMessage; state?: ScoreWindowSnapshot };
+      if ('error' in result) { if (result.state) apply(result.state); throw new Error(localization.format(result.error)); }
+      if (!response.ok) throw new Error(t('The score could not be imported. Try again.'));
+      apply(result);
+    } finally { if (importController === controller) importController = undefined; }
+  }, true);
+});
+retry.addEventListener('click', () => { void fileOperation(save); });
+cancelExport.addEventListener('click', () => { exportController?.abort(); });
+document.addEventListener('pointerdown', event => { if (!fileControl.contains(event.target as Node)) closePanel(); });
+document.addEventListener('focusin', event => { if (!fileControl.contains(event.target as Node)) closePanel(); });
+fileControl.addEventListener('keydown', event => {
+  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePanel(true); }
+  else if (event.key === 'ArrowDown' && event.target === fileButton) { event.preventDefault(); openPanel(); }
+});
+socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
+socket.addEventListener('message', event => {
+  try {
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowSnapshot; state?: ScoreWindowSnapshot; error?: UiMessage };
+    const waiter = reply.id ? pending.get(reply.id) : undefined;
+    if (reply.state) apply(reply.state);
+    if (reply.result) apply(reply.result);
+    if (waiter) {
+      pending.delete(reply.id!);
+      if (reply.error !== undefined) waiter.reject(new Error(localization.format(reply.error)));
+      else if (reply.result) waiter.resolve(reply.result);
+      else waiter.reject(new Error(t('The score could not be updated. Try again.')));
+    }
+  } catch (reason) { showError(reason); }
+});
+function disconnected() {
+  connected = false; const reason = new Error(t('This score window has disconnected. Reopen the score editor.'));
+  importController?.abort();
+  for (const waiter of pending.values()) waiter.reject(reason); pending.clear();
+  closePanel(); updateControls(); showError(reason);
+}
+socket.addEventListener('close', disconnected); socket.addEventListener('error', disconnected);
+window.addEventListener('beforeunload', event => {
+  if (snapshot?.saveState === 'unsaved' || mutations > 0 || fileMutation) { event.preventDefault(); event.returnValue = ''; }
+});
+window.addEventListener('pagehide', () => { closePanel(); exportController?.abort(); importController?.abort(); exportMenu.dispose(); workspace?.dispose(); socket.close(); });
+browser.LiveSmithUI = { requestClose };
+updateControls();

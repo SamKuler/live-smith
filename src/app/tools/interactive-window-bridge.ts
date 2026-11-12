@@ -9,6 +9,7 @@ import { InteractivePreviewError, InteractiveSaveUnknownError, type InteractiveW
 import { readMidiArtifact, midiArtifactFileName } from '../../storage/midi-artifacts.js';
 import { renderInteractiveToolDocument } from '../../ui/interactive-tool-document.js';
 import { isSafeStorageId } from '../../storage/id.js';
+import { authenticatedWindowUrl, parseWindowRpcRequest } from '../window-rpc.js';
 
 /** A single authenticated socket owns the window lifetime; disconnect retires its resources. */
 export async function startInteractiveWindowBridge(options: {
@@ -30,9 +31,8 @@ export async function startInteractiveWindowBridge(options: {
   const closed = new Promise<void>(resolve => { resolveClosed = resolve; });
   const server = createServer((request, response) => {
     void (async () => {
-      const url = new URL(request.url ?? '/', origin);
-      if (closing || request.headers.host !== new URL(origin).host || url.searchParams.get('token') !== token ||
-        [...url.searchParams.keys()].some(key => key !== 'token') || request.method !== 'GET') { response.writeHead(403).end(); return; }
+      const url = authenticatedWindowUrl(request, origin, token);
+      if (closing || !url || request.method !== 'GET') { response.writeHead(403).end(); return; }
       const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
       if (url.pathname === '/tool' && !connected) {
         response.writeHead(200, { ...headers, 'Content-Type': 'text/html; charset=utf-8',
@@ -61,9 +61,8 @@ export async function startInteractiveWindowBridge(options: {
   })();
   const send = (value: unknown) => { if (socket?.readyState === 1) socket.send(JSON.stringify(value)); };
   server.on('upgrade', (request, stream, head) => {
-    const url = new URL(request.url ?? '/', origin);
-    if (closing || connected || request.headers.host !== new URL(origin).host || request.headers.origin !== origin ||
-      url.pathname !== '/channel' || url.searchParams.get('token') !== token || [...url.searchParams.keys()].some(key => key !== 'token')) { stream.destroy(); return; }
+    const url = authenticatedWindowUrl(request, origin, token, true);
+    if (closing || connected || url?.pathname !== '/channel') { stream.destroy(); return; }
     connected = true; clearTimeout(deadline);
     sockets.handleUpgrade(request, stream, head, client => {
       socket = client;
@@ -72,10 +71,8 @@ export async function startInteractiveWindowBridge(options: {
       const inFlight = new Set<string>();
       client.on('message', bytes => {
         const work = (async () => {
-          let request: Record<string, unknown>;
-          try { request = JSON.parse(bytes.toString()) as Record<string, unknown>; } catch { client.close(1008); return; }
-          if (!request || Array.isArray(request) || Object.keys(request).sort().join(',') !== 'id,instanceId,method,params' || request.instanceId !== instanceId ||
-            typeof request.id !== 'string' || !/^[0-9]{1,12}$/u.test(request.id) || typeof request.method !== 'string' || inFlight.has(request.id) || inFlight.size >= 32) { client.close(1008); return; }
+          const request = parseWindowRpcRequest(bytes, instanceId, inFlight);
+          if (!request) { client.close(1008); return; }
           const id = request.id; inFlight.add(id);
           try {
             const value = request.method === 'revise' && options.revise && request.params && typeof request.params === 'object' && Object.keys(request.params).length === 0

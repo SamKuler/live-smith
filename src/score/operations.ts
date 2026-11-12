@@ -1,7 +1,7 @@
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
-import { ScoreError, type ScoreEdit, type WrittenPitch } from './types.js';
+import { SCORE_ARTICULATIONS, ScoreError, type ScoreEdit, type WrittenPitch } from './types.js';
 import { tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote } from './note-structure.js';
@@ -122,7 +122,7 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
       return;
     }
     case 'set-articulation': {
-      if (!['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'].includes(edit.articulation)) throw new ScoreError('invalid-edit', 'Choose a supported articulation.');
+      if (!SCORE_ARTICULATIONS.includes(edit.articulation)) throw new ScoreError('invalid-edit', 'Choose a supported articulation.');
       const containers = notationChildren(note, 'articulations');
       if (edit.enabled) {
         if (!containers.some(value => child(value, edit.articulation))) {

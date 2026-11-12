@@ -18,6 +18,7 @@ import {
 } from "./live/context.js";
 import { openOAuthAuthorizationUrl } from "./runtime/oauth-browser.js";
 import { createMcpService } from "./app/mcp/service.js";
+import { initializeScoreEntryMenu } from "./app/score/entry-menu.js";
 
 type Api = ExtensionContext<"1.0.0">;
 
@@ -37,6 +38,11 @@ export function activate(activation: ActivationContext) {
       showAgentError(context, error),
     );
   });
+
+  context.commands.registerCommand("live-smith.open-score", (arg: unknown) => {
+    void windowHost.openScore(objectInteractionContext(context, arg as Handle)).catch(error => showAgentError(context, error));
+  });
+  void initializeScoreEntryMenu(context, error => showAgentError(context, error));
 
   context.commands.registerCommand(
     "live-smith.ask-arrangement-selection",

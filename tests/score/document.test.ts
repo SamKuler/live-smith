@@ -206,3 +206,12 @@ test('unsupported inputs and ambiguous IDs fail before creating an editable docu
   assert.throws(() => importScoreDocument(annotatedScore.replace('<divisions>3</divisions>', '<divisions>0</divisions>')), /divisions/i);
   assert.throws(() => importScoreDocument(annotatedScore.replace('<note id="chord"><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration>', '<note id="chord"><chord/><pitch><step>G</step><octave>4</octave></pitch><duration>2</duration>')), /chord/i);
 });
+
+test('invalid XML characters cannot enter an imported score or a committed lyric edit', () => {
+  for (const invalid of ['\u0000', '\u000b', '\ud800']) {
+    assert.throws(() => importScoreDocument(annotatedScore.replace('<text>été</text>', `<text>${invalid}</text>`)), /XML|characters/i);
+    const initial = importScoreDocument(annotatedScore), editor = createScoreEditor(initial);
+    assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }, { type: 'set-lyric', noteId: 'melody', verse: '1', text: invalid }], 0), /XML|characters/i);
+    assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
+  }
+});

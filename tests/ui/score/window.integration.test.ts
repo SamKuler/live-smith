@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { WebSocket } from 'ws';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { inspectScoreDocument } from '../../../src/score/document.js';
+import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
+import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
+import { installNotationDom } from '../tools/support/notation-dom.js';
+
+test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
+  const h = await scoreWindowFixture(t), errors: Error[] = [];
+  const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
+  const sockets: WebSocket[] = [];
+  const dom = new JSDOM(h.html, { url: h.bridge.url, runScripts: 'dangerously', virtualConsole: console,
+    beforeParse(window) {
+      Object.assign(window, { TextEncoder, TextDecoder });
+      window.WebSocket = class extends WebSocket {
+        constructor(url: string) { super(url, { origin: new URL(h.bridge.url).origin }); sockets.push(this); }
+      } as unknown as typeof window.WebSocket;
+      window.fetch = (async (input: string, options: RequestInit = {}) => {
+        let body = options.body;
+        if (body instanceof window.Blob) {
+          body = await new Promise<ArrayBuffer>((resolve, reject) => {
+            const reader = new window.FileReader(); reader.onload = () => resolve(reader.result as ArrayBuffer); reader.onerror = () => reject(reader.error); reader.readAsArrayBuffer(body as Blob);
+          });
+        }
+        const controller = new AbortController();
+        if (options.signal?.aborted) controller.abort();
+        options.signal?.addEventListener('abort', () => controller.abort(), { once: true });
+        return fetch(new URL(input, h.bridge.url), { ...options, signal: controller.signal, ...(body === undefined ? {} : { body }), headers: { ...options.headers, Origin: new URL(h.bridge.url).origin } });
+      }) as typeof window.fetch;
+    },
+  });
+  installNotationDom(dom.window);
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); for (const socket of sockets) socket.terminate(); assert.deepEqual(errors, []); });
+  const doc = dom.window.document;
+  const button = (label: string) => doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"]`)!;
+  const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
+  await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
+  const file = new dom.window.File([annotatedScore], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });
+  const upload = doc.querySelector<HTMLInputElement>('input[type=file]')!;
+  Object.defineProperty(upload, 'files', { configurable: true, value: [file] });
+  upload.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitForScore(() => h.state.snapshot().draft.original?.name === 'Theme.musicxml' && !button('File').disabled, 'Imported score did not become the saved active draft');
+  const imported = h.state.snapshot(), draftId = imported.draft.id;
+  assert.equal((await readScoreOriginal(h.directory, h.session.id, draftId))!.bytes.toString(), annotatedScore);
+  await waitForScore(() => Boolean(doc.querySelector('[data-note-id="melody"]')));
+  doc.querySelector<HTMLElement>('[data-note-id="melody"]')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  await waitForScore(() => !button('Set pitch').disabled);
+  field<HTMLSelectElement>('pitch').value = 'F';
+  doc.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 1 && h.state.snapshot().saveState === 'saved' && !button('Undo').disabled);
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, draftId)).document).notes.find(note => note.id === 'melody')!.midiPitch, 65);
+  button('Undo').click();
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 2 && h.state.snapshot().saveState === 'saved' && !button('Redo').disabled);
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, draftId)).document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+  button('File').click(); button('New score').click(); field<HTMLInputElement>('title').value = 'Second score';
+  doc.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitForScore(() => h.state.snapshot().draft.title === 'Second score' && !button('File').disabled);
+  assert.notEqual(h.state.snapshot().draft.id, draftId);
+  button('File').click(); const drafts = field<HTMLSelectElement>('score-draft'); drafts.value = draftId;
+  drafts.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitForScore(() => h.state.snapshot().draft.id === draftId && !button('File').disabled);
+  assert.equal(doc.title, 'Theme & variation 🎵 — Live Smith');
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 2);
+});

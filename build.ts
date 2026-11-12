@@ -28,8 +28,10 @@ const pluginAppsScript = await buildClientScript("src/ui/client/plugin-apps.ts",
 const audioParametersScript = await buildClientScript("src/ui/client/audio-parameters.ts", production);
 const bridgeContractsScript = await buildClientScript("src/ui/client/bridge-contracts.ts", production);
 const toolWindowScript = await buildClientScript("src/ui/client/interactive-tool-window.ts", production);
+const scoreWindowScript = await buildClientScript("src/ui/client/score-window.ts", production);
 const toolSdkScript = await buildClientScript("src/ui/client/interactive-tool-sdk.ts", production);
 const toolStyles = await compileUiStyles("src/ui/styles/tool.css", production);
+const scoreStyles = await compileUiStyles("src/ui/styles/score.css", production) + await compileUiStyles("src/ui/styles/score-window.css", production);
 const toolAuthorStyles = await compileUiStyles("src/ui/styles/tool-author.css", production);
 const toolRunnerScript = await buildToolRunnerScript(production);
 const documentParserScript = await buildDocumentParserScript(production);
@@ -61,6 +63,8 @@ const buildResult = await esbuild.build({
     __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(fs.readFileSync("src/ui/client/i18n.script.html", "utf8")),
     __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(fs.readFileSync("src/ui/client/host-adapter.script.html", "utf8")),
     __LIVE_SMITH_TOOL_WINDOW_SCRIPT__: JSON.stringify(toolWindowScript),
+    __LIVE_SMITH_SCORE_WINDOW_SCRIPT__: JSON.stringify(scoreWindowScript),
+    __LIVE_SMITH_SCORE_STYLES__: JSON.stringify(scoreStyles),
     __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(toolSdkScript),
     __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles),
     __LIVE_SMITH_TOOL_AUTHOR_STYLES__: JSON.stringify(toolAuthorStyles),

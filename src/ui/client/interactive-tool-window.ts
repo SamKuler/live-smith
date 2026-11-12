@@ -12,7 +12,7 @@ type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; 
 const browser = window as typeof window & { __LIVE_SMITH_TOOL__: ToolDocumentConfiguration & { sdk: string; authorStyles: string; i18n: string }; LiveSmithUI?: { requestClose(): void }; LiveSmithNativeDrag?: { refreshLocale(): void } };
 const config = browser.__LIVE_SMITH_TOOL__;
 const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; locale: 'en' | 'zh-CN' };
-const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale(): void; updateToolTitle(name: string): void } }).LiveSmithHostAdapter;
+const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale(): void; updateDocumentTitle(name: string): void } }).LiveSmithHostAdapter;
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0, frameGeneration = 0;
 let scoreExportController: AbortController | undefined;
@@ -64,7 +64,7 @@ function render(next: InteractiveToolState) {
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
   localization.configure(page?.uiLanguage ?? next.locale);
-  next.locale = localization.locale as 'en' | 'zh-CN'; state = next; host?.refreshLocale(); host?.updateToolTitle(next.tool.name); browser.LiveSmithNativeDrag?.refreshLocale();
+  next.locale = localization.locale as 'en' | 'zh-CN'; state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name); browser.LiveSmithNativeDrag?.refreshLocale();
   for (const element of document.querySelectorAll<HTMLElement>('[data-text]')) element.textContent = t(element.dataset.text!);
   if (document.activeElement !== seedField) seedField.value = String(next.seed);
   frame.title = t('Interactive MIDI tool');

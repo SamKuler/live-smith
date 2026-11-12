@@ -1,0 +1,276 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { Buffer } from 'node:buffer';
+import { TextEncoder, TextDecoder } from 'node:util';
+import { build } from 'esbuild';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreEditor } from '../../../src/score/editor.js';
+import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import type { ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
+import type { renderScoreDocument } from '../../../src/ui/score-document.js';
+import { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
+import { installNotationDom } from '../tools/support/notation-dom.js';
+
+const client = (await build({ entryPoints: ['src/ui/client/score-window.ts'], bundle: true, platform: 'browser', format: 'iife', minify: true, write: false })).outputFiles[0]!.text;
+const [i18n, host] = await Promise.all(['src/ui/client/i18n.script.html', 'src/ui/client/host-adapter.script.html'].map(path => readFile(path, 'utf8')));
+const shell = (await build({ entryPoints: ['src/ui/score-document.ts'], bundle: true, platform: 'node', format: 'iife', globalName: 'Document', write: false, define: {
+  __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(i18n), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(host),
+  __LIVE_SMITH_CHAT_STYLES__: '""', __LIVE_SMITH_SCORE_STYLES__: '""', __LIVE_SMITH_SCORE_WINDOW_SCRIPT__: JSON.stringify(client),
+} })).outputFiles[0]!.text;
+const render = new Function(`${shell};return Document.renderScoreDocument;`)() as typeof renderScoreDocument;
+const wait = async (condition: () => boolean) => {
+  const deadline = Date.now() + 7000;
+  while (!condition()) { if (Date.now() > deadline) assert.fail('Score window did not reach the expected state'); await new Promise(resolve => setTimeout(resolve, 5)); }
+};
+type Request = { id: string; instanceId: string; method: string; params: Record<string, unknown> };
+
+async function harness(t: test.TestContext, trackPositioning = false) {
+  const requests: Request[] = [], native: Array<{ method: string; params: unknown[] }> = [], files: Array<{ id: string; base64: string; name: string }> = [], errors: Error[] = [];
+  const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
+  let socket!: { open(): void; receive(value: unknown): void; disconnect(): void; readyState: number };
+  let fetchCall: { url: string; options: RequestInit } | undefined, importReply: unknown;
+  const observers: Array<{ targets: Set<Element>; active: boolean }> = [];
+  const dom = new JSDOM(render({ token: 'token</script>', instanceId: 'instance', sessionId: 'session', native: true }), {
+    url: 'http://127.0.0.1:43123/score', runScripts: 'dangerously', virtualConsole: console,
+    beforeParse(window) {
+      if (trackPositioning) Object.defineProperty(window, 'ResizeObserver', { value: class {
+        record = { targets: new Set<Element>(), active: true };
+        constructor() { observers.push(this.record); }
+        observe(target: Element) { this.record.targets.add(target); }
+        unobserve(_target: Element) {}
+        disconnect() { this.record.active = false; }
+      } });
+      Object.assign(window, { TextEncoder, TextDecoder, fetch: async (url: string, options: RequestInit) => { fetchCall = { url, options }; return { ok: true, json: async () => importReply }; } });
+      Object.defineProperty(window, 'webkit', { value: { messageHandlers: {
+        live: { postMessage(value: { method: string; params: unknown[] }) { native.push(value); } },
+        scoreFile: { postMessage(value: { id: string; base64: string; name: string }) { files.push(value); } },
+      } } });
+      window.WebSocket = class extends window.EventTarget {
+        readyState = 0;
+        constructor(url: string) { super(); assert.equal(new URL(url).searchParams.get('token'), 'token</script>'); socket = this; }
+        send(value: string) { requests.push(JSON.parse(value)); }
+        open() { this.readyState = 1; this.dispatchEvent(new window.Event('open')); }
+        receive(value: unknown) { this.dispatchEvent(new window.MessageEvent('message', { data: JSON.stringify(value) })); }
+        disconnect() { this.readyState = 3; this.dispatchEvent(new window.Event('close')); }
+        close() { this.readyState = 3; }
+      } as unknown as typeof window.WebSocket;
+    },
+  });
+  installNotationDom(dom.window);
+  t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); assert.deepEqual(errors, []); });
+  let sequence = 0;
+  const editor = createScoreEditor(importScoreDocument(annotatedScore));
+  const state = (overrides: Partial<ScoreWindowSnapshot> = {}): ScoreWindowSnapshot => ({
+    sequence: ++sequence, sessionId: 'session', draft: { id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
+    drafts: [{ id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
+      { id: 'second', sessionId: 'session', title: 'Another score', revision: 0, updatedAt: '2026-11-13T00:00:00Z' }],
+    workspace: scoreWorkspaceState(editor), saveState: 'saved', uiLanguage: 'en', ...overrides,
+  });
+  let consumed = 0;
+  const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
+  const reply = (request: Request, result = state()) => socket.receive({ id: request.id, result });
+  const button = (label: string) => dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"]`)!;
+  const field = <T extends HTMLElement>(name: string) => dom.window.document.querySelector<T>(`[name="${name}"]`)!;
+  const note = async (id: string) => { await wait(() => Boolean(dom.window.document.querySelector(`[data-note-id="${id}"]`))); return dom.window.document.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!; };
+  const clickNote = async (id: string) => (await note(id)).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  const close = () => (dom.window as unknown as { LiveSmithUI: { requestClose(): Promise<void> } }).LiveSmithUI.requestClose();
+  const beforeUnload = () => { const event = new dom.window.Event('beforeunload', { cancelable: true }); dom.window.dispatchEvent(event); return event.defaultPrevented; };
+  socket.open(); reply(await next('state')); await note('melody');
+  return { dom, socket, requests, native, files, editor, state, next, reply, button, field, note, clickNote, close, beforeUnload, observers,
+    importResult(value: unknown) { importReply = value; }, uploadCall: () => fetchCall,
+  };
+}
+
+test('trusted score document starts with canonical notes, sends selected edits and undo, and follows locale', async t => {
+  const h = await harness(t);
+  assert.equal(h.dom.window.document.title, 'Theme & variation 🎵 — Live Smith'); assert.equal(h.beforeUnload(), false);
+  await h.clickNote('melody');
+  await wait(() => !h.button('Set pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F';
+  h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0); assert.equal(edit.params.draftId, 'first'); assert.equal(h.beforeUnload(), true);
+  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
+  await wait(() => !h.button('Undo').disabled); h.button('Undo').click();
+  const undo = await h.next('history'); assert.equal(undo.params.direction, 'undo'); assert.equal(undo.params.expectedRevision, 1);
+  h.editor.undo(1); h.reply(undo, h.state({ uiLanguage: 'zh-CN' }));
+  await wait(() => h.button('File').textContent === '文件');
+  assert.equal(h.dom.window.document.documentElement.lang, 'zh-CN'); assert.equal(h.button('New score').textContent, '新建乐谱');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+  assert.ok(h.native.some(message => message.method === 'update_menu_labels'));
+});
+
+test('empty score titles follow locale in window, picker and exported filename while authored titles retain their text', async t => {
+  const h = await harness(t), blank = h.state({ uiLanguage: 'zh-CN', workspace: {
+    document: importScoreDocument(annotatedScore.replace('Theme &amp; variation &#x1F3B5;', '')), canUndo: false, canRedo: false,
+  } });
+  blank.draft.title = ''; blank.drafts[0]!.title = ''; blank.drafts[1]!.title = 'Untitled score';
+  h.socket.receive({ state: blank });
+  const picker = h.field<HTMLSelectElement>('score-draft');
+  assert.equal(h.dom.window.document.title, '未命名乐谱 — Live Smith');
+  assert.equal(picker.options[0]!.textContent, '未命名乐谱'); assert.equal(picker.options[1]!.textContent, 'Untitled score');
+  assert.equal(h.native.filter(message => message.method === 'update_document_title').at(-1)!.params[0], '未命名乐谱');
+  const exportXml = async (expectedName: string) => {
+    const count = h.files.length;
+    h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+    [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('.score-export-menu button')].find(button => button.textContent === 'MusicXML')!.click();
+    await wait(() => h.files.length > count); const file = h.files.at(-1)!; assert.equal(file.name, expectedName);
+    (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
+    await wait(() => !h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.disabled);
+  };
+  await exportXml('未命名乐谱.musicxml');
+  h.socket.receive({ state: h.state({ draft: blank.draft, drafts: blank.drafts, workspace: blank.workspace, uiLanguage: 'en' }) });
+  assert.equal(h.dom.window.document.title, 'Untitled score — Live Smith');
+  assert.equal(picker.options[0]!.textContent, 'Untitled score'); assert.equal(picker.options[1]!.textContent, 'Untitled score');
+  assert.equal(h.native.filter(message => message.method === 'update_document_title').at(-1)!.params[0], 'Untitled score');
+  await exportXml('Untitled score.musicxml');
+  const authored = { ...blank.draft, title: 'Untitled score' };
+  h.socket.receive({ state: h.state({ draft: authored, drafts: [authored], uiLanguage: 'zh-CN' }) });
+  assert.equal(h.dom.window.document.title, 'Untitled score — Live Smith'); assert.equal(picker.options[0]!.textContent, 'Untitled score');
+  assert.equal(h.native.filter(message => message.method === 'update_document_title').at(-1)!.params[0], 'Untitled score');
+});
+
+test('file controls create, import raw bytes and switch drafts while stale snapshots cannot roll back the selection', async t => {
+  const h = await harness(t);
+  h.button('File').click(); h.button('New score').click();
+  h.field<HTMLInputElement>('title').value = 'A <b>safe</b> score'; h.field<HTMLSelectElement>('kind').value = 'bass';
+  h.dom.window.document.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const create = await h.next('create'); assert.equal(create.params.title, 'A <b>safe</b> score'); assert.equal(create.params.kind, 'bass');
+  const replacement = createScoreDocument({ title: 'A <b>safe</b> score', parts: [{ id: 'P1', name: 'Bass', clef: 'bass' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const created = h.state({ draft: { id: 'second', sessionId: 'session', title: 'A <b>safe</b> score', revision: 0, updatedAt: '' }, workspace: { document: replacement, canUndo: false, canRedo: false } });
+  h.reply(create, created); await wait(() => !h.button('File').disabled);
+  assert.equal(h.dom.window.document.querySelector('h1')!.textContent, 'A <b>safe</b> score'); assert.equal(h.dom.window.document.querySelector('h1 b'), null);
+  h.button('File').click(); h.field<HTMLSelectElement>('score-draft').value = 'first'; h.field('score-draft').dispatchEvent(new h.dom.window.Event('change'));
+  const open = await h.next('open'); assert.equal(open.params.draftId, 'first'); const restored = h.state(); h.reply(open, restored); await h.note('melody');
+  h.socket.receive({ id: create.id, result: created }); assert.equal(h.dom.window.document.title, 'Theme & variation 🎵 — Live Smith');
+  const imported = h.state({ draft: { ...restored.draft, id: 'imported', title: 'Imported.mid' } }); h.importResult(imported);
+  h.button('File').click(); h.button('Import score').click();
+  const upload = h.dom.window.document.querySelector<HTMLInputElement>('input[type=file]')!;
+  const file = new h.dom.window.File([new Uint8Array([0, 1, 255])], 'étude.mid'); Object.defineProperty(upload, 'files', { value: [file], configurable: true });
+  upload.dispatchEvent(new h.dom.window.Event('change'));
+  await wait(() => h.dom.window.document.title === 'Imported.mid — Live Smith');
+  assert.equal(h.uploadCall()!.options.body, file); assert.equal(new Headers(h.uploadCall()!.options.headers).get('X-Score-Filename'), encodeURIComponent('étude.mid'));
+  assert.equal(new Headers(h.uploadCall()!.options.headers).get('Content-Type'), 'application/octet-stream');
+});
+
+test('File and Export keyboard navigation keeps selected notes unchanged while canvas arrows transpose', async t => {
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  const key = (target: Element, value: string) => target.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+  const initialRequests = h.requests.length;
+  h.button('File').focus(); key(h.button('File'), 'ArrowDown');
+  assert.equal(h.dom.window.document.getElementById('scoreFilePanel')!.hidden, false);
+  assert.equal(h.dom.window.document.activeElement, h.button('New score'));
+  assert.equal(h.requests.length, initialRequests);
+  const exportButton = h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!;
+  exportButton.focus(); key(exportButton, 'ArrowDown');
+  assert.equal(h.dom.window.document.activeElement!.textContent, 'PDF');
+  key(h.dom.window.document.activeElement!, 'ArrowDown'); assert.equal(h.dom.window.document.activeElement!.textContent, 'SVG');
+  key(h.dom.window.document.activeElement!, 'ArrowUp'); assert.equal(h.dom.window.document.activeElement!.textContent, 'PDF');
+  assert.equal(h.requests.length, initialRequests);
+  key(h.dom.window.document.activeElement!, 'Escape');
+  key(await h.note('melody'), 'ArrowUp');
+  const edit = await h.next('edit');
+  assert.deepEqual(edit.params.edits, [{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'F', octave: 4 } }]);
+  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
+});
+
+test('file popup position observers stop on dismissal and document disposal', async t => {
+  const h = await harness(t, true), panel = h.dom.window.document.getElementById('scoreFilePanel')!;
+  const active = () => h.observers.filter(observer => observer.active && observer.targets.has(panel));
+  h.button('File').click(); assert.equal(active().length, 1);
+  h.button('New score').click(); assert.equal(active().length, 1);
+  h.field('title').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(panel.hidden, true); assert.equal(active().length, 0);
+  h.button('File').click(); assert.equal(active().length, 1);
+  h.dom.window.dispatchEvent(new h.dom.window.Event('pagehide')); assert.equal(active().length, 0);
+});
+
+test('same-document save and locale pushes preserve unsubmitted pitch fields while selection fills the new note', async t => {
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  const octave = h.field<HTMLInputElement>('octave'); octave.value = '5';
+  h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
+  await wait(() => h.button('File').textContent === '文件'); assert.equal(octave.value, '5');
+  h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const edit = await h.next('edit');
+  assert.equal((edit.params.edits as Array<{ pitch: { octave: number } }>)[0]!.pitch.octave, 5);
+  h.socket.receive({ id: edit.id, error: 'Pitch rejected', state: h.state({ uiLanguage: 'zh-CN' }) });
+  await wait(() => !h.button('Set pitch').disabled); assert.equal(octave.value, '5');
+  await h.clickNote('bass'); assert.equal(octave.value, '2');
+});
+
+test('autosave errors retain edits, retry exact revision, and failed close keeps the window open', async t => {
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click();
+  const edit = await h.next('edit'); h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  h.socket.receive({ id: edit.id, error: { source: 'The score could not be saved. Try again.', values: {} }, state: h.state({ saveState: 'unsaved' }) });
+  await wait(() => !h.button('Retry save').hidden); assert.equal(h.beforeUnload(), true);
+  const close = h.close(), save = await h.next('save'); assert.equal(save.params.expectedRevision, 1);
+  h.socket.receive({ id: save.id, error: 'Disk unavailable', state: h.state({ saveState: 'unsaved' }) }); await close;
+  assert.equal(h.native.some(message => message.method === 'close_and_send'), false); assert.equal(h.button('Retry save').disabled, false);
+  h.button('Retry save').click(); const retry = await h.next('save'); assert.equal(retry.params.expectedRevision, 1); h.reply(retry);
+  await wait(() => !h.button('File').disabled); assert.equal(h.button('Retry save').hidden, true); assert.equal(h.beforeUnload(), false);
+  const finish = h.close(); h.reply(await h.next('save')); await finish;
+  assert.equal(h.native.filter(message => message.method === 'close_and_send').length, 1);
+});
+
+test('a correlated edit reply cannot overwrite a newer pushed document or its next expected revision', async t => {
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F';
+  const form = h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!;
+  form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const request = await h.next('edit'); h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0); const older = h.state();
+  h.editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 1);
+  h.socket.receive({ state: h.state() }); h.reply(request, older);
+  await wait(() => !h.button('Set pitch').disabled); assert.equal(h.field<HTMLSelectElement>('pitch').value, 'G');
+  h.button('Undo').click(); const undo = await h.next('history'); assert.equal(undo.params.expectedRevision, 2); h.editor.undo(2); h.reply(undo);
+});
+
+test('explicit reload rebuilds a lower document revision and disconnect rejects in-flight edits while exports remain available', async t => {
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click();
+  const edit = await h.next('edit'); h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit); await wait(() => !h.button('File').disabled && !h.button('Undo').disabled);
+  h.button('File').click(); h.button('Reload saved score').click();
+  const reload = await h.next('reload'); const initial = importScoreDocument(annotatedScore); h.reply(reload, h.state({ workspace: { document: initial, canUndo: false, canRedo: false } }));
+  await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click(); await h.next('edit');
+  h.socket.disconnect(); await wait(() => h.button('Undo').disabled && h.button('File').disabled);
+  assert.ok(h.dom.window.document.querySelector('[role=alert]')!.textContent?.includes('disconnected'));
+  assert.equal(h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.disabled, false);
+  const before = h.requests.length; h.dom.window.document.querySelector<HTMLElement>('.score-canvas-scroll')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(h.requests.length, before);
+});
+
+test('MusicXML export saves the complete canonical source with metadata, lyrics and unknown annotations', async t => {
+  const h = await harness(t); h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+  [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('.score-export-menu button')].find(button => button.textContent === 'MusicXML')!.click();
+  await wait(() => h.files.length === 1);
+  const xml = Buffer.from(h.files[0]!.base64, 'base64').toString('utf8');
+  assert.equal(xml, h.editor.documentView().xml);
+  const parsed = new h.dom.window.DOMParser().parseFromString(xml, 'application/xml');
+  assert.equal(parsed.querySelector('work-title')!.textContent, 'Theme & variation 🎵'); assert.equal(parsed.querySelector('creator')!.textContent, 'Test composer');
+  assert.equal(parsed.querySelector('part-name')!.textContent, 'Guitar'); assert.equal(parsed.querySelector('lyric text')!.textContent, 'été');
+  assert.equal(parsed.getElementsByTagNameNS('urn:score-fixture', 'keep')[0]!.textContent, 'unchanged');
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
+});
+
+test('full SVG engraving includes authored title, composer and lyrics while canonical XML remains unchanged', async t => {
+  const h = await harness(t), original = h.editor.documentView().xml;
+  for (const dimension of ['width', 'height']) Object.defineProperty(h.dom.window.SVGSVGElement.prototype, dimension, {
+    configurable: true, get(this: SVGSVGElement) { return { baseVal: { value: Number(this.getAttribute(dimension)) } }; },
+  });
+  h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+  [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('.score-export-menu button')].find(button => button.textContent === 'SVG')!.click();
+  await wait(() => h.files.length === 1 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);
+  assert.equal(h.files.length, 1, h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.textContent ?? 'SVG export failed');
+  const parsed = new h.dom.window.DOMParser().parseFromString(Buffer.from(h.files[0]!.base64, 'base64').toString('utf8'), 'image/svg+xml');
+  assert.equal(parsed.documentElement.localName, 'svg', parsed.documentElement.textContent ?? 'Invalid SVG');
+  const text = [...parsed.querySelectorAll('text')].map(node => node.textContent).join(' ');
+  assert.ok(text.includes('Theme & variation 🎵'), text); assert.ok(text.includes('Test composer'), text); assert.ok(text.includes('été'), text);
+  assert.equal(h.editor.documentView().xml, original);
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
+});
+
+test('canonical export cancellation releases the shared export lock', async () => {
+  const controller = new AbortController(); controller.abort();
+  await assert.rejects(createMusicXmlScoreFile(annotatedScore, 'musicxml', 'Source', controller.signal), { name: 'AbortError' });
+  const file = await createMusicXmlScoreFile(annotatedScore, 'musicxml', 'Source'); assert.equal(new TextDecoder().decode(file.bytes), annotatedScore);
+});

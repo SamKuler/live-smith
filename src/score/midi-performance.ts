@@ -3,6 +3,7 @@ import { writeMidi, type MidiEvent } from 'midi-file';
 import { MAX_MIDI_ATTACHMENT_BYTES } from '../attachments/contracts.js';
 import { MAX_STANDARD_MIDI_EVENTS, parseStandardMidiWithEvents, type RawStandardMidiEvent } from '../attachments/midi.js';
 import { throwIfAborted } from '../runtime/host.js';
+import { UiMessageError, uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
 interface EventPosition { id: string; tick: number }
 export type MidiPerformanceEvent = EventPosition & (
@@ -39,8 +40,8 @@ export type MidiPerformanceEdit =
       velocity: number; channel: number; releaseVelocity?: number }
   | { type: 'delete-note'; id: string };
 
-export class MidiPerformanceError extends Error {
-  constructor(message: string) { super(message); this.name = 'MidiPerformanceError'; }
+export class MidiPerformanceError extends UiMessageError {
+  constructor(message: string | UiMessageDescriptor) { super(typeof message === 'string' ? uiMessage(message) : message); this.name = 'MidiPerformanceError'; }
 }
 const MAX_NOTES = 4096;
 const MAX_BEATS = 100_000;
@@ -100,7 +101,7 @@ export function performanceNotes(state: MidiPerformanceState): MidiPerformanceNo
 
 function integer(value: number, minimum: number, maximum: number, label: string): number {
   if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
-    throw new MidiPerformanceError(`${label} must be an integer from ${minimum} through ${maximum}.`);
+    throw new MidiPerformanceError(uiMessage('{label} must be an integer from {minimum} through {maximum}.', { label: uiMessage(label), minimum, maximum }));
   }
   return value;
 }

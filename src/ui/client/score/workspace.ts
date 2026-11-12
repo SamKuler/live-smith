@@ -21,6 +21,7 @@ export function createScoreWorkspace(options: {
   initial: ScoreWorkspaceState;
   actions: ScoreWorkspaceActions;
   canvas(onSelect: (selection: ScoreCanvasSelection) => void): ScoreCanvas;
+  toolbar?: HTMLElement;
 }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
     ?? Object.entries(values ?? {}).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), text);
@@ -41,11 +42,14 @@ export function createScoreWorkspace(options: {
   const addChord = button('Add chord tone'), apply = button('Set pitch'); apply.type = 'submit';
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   const canvas = options.canvas(select);
-  toolbar.append(heading, noteList, undo, redo, selectedLabel, remove);
+  toolbar.append(heading);
+  if (options.toolbar) toolbar.append(options.toolbar);
+  toolbar.append(noteList, undo, redo, selectedLabel, remove);
   properties.append(field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave), apply, addChord);
   element.append(toolbar, properties, canvas.element, error);
   let state = options.initial, index = inspectScoreDocument(state.document), selected = new Set<string>(), anchor: string | undefined;
-  let busy = false, disposed = false, work = Promise.resolve(), mutation = Promise.resolve();
+  let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation = Promise.resolve();
+  let propertiesKey: string | undefined;
 
   function button(label: string): HTMLButtonElement {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node;
@@ -61,19 +65,23 @@ export function createScoreWorkspace(options: {
   function selectedNotes(): ScoreNote[] { return index.notes.filter(note => selected.has(note.id)); }
   function refreshControls() {
     heading.textContent = index.title || t('Untitled score');
-    undo.disabled = busy || !state.canUndo; redo.disabled = busy || !state.canRedo;
-    noteList.disabled = busy;
+    undo.disabled = busy || readOnly || !state.canUndo; redo.disabled = busy || readOnly || !state.canRedo;
+    noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    remove.disabled = busy || !notes.some(note => note.kind !== 'rest');
+    remove.disabled = busy || readOnly || !notes.some(note => note.kind !== 'rest');
     selectedLabel.textContent = notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
-    for (const control of properties.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button')) control.disabled = busy || !notes.length || notes.some(note => note.kind === 'unpitched');
-    const first = notes[0]?.pitch ?? { step: 'C', octave: 4 };
-    for (const option of accidental.querySelectorAll('option[data-custom]')) option.remove();
-    if (![...accidental.options].some(option => option.value === String(first.alter ?? 0))) {
-      const option = document.createElement('option'); option.value = String(first.alter); option.textContent = String(first.alter); option.dataset.custom = 'true'; accidental.append(option);
+    for (const control of properties.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button')) control.disabled = busy || readOnly || !notes.length || notes.some(note => note.kind === 'unpitched');
+    const nextPropertiesKey = JSON.stringify(notes.map(note => [note.id, note.pitch ?? null]));
+    if (propertiesKey !== nextPropertiesKey) {
+      propertiesKey = nextPropertiesKey;
+      const first = notes[0]?.pitch ?? { step: 'C', octave: 4 };
+      for (const option of accidental.querySelectorAll('option[data-custom]')) option.remove();
+      if (![...accidental.options].some(option => option.value === String(first.alter ?? 0))) {
+        const option = document.createElement('option'); option.value = String(first.alter); option.textContent = String(first.alter); option.dataset.custom = 'true'; accidental.append(option);
+      }
+      pitch.value = first.step; accidental.value = String(first.alter ?? 0); octave.value = String(first.octave);
     }
-    pitch.value = first.step; accidental.value = String(first.alter ?? 0); octave.value = String(first.octave);
-    addChord.disabled = busy || notes.length !== 1 || notes[0]?.kind !== 'pitched';
+    addChord.disabled = busy || readOnly || notes.length !== 1 || notes[0]?.kind !== 'pitched';
     element.setAttribute('aria-busy', String(busy));
   }
   function render() {
@@ -101,8 +109,9 @@ export function createScoreWorkspace(options: {
   function showError(reason: unknown) {
     error.textContent = t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.'); error.hidden = false;
   }
+  function clearError() { error.hidden = true; error.textContent = ''; }
   function select(selection: ScoreCanvasSelection) {
-    if (busy || disposed || !index.notes.some(note => note.id === selection.noteId)) return;
+    if (busy || readOnly || disposed || !index.notes.some(note => note.id === selection.noteId)) return;
     if (selection.range && anchor) {
       const ordered = orderedNotes().map(note => note.id), from = ordered.indexOf(anchor), to = ordered.indexOf(selection.noteId);
       if (!selection.additive) selected.clear();
@@ -116,7 +125,7 @@ export function createScoreWorkspace(options: {
     render();
   }
   function run(operation: () => Promise<ScoreWorkspaceState>): Promise<void> {
-    if (busy || disposed) return mutation;
+    if (busy || readOnly || disposed) return mutation;
     busy = true; error.hidden = true; refreshControls();
     mutation = (async () => {
       try { const next = await operation(); if (!disposed) update(next); }
@@ -144,12 +153,15 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => { void run(() => options.actions.history('undo', state.document.revision)); });
   redo.addEventListener('click', () => { void run(() => options.actions.history('redo', state.document.revision)); });
   element.addEventListener('keydown', event => {
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.isComposing) return;
+    if (event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.isComposing) return;
     const modifier = event.metaKey || event.ctrlKey;
     if (modifier && event.key.toLowerCase() === 'z') {
       event.preventDefault(); const direction = event.shiftKey ? 'redo' : 'undo';
       if (direction === 'undo' ? state.canUndo : state.canRedo) void run(() => options.actions.history(direction, state.document.revision));
-    } else if (modifier && event.key.toLowerCase() === 'a') {
+      return;
+    }
+    if (!(event.target instanceof Node) || !canvas.element.contains(event.target)) return;
+    if (modifier && event.key.toLowerCase() === 'a') {
       event.preventDefault(); selected = new Set(orderedNotes().map(note => note.id)); render();
     } else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelection(); }
     else if (event.key === 'Escape') { selected.clear(); anchor = undefined; render(); }
@@ -162,7 +174,8 @@ export function createScoreWorkspace(options: {
   });
   render();
   return {
-    element, update,
+    element, update, showError, clearError,
+    setReadOnly(value: boolean) { readOnly = value; refreshControls(); },
     whenIdle: async () => { let pending, action; do { pending = work; action = mutation; await action; await pending; } while (pending !== work || action !== mutation); },
     selection: () => [...selected],
     translate() { for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!); render(); },

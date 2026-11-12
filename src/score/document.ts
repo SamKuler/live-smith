@@ -14,7 +14,7 @@ export function inspectScoreDocument(score: ScoreDocument): ScoreIndex {
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }
 
 export function createScoreDocument(options: {
-  title: string; parts: Array<{ id: string; name: string; clef: 'treble' | 'bass' | 'tab' }>;
+  title: string; parts: Array<{ id: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand' }>;
   measures: number; meter: ScoreMeter;
 }): ScoreDocument {
   if (!options.parts.length || !Number.isSafeInteger(options.measures) || options.measures < 1 ||
@@ -35,9 +35,14 @@ export function createScoreDocument(options: {
         const attributes = appendElement(measure, 'attributes'); appendElement(attributes, 'divisions', String(options.meter.beatType));
         appendElement(appendElement(attributes, 'key'), 'fifths', '0');
         const time = appendElement(attributes, 'time'); appendElement(time, 'beats', String(options.meter.beats)); appendElement(time, 'beat-type', String(options.meter.beatType));
-        const clef = appendElement(attributes, 'clef');
-        appendElement(clef, 'sign', part.clef === 'tab' ? 'TAB' : part.clef === 'bass' ? 'F' : 'G');
-        appendElement(clef, 'line', part.clef === 'tab' ? '5' : part.clef === 'bass' ? '4' : '2');
+        const clefs = part.clef === 'grand' ? ['treble', 'bass'] as const : [part.clef];
+        if (clefs.length > 1) appendElement(attributes, 'staves', String(clefs.length));
+        for (const [index, sign] of clefs.entries()) {
+          const clef = appendElement(attributes, 'clef');
+          if (clefs.length > 1) clef.setAttribute('number', String(index + 1));
+          appendElement(clef, 'sign', sign === 'tab' ? 'TAB' : sign === 'bass' ? 'F' : 'G');
+          appendElement(clef, 'line', sign === 'tab' ? '5' : sign === 'bass' ? '4' : '2');
+        }
         if (part.clef === 'tab') {
           const details = appendElement(attributes, 'staff-details'); appendElement(details, 'staff-lines', '6');
           [...STANDARD_GUITAR_TUNING].reverse().forEach((value, index) => {
@@ -47,8 +52,12 @@ export function createScoreDocument(options: {
           });
         }
       }
-      const note = appendElement(measure, 'note'); appendElement(note, 'rest').setAttribute('measure', 'yes');
-      appendElement(note, 'duration', String(options.meter.beats * 4)); appendElement(note, 'voice', '1');
+      for (let staff = 1; staff <= (part.clef === 'grand' ? 2 : 1); staff++) {
+        if (staff > 1) appendElement(appendElement(measure, 'backup'), 'duration', String(options.meter.beats * 4));
+        const note = appendElement(measure, 'note'); appendElement(note, 'rest').setAttribute('measure', 'yes');
+        appendElement(note, 'duration', String(options.meter.beats * 4)); appendElement(note, 'voice', String(staff));
+        if (part.clef === 'grand') appendElement(note, 'staff', String(staff));
+      }
     }
   }
   return importScoreDocument(serializeMusicXml(document));

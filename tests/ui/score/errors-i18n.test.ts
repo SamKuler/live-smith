@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { JSDOM } from 'jsdom';
+import { createScoreWindowState, scoreWindowError } from '../../../src/app/score/window-state.js';
+import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { parseScoreEdits } from '../../../src/score/commands.js';
+import { createScoreEditor } from '../../../src/score/editor.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { importMidiScore } from '../../../src/score/midi.js';
+import { createSession } from '../../../src/storage/sessions.js';
+import { serializeUiI18nData } from '../../../src/ui/i18n/messages.js';
+import type { UiMessage } from '../../../src/i18n/ui-message.js';
+import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+
+function localization(t: test.TestContext) {
+  const script = readFileSync(new URL('../../../src/ui/client/i18n.script.html', import.meta.url), 'utf8')
+    .replace('__UI_I18N__', serializeUiI18nData());
+  const dom = new JSDOM(`<output></output><script>${script}</script>`, { runScripts: 'dangerously' });
+  t.after(() => dom.window.close());
+  const i18n = (dom.window as unknown as { LiveSmithI18n: { configure(locale: string): void; format(message: UiMessage): string } }).LiveSmithI18n;
+  return (error: unknown, english: string, chinese: string) => {
+    const message: UiMessage = JSON.parse(JSON.stringify(scoreWindowError(error)));
+    for (const [locale, expected] of [['en', english], ['zh-CN', chinese]] as const) {
+      i18n.configure(locale);
+      dom.window.document.querySelector('output')!.textContent = i18n.format(message);
+      assert.equal(dom.window.document.querySelector('output')!.textContent, expected);
+    }
+  };
+}
+
+function thrown(operation: () => unknown): Error {
+  let caught: Error | undefined;
+  assert.throws(operation, error => { assert.ok(error instanceof Error); caught = error; return true; });
+  return caught!;
+}
+
+function blank(title = '') {
+  return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+}
+
+test('a MIDI-backed score edit localizes the nested pitch label and numeric range', async t => {
+  const check = localization(t);
+  const bytes = writeStandardMidi({ tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 });
+  const { document } = await importMidiScore(bytes, { title: 'MIDI pitch' });
+  const editor = createScoreEditor(document), noteId = inspectScoreDocument(document).notes.find(note => note.kind === 'pitched')!.id;
+  const error = thrown(() => editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'B', octave: 9 } }], 0));
+  check(error, 'MIDI pitch must be an integer from 0 through 127.', 'MIDI 音高需要为 0 至 127 之间的整数。');
+  assert.equal(inspectScoreDocument(editor.snapshot()).title, 'MIDI pitch');
+  assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === noteId)!.midiPitch, 60);
+  assert.equal(editor.canUndo, false);
+});
+
+test('score editing and import failures retain their meaning in both UI languages', t => {
+  const check = localization(t), document = blank(), editor = createScoreEditor(document);
+  const cases: Array<[() => unknown, string, string]> = [
+    [() => editor.apply([{ type: 'delete-note', noteId: 'missing' }], 0),
+      'The selected note is no longer in this score.', '所选音符已从乐谱中移除。'],
+    [() => editor.undo(1), 'The score revision changed. Reload before editing.', '乐谱版本已变化，请重新载入后编辑。'],
+    [() => parseScoreEdits([{ type: 'set-pitch', noteId: 'missing', pitch: { step: 'H', octave: 4 } }]),
+      'Choose a valid score edit.', '请选择有效的乐谱编辑操作。'],
+    [() => importScoreFile(Buffer.from([0xff]), 'score.musicxml'),
+      'The XML contains malformed text bytes. Use UTF-8 or BOM-declared UTF-16.', 'XML 文本编码有误，请使用 UTF-8 或带字节序标记的 UTF-16。'],
+    [() => importScoreDocument(document.xml.replace('<divisions>4</divisions>', '<divisions>invalid</divisions>')),
+      'MusicXML divisions must be a finite decimal.', 'MusicXML 时值精度需要为有限数值。'],
+    [() => importScoreDocument(document.xml.replace('<divisions>4</divisions>', '<divisions>0</divisions>')),
+      'MusicXML divisions must be positive.', 'MusicXML 时值精度需要大于零。'],
+    [() => importScoreDocument(document.xml.replace('<beat-type>4</beat-type>', '<beat-type>0</beat-type>')),
+      'MusicXML meter denominator is invalid.', 'MusicXML 拍号分母无效。'],
+    [() => blank('A\u0001title'), 'MusicXML contains characters or markup that cannot be saved.', 'MusicXML 含无法保存的字符或标记。'],
+  ];
+  for (const [operation, english, chinese] of cases) {
+    const error = thrown(operation);
+    assert.equal(error.message, english);
+    check(error, english, chinese);
+  }
+  assert.deepEqual(editor.snapshot(), document);
+});
+
+test('window save, conflict and closed-window errors reach the existing localized formatter', async t => {
+  const check = localization(t), directory = await mkdtemp(join(tmpdir(), 'score-errors-i18n-'));
+  const states: Array<Awaited<ReturnType<typeof createScoreWindowState>>> = [];
+  t.after(async () => { await Promise.allSettled(states.map(state => state.close())); await rm(directory, { recursive: true, force: true }); });
+  const session = await createSession(directory, { title: 'Score', projectKey: 'project', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'project' };
+  const first = await createScoreWindowState(options); states.push(first);
+  const second = await createScoreWindowState(options); states.push(second);
+  const input = { draftId: first.snapshot().draft.id, expectedRevision: 0 };
+  const noteId = inspectScoreDocument(first.snapshot().workspace.document).notes[0]!.id;
+  await first.operate('edit', { ...input, edits: [{ type: 'set-pitch', noteId, pitch: { step: 'C', octave: 4 } }] });
+  await assert.rejects(second.operate('edit', { ...input, edits: [{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }] }), error => {
+    check(error, 'Another window changed this score. Reload the saved version or export your changes.', '其他窗口已修改此乐谱，请重新载入已保存版本，或导出当前更改。'); return true;
+  });
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.endsWith(`${input.draftId}.jsonl`)) throw new Error('Internal storage failure');
+  } });
+  try {
+    await assert.rejects(first.operate('edit', { ...input, expectedRevision: 1, edits: [{ type: 'set-pitch', noteId, pitch: { step: 'E', octave: 4 } }] }), error => {
+      check(error, 'The score operation could not finish. Try again.', '乐谱操作未能完成，请重试。'); return true;
+    });
+  } finally { restore(); }
+  assert.equal(first.snapshot().saveState, 'unsaved');
+  await first.close();
+  await assert.rejects(first.operate('state', {}), error => {
+    check(error, 'This score window has closed. Reopen it to continue.', '乐谱窗口已关闭，请重新打开后继续。'); return true;
+  });
+});

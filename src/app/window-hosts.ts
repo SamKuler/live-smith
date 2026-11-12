@@ -1,4 +1,5 @@
 import { initializeInteractiveWindows } from "./tools/interactive-windows.js";
+import { initializeScoreWindows } from "./score/windows.js";
 import { createHostAbortController, throwIfAborted } from "../runtime/host.js";
 import { uiMessage } from "../i18n/ui-message.js";
 import { createNativeChatHost, NativeChatCancelledError, type NativeChatWindow } from "../runtime/native-chat-window.js";
@@ -37,7 +38,9 @@ export function createWindowHostController(context: Api, dependencies: WindowDep
   const tools = initializeInteractiveWindows(context, { nativeHost, openBrowser, revise: async (sessionId, toolArtifactId) => {
     await owner.openSession(sessionId, toolArtifactId);
   } });
+  const scores = initializeScoreWindows(context, { nativeHost, openBrowser });
   const owner = {
+    openScore: (interaction: LiveInteractionContext) => scores.open(interaction),
     async openSession(sessionId: string, toolArtifactId?: string): Promise<void> {
       await serialize(async () => {
         const projectKey = projectKeyForContext(context);
@@ -149,6 +152,7 @@ export function createWindowHostController(context: Api, dependencies: WindowDep
       await Promise.allSettled(pending.map(operation => operation.done));
       await serialize(closeBrowser);
       await tools.close();
+      await scores.close();
     },
   };
   return owner;

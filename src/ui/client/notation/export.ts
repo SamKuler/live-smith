@@ -5,6 +5,8 @@ export { completeScore } from '../../../score/projection/complete.js';
 import { scoreMusicXml, type ScoreView } from '../../../score/projection/musicxml.js';
 import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
 import { throwIfAborted } from '../../../runtime/cancellation.js';
+import { prepareScoreEngraving } from '../score/binding.js';
+import { preparePdfText } from './pdf-text.js';
 
 export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: 'pdf' | 'svg' | 'musicxml' }
 export interface ScoreFile { name: string; format: ScoreExportOptions['format']; bytes: Uint8Array }
@@ -19,15 +21,27 @@ export function scoreFileName(title: string, format: ScoreExportOptions['format'
 
 let exporting = false;
 export async function createScoreFile(data: MidiPianoRollData, options: ScoreExportOptions, title: string, signal?: AbortSignal): Promise<ScoreFile> {
+  return exportDocument(async () => {
+    const guitarPositions = options.view === 'guitar-tab' ? prepareGuitarNotation(data) : undefined;
+    const score = await completeScore(data, options, signal);
+    return scoreMusicXml(score, { view: options.view, ...(guitarPositions ? { guitarPositions } : {}), title });
+  }, options.format, title, false, signal);
+}
+
+/** Export the complete canonical document, including its authored metadata and annotations. */
+export function createMusicXmlScoreFile(xml: string, format: ScoreFile['format'], title: string, signal?: AbortSignal): Promise<ScoreFile> {
+  return exportDocument(async () => xml, format, title, true, signal);
+}
+
+async function exportDocument(source: () => Promise<string>, format: ScoreFile['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
   let engine: import('opensheetmusicdisplay').OpenSheetMusicDisplay | undefined, host: HTMLDivElement | undefined;
   try {
-    const guitarPositions = options.view === 'guitar-tab' ? prepareGuitarNotation(data) : undefined;
-    const score = await completeScore(data, options, signal);
-    const xml = scoreMusicXml(score, { view: options.view, ...(guitarPositions ? { guitarPositions } : {}), title });
+    throwIfAborted(signal);
+    const xml = await source();
     let bytes: Uint8Array;
-    if (options.format === 'musicxml') bytes = new TextEncoder().encode(xml);
+    if (format === 'musicxml') bytes = new TextEncoder().encode(xml);
     else {
       const { OpenSheetMusicDisplay } = await import('opensheetmusicdisplay');
       throwIfAborted(signal);
@@ -36,16 +50,16 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
       host.style.cssText = 'position:fixed;left:-100000px;top:0;width:794px;background:#fff;color:#111;pointer-events:none';
       host.setAttribute('aria-hidden', 'true'); host.inert = true; document.body.append(host);
       engine = new OpenSheetMusicDisplay(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
-        drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: false,
-        drawPartAbbreviations: false, drawMeasureNumbers: true, pageFormat: 'A4_P',
-        defaultColorMusic: '#111111', colorStemsLikeNoteheads: true, defaultFontFamily: 'Helvetica' });
+        drawTitle: fullDocument, drawSubtitle: fullDocument, drawComposer: fullDocument, drawLyricist: fullDocument, drawPartNames: fullDocument,
+        drawPartAbbreviations: fullDocument, drawMeasureNumbers: true, pageFormat: 'A4_P',
+        defaultColorMusic: '#111111', colorStemsLikeNoteheads: true, defaultFontFamily: 'helvetica' });
       engine.setLogLevel('error');
       engine.EngravingRules.PageBackgroundColor = '#ffffff'; engine.EngravingRules.StaffLineColor = '#222222';
       engine.EngravingRules.MinimumDistanceBetweenSystems = 5;
       engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
       engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
-      engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
-      await engine.load(xml); throwIfAborted(signal); engine.render();
+      if (!fullDocument) engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
+      await engine.load(fullDocument ? prepareScoreEngraving(xml).xml : xml); throwIfAborted(signal); engine.render();
       const pages = [...host.querySelectorAll<SVGSVGElement>('svg')];
       if (!pages.length) throw new StaffScoreError('The score could not be exported. Try again.');
       // SVG permits pt/em sizes; svg2pdf accepts px. Resolve using the browser's
@@ -54,11 +68,11 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
         const pixels = getComputedStyle(text).fontSize;
         text.setAttribute('font-size', pixels); text.style.fontSize = pixels;
       }
-      if (options.format === 'svg') {
+      if (format === 'svg') {
         const ns = 'http://www.w3.org/2000/svg', documentSvg = document.createElementNS(ns, 'svg');
         const width = Math.max(...pages.map(page => page.width.baseVal.value));
         const height = pages.reduce((sum, page) => sum + page.height.baseVal.value, 0);
-        documentSvg.setAttribute('xmlns', ns); documentSvg.setAttribute('width', String(width)); documentSvg.setAttribute('height', String(height));
+        documentSvg.setAttribute('width', String(width)); documentSvg.setAttribute('height', String(height));
         documentSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
         const description = document.createElementNS(ns, 'title'); description.textContent = title; documentSvg.append(description);
         const paper = document.createElementNS(ns, 'rect'); paper.setAttribute('width', String(width)); paper.setAttribute('height', String(height));
@@ -76,13 +90,14 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
         pdf.setProperties({ title, creator: 'Live Smith' });
         for (const [index, page] of pages.entries()) {
           throwIfAborted(signal); if (index) pdf.addPage('a4', 'portrait');
-          await svg2pdf(page, pdf, { x: 0, y: 0, width: 210, height: 297, loadExternalStyleSheets: false, loadImages: false });
+          await preparePdfText(page, pdf, signal);
+          await svg2pdf(page, pdf, { x: 0, y: 0, width: 210, height: 297, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ });
           await nextTask();
         }
         bytes = new Uint8Array(pdf.output('arraybuffer'));
       }
     }
     throwIfAborted(signal);
-    return { name: scoreFileName(title, options.format), format: options.format, bytes };
+    return { name: scoreFileName(title, format), format, bytes };
   } finally { engine?.dispose(); host?.remove(); exporting = false; }
 }

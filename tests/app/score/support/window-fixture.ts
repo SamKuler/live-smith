@@ -1,0 +1,83 @@
+import { build } from 'esbuild';
+import { createRequire } from 'node:module';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { WebSocket } from 'ws';
+import type { TestContext } from 'node:test';
+import { buildClientScript } from '../../../../scripts/build-client-script.js';
+import { compileUiStyles } from '../../../../scripts/build-ui-styles.js';
+import { createScoreWindowState } from '../../../../src/app/score/window-state.js';
+import { startScoreWindowBridge } from '../../../../src/app/score/window-bridge.js';
+import { createSession } from '../../../../src/storage/sessions.js';
+import { formatUiMessage, type UiMessage } from '../../../../src/i18n/ui-message.js';
+import type { renderScoreDocument } from '../../../../src/ui/score-document.js';
+import type { ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
+
+let shell: Promise<Uint8Array> | undefined;
+async function scoreDocumentFixture(directory: string) {
+  shell ??= (async () => {
+    const [client, chat, score, window, i18n, host] = await Promise.all([
+      buildClientScript('src/ui/client/score-window.ts', false),
+      compileUiStyles('src/ui/styles/chat.css', false),
+      compileUiStyles('src/ui/styles/score.css', false),
+      compileUiStyles('src/ui/styles/score-window.css', false),
+      readFile('src/ui/client/i18n.script.html', 'utf8'),
+      readFile('src/ui/client/host-adapter.script.html', 'utf8'),
+    ]);
+    const bundle = await build({ entryPoints: ['src/ui/score-document.ts'], platform: 'node', format: 'cjs', bundle: true, write: false,
+      define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(i18n), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(host),
+        __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(chat), __LIVE_SMITH_SCORE_STYLES__: JSON.stringify(`${score}\n${window}`),
+        __LIVE_SMITH_SCORE_WINDOW_SCRIPT__: JSON.stringify(client) } });
+    return bundle.outputFiles[0]!.contents;
+  })();
+  const file = join(directory, 'score-page.cjs'); await writeFile(file, await shell);
+  return (createRequire(import.meta.url)(file) as { renderScoreDocument: typeof renderScoreDocument }).renderScoreDocument;
+}
+
+export async function scoreWindowFixture(t: Pick<TestContext, 'after'>) {
+  const directory = await mkdtemp(join(tmpdir(), 'score-window-'));
+  const render = await scoreDocumentFixture(directory);
+  const session = await createSession(directory, { title: 'Score fixture', projectKey: 'score-fixture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  let bridge: Awaited<ReturnType<typeof startScoreWindowBridge>> | undefined;
+  let assertCurrent = () => {};
+  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'score-fixture', uiLanguage: 'en' as const,
+    changed: () => bridge?.publish(), assertCurrent: () => assertCurrent() };
+  const state = await createScoreWindowState(options);
+  bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: false, render });
+  t.after(async () => { await bridge!.close(); await rm(directory, { recursive: true, force: true }); });
+  const response = await fetch(bridge.url), html = await response.text();
+  const configuration = JSON.parse(html.match(/window\.__LIVE_SMITH_SCORE__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!) as ScoreDocumentConfiguration;
+  return { directory, session, state, bridge, options, html, configuration, setAuthorityCheck(check: () => void) { assertCurrent = check; } };
+}
+
+export interface ScoreReply { id?: string; result?: ScoreWindowSnapshot; error?: UiMessage; state?: ScoreWindowSnapshot }
+export function channelUrl(url: string): URL { const endpoint = new URL(url); endpoint.pathname = '/channel'; endpoint.protocol = 'ws:'; return endpoint; }
+export async function connectScoreWindow(url: string, instanceId: string) {
+  const socket = new WebSocket(channelUrl(url), { origin: new URL(url).origin });
+  const pending = new Map<string, { resolve(reply: ScoreReply): void; reject(error: Error): void }>();
+  const messages: ScoreReply[] = [];
+  let id = 0;
+  socket.on('message', bytes => {
+    const message = JSON.parse(bytes.toString()) as ScoreReply; messages.push(message);
+    const call = message.id ? pending.get(message.id) : undefined;
+    if (call) { pending.delete(message.id!); call.resolve(message); }
+  });
+  socket.on('close', () => { for (const call of pending.values()) call.reject(new Error('Score socket closed')); pending.clear(); });
+  await new Promise<void>((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+  function request(method: string, params: unknown = {}): Promise<ScoreReply> {
+    const current = String(++id);
+    return new Promise((resolve, reject) => { pending.set(current, { resolve, reject }); socket.send(JSON.stringify({ id: current, instanceId, method, params })); });
+  }
+  return { socket, messages, request, async call(method: string, params: unknown = {}) {
+    const reply = await request(method, params);
+    if (reply.error) throw new Error(formatUiMessage(reply.error));
+    if (!reply.result) throw new Error('Score response has no result');
+    return reply.result;
+  } };
+}
+
+export async function waitForScore(condition: () => boolean, message = 'Score state did not settle') {
+  const deadline = Date.now() + 7000;
+  while (!condition()) { if (Date.now() > deadline) throw new Error(message); await new Promise(resolve => setTimeout(resolve, 5)); }
+}

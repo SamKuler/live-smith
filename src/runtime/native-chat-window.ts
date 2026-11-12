@@ -21,7 +21,10 @@ export interface NativeChatWindow {
 }
 export interface NativeChatHost {
   readonly supported: boolean;
-  open(input: { url: string; role?: "chat" | "tool"; title?: string; signal?: AbortSignal; prepareArtifact(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile>; authorizeArtifactClaim?(input: NativeDragInput, signal: AbortSignal): Promise<void> }): Promise<NativeChatWindow>;
+  open(input: { url: string; title?: string; signal?: AbortSignal; authorizeArtifactClaim?(input: NativeDragInput, signal: AbortSignal): Promise<void> } & (
+    | { role?: "chat" | "tool"; prepareArtifact(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> }
+    | { role: "score"; prepareArtifact?(input: NativeDragInput, signal: AbortSignal): Promise<NativeDragFile> }
+  )): Promise<NativeChatWindow>;
 }
 interface Options {
   platform?: NodeJS.Platform; osRelease?: string; capsule?: string;
@@ -41,8 +44,8 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
       throwIfAborted(input.signal);
       if (!supported) throw new Error("Native chat requires macOS 14 or later. Choose Live dialog or System browser.");
       const url = new URL(input.url);
-      if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.pathname !== (input.role === "tool" ? "/tool" : "/chat") || !url.searchParams.get("token") || url.username || url.password || url.hash || url.searchParams.getAll("token").length !== 1 || [...url.searchParams.keys()].some(key => key !== "token")) throw failure();
-      if (input.role !== undefined && input.role !== "chat" && input.role !== "tool" || input.title !== undefined && (typeof input.title !== "string" || input.title.length > 160 || /[\p{Cc}]/u.test(input.title))) throw failure();
+      if (input.role !== undefined && input.role !== "chat" && input.role !== "tool" && input.role !== "score" || input.title !== undefined && (typeof input.title !== "string" || input.title.length > 160 || /[\p{Cc}]/u.test(input.title))) throw failure();
+      if (url.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(url.hostname) || url.pathname !== `/${input.role ?? "chat"}` || !url.searchParams.get("token") || url.username || url.password || url.hash || url.searchParams.getAll("token").length !== 1 || [...url.searchParams.keys()].some(key => key !== "token")) throw failure();
       const app = await stageNativeApp(capsule, "Live Smith", "live-smith-native-chat-", options.temporaryDirectory).catch(() => { throw failure(); });
       try { throwIfAborted(input.signal); } catch (error) { await app.dispose(); throw error; }
       const controller = createHostAbortController();
@@ -102,12 +105,14 @@ export function createNativeChatHost(options: Options = {}): NativeChatHost {
           }
           if (value.type === "prepare" && requestId(value.id) && isSafeStorageId(value.sessionId) && isArtifactRef(value.artifact) && (value.artifact.kind === "midi" || value.artifact.kind === "audio")) {
             const id = value.id;
+            const prepareArtifact = input.prepareArtifact;
+            if (!prepareArtifact) { write({ type: "prepare_failed", id }); return; }
             const key = `${value.sessionId}:${artifactKey(value.artifact)}`;
             let entry = entries.get(key);
             if (!entry) {
               const binding: NativeDragInput = { sessionId: value.sessionId as string, artifact: { ...value.artifact } };
               entry = { input: binding, token: randomUUID(), claimed: false,
-                prepared: Promise.resolve().then(() => input.prepareArtifact({ sessionId: binding.sessionId, artifact: { ...binding.artifact } }, controller.signal)) };
+                prepared: Promise.resolve().then(() => prepareArtifact({ sessionId: binding.sessionId, artifact: { ...binding.artifact } }, controller.signal)) };
               entries.set(key, entry); tokens.set(entry.token, entry);
             }
             const selected = entry;

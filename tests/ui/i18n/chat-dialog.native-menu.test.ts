@@ -15,6 +15,8 @@ const menuLabels = {
   copy: "Copy",
   paste: "Paste",
   selectAll: "Select All",
+  confirm: "Continue",
+  cancel: "Cancel",
 };
 
 test("the standalone host sends only translated menu labels through its Live WebKit handler", async () => {

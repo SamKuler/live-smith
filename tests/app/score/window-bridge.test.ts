@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { once } from 'node:events';
+import { request } from 'node:http';
+import { setImmediate } from 'node:timers/promises';
+import test from 'node:test';
+import { WebSocket } from 'ws';
+import { createScoreWindowState } from '../../../src/app/score/window-state.js';
+import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
+import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
+import { readScoreDraft, readScoreOriginal, listScoreDrafts } from '../../../src/storage/score-drafts.js';
+import { formatUiMessage } from '../../../src/i18n/ui-message.js';
+import { withStorageTransaction } from '../../../src/storage/persistence.js';
+import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+import { channelUrl, connectScoreWindow, scoreWindowFixture, waitForScore } from './support/window-fixture.js';
+
+const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, pitch: { step, octave: 4 } }];
+const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
+const firstNote = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => inspectScoreDocument(state.workspace.document).notes[0]!.id;
+
+test('real score socket correlates edits and history with persisted drafts and refresh retains its owner', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state'); await h.bridge.ready;
+  const noteId = firstNote(initial), draftId = initial.draft.id;
+  const edited = await channel.call('edit', { ...selected(initial), edits: pitchEdit(noteId) });
+  assert.equal(edited.saveState, 'saved'); assert.equal(edited.workspace.canUndo, true);
+  const saved = await readScoreDraft(h.directory, h.session.id, draftId);
+  assert.equal(inspectScoreDocument(saved.document).notes[0]!.midiPitch, 65);
+  assert.equal(saved.summary.revision, edited.workspace.document.revision);
+  assert.ok(channel.messages.some(message => !message.id && message.state?.draft.revision === saved.summary.revision));
+  const closed = once(channel.socket, 'close'); channel.socket.close(); await closed;
+  const refreshed = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const retained = await refreshed.call('state');
+  assert.equal(retained.draft.id, draftId); assert.equal(retained.workspace.canUndo, true);
+  const undone = await refreshed.call('history', { ...selected(retained), direction: 'undo' });
+  assert.equal(inspectScoreDocument(undone.workspace.document).notes[0]!.kind, 'rest');
+  assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.xml, undone.workspace.document.xml);
+  const replaced = once(refreshed.socket, 'close');
+  const replacement = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); await replaced;
+  assert.equal((await replacement.call('state')).draft.id, draftId);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+});
+
+test('HTTP and socket admission reject foreign authority and malformed envelopes without edits', async t => {
+  const h = await scoreWindowFixture(t), before = h.state.snapshot();
+  const wrongToken = new URL(h.bridge.url); wrongToken.searchParams.set('token', 'wrong');
+  assert.equal((await fetch(wrongToken)).status, 403);
+  const extraQuery = new URL(h.bridge.url); extraQuery.searchParams.set('sessionId', h.session.id);
+  assert.equal((await fetch(extraQuery)).status, 403);
+  const foreignHost = await new Promise<number | undefined>((resolve, reject) => {
+    const req = request(h.bridge.url, { headers: { Host: 'foreign.example' } }, response => { response.resume(); resolve(response.statusCode); }); req.on('error', reject); req.end();
+  });
+  assert.equal(foreignHost, 403);
+  for (const [url, origin] of [[channelUrl(h.bridge.url), 'https://foreign.example'], [channelUrl(wrongToken.href), new URL(h.bridge.url).origin]] as const) {
+    const socket = new WebSocket(url, { origin });
+    await new Promise<void>((resolve, reject) => { socket.once('error', () => resolve()); socket.once('open', () => reject(new Error('Unauthorized socket opened'))); });
+  }
+  for (const envelope of [
+    { id: '1', instanceId: 'foreign', method: 'edit', params: { ...selected(before), edits: pitchEdit(firstNote(before)) } },
+    { id: '1', instanceId: h.configuration.instanceId, method: 'state', params: {}, sessionId: h.session.id },
+    { id: 1, instanceId: h.configuration.instanceId, method: 'state', params: {} },
+    '{',
+  ]) {
+    const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId), closed = once(channel.socket, 'close');
+    channel.socket.send(typeof envelope === 'string' ? envelope : JSON.stringify(envelope));
+    assert.equal((await closed)[0], 1008);
+  }
+  assert.deepEqual(h.state.snapshot(), before);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, before.draft.id)).document.revision, 0);
+});
+
+test('actual MIDI upload retains its original while invalid imports preserve the active score', async t => {
+  const h = await scoreWindowFixture(t);
+  const bytes = Buffer.from(writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 90 }] }] }));
+  const url = new URL(h.bridge.url); url.pathname = '/import';
+  const headers = { Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': encodeURIComponent('Piano 🎵.mid') };
+  for (const override of [{ Origin: 'https://foreign.example' }, { Origin: '' }]) {
+    assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, ...override }, body: bytes })).status, 403);
+  }
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+  const imported = await fetch(url, { method: 'POST', headers, body: bytes }); assert.equal(imported.status, 200);
+  const snapshot = await imported.json() as ReturnType<typeof h.state.snapshot>;
+  const original = await readScoreOriginal(h.directory, h.session.id, snapshot.draft.id);
+  assert.deepEqual(original!.bytes, Buffer.from(bytes)); assert.equal(original!.metadata.name, 'Piano 🎵.mid');
+  assert.equal(inspectScoreDocument(snapshot.workspace.document).notes.some(note => note.midiPitch === 60), true);
+  assert.deepEqual(Object.keys(snapshot.workspace.document).sort(), ['format', 'revision', 'version', 'xml']);
+  assert.equal(Object.hasOwn((await readScoreDraft(h.directory, h.session.id, snapshot.draft.id)).document, 'midi'), true);
+  for (const [name, body] of [['empty.xml', Buffer.alloc(0)], ['invalid.xml', Buffer.from('<score-partwise/>')]] as const) {
+    const invalid = await fetch(url, { method: 'POST', headers: { ...headers, 'X-Score-Filename': name }, body });
+    assert.equal(invalid.status, 400); const reply = await invalid.json() as { state: typeof snapshot };
+    assert.equal(reply.state.draft.id, snapshot.draft.id); assert.equal(reply.state.workspace.document.xml, snapshot.workspace.document.xml);
+  }
+  const invalidName = await fetch(url, { method: 'POST', headers: { ...headers, 'X-Score-Filename': '%' }, body: bytes });
+  assert.equal(invalidName.status, 400);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
+});
+
+test('stale edits and concurrent owners preserve the stored winner and recover by reload', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state'), noteId = firstNote(initial);
+  const other = await createScoreWindowState({ ...h.options, changed() {} }); t.after(() => other.close());
+  const winner = await other.operate('edit', { ...selected(initial), edits: pitchEdit(noteId, 'G') });
+  const lost = await channel.request('edit', { ...selected(initial), edits: pitchEdit(noteId, 'F') });
+  assert.match(formatUiMessage(lost.error!), /Another window changed/); assert.equal(lost.state!.saveState, 'unsaved');
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document).notes[0]!.midiPitch, 67);
+  const reloaded = await channel.call('reload', { draftId: initial.draft.id });
+  assert.equal(reloaded.workspace.document.xml, winner.workspace.document.xml); assert.equal(reloaded.saveState, 'saved');
+  const changed = await channel.call('edit', { ...selected(reloaded), edits: pitchEdit(noteId, 'A') });
+  const stale = await channel.request('edit', { ...selected(reloaded), edits: pitchEdit(noteId, 'B') });
+  assert.ok(stale.error);
+  assert.equal(stale.state!.workspace.document.xml, changed.workspace.document.xml);
+});
+
+test('bridge close drains a mutation admitted to saving and closes its socket and listener', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state'), closed = once(channel.socket, 'close');
+  let checks = 0, closing: Promise<void> | undefined;
+  h.setAuthorityCheck(() => { if (++checks === 2) closing = h.bridge.close(); });
+  const operation = channel.call('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial)) });
+  const saved = await operation; assert.equal(saved.saveState, 'saved');
+  await closed; assert.ok(closing); await closing; await h.bridge.closed;
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document).notes[0]!.midiPitch, 65);
+  await assert.rejects(fetch(h.bridge.url));
+});
+
+test('unadmitted startup and disconnected editor release their listener at their deadlines', async t => {
+  const h = await scoreWindowFixture(t);
+  const unopened = await createScoreWindowState({ ...h.options, changed() {} });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const startup = await startScoreWindowBridge({ state: unopened, sessionId: h.session.id, native: false });
+  t.after(() => startup.close());
+  let startupClosed = false; void startup.closed.then(() => { startupClosed = true; });
+  t.mock.timers.tick(29_999); await Promise.resolve(); assert.equal(startupClosed, false);
+  t.mock.timers.tick(1); await startup.closed; await assert.rejects(startup.ready, /closed/);
+  t.mock.timers.reset();
+  const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); await channel.call('state');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected;
+  await setImmediate(); await setImmediate();
+  let editorClosed = false; void h.bridge.closed.then(() => { editorClosed = true; });
+  t.mock.timers.tick(14_999); await Promise.resolve(); assert.equal(editorClosed, false);
+  t.mock.timers.tick(1); await h.bridge.closed;
+  t.mock.timers.reset();
+  await assert.rejects(fetch(h.bridge.url)); await assert.rejects(fetch(startup.url));
+});
+
+test('failed idle cleanup retains a dirty owner for same-URL reconnect and save retry', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state'), cleanupAttempt = Promise.withResolvers<void>();
+  let fail = true, writes = 0, closed = false;
+  void h.bridge.closed.then(() => { closed = true; });
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (fail && write.key.includes('/drafts/')) {
+      if (++writes >= 2) cleanupAttempt.resolve();
+      throw new Error('Fixture score save failed');
+    }
+  } });
+  try {
+    const failed = await channel.request('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial)) });
+    assert.ok(failed.error); assert.equal(failed.state!.saveState, 'unsaved');
+    assert.equal((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document.revision, 0);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected;
+    await setImmediate(); await setImmediate();
+    t.mock.timers.tick(15_000); await cleanupAttempt.promise;
+    await assert.rejects(h.bridge.close(), /Fixture score save failed/);
+    assert.equal(closed, false);
+    t.mock.timers.reset();
+    const refreshed = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+    const retained = await refreshed.call('state');
+    assert.equal(retained.draft.id, initial.draft.id); assert.equal(retained.saveState, 'unsaved');
+    assert.equal(inspectScoreDocument(retained.workspace.document).notes[0]!.midiPitch, 65);
+    fail = false;
+    const saved = await refreshed.call('save', selected(retained));
+    assert.equal(saved.saveState, 'saved');
+    assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document).notes[0]!.midiPitch, 65);
+  } finally { restore(); t.mock.timers.reset(); }
+});
+
+test('a delayed state result from a disconnected client preserves its idle cleanup deadline', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  await channel.call('state');
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();
+  const storage = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; });
+  await held.promise;
+  const operate = h.state.operate;
+  const hook = t.mock.method(h.state, 'operate', (method: string, params: unknown) => {
+    const result = operate(method, params);
+    if (method === 'state') { entered.resolve(); return result.finally(() => completed.resolve()); }
+    return result;
+  });
+  let closed = false; void h.bridge.closed.then(() => { closed = true; });
+  try {
+    const result = channel.call('state'); const rejected = assert.rejects(result, /socket closed/);
+    await entered.promise;
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const disconnected = once(channel.socket, 'close'); channel.socket.terminate(); await disconnected; await rejected;
+    await setImmediate(); await setImmediate();
+    release.resolve(); await storage; await completed.promise; await setImmediate();
+    t.mock.timers.tick(15_000); t.mock.timers.reset();
+    await waitForScore(() => closed, 'Late disconnected state reply cancelled the idle cleanup deadline');
+    await assert.rejects(fetch(h.bridge.url));
+  } finally { release.resolve(); await storage; hook.mock.restore(); t.mock.timers.reset(); }
+});
