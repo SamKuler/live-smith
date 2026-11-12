@@ -11,10 +11,13 @@ export { isScoreView } from './notation/export.js';
 
 /** Read-only MIDI views with shared controls and independent viewport state. */
 export function createMidiPreview(input: { id: string; label(): string; focusLabel?(): string; view?: ToolMidiView;
-  title?(): string; onViewChange?(view: ToolMidiView): void;
+  heading?: HTMLElement; metadata?: HTMLElement;
+  title?(): string; onViewChange?(view: ToolMidiView): void | Promise<void>;
   exportScore?(options: ScoreExportOptions, signal: AbortSignal): Promise<void> }) {
   const element = document.createElement('div'); element.className = 'midi-preview';
   const controls = document.createElement('div'); controls.className = 'midi-preview-toolbar';
+  const displayControls = document.createElement('div'); displayControls.className = 'midi-preview-display-controls';
+  const content = document.createElement('div'); content.className = 'midi-preview-content';
   const picker = document.createElement('select'); picker.className = 'midi-preview-mode';
   const modes: Array<[ToolMidiView, string]> = [['piano-roll', 'Piano roll'], ['guitar-fretboard', 'Guitar fretboard'], ['guitar-tab', 'Guitar tablature'], ['staff', 'Staff notation']];
   for (const [value] of modes) { const option = document.createElement('option'); option.value = value; picker.append(option); }
@@ -26,6 +29,7 @@ export function createMidiPreview(input: { id: string; label(): string; focusLab
   };
   let view = input.view ?? 'piano-roll', data: MidiPianoRollData | undefined;
   let disposed = false, exportController: AbortController | undefined;
+  let viewChange = 0, rendered = Promise.resolve();
   const status = document.createElement('p'); status.className = 'field-hint'; status.setAttribute('role', 'status'); status.hidden = true;
   const exportMenu = createScoreExportMenu(format => { void exportScore(format); });
   const resetViews = new Set<ToolMidiView>();
@@ -61,19 +65,34 @@ export function createMidiPreview(input: { id: string; label(): string; focusLab
     for (const [index, [, text]] of modes.entries()) picker.options[index]!.textContent = t(text);
     for (const [mode, component] of Object.entries(views)) component.element.hidden = mode !== view;
     exportMenu.element.hidden = !isScoreView(view); exportMenu.update(!!exportController);
-    if (data) views[view].update(data, resetViews.delete(view));
+    rendered = Promise.resolve(data ? views[view].update(data, resetViews.delete(view)) : undefined);
   }
-  picker.addEventListener('change', () => { exportMenu.close(); status.hidden = true; view = picker.value as ToolMidiView; input.onViewChange?.(view); render(); });
-  controls.append(picker, exportMenu.element); element.append(controls, ...Object.values(views).map(component => component.element), status);
+  picker.addEventListener('change', async () => {
+    const change = ++viewChange;
+    content.style.minHeight = `${content.getBoundingClientRect().height}px`;
+    exportMenu.close(); status.hidden = true; view = picker.value as ToolMidiView;
+    try {
+      const sourceReady = input.onViewChange?.(view); render();
+      await sourceReady;
+      let pending: Promise<void>;
+      do { pending = rendered; await pending; } while (pending !== rendered);
+    } finally {
+      if (change === viewChange) content.style.minHeight = '';
+    }
+  });
+  if (input.heading) { input.heading.classList.add('midi-preview-heading'); controls.append(input.heading); }
+  displayControls.append(picker, exportMenu.element); controls.append(displayControls); element.append(controls);
+  if (input.metadata) { input.metadata.classList.add('midi-preview-metadata'); element.append(input.metadata); }
+  content.append(...Object.values(views).map(component => component.element), status); element.append(content);
   render();
   return {
-    element, controls, refresh: render,
+    element, controls, displayControls, content, refresh: render,
     get view() { return view; },
     update(value: MidiPianoRollData, resetView = false) {
       data = value;
       if (resetView) { exportController?.abort(); status.hidden = true; for (const [mode] of modes) resetViews.add(mode); }
       render();
     },
-    dispose() { disposed = true; exportController?.abort(); exportMenu.dispose(); views['guitar-fretboard'].dispose(); views['guitar-tab'].dispose(); views.staff.dispose(); data = undefined; },
+    dispose() { disposed = true; ++viewChange; content.style.minHeight = ''; exportController?.abort(); exportMenu.dispose(); views['guitar-fretboard'].dispose(); views['guitar-tab'].dispose(); views.staff.dispose(); data = undefined; },
   };
 }

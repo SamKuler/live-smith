@@ -158,7 +158,8 @@ test("artifact staff selection reads one source part and hides stale merged note
     h.select(".artifact-midi-preview-section .midi-preview-mode", "staff");
     assert.equal(part.value, first.id); assert.equal(part.options[0]!.disabled, true);
     assert.equal(partRead, first.id);
-    assert.equal(h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .midi-preview")!.style.visibility, "hidden");
+    assert.equal(h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .midi-preview-content")!.style.visibility, "hidden");
+    assert.equal(part.closest("[hidden]"), null);
     held.resolve(); await h.settle();
     await waitForCondition(() => Boolean(h.document.querySelector(".artifact-midi-preview-section .midi-staff svg")), "Expected a single source-part score");
     assert.deepEqual([...new Set([...h.document.querySelectorAll(".artifact-midi-preview-section .midi-staff [data-score-pitches]")]
@@ -196,6 +197,64 @@ test("artifact MIDI guitar modes retain selection through catalog refresh and re
     h.click('button.artifact-open[data-artifact-key="audio:audio-b"]');
     assert.equal(fretboard.isConnected, false);
     assert.equal(fretboard.querySelector("g[data-pitch]"), null);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test("switching MIDI parts retains the current score until replacement notes arrive", async () => {
+  const first = { ...artifacts[0]!.midi!.parts[0]!, noteCount: 2 };
+  const second = { ...first, id: "track-1-channel-2", sourceTrackIndex: 1, channel: 2 };
+  const source: SessionArtifact = { ...artifacts[0]!, midi: { ...artifacts[0]!.midi!, noteCount: 4,
+    parts: [first, second], notes: [first, second].flatMap((part, index) => [48, 72].map(pitch => ({
+      partId: part.id, pitch: pitch + index * 4, startTime: 0, duration: 4, velocity: 90,
+    }))) } };
+  const s = await setup(false, [source]); const { h } = s; installNotationDom(h.window);
+  const original = h.window.fetch; const held = Promise.withResolvers<void>();
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/midi-artifact-preview" && JSON.parse(String(init?.body)).partId === second.id) await held.promise;
+    return original(input, init);
+  } });
+  try {
+    await s.open(); h.select(".artifact-midi-preview-section .midi-preview-mode", "staff"); await h.settle();
+    const staff = h.document.querySelector<HTMLElement>('.artifact-midi-preview-section .midi-staff[data-score-view="staff"]')!;
+    await waitForCondition(() => staff.getAttribute("aria-busy") === "false" && Boolean(staff.querySelector("svg")), "Expected the first part's score");
+    const score = staff.querySelector("svg");
+    h.select(".artifact-preview-part select", second.id); await h.settle();
+    await waitForCondition(() => staff.getAttribute("aria-busy") === "false", "Expected settled notation while waiting for notes");
+    assert.equal(staff.querySelector("svg"), score, "Pending reads must not replace the score with an empty engraving");
+    held.resolve(); await h.settle();
+    await waitForCondition(() => staff.querySelector('[data-score-pitches="76"]') !== null, "Expected the replacement part's notes");
+    assert.equal(staff.querySelector('[data-score-pitches="72"]'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { held.resolve(); h.close(); }
+});
+
+test("a failed MIDI part read keeps its heading, source selection and retry reachable", async () => {
+  const second = { id: "track-1-channel-2", sourceTrackIndex: 1, channel: 2, sourceTrackName: "Bass", noteCount: 1, durationBeats: 8 };
+  const midi: SessionArtifact = { ...artifacts[0]!, midi: { ...artifacts[0]!.midi!, noteCount: 3,
+    parts: [...artifacts[0]!.midi!.parts, second], notes: [...artifacts[0]!.midi!.notes, { partId: second.id, pitch: 48, startTime: 0, duration: 4 }] } };
+  const s = await setup(false, [midi]); const { h } = s;
+  const original = h.window.fetch; let partReads = 0;
+  Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
+    if (new URL(String(input)).pathname === "/midi-artifact-preview" && ++partReads === 1) {
+      return { ok: false, json: async () => ({ error: "Part read failed." }) };
+    }
+    return original(input, init);
+  } });
+  try {
+    await s.open(); h.select(".artifact-preview-part select", second.id); await h.settle();
+    const preview = h.document.querySelector<HTMLElement>(".artifact-midi-preview-section")!;
+    const status = preview.querySelector<HTMLElement>('[role="status"]')!;
+    const retry = [...preview.querySelectorAll<HTMLButtonElement>("button")].find(button => button.textContent === "Retry preview")!;
+    assert.match(status.textContent!, /Part read failed/);
+    for (const element of [status, retry, preview.querySelector("h3")!, preview.querySelector(".artifact-preview-part select")!]) {
+      assert.equal(element.closest("[hidden]"), null);
+    }
+    assert.equal(preview.querySelector<HTMLElement>(".midi-preview-content")!.hidden, true);
+    retry.click(); await h.settle();
+    assert.equal(partReads, 2); assert.equal(status.hidden, true); assert.equal(retry.hidden, true);
+    assert.equal(preview.querySelector<HTMLElement>(".midi-preview-content")!.hidden, false);
+    assert.deepEqual([...preview.querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["48"]);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

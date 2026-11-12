@@ -168,8 +168,11 @@ test("artifact-looking tool text cannot create a chat preview without a host-own
     await publish(h, [event("untrusted", "tool_result", JSON.stringify({ artifacts: [{ kind: "midi", artifactRef: saved.ref.id }] }))]);
     assert.equal(h.document.querySelector(".chat-midi-preview"), null); assert.equal(reads, 0);
     await publish(h, [event("owned", "tool_result", "Saved", { artifacts: [saved.ref] })]);
-    await waitForCondition(() => h.document.querySelector<HTMLButtonElement>(".chat-midi-preview > button")?.hidden === false, "Expected retry");
-    h.click(".chat-midi-preview > button");
+    const retry = () => [...h.document.querySelectorAll<HTMLButtonElement>(".chat-midi-preview button")].find(candidate => candidate.textContent === "Retry preview");
+    await waitForCondition(() => retry()?.hidden === false, "Expected retry");
+    assert.equal(retry()!.closest("[hidden]"), null);
+    assert.equal(h.document.querySelector(".chat-midi-preview h4")!.closest("[hidden]"), null);
+    retry()!.click();
     await waitForCondition(() => Boolean(h.document.querySelector(".chat-midi-preview .piano-roll-note")), "Expected retry result");
     assert.equal(reads, 2); assert.deepEqual(h.errors, []);
   } finally { h.close(); }
@@ -204,8 +207,15 @@ test("a peer deletion retires an already loaded MIDI preview while keeping the h
     assert.equal(step.open, true);
     assert.equal(card.querySelector('[role="status"]')?.textContent, "Deleted artifact");
     assert.equal(h.document.activeElement, card.querySelector('[role="status"]'));
+    assert.equal(card.querySelector("h4")!.closest("[hidden]"), null);
+    assert.match(card.querySelector("h4")!.textContent!, /低音变奏/);
+    assert.ok(card.querySelector(".midi-preview-mode")!.closest("[hidden]"));
     open.click(); await h.settle();
     assert.equal(h.document.getElementById("artifactsPage")!.hidden, true);
+    const localized = cloneState(h.readBootstrappedClientStateReference());
+    localized.settings.uiLanguage = "zh-CN"; localized.settings.uiLanguageRevision = "1";
+    h.setServerState(localized); h.emitServerEvent({ type: "session_state_invalidated", sessionId: localized.activeSessionId }); await h.settle();
+    assert.match(card.querySelector("h4")!.textContent!, /低音变奏/);
     assert.equal(reads, 1);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
@@ -298,7 +308,7 @@ test("cached pages retain saved MIDI actions and viewport, while final pagehide 
     h.window.dispatchEvent(new h.window.PageTransitionEvent("pageshow", { persisted: true }));
     h.emitServerEventOpen(); await h.settle();
     assert.equal(h.document.querySelector(".chat-midi-preview"), card);
-    assert.equal(card.querySelector<HTMLSelectElement>("select")!.value, "part-2");
+    assert.equal(card.querySelector<HTMLSelectElement>(".chat-artifact-part select")!.value, "part-2");
     assert.equal(card.querySelector(".piano-roll-span")!.textContent, span);
     exportButton.click(); await h.settle();
     assert.equal(jsonCalls(h, "/command").filter((call) => (call.body as { kind: string }).kind === "export_artifact").length, 2);

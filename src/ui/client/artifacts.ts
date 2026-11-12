@@ -437,12 +437,14 @@ function createArtifactLibraryView(deps: Dependencies) {
       body.append(materialPlayer.element);
     } else if (entry.kind === "midi" && value.midi) {
       const midi = value.midi;
-      body.append(element("h3", "artifact-preview-heading", () => t("MIDI preview")), element("p", "field-hint",
+      const heading = element("h3", "artifact-preview-heading", () => t("MIDI preview"));
+      const metadata = element("div", "");
+      metadata.append(element("p", "field-hint",
         () => t("{notes} notes · {parts} parts · {beats} beats", {
           notes: String(midi.noteCount), parts: String(midi.parts.length), beats: String(midi.durationBeats),
         })));
       let partSelect: HTMLSelectElement | undefined;
-      const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"), title: () => entry.label,
+      const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"), title: () => entry.label, heading, metadata,
         onViewChange() { renderNotes(); } });
       function renderNotes(reset = false) {
         if (partSelect) {
@@ -466,7 +468,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           option.value = part.id; select.append(option);
         }
         select.addEventListener("change", () => renderNotes(true));
-        partLabel.append(select); body.insertBefore(partLabel, materialRoll.element);
+        partLabel.append(select); metadata.append(partLabel);
       }
       renderNotes(true);
     } else if (entry.kind === "tool") {
@@ -492,6 +494,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       let omitted: HTMLParagraphElement | undefined;
       let partPreview: MidiPartPreview | undefined;
       let previewRead: AbortController | undefined;
+      let partReady = Promise.resolve();
       let previewLoading = false;
       let previewError = "";
       let cardSuspended = false;
@@ -514,7 +517,8 @@ function createArtifactLibraryView(deps: Dependencies) {
           omittedNoteCount: part.noteCount - notes.length, sourceTrackIndex: part.sourceTrackIndex };
       };
       const card = element("article", "artifact-card");
-      async function readPart() {
+      function readPart() { return partReady = loadPart(); }
+      async function loadPart() {
         previewRead?.abort(); previewRead = undefined; partPreview = undefined; previewError = "";
         const partId = partSelect?.value;
         if (!partId) { previewLoading = false; update(artifact); return; }
@@ -632,7 +636,10 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
       if (artifact.midi) {
         const midi = artifact.midi;
-        midiPreview = element("div", "artifact-midi-preview-section"); midiPreview.append(element("h3", "artifact-preview-heading", () => t("MIDI preview"))); card.append(midiPreview);
+        midiPreview = element("div", "artifact-midi-preview-section"); card.append(midiPreview);
+        const heading = element("h3", "artifact-preview-heading", () => t("MIDI preview"));
+        const metadata = element("div", "");
+        midiSummary = element("p", "field-hint"); metadata.append(midiSummary);
         if (midi.parts.length > 1) {
           const label = element("label", "artifact-preview-part"); label.append(element("span", "", () => t("Preview part")));
           partSelect = element("select", "");
@@ -641,11 +648,14 @@ function createArtifactLibraryView(deps: Dependencies) {
             const option = element("option", "", () => `${part.sourceTrackName || `${t("Track")} ${part.sourceTrackIndex + 1}`} · ${t("Channel")} ${part.channel}`);
             option.value = part.id; partSelect.append(option);
           }
-          partSelect.addEventListener("change", () => { void readPart(); }); label.append(partSelect); midiPreview.append(label, previewStatus, retryPreview);
+          partSelect.addEventListener("change", () => { void readPart(); }); label.append(partSelect); metadata.append(label, previewStatus, retryPreview);
         }
-        midiSummary = element("p", "field-hint"); midiPreview.append(midiSummary);
-        pianoRoll = createMidiPreview({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview"), title: () => artifactLabel(artifact),
-          onViewChange() { if (normalizePreviewPart()) void readPart(); else update(artifact); } });
+        pianoRoll = createMidiPreview({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview"), title: () => artifactLabel(artifact), heading, metadata,
+          async onViewChange() {
+            if (normalizePreviewPart()) readPart(); else update(artifact);
+            let pending: Promise<void>;
+            do { pending = partReady; await pending; } while (pending !== partReady);
+          } });
         midiPreview.append(pianoRoll.element);
         omitted = element("p", "field-hint"); midiPreview.append(omitted);
         const parts = element("details", "artifact-details"); parts.append(element("summary", "", () => t("Source parts")));
@@ -739,10 +749,11 @@ function createArtifactLibraryView(deps: Dependencies) {
           if (pianoRoll && midi) {
             const partId = partSelect?.value ?? "";
             // Keep the viewport on metadata/locale refresh; a different part starts at its notes.
-            if (previewLoading) pianoRoll.update({ ...midi, notes: [] });
-            else if (!previewError) { pianoRoll.update(midi, plottedPartId !== partId); plottedPartId = partId; }
-            pianoRoll.element.style.visibility = previewLoading ? "hidden" : "";
-            pianoRoll.element.hidden = Boolean(previewError);
+            if (!previewLoading && !previewError) { pianoRoll.update(midi, plottedPartId !== partId); plottedPartId = partId; }
+            for (const region of [pianoRoll.content, pianoRoll.displayControls]) {
+              region.style.visibility = previewLoading ? "hidden" : "";
+              region.hidden = Boolean(previewError);
+            }
             previewStatus.hidden = !previewLoading && !previewError;
             bindings.text(previewStatus, () => previewLoading ? t("Loading MIDI part…") : previewError);
             retryPreview.hidden = !previewError;

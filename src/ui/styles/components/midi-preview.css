@@ -1,9 +1,13 @@
 @import "./guitar-preview.css";
 @import "./staff-preview.css";
 
-.midi-preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); margin-bottom: var(--spacing-2); }
+.midi-preview-toolbar { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; gap: var(--spacing-2); margin-bottom: var(--spacing-2); }
 .midi-preview-toolbar > .midi-preview-switch { margin-bottom: 0; }
-.midi-preview-mode { margin-left: auto; width: auto; max-width: 100%; }
+.midi-preview-heading { margin: 0; min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
+.midi-preview-display-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--spacing-2); min-width: 0; max-width: 100%; margin-left: auto; }
+.midi-preview-mode { width: auto; max-width: 100%; }
+.midi-preview-metadata { display: grid; min-width: 0; gap: var(--spacing-2); margin-bottom: var(--spacing-2); }
+.midi-preview-metadata:not(:has(> :not([hidden]))) { display: none; }
 .midi-preview { width: 100%; min-width: 0; }
 .midi-preview[hidden], .midi-preview [hidden] { display: none; }
 .score-export { position: relative; }

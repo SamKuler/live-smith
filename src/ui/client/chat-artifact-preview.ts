@@ -38,13 +38,16 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     const title = node("h4", "plugin-result-title", () => t("Saved MIDI"));
     const status = node("p", "field-hint", () => t("Loading MIDI preview…")); status.setAttribute("role", "status");
     const retry = node("button", "secondary", () => t("Retry preview")); retry.type = "button"; retry.hidden = true;
-    const preview = node("div", "chat-artifact-notes");
+    const metadata = node("div", "");
     const partLabel = node("label", "chat-artifact-part");
     partLabel.append(node("span", "", () => t("Preview part")));
     const part = node("select", ""); partLabel.append(part); partLabel.hidden = true;
+    metadata.append(status, retry, partLabel);
     const roll = createMidiPreview({ id: `chat-midi-${owner}-${ref.id}`, label: () => t("Saved MIDI note preview"), title: () => artifact?.label ?? t("Saved MIDI"),
+      heading: title, metadata,
       onViewChange() { renderNotes(); } });
-    preview.append(partLabel, roll.element); preview.hidden = true;
+    const preview = roll.content; preview.classList.add("chat-artifact-notes");
+    preview.hidden = roll.displayControls.hidden = true;
     const controls = node("div", "artifact-actions"); controls.hidden = true;
     let artifact: SessionArtifact | undefined;
     let controller: AbortController | undefined;
@@ -102,8 +105,8 @@ export function createChatArtifactPreviews(deps: Dependencies) {
         if (!current() || controller !== attempt) return;
         if (!isSessionArtifactDetail(result) || result.sessionId !== owner || artifactKey(result.artifact.ref) !== artifactKey(ref) ||
             !result.artifact.midi) throw new Error("Unavailable artifact");
-        artifact = result.artifact;
-        bindings.text(title, () => `${artifact!.label}${artifact!.version ? ` · v${artifact!.version.number}` : ""}`);
+        const saved = result.artifact; artifact = saved;
+        bindings.text(title, () => `${saved.label}${saved.version ? ` · v${saved.version.number}` : ""}`);
         part.replaceChildren();
         const all = node("option", "", () => t("All source parts")); all.value = ""; part.append(all);
         for (const entry of artifact.midi?.parts ?? []) {
@@ -111,7 +114,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
           option.value = entry.id; part.append(option);
         }
         partLabel.hidden = !artifact.midi || artifact.midi.parts.length <= 1;
-        preview.hidden = controls.hidden = false; status.hidden = true; renderNotes(true); syncBusy();
+        preview.hidden = roll.displayControls.hidden = controls.hidden = false; status.hidden = true; renderNotes(true); syncBusy();
       } catch {
         if (!current() || controller !== attempt) return;
         status.hidden = false; bindings.text(status, () => t("MIDI preview is unavailable. Retry or open Artifacts.")); retry.hidden = false;
@@ -119,7 +122,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     }
     part.addEventListener("change", () => renderNotes(true));
     retry.addEventListener("click", () => { void load(); });
-    root.append(title, status, retry, preview, controls);
+    root.append(roll.element, controls);
     // History may contain many results. Read only cards that approach the viewport.
     const observer = typeof window.IntersectionObserver === "function" ? new window.IntersectionObserver((entries) => {
       if (entries.some((entry) => entry.isIntersecting)) { observer!.disconnect(); void load(); }
@@ -127,7 +130,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     function showDeleted() {
       const hadFocus = root.contains(document.activeElement) && document.activeElement !== status;
       controller?.abort(); controller = undefined; observer?.disconnect(); artifact = undefined;
-      preview.hidden = controls.hidden = retry.hidden = true;
+      preview.hidden = roll.displayControls.hidden = partLabel.hidden = controls.hidden = retry.hidden = true;
       status.hidden = false; bindings.text(status, () => t("Deleted artifact"));
       if (hadFocus) { status.tabIndex = -1; status.focus({ preventScroll: true }); }
     }

@@ -73,7 +73,13 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 `midi-piano-roll.ts` 管理钢琴卷帘绘制、缩放和定位；`tool-midi-preview.ts` 负责工具
 原始输入/结果的状态绑定和比较坐标域，供可信窗口与作者 SDK 共用。
 组件共享 `styles/components/midi-preview.css`、主题 token 和 i18n。
+标题、状态与重试入口位于图形显隐区域之外。视图切换等待声部读取和最新一次谱面绘制完成后
+释放临时高度；OSMD 重建 SVG 时保留原视口高度，避免外层滚动容器在中间状态收缩。
+声部读取期间保留已绘制视图并隐藏内容，收到音符后再更新图形。
 `action-preview` 与 `midi-artifact-diff-view` 继续使用钢琴卷帘呈现 before/after 修改图层。
+`action-preview.renderAll` 优先使用已捕获的动作快照，并从已校验计划中的显式 MIDI
+写入动作补充音符预览，覆盖同一计划先建轨再写片段和已有聊天记录。分段替换沿用 Clip
+源拍坐标。缺少观测快照的卡片只展示拟写入音符；执行结果由操作状态独立呈现。
 每个工具结果携带运行时的输入快照；历史结果恢复后，比较视图沿用该快照，当前输入选择继续用于下一次运行。
 
 作者通过 `LiveSmithTool.ui.mountMidiPreview(target, options?)` 挂载预览。

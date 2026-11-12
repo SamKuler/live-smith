@@ -69,6 +69,8 @@ export function createMidiNotation(input: { id: string; label(): string; view?: 
     translateControls(); busy(true); status.hidden = true; status.textContent = '';
     work = work.then(async () => {
       if (disposed || ticket !== revision) return;
+      // OSMD replaces its SVG container while loading; keep the reading viewport stable until the replacement is drawn.
+      scroll.style.minHeight = `${Math.max(scroll.getBoundingClientRect().height, Number.parseFloat(scroll.style.minHeight) || 0)}px`;
       try {
         const score = createStaffScorePage(midi, { view: input.view ?? 'staff', ...(startBeat === undefined ? {} : { startBeat }), barCount: PAGE_BARS, grid: grid.value as StaffScoreGrid });
         const library = await loadEngraver();
@@ -130,6 +132,8 @@ export function createMidiNotation(input: { id: string; label(): string; view?: 
         status.hidden = false;
         status.textContent = t(error instanceof StaffScoreError ? error.message : 'The score could not be displayed. Try another resolution.', error instanceof GuitarNotationError ? { count: number(error.count), range: number(error.range) } : undefined);
         busy(false);
+      } finally {
+        if (disposed || ticket === revision) scroll.style.minHeight = '';
       }
     });
     return work;
@@ -172,7 +176,7 @@ export function createMidiNotation(input: { id: string; label(): string; view?: 
   grid.addEventListener('change', render);
   let previousWidth = scroll.clientWidth, resizeFrame: number | undefined;
   const observer = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(() => {
-    if (scroll.clientWidth === previousWidth) return;
+    if (!scroll.clientWidth || scroll.clientWidth === previousWidth) return;
     previousWidth = scroll.clientWidth;
     if (resizeFrame === undefined) resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; render(); });
   }) : undefined;
@@ -183,13 +187,17 @@ export function createMidiNotation(input: { id: string; label(): string; view?: 
     update(value: MidiPianoRollData, resetView = false) {
       if (disposed) return;
       if (!data || resetView) { startBeat = undefined; scroll.scrollTop = 0; }
-      data = value; return render();
+      data = value; render();
+      return (async () => {
+        let pending: Promise<void>;
+        do { pending = work; await pending; } while (pending !== work);
+      })();
     },
     dispose() {
       disposed = true; ++revision; observer?.disconnect();
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
       interaction?.dispose(); interaction = undefined; bindings = []; renderedKey = undefined;
-      engine?.dispose(); engine = undefined; data = undefined; page = undefined; canvas.replaceChildren(); busy(false);
+      engine?.dispose(); engine = undefined; data = undefined; page = undefined; canvas.replaceChildren(); scroll.style.minHeight = ''; busy(false);
     },
   };
 }
