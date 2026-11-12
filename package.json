@@ -37,6 +37,7 @@
     "fast-xml-parser": "5.12.0",
     "fflate": "0.8.3",
     "https-proxy-agent": "9.1.0",
+    "jspdf": "4.2.1",
     "marked": "^18.0.9",
     "mdast-util-from-markdown": "2.1.0",
     "mdast-util-gfm-strikethrough": "2.0.1",
@@ -47,6 +48,7 @@
     "opensheetmusicdisplay": "2.3.0",
     "quickjs-emscripten-core": "0.32.0",
     "socks-proxy-agent": "10.1.0",
+    "svg2pdf.js": "2.9.0",
     "undici": "7.30.1",
     "ws": "8.21.3",
     "xlsx": "file:vendor/xlsx-0.20.3.tgz"

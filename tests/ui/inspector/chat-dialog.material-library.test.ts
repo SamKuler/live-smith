@@ -115,10 +115,6 @@ test("favorite the visible version, preview retained MIDI without copying, and o
     const fretboard = detail().querySelector<HTMLElement>(".guitar-fretboard")!;
     assert.equal(fretboard.hidden, false);
     assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
-    h.select(".artifact-detail .midi-preview-mode", "guitar-tab");
-    const tab = detail().querySelector<HTMLElement>(".guitar-tab")!;
-    assert.equal(tab.hidden, false);
-    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
     h.select(".artifact-detail .midi-preview-mode", "piano-roll");
     assert.equal(detail().querySelector<HTMLInputElement>(".piano-roll-position")!.value, "0.25");
     assert.equal(detail().querySelector(".piano-roll-span")!.textContent, pianoSpan);
@@ -138,7 +134,7 @@ test("favorite the visible version, preview retained MIDI without copying, and o
   } finally { h.close(); }
 });
 
-test("Library staff notation keeps source parts separate and retains the chosen part when leaving staff", async () => {
+test("Library score views keep source parts separate and retain the chosen part in piano roll", async () => {
   const second = { ...note, partId: "track-1-channel-2", pitch: 67 };
   const preview = { ...midi, noteCount: 2, notes: [note, second], parts: [...midi.parts,
     { id: second.partId, sourceTrackIndex: 1, channel: 2, durationBeats: 1, noteCount: 1 }] };
@@ -156,8 +152,10 @@ test("Library staff notation keeps source parts separate and retains the chosen 
     assert.equal(part.options[0]!.disabled, false);
     assert.deepEqual([...detail().querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60"]);
     h.select(".artifact-preview-part select", second.partId);
-    h.select(".artifact-detail .midi-preview-mode", "staff");
+    h.select(".artifact-detail .midi-preview-mode", "guitar-tab");
     assert.equal(part.value, second.partId);
+    assert.equal(part.options[0]!.disabled, true);
+    await waitForCondition(() => detail().querySelector('.midi-staff[data-score-view="guitar-tab"]')?.getAttribute("aria-busy") === "false" && detail().querySelector('.midi-staff[data-score-view="guitar-tab"] [data-score-pitches="67"]') !== null, "Expected selected Library TAB part");
     h.select(".artifact-detail .midi-preview-mode", "piano-roll");
     assert.deepEqual([...detail().querySelectorAll(".piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["67"]);
     h.select(".artifact-preview-part select", "");

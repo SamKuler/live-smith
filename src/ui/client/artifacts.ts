@@ -5,7 +5,7 @@ import type { MaterialPage, MaterialSummary } from "../../storage/material-libra
 import { isMaterialLibraryResponse } from "./wire-contracts/material-library.js";
 import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import "./chat-artifact-preview.js";
-import { createMidiPreview } from "./midi-preview.js";
+import { createMidiPreview, isScoreView } from "./midi-preview.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 import { artifactKey, type ArtifactSelection, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact, SessionArtifacts, MidiPartPreview } from "../../app/session/session-artifacts.js";
@@ -442,12 +442,12 @@ function createArtifactLibraryView(deps: Dependencies) {
           notes: String(midi.noteCount), parts: String(midi.parts.length), beats: String(midi.durationBeats),
         })));
       let partSelect: HTMLSelectElement | undefined;
-      const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"),
+      const materialRoll = createMidiPreview({ id: `library-midi-${entry.id}`, label: () => t("Saved MIDI note preview"), title: () => entry.label,
         onViewChange() { renderNotes(); } });
       function renderNotes(reset = false) {
         if (partSelect) {
-          partSelect.options[0]!.disabled = materialRoll.view === "staff";
-          if (materialRoll.view === "staff" && !partSelect.value) { partSelect.value = midi.parts[0]!.id; reset = true; }
+          partSelect.options[0]!.disabled = isScoreView(materialRoll.view);
+          if (isScoreView(materialRoll.view) && !partSelect.value) { partSelect.value = midi.parts[0]!.id; reset = true; }
         }
         const part = midi.parts.find(candidate => candidate.id === partSelect?.value) ?? (midi.parts.length === 1 ? midi.parts[0] : undefined);
         const preview = part ? { ...midi, parts: [part], notes: midi.notes.filter(note => note.partId === part.id),
@@ -499,8 +499,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       const retryPreview = button("Retry preview", () => { void readPart(); }); retryPreview.hidden = true;
       function normalizePreviewPart() {
         if (!partSelect) return false;
-        partSelect.options[0]!.disabled = pianoRoll?.view === "staff";
-        if (pianoRoll?.view !== "staff" || partSelect.value) return false;
+        partSelect.options[0]!.disabled = !!pianoRoll && isScoreView(pianoRoll.view);
+        if ((!pianoRoll || !isScoreView(pianoRoll.view)) || partSelect.value) return false;
         partSelect.value = artifact.midi!.parts[0]!.id;
         return true;
       }
@@ -644,7 +644,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           partSelect.addEventListener("change", () => { void readPart(); }); label.append(partSelect); midiPreview.append(label, previewStatus, retryPreview);
         }
         midiSummary = element("p", "field-hint"); midiPreview.append(midiSummary);
-        pianoRoll = createMidiPreview({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview"),
+        pianoRoll = createMidiPreview({ id: `midi-preview-${artifact.ref.id}`, label: () => t("Saved MIDI note preview"), title: () => artifactLabel(artifact),
           onViewChange() { if (normalizePreviewPart()) void readPart(); else update(artifact); } });
         midiPreview.append(pianoRoll.element);
         omitted = element("p", "field-hint"); midiPreview.append(omitted);

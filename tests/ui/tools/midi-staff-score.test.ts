@@ -387,3 +387,18 @@ test('empty input produces a readable rest measure and auto uses finer grid for 
   ]) });
   assert.equal(odd.grid, '1/32'); assert.equal(odd.measures.length, 1); assertRhythm(odd);
 });
+
+test('TAB assigns up to six independent rhythms to one staff while staff keeps its four-voice clef limit', () => {
+  const data = { durationBeats:4, notes:[40,45,50,55,59].map((pitch,index)=>note(pitch,0,4-index*.5)) };
+  assert.throws(()=>createStaffScorePage(data,{grid:'auto',barCount:8}),StaffScoreError);
+  const tab = createStaffScorePage(data,{view:'guitar-tab',grid:'auto',barCount:8});
+  assert.equal(tab.measures[0]!.voices.length,5);
+  assert.equal(tab.usesBass,false);
+  for (const source of data.notes) {
+    const events = tab.measures.flatMap(measure=>measure.voices.flatMap(voice=>voice.events)).filter(event=>event.pitches.some(pitch=>pitch.pitch===source.pitch));
+    close(events.reduce((sum,event)=>sum+event.durationBeats,0),source.duration);
+  }
+  const six = {...data,notes:[...data.notes,note(64,0,1.25)]};
+  assert.equal(createStaffScorePage(six,{view:'guitar-tab',grid:'auto',barCount:8}).measures[0]!.voices.length,6);
+  assert.throws(()=>createStaffScorePage({...six,notes:[...six.notes,note(67,0,.75)]},{view:'guitar-tab',grid:'auto',barCount:8}),StaffScoreError);
+});

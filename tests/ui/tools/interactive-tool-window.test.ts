@@ -4,6 +4,8 @@ import { midiBytes, event, noteTrack } from "../../attachments/support/midi-test
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { TextEncoder } from 'node:util';
+import { Buffer } from 'node:buffer';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { WebSocket } from 'ws';
 import { interactiveWindowFixture } from '../../app/tools/support/window-fixture.js';
@@ -262,6 +264,45 @@ async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awai
   return { ui, sdk, proxy };
 }
 
+test('disposing an embedded preview cancels its parent export before saving and releases the export for a new component', async t => {
+  const { fixture, dom } = await setup(t, true, 'transform');
+  Object.defineProperty(dom.window, 'TextEncoder', { value: TextEncoder });
+  const saved: Array<{ id: string; name: string; base64: string }> = [];
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; name: string; base64: string }) {
+    saved.push(value);
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
+  } } } } });
+  const input = dom.window.document.getElementById('input') as HTMLSelectElement;
+  input.selectedIndex = 1; input.dispatchEvent(new dom.window.Event('change'));
+  const { ui, sdk, proxy } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready(); await waitForCondition(() => !!sdk.getState().input);
+  const sent: Array<{ method?: string; id?: number; params?: { requestId?: number } }> = [];
+  const send = proxy.postMessage;
+  t.mock.method(proxy, 'postMessage', (value: Parameters<typeof proxy.postMessage>[0]) => { sent.push(value as typeof sent[number]); send(value); });
+  const frame = dom.window.document.getElementById('generated') as HTMLIFrameElement;
+  const replies: Array<{ id?: number }> = [];
+  const respond = frame.contentWindow!.postMessage;
+  frame.contentWindow!.postMessage = ((value: { id?: number }) => { replies.push(value); respond(value, '*'); }) as typeof respond;
+  const mount = () => sdk.ui.mountMidiPreview(ui.window.document.getElementById('first')!, { view: 'staff' });
+  const exportXml = (preview: ReturnType<typeof mount>) => {
+    (preview.element.querySelector('.score-export > button') as HTMLButtonElement).click();
+    const item = [...preview.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(button => button.textContent === 'MusicXML')!;
+    item.click();
+  };
+  const first = mount(); exportXml(first); first.dispose();
+  const request = sent.find(message => message.method === 'tool/exportScore')!;
+  assert.ok(request.id);
+  assert.equal(sent.find(message => message.method === 'tool/cancelScoreExport')?.params?.requestId, request.id);
+  await waitForCondition(() => replies.some(reply => reply.id === request.id));
+  assert.equal(saved.length, 0);
+  const second = mount(); exportXml(second);
+  await waitForCondition(() => saved.length === 1);
+  assert.equal(saved[0]!.name.endsWith('.musicxml'), true);
+  assert.match(Buffer.from(saved[0]!.base64, 'base64').toString('utf8'), /<score-partwise/);
+  await waitForCondition(() => !(second.element.querySelector('.score-export > button') as HTMLButtonElement).disabled);
+  second.dispose();
+});
+
 test('embedded SDK previews share state and locale, keep independent views, and restore the host preview on disposal or reload', async t => {
   const { fixture, dom, button, errors } = await setup(t, true, 'transform');
   const document = dom.window.document;
@@ -342,7 +383,7 @@ test('staff previews show one real tool part and remember original and result ch
   const mode = preview.element.querySelector<HTMLSelectElement>('.midi-preview-mode')!;
   const part = preview.element.querySelector<HTMLSelectElement>('.midi-preview-part')!;
   const change = (select: HTMLSelectElement, value: string) => { select.value = value; select.dispatchEvent(new ui.window.Event('change', { bubbles: true })); };
-  const scorePitches = () => [...new Set([...preview.element.querySelectorAll('[data-score-pitches]')]
+  const scorePitches = () => [...new Set([...preview.element.querySelectorAll(`.midi-staff[data-score-view="${mode.value}"] [data-score-pitches]`)]
     .flatMap(note => (note.getAttribute('data-score-pitches') || '').split(',').filter(Boolean).map(Number)))].sort((a, b) => a - b);
   const waitPitches = (expected: number) => waitForCondition(() => JSON.stringify(scorePitches()) === JSON.stringify([expected]));
   const side = (value: string) => preview.element.querySelector<HTMLButtonElement>(`button[id$="-${value}"]`)!.click();
@@ -351,6 +392,7 @@ test('staff previews show one real tool part and remember original and result ch
   assert.equal(part.hidden, false); assert.equal(part.value, '0'); assert.equal(part.options[0]!.disabled, true);
   await waitPitches(60);
   change(part, '1'); await waitPitches(67);
+  change(mode, 'guitar-tab'); assert.equal(part.value, '1'); assert.equal(part.options[0]!.disabled, true); await waitPitches(67);
   await sdk.setParameters({ ...state.parameters, transpose: 12, timeScale: 1, humanize: 0 });
   const result = await sdk.run();
   await waitForCondition(() => sdk.getState().result?.resultId === result.resultId);
@@ -376,7 +418,7 @@ test('embedded Guitar views preserve independent modes and beat position while c
   const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
   picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
   await waitForCondition(() => !button('run').disabled);
-  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
   const ready = await sdk.ready();
   await sdk.setParameters({ ...ready.parameters, transpose: 12, timeScale: 2, humanize: 0 });
   await sdk.run();
@@ -389,7 +431,7 @@ test('embedded Guitar views preserve independent modes and beat position while c
   };
   const shownPitches = (element: HTMLElement) => [...element.querySelectorAll('[data-pitch]')].map(note => Number(note.getAttribute('data-pitch')));
   const fretboard = first.element.querySelector<HTMLElement>('.guitar-fretboard')!;
-  const tab = first.element.querySelector<HTMLElement>('.guitar-tab')!;
+  const tab = first.element.querySelector<HTMLElement>('.midi-staff[data-score-view="guitar-tab"]')!;
   assert.equal(mode(first.element).value, 'guitar-fretboard');
   assert.equal(mode(second.element).value, 'guitar-tab');
   assert.deepEqual(shownPitches(fretboard), [72]);
@@ -401,9 +443,13 @@ test('embedded Guitar views preserve independent modes and beat position while c
   assert.deepEqual(shownPitches(fretboard), [67]);
   change(mode(first.element), 'guitar-tab');
   assert.equal(fretboard.hidden, true);
+  const scorePitches = (element: HTMLElement) => [...new Set([...element.querySelectorAll('[data-score-pitches]')].flatMap(note => note.getAttribute('data-score-pitches')!.split(',').map(Number)))].sort((a, b) => a - b);
+  await waitForCondition(() => tab.getAttribute('aria-busy') === 'false' && JSON.stringify(scorePitches(tab)) === '[60,64,67]');
   assert.equal(tab.hidden, false);
-  assert.deepEqual(shownPitches(tab), [60, 64, 67]);
-  assert.deepEqual(shownPitches(second.element.querySelector<HTMLElement>('.guitar-tab')!), [72, 76, 79]);
+  const secondTab = second.element.querySelector<HTMLElement>('.midi-staff[data-score-view="guitar-tab"]')!;
+  await waitForCondition(() => secondTab.getAttribute('aria-busy') === 'false' && JSON.stringify(scorePitches(secondTab)) === '[72,76,79]');
+  assert.deepEqual(scorePitches(tab), [60, 64, 67]);
+  assert.deepEqual(scorePitches(secondTab), [72, 76, 79]);
   change(mode(first.element), 'piano-roll');
   assert.deepEqual(shownPitches(first.element.querySelector<HTMLElement>('.midi-piano-roll')!), [60, 64, 67]);
   change(mode(first.element), 'guitar-fretboard');
@@ -646,7 +692,9 @@ for (const chinese of [false, true]) test(`zero-note output keeps Run primary wi
   const { fixture, dom, button, errors } = await setup(t, chinese);
   t.mock.method(fixture.options.runner, 'run', async () => ({ durationBeats: 1, tracks: [{ name: 'Empty', channel: 1, notes: [] }] }));
   button('run').click(); await waitForCondition(() => fixture.state.snapshot().status === 'ready');
-  assert.equal(dom.window.document.getElementById('status')!.textContent, chinese ? '没有生成音符' : 'No notes generated');
+  const expectedStatus = chinese ? '没有生成音符' : 'No notes generated';
+  await waitForCondition(() => dom.window.document.getElementById('status')!.textContent === expectedStatus);
+  assert.equal(dom.window.document.getElementById('status')!.textContent, expectedStatus);
   assert.equal(button('run').disabled, false);
   assert.equal(button('save').disabled, true);
   assert.deepEqual(errors, []);

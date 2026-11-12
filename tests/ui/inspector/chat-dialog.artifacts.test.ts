@@ -106,7 +106,7 @@ function action(h: Awaited<ReturnType<typeof setup>>["h"], text: string) {
 }
 
 test("small MIDI reads notation detail once and retains it through catalog refresh and reopening", async () => {
-  const s = await setup(); const { h } = s;
+  const s = await setup(); const { h } = s; installNotationDom(h.window);
   const originalFetch = h.window.fetch;
   let reads = 0;
   Object.defineProperty(h.window, "fetch", { configurable: true, value: async (input: string, init?: RequestInit) => {
@@ -167,7 +167,7 @@ test("artifact staff selection reads one source part and hides stale merged note
     assert.equal(part.options[0]!.disabled, false); assert.equal(part.value, first.id);
     assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["60"]);
     h.select(".artifact-preview-part select", second.id); await h.settle();
-    h.select(".artifact-midi-preview-section .midi-preview-mode", "staff");
+    h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-tab");
     assert.equal(part.value, second.id); assert.equal(part.options[0]!.disabled, true);
     h.select(".artifact-midi-preview-section .midi-preview-mode", "piano-roll");
     assert.deepEqual([...h.document.querySelectorAll(".artifact-midi-preview-section .piano-roll-note")].map(note => note.getAttribute("data-pitch")), ["64"]);
@@ -178,7 +178,7 @@ test("artifact staff selection reads one source part and hides stale merged note
 });
 
 test("artifact MIDI guitar modes retain selection through catalog refresh and release a closed preview", async () => {
-  const s = await setup(); const { h } = s;
+  const s = await setup(); const { h } = s; installNotationDom(h.window);
   try {
     await s.open(); h.click('button.artifact-open[data-artifact-key="midi:midi-a"]');
     h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-fretboard");
@@ -186,11 +186,12 @@ test("artifact MIDI guitar modes retain selection through catalog refresh and re
     assert.equal(fretboard.hidden, false);
     assert.deepEqual([...fretboard.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60"]);
     h.select(".artifact-midi-preview-section .midi-preview-mode", "guitar-tab");
-    const tab = h.document.querySelector<HTMLElement>(".artifact-midi-preview-section .guitar-tab")!;
+    const tab = h.document.querySelector<HTMLElement>('.artifact-midi-preview-section .midi-staff[data-score-view="guitar-tab"]')!;
+    await waitForCondition(() => tab.getAttribute("aria-busy") === "false" && Boolean(tab.querySelector("[data-score-pitches]")), "Expected rendered TAB");
     assert.equal(tab.hidden, false);
-    assert.deepEqual([...tab.querySelectorAll("g[data-pitch]")].map(node => node.getAttribute("data-pitch")), ["60", "64"]);
+    assert.deepEqual([...new Set([...tab.querySelectorAll("[data-score-pitches]")].flatMap(node => node.getAttribute("data-score-pitches")!.split(",")))], ["60", "64"]);
     action(h, "Refresh artifacts"); await h.settle();
-    assert.equal(h.document.querySelector(".artifact-midi-preview-section .guitar-tab"), tab);
+    assert.equal(h.document.querySelector('.artifact-midi-preview-section .midi-staff[data-score-view="guitar-tab"]'), tab);
     assert.equal(h.document.querySelector<HTMLSelectElement>(".artifact-midi-preview-section .midi-preview-mode")!.value, "guitar-tab");
     h.click('button.artifact-open[data-artifact-key="audio:audio-b"]');
     assert.equal(fretboard.isConnected, false);

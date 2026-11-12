@@ -78,29 +78,46 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 
 作者通过 `LiveSmithTool.ui.mountMidiPreview(target, options?)` 挂载预览。
 `options.view` 接受 `piano-roll`、`guitar-fretboard`、`guitar-tab` 或 `staff`，默认钢琴卷帘，
-组件内可切换视图。吉他指板提供拍点选择与前后音符导航；六线谱扩展既有 SVG 时间轴，
-按原始 beat 保留弦、品位和时值并复用缩放平移，支持任意 MIDI 起音与时长。
+组件内可切换视图。吉他指板按原始精确 beat 提供拍点选择与前后音符导航；
+六线谱使用与五线谱共用的记谱管线，以弦与品位表示音高。
 两种吉他视图共用确定性参考指法：1–6 弦开放 MIDI 音高为 64、59、55、50、45、40，
 支持 0–24 品。分配考虑重叠音的持续占弦，越界及占弦冲突的音符保留明确反馈。
 指法作为显示投影保留原 MIDI；手位、跨度和实际演奏可行性由演奏者判断。
 
 `notation/score.ts` 选择显示网格、来源拍号与逻辑页；`notation/voices.ts` 将同起止音符
-合为和弦，每个谱表最多分配 4 个独立节奏声部。`notation/rhythm.ts` 在各声部内拆分
+合为和弦，五线谱每个谱表最多分配 4 个独立节奏声部，六线谱单谱表最多分配 6 个。`notation/rhythm.ts` 在各声部内拆分
 时值、休止和延音线，长音按自身声部的节奏边界记谱；`notation/musicxml.ts` 序列化
 MusicXML。网格和音名拼写使用有界的本地推导，原 MIDI 音符与时间保持精确。
-`midi-staff-view.ts` 按需加载 OpenSheetMusicDisplay 2.3.0，由 OSMD 负责谱表布局、
+`midi-notation-view.ts` 统一五线谱与六线谱，按需加载 OpenSheetMusicDisplay 2.3.0，由 OSMD 负责谱表布局、
 自动换行、符干、符尾、符杠和连接线。逻辑段固定为 8 小节，密集内容依据记谱事件预算
 拆页；每页随窗口宽度自动排成多行，在最高 640px 的视口内纵向滚动。
 `notation/interaction.ts` 通过 OSMD 的完整音符着色接口同步符头、符干、符杠及延音线。
 逻辑页边缘的延音使用同一引擎的半延音排版，页内 MusicXML 保留完整的延音配对。
 
-五线谱绑定所选实际来源 part；从全部 part 进入时默认首个 part，并禁用 All，退出后
+五线谱与六线谱绑定所选实际来源 part；从全部 part 进入时默认首个 part，并禁用 All，退出后
 恢复 All 选项。工具原始输入与结果分别保存 part 选择。
 `attachments/midi-notation.ts` 定义源 PPQN、轨道索引与拍号事件；工具输入和结果的
 `midiFile` 提供对应来源。谱面跟随真实拍号变更，缺省 4/4，支持分母 1、2、4、8、16、32。
-自动、1/16、1/32 和三连音精度仅影响只读谱面投影；当前网格无法表示拍号边界时显示
+自动、1/16、1/32 和三连音精度用于只读谱面预览与导出；当前网格无法表示拍号边界时显示
 错误并允许调整精度，超出声部或密度范围时显示对应提示。
 MusicXML 音高以 octave 0 为下界；MIDI 0–11 的分轨提供钢琴卷帘查看入口，原音高保持精确。
+
+`notation/guitar.ts` 将同一参考指法接入六线谱 MusicXML；OSMD 负责其节奏、自动换行
+与分页。量化后同一物理弦上的不同原始音符若重叠，统一拒绝该投影并提示更细精度
+或五线谱，保留原指法与完整音符。`notation/export-menu.ts` 为两种记谱视图提供统一导出入口，
+`notation/export.ts` 从所选实际来源 part 汇集完整小节，独立于 8 小节预览窗口。
+导出与预览使用相同网格及声部投影，源 MIDI 保留原始时值。MusicXML 使用 UTF-8；
+PDF 经 jsPDF 与 svg2pdf.js 将 OSMD SVG 转为白底黑色 A4 纵向矢量页面；SVG 将
+所有 A4 页面堆叠到一个独立 SVG 文档。标题保留在文件名与元数据中，谱面正文由乐谱组成。
+导出预算为 1024 个来源小节及 65536 个记谱事件与符头的合计工作量，保存文件上限
+为 32 MiB；超限返回明确错误。
+
+`notation/save-file.ts` 仅允许可信顶层文档调用原生 `scoreFile` 保存桥，原生端通过
+`NSSavePanel` 选择保存路径。普通浏览器通过 Blob 下载保存。嵌入工具 SDK 仅向父文档
+发送带请求 ID 的 side、part、format 与 grid 选择；`tool-score-export.ts` 在可信父文档
+按窗口身份与当前工具状态解析输入或结果及真实来源分轨，再生成和保存文件。
+组件销毁通过 `cancelScoreExport` 按 RPC `requestId` 请求可信父文档中止生成与保存；
+界面重载和 `pagehide` 同样中止导出。作者 iframe 沿用既有沙箱边界。
 
 MusicXML 结构语义参考 W3C 的 [voice](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/voice/)、
 [chord](https://www.w3.org/2021/06/musicxml40/musicxml-reference/elements/chord/)、
@@ -558,7 +575,9 @@ src/
 Extension code imports Node runtime values such as `URL`, `Buffer`, and process
 data from their `node:` modules. Host-provided Fetch defaults and Abort APIs are
 resolved only through `runtime/host.ts`, which reports missing capabilities
-explicitly and owns the shared cancellation helpers. Provider HTTP traffic uses
+explicitly. `runtime/cancellation.ts` provides the platform-neutral cancellation
+check, re-exported by the host boundary and shared with browser clients. Browser
+controllers use their own `window.AbortController`. Provider HTTP traffic uses
 that host Fetch with the pinned, lazily loaded Undici dispatcher graph in
 `runtime/undici-network-fetch.ts`. Provider WSS traffic uses the bundled `ws`
 client with explicit HTTP(S) or SOCKS proxy agents. Bundle-time Node bindings

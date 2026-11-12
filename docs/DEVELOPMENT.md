@@ -115,24 +115,35 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 输入/结果切换、缩放、定位与全曲范围；比较绑定结果中的 `input` 快照。每次挂载都有
 独立的视图状态。`dispose()` 可重复调用，移除组件 DOM 后也会释放订阅。
 `options` 的类型为 `{ view?: 'piano-roll' | 'guitar-fretboard' | 'guitar-tab' | 'staff' }`，
-默认视图为钢琴卷帘，组件内可随时切换。吉他指板支持选择拍点及前后音符导航，六线谱
-按真实 beat 显示弦与品位，悬停或键盘聚焦音符可查看时值，并复用时间轴缩放与平移。
+默认视图为钢琴卷帘，组件内可随时切换。吉他指板按原始精确 beat 选择拍点及导航
+前后音符；六线谱通过 OSMD 显示弦、品位和节奏，并自动换行与分页。
 
 两种吉他视图共用确定性的参考指法：标准六弦，1–6 弦开放音的 MIDI 音高依次为
 64、59、55、50、45、40，品位范围为 0–24。映射按音符持续时间处理占弦，越界或
 占弦冲突导致无法表示的音符会显示反馈。参考指法用于查看音高与弦位的对应关系；
 实际演奏仍需判断手位和跨度。视图保留原 MIDI 音符与时间。
 
-`staff` 提供所选来源 part 的只读五线谱。从全部 part 进入时默认首个 part，五线谱期间
+`staff` 与 `guitar-tab` 提供所选一个真实来源 part 的只读记谱视图。从全部 part 进入时默认首个 part，记谱视图期间
 禁用 All，退出后恢复原选择；工具原始输入与结果分别保存 part 选择。谱面以 8 小节
 为逻辑段，密集内容按事件预算拆页，OSMD 根据窗口宽度自动换行，最高 640px 的视口
-支持纵向滚动。每个谱表支持最多 4 个独立节奏声部，同起止音符合为和弦。
-谱面精度可选自动、1/16、1/32 或三连音，仅调整显示量化，原 MIDI 保留精确时值。
+支持纵向滚动。五线谱每个谱表支持最多 4 个独立节奏声部，六线谱单谱表最多 6 个；
+同起止音符合为和弦。同一弦上的不同原始音符若在量化后重叠，投影返回错误并提示
+更细精度或五线谱，保留原指法与完整音符。
+谱面精度可选自动、1/16、1/32 或三连音，用于预览与导出的量化，原 MIDI 保留精确时值。
 谱面跟随来源拍号变更，缺省 4/4；支持分母 1、2、4、8、16、32。当前精度无法表示
 拍号边界时显示错误并允许切换精度。源 PPQN 与拍号经 `MidiNotationTiming` 传入，
 工具输入与结果通过 `midiFile` 提供对应元数据。
-`notation/{score,rhythm,voices,musicxml}.ts` 负责有界的显示适配，`midi-staff-view.ts`
+`notation/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
 通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
+两种记谱视图共用 PDF、SVG、MusicXML 导出菜单；导出从当前输入或结果的所选来源
+part 汇集完整小节。PDF 为 A4 纵向白底黑色矢量页面，SVG 将这些页面纵向堆叠为
+独立文档，MusicXML 保存 UTF-8 记谱数据。导出限制为 1024 个来源小节、65536 个
+记谱事件与符头的合计工作量及 32 MiB 文件大小，超限返回错误。
+`notation/export.ts` 按需加载 jsPDF 与 svg2pdf.js，`notation/save-file.ts` 在可信顶层
+原生窗口调用 `NSSavePanel` 保存桥，浏览器使用下载。嵌入 SDK 发送请求 ID 和
+side、part、format、grid 选择，由父文档的 `tool-score-export.ts` 解析自有状态并导出。
+组件销毁时通过 `cancelScoreExport` 按 RPC `requestId` 中止父文档中的生成与保存；
+重载和 `pagehide` 同样中止导出。实现边界见 [架构说明](ARCHITECTURE.md)。
 ```js
 const preview = LiveSmithTool.ui.mountMidiPreview(document.getElementById("preview"));
 // 页面主动结束该预览时释放组件。

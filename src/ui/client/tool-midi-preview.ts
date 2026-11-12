@@ -1,8 +1,10 @@
 import type { InteractiveToolState, ToolMidiView } from '../../tools/author-contract.js';
-import { createMidiPreview } from './midi-preview.js';
+import { createMidiPreview, isScoreView } from './midi-preview.js';
+import { exportToolScore, type ToolScoreExportRequest } from './tool-score-export.js';
 
 /** The same state-bound note view is used in the trusted window and authored tool frames. */
-export function createToolMidiPreview({ id, view = 'piano-roll' }: { id: string; view?: ToolMidiView }) {
+export function createToolMidiPreview({ id, view = 'piano-roll', exportScore }: { id: string; view?: ToolMidiView;
+  exportScore?(request: ToolScoreExportRequest, signal: AbortSignal): Promise<void> }) {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
   const comparison = document.createElement('div'); comparison.id = `${id}-comparison`; comparison.className = 'midi-preview-switch'; comparison.setAttribute('role', 'group');
   let state: InteractiveToolState | undefined, side: 'original' | 'result' = 'result';
@@ -19,7 +21,17 @@ export function createToolMidiPreview({ id, view = 'piano-roll' }: { id: string;
   partPicker.addEventListener('change', () => { selectedParts[visibleSide()] = partPicker.value; render(); });
   function visibleSide(): 'original' | 'result' { return !state?.result || side === 'original' && state.result.input ? 'original' : 'result'; }
   const label = () => t(side === 'original' || !state?.result ? 'Original MIDI' : 'MIDI preview');
-  const preview = createMidiPreview({ id, label, view, onViewChange() { render(); } });
+  const preview = createMidiPreview({ id, label, view, onViewChange() { render(); },
+    async exportScore(options, signal) {
+      if (!state) return;
+      const activeSide = visibleSide();
+      const request: ToolScoreExportRequest = { ...options, side: activeSide, toolId: state.tool.id,
+        inputId: state.input?.ref.id ?? null, resultId: state.result?.resultId ?? null,
+        partIndex: selectedParts[activeSide] ? Number(selectedParts[activeSide]) : 0 };
+      if (exportScore) await exportScore(request, signal);
+      else await exportToolScore(() => state!, request, signal);
+    },
+  });
   const element = preview.element; element.classList.add('tool-midi-preview'); element.hidden = true;
   preview.controls.prepend(comparison, partPicker);
   function render() {
@@ -37,11 +49,11 @@ export function createToolMidiPreview({ id, view = 'piano-roll' }: { id: string;
     const activeSide = visibleSide();
     let selectedPart = selectedParts[activeSide];
     if (selectedPart && !midi.tracks[Number(selectedPart)]) selectedPart = '';
-    if (preview.view === 'staff' && midi.tracks.length > 1 && !selectedPart) selectedPart = '0';
+    if (isScoreView(preview.view) && midi.tracks.length > 1 && !selectedPart) selectedPart = '0';
     selectedParts[activeSide] = selectedPart;
     partPicker.hidden = midi.tracks.length <= 1;
     partPicker.setAttribute('aria-label', t('Preview part')); partPicker.title = t('Preview part');
-    const all = document.createElement('option'); all.value = ''; all.textContent = t('All source parts'); all.disabled = preview.view === 'staff';
+    const all = document.createElement('option'); all.value = ''; all.textContent = t('All source parts'); all.disabled = isScoreView(preview.view);
     partPicker.replaceChildren(all, ...midi.tracks.map((track, index) => {
       const option = document.createElement('option'); option.value = String(index);
       option.textContent = `${track.name || `${t('Track')} ${index + 1}`} · ${t('Channel')} ${track.channel}`;

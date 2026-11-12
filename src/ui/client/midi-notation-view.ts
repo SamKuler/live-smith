@@ -2,7 +2,8 @@ import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusic
 import type { MidiPianoRollData } from './midi-piano-roll.js';
 import { midiNoteName } from './midi-piano-roll.js';
 import { createStaffScorePage, StaffScoreError, type StaffScoreGrid, type StaffScorePage } from './notation/score.js';
-import { scoreMusicXml } from './notation/musicxml.js';
+import { prepareGuitarNotation, GuitarNotationError } from './notation/guitar.js';
+import { scoreMusicXml, type ScoreView } from './notation/musicxml.js';
 import { drawScoreEdgeTies } from './notation/edge-ties.js';
 import { bindScoreInteraction, type ScoreNoteBinding } from './notation/interaction.js';
 
@@ -13,10 +14,10 @@ const number = (value: number) => new Intl.NumberFormat(document.documentElement
 const PAGE_BARS = 8;
 
 /** One stateful UI adapter; OSMD owns MusicXML engraving and responsive system breaks. */
-export function createMidiStaff(input: { id: string; label(): string }) {
+export function createMidiNotation(input: { id: string; label(): string; view?: ScoreView }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
     ?? Object.entries(values ?? {}).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), text);
-  const element = document.createElement('div'); element.className = 'midi-staff';
+  const element = document.createElement('div'); element.className = 'midi-staff'; element.dataset.scoreView = input.view ?? 'staff';
   const controls = document.createElement('div'); controls.className = 'piano-roll-controls staff-controls';
   const previous = document.createElement('button'), next = document.createElement('button'), focus = document.createElement('button');
   for (const button of [previous, next, focus]) { button.type = 'button'; button.className = 'secondary'; }
@@ -60,7 +61,7 @@ export function createMidiStaff(input: { id: string; label(): string }) {
     previous.textContent = t('Previous page'); next.textContent = t('Next page'); focus.textContent = t('Focus notes');
     grid.setAttribute('aria-label', t('Score resolution')); grid.title = t('Changes notation display only. Original MIDI is preserved.');
     grid.options[0]!.textContent = t('Automatic'); grid.options[1]!.textContent = '1/16'; grid.options[2]!.textContent = '1/32'; grid.options[3]!.textContent = t('Triplets');
-    scroll.setAttribute('aria-label', t('Staff notation')); aligned.textContent = t('Notation timing aligned');
+    scroll.setAttribute('aria-label', t(input.view === 'guitar-tab' ? 'Guitar tablature' : 'Staff notation')); aligned.textContent = t('Notation timing aligned');
   }
   function render() {
     if (!data || disposed) return;
@@ -69,7 +70,7 @@ export function createMidiStaff(input: { id: string; label(): string }) {
     work = work.then(async () => {
       if (disposed || ticket !== revision) return;
       try {
-        const score = createStaffScorePage(midi, { ...(startBeat === undefined ? {} : { startBeat }), barCount: PAGE_BARS, grid: grid.value as StaffScoreGrid });
+        const score = createStaffScorePage(midi, { view: input.view ?? 'staff', ...(startBeat === undefined ? {} : { startBeat }), barCount: PAGE_BARS, grid: grid.value as StaffScoreGrid });
         const library = await loadEngraver();
         if (disposed || ticket !== revision) return;
         const theme = getComputedStyle(element);
@@ -77,7 +78,7 @@ export function createMidiStaff(input: { id: string; label(): string }) {
         const accent = theme.getPropertyValue('--color-accent').trim();
         const background = theme.getPropertyValue('--color-canvas').trim();
         const staffColor = theme.getPropertyValue('--color-border-hover').trim();
-        const xml = scoreMusicXml(score);
+        const xml = scoreMusicXml(score, { view: input.view ?? 'staff', ...(input.view === 'guitar-tab' ? { guitarPositions: prepareGuitarNotation(midi) } : {}) });
         const key = JSON.stringify([xml, scroll.clientWidth, color, accent, background, staffColor, theme.fontFamily,
           midi.notes.map(note => [note.pitch, note.startTime, note.duration])]);
         if (key !== renderedKey) {
@@ -93,6 +94,12 @@ export function createMidiStaff(input: { id: string; label(): string }) {
           engine.EngravingRules.PageBackgroundColor = background;
           engine.EngravingRules.StaffLineColor = staffColor;
           engine.EngravingRules.PageBottomMargin = 1;
+          engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
+          engine.EngravingRules.TabRhythmRendered = true;
+          engine.EngravingRules.TabBeamsRendered = true;
+          engine.EngravingRules.AutoBeamTabs = true;
+          engine.EngravingRules.TupletNumbersInTabs = true;
+          engine.EngravingRules.TabTimeSignatureRendered = true;
           await engine.load(xml);
           if (disposed || ticket !== revision) return;
           const restoreFocus = focusedNote() ?? (document.activeElement === document.body ? savedFocus : undefined);
@@ -121,10 +128,11 @@ export function createMidiStaff(input: { id: string; label(): string }) {
         interaction?.dispose(); interaction = undefined; bindings = [];
         engine?.clear(); canvas.replaceChildren(); aligned.hidden = true;
         status.hidden = false;
-        status.textContent = t(error instanceof StaffScoreError ? error.message : 'The score could not be displayed. Try another resolution.');
+        status.textContent = t(error instanceof StaffScoreError ? error.message : 'The score could not be displayed. Try another resolution.', error instanceof GuitarNotationError ? { count: number(error.count), range: number(error.range) } : undefined);
         busy(false);
       }
     });
+    return work;
   }
   function bindNoteDescriptions(renderer: OpenSheetMusicDisplay, score: StaffScorePage, midi: MidiPianoRollData) {
     const result = new Map<SVGElement, ScoreNoteBinding>();
@@ -171,10 +179,11 @@ export function createMidiStaff(input: { id: string; label(): string }) {
   observer?.observe(scroll);
   return {
     element,
+    get grid(): StaffScoreGrid { return grid.value as StaffScoreGrid; },
     update(value: MidiPianoRollData, resetView = false) {
       if (disposed) return;
       if (!data || resetView) { startBeat = undefined; scroll.scrollTop = 0; }
-      data = value; render();
+      data = value; return render();
     },
     dispose() {
       disposed = true; ++revision; observer?.disconnect();

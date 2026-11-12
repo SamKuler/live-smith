@@ -1,3 +1,4 @@
+import type { ScoreView } from './musicxml.js';
 import type { MidiPianoRollData } from '../midi-piano-roll.js';
 import { eventsForVoice, StaffScoreError, NOTATION_EPSILON, type StaffScoreEvent } from './rhythm.js';
 import { assignNotationVoices } from './voices.js';
@@ -91,7 +92,7 @@ function measureAt(timing: Meter[], beat: number): Omit<StaffScoreMeasure, 'voic
 
 /** Bounded display projection; source timing and notes remain unchanged. */
 export function createStaffScorePage(data: MidiPianoRollData,
-  options: { startBeat?: number | undefined; barCount: number; grid: StaffScoreGrid }): StaffScorePage {
+  options: { view?: ScoreView; startBeat?: number | undefined; barCount: number; grid: StaffScoreGrid }): StaffScorePage {
   const timing = meters(data);
   const grid = chooseGrid(data, options.grid, timing);
   const quantum = grid === 'triplet' ? 1 / 3 : grid === '1/16' ? .25 : .125;
@@ -105,8 +106,10 @@ export function createStaffScorePage(data: MidiPianoRollData,
   const scoreEnd = Math.max(data.durationBeats, ...notes.map(note => note.end)) || measureAt(timing, 0).endBeat;
   const firstNoteBeat = notes.length ? Math.min(...notes.map(note => note.start)) : null;
   const first = measureAt(timing, Math.max(0, Math.min(options.startBeat ?? firstNoteBeat ?? 0, scoreEnd - EPSILON * 10)));
-  const voices = assignNotationVoices(notes);
-  if (!voices) throw new StaffScoreError('This MIDI part needs more than four independent voices per staff. Choose another part.');
+  const voices = assignNotationVoices(notes, options.view ?? 'staff');
+  if (!voices) throw new StaffScoreError(options.view === 'guitar-tab'
+    ? 'This MIDI part needs more than six independent guitar voices. Choose another part.'
+    : 'This MIDI part needs more than four independent voices per staff. Choose another part.');
   interface ProjectedMeasure { measure: StaffScoreMeasure; work: number; outgoing: number }
   const projected = new Map<number, ProjectedMeasure>();
   function project(start: number): ProjectedMeasure {

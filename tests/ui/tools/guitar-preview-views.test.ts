@@ -12,7 +12,7 @@ function harness(t: test.TestContext) {
   dom.window.eval(`${bundle}\nglobalThis.GuitarViews = GuitarViews;`);
   t.after(() => dom.window.close());
   const factories = (dom.window as unknown as { GuitarViews: typeof GuitarViews }).GuitarViews;
-  const mount = (kind: "createGuitarFretboard" | "createGuitarTab", data: MidiPianoRollData) => {
+  const mount = (kind: "createGuitarFretboard", data: MidiPianoRollData) => {
     const view = factories[kind]({ id: kind, label: () => "Phrase" });
     dom.window.document.body.append(view.element); view.update(data);
     t.after(() => view.dispose()); return view;
@@ -29,20 +29,17 @@ function positions(root: HTMLElement) {
     .map(note => [Number(note.dataset.pitch), Number(note.dataset.string), Number(note.dataset.fret)]).sort((a, b) => a[0]! - b[0]!);
 }
 
-test("fretboard and tablature use the same six-string open chord and leave input untouched", t => {
+test("fretboard shows the six-string open chord and leaves input untouched", t => {
   const h = harness(t);
   const source = JSON.stringify(openChord);
   const fretboard = h.mount("createGuitarFretboard", openChord);
-  const tab = h.mount("createGuitarTab", openChord);
   const expected = [[40, 6, 0], [45, 5, 0], [50, 4, 0], [55, 3, 0], [59, 2, 0], [64, 1, 0]];
   assert.deepEqual(positions(fretboard.element), expected);
-  assert.deepEqual(positions(tab.element), expected);
   assert.equal(JSON.stringify(openChord), source);
   assert.equal(fretboard.element.querySelector(".guitar-unassigned")!.hasAttribute("hidden"), true);
-  assert.doesNotMatch(tab.element.querySelector("figcaption")!.textContent!, /unassigned notes/i);
 });
 
-test("both views show fretted notes through fret 24 using Live octave names", t => {
+test("fretboard shows fretted notes through fret 24 using Live octave names", t => {
   const h = harness(t);
   const data = { durationBeats: 2, notes: [{ pitch: 60, startTime: 0, duration: 1 }, { pitch: 88, startTime: 1, duration: 1 }] };
   const fretboard = h.mount("createGuitarFretboard", data);
@@ -50,8 +47,6 @@ test("both views show fretted notes through fret 24 using Live octave names", t 
   assert.match(fretboard.element.querySelector("g[data-pitch]")!.getAttribute("aria-label")!, /C3/);
   fretboard.element.querySelectorAll<HTMLButtonElement>("button")[1]!.click();
   assert.deepEqual(positions(fretboard.element), [[88, 1, 24]]);
-  const tab = h.mount("createGuitarTab", data);
-  assert.deepEqual(positions(tab.element), [[60, 2, 1], [88, 1, 24]]);
 });
 
 test("fretboard includes onset, excludes note end and navigates distinct note events", t => {
@@ -87,7 +82,7 @@ test("comparison updates preserve selected beat, clamp it to duration and honor 
   assert.equal(beat.value, "2"); assert.deepEqual(positions(view.element), [[40, 6, 0]]);
 });
 
-test("both views expose out-of-range and occupied-string notes instead of dropping them", t => {
+test("fretboard exposes out-of-range and occupied-string notes instead of dropping them", t => {
   const h = harness(t);
   const data = { ...openChord, notes: [...openChord.notes, { pitch: 64, startTime: 0, duration: 2 }, { pitch: 39, startTime: 0, duration: 2 }] };
   const fretboard = h.mount("createGuitarFretboard", data);
@@ -95,16 +90,9 @@ test("both views expose out-of-range and occupied-string notes instead of droppi
   assert.equal(status.hidden, false);
   assert.match(status.textContent!, /D♯1.*Outside guitar range/);
   assert.match(status.textContent!, /E3.*All available strings occupied/);
-  const tab = h.mount("createGuitarTab", data);
-  const unassigned = [...tab.element.querySelectorAll<SVGGElement>("g[data-reason]")];
-  assert.deepEqual(unassigned.map(note => note.dataset.reason).sort(), ["range", "strings"]);
-  assert.ok(unassigned.every(note => note.getAttribute("aria-label") && note.querySelector("title")));
-  assert.ok(unassigned.some(note => note.querySelector("text")?.textContent === "E3 / D♯1"));
-  assert.match(tab.element.querySelector("figcaption")!.textContent!, /Outside guitar range/);
-  assert.match(tab.element.querySelector("figcaption")!.textContent!, /All available strings occupied/);
 });
 
-test("dense unassigned notes keep bounded summaries and each timeline note remains inspectable", t => {
+test("dense unassigned notes keep bounded summaries", t => {
   const h = harness(t);
   const data = { durationBeats: 4, notes: Array.from({ length: 64 }, () => ({ pitch: 39, startTime: 0, duration: 2 })) };
   const fretboard = h.mount("createGuitarFretboard", data);
@@ -112,118 +100,15 @@ test("dense unassigned notes keep bounded summaries and each timeline note remai
   assert.match(feedback.textContent!, /64 unassigned notes/);
   assert.match(feedback.textContent!, /60 more notes/);
   assert.equal(feedback.querySelectorAll("span[title]").length, 4);
-  const tab = h.mount("createGuitarTab", data);
-  assert.equal(tab.element.querySelectorAll("g[data-reason=range][aria-label]").length, 64);
-  assert.match(tab.element.querySelector("figcaption")!.textContent!, /64 unassigned notes/);
 });
 
-test("tablature uses real start and duration positions and retains the time viewport across updates", t => {
+test("empty data disables beat navigation and fretboard can recover and dispose", t => {
   const h = harness(t);
-  const data = { durationBeats: 32, notes: [{ pitch: 40, startTime: 8, duration: 2 }] };
-  const tab = h.mount("createGuitarTab", data);
-  tab.element.querySelector<HTMLButtonElement>(".piano-roll-full")!.click();
-  const duration = tab.element.querySelector<SVGRectElement>("g[data-pitch] rect")!;
-  const viewBoxWidth = Number(tab.element.querySelector("svg")!.getAttribute("viewBox")!.split(" ")[2]);
-  assert.equal(Number(duration.getAttribute("x")), viewBoxWidth * 8 / 32);
-  assert.equal(Number(duration.getAttribute("width")), viewBoxWidth * 2 / 32);
-  tab.element.querySelector<HTMLButtonElement>(".piano-roll-zoom-in")!.click();
-  const slider = tab.element.querySelector<HTMLInputElement>(".piano-roll-position")!;
-  h.input(slider, "4", "input");
-  const range = slider.getAttribute("aria-valuetext");
-  tab.element.hidden = true;
-  tab.update({ ...data, notes: [{ pitch: 45, startTime: 8, duration: 2 }] }, false);
-  assert.equal(slider.getAttribute("aria-valuetext"), range); assert.equal(tab.element.hidden, true);
-  assert.equal(tab.element.querySelector("g[data-pitch]")!.getAttribute("data-pitch"), "45");
-});
-
-test("close tab notes keep exact accessible fingerings, and zoom reveals their numbers", t => {
-  const h = harness(t);
-  const data = { durationBeats: 1, notes: [0, 1 / 64, 2 / 64].map(startTime => ({ pitch: 40, startTime, duration: 1 / 128 })) };
-  const tab = h.mount("createGuitarTab", data);
-  const groups = [...tab.element.querySelectorAll("g[data-pitch]")];
-  assert.equal(groups.length, 3);
-  assert.ok(groups.every(group => group.getAttribute("aria-label")!.includes("fret 0") && group.querySelector("title")));
-  assert.ok(groups.some(group => !group.querySelector("text")));
-  assert.match(tab.element.querySelector("figcaption")!.textContent!, /Zoom in/);
-  tab.element.querySelector<HTMLButtonElement>(".piano-roll-zoom-in")!.click();
-  tab.element.querySelector<HTMLButtonElement>(".piano-roll-zoom-in")!.click();
-  assert.ok([...tab.element.querySelectorAll("g[data-pitch]")].every(group => group.querySelector("text")?.textContent === "0"));
-  assert.doesNotMatch(tab.element.querySelector("figcaption")!.textContent!, /Zoom in/);
-});
-
-test('dense tablature reveals the focused or hovered fret in one foreground label and restores focus after pointer leave', t => {
-  const h = harness(t);
-  const notes = Array.from({ length: 32 }, (_, index) => ({ pitch: 40 + index % 5, startTime: index / 2, duration: .25 }));
-  const snapshot = JSON.stringify(notes);
-  const tab = h.mount('createGuitarTab', { durationBeats: 16, notes });
-  const svg = tab.element.querySelector('svg')!;
-  const groups = [...svg.querySelectorAll<SVGElement>('g[data-note-key]')];
-  const focused = groups[0]!, hovered = groups[1]!;
-  assert.equal(focused.querySelector('text'), null); assert.equal(hovered.querySelector('text'), null);
-  const duration = focused.querySelector<SVGRectElement>('.guitar-tab-duration')!;
-  focused.focus();
-  const overlay = svg.querySelector('.guitar-tab-highlight')!;
-  assert.equal(overlay.querySelector('text')?.textContent, focused.getAttribute('data-fret'));
-  assert.equal(svg.lastElementChild, overlay);
-  assert.ok(duration.isConnected);
-  assert.equal(overlay.querySelector('.guitar-tab-duration')?.getAttribute('width'), duration.getAttribute('width'));
-  hovered.dispatchEvent(new h.dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: focused }));
-  assert.equal(overlay.querySelector('text')?.textContent, hovered.getAttribute('data-fret'));
-  hovered.dispatchEvent(new h.dom.window.MouseEvent('pointerout', { bubbles: true, relatedTarget: svg }));
-  assert.equal(overlay.querySelector('text')?.textContent, focused.getAttribute('data-fret'));
-  const external = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(external); external.focus();
-  assert.equal(overlay.querySelector('text'), null);
-  assert.equal(JSON.stringify(notes), snapshot);
-});
-
-test('dense unassigned tablature uses the same aggregate label on focus and preserves it through redraw', t => {
-  const h = harness(t);
-  const data = { durationBeats: 32, notes: [
-    { pitch: 38, startTime: 0, duration: .005 }, { pitch: 39, startTime: 0, duration: .005 },
-    { pitch: 38, startTime: .01, duration: .005 },
-  ] };
-  const tab = h.mount('createGuitarTab', data);
-  const note = tab.element.querySelector<SVGElement>('g[data-pitch="39"]')!;
-  assert.equal(note.querySelector('text'), null);
-  note.focus();
-  assert.equal(tab.element.querySelector('.guitar-tab-highlight text')?.textContent, 'D1 / D♯1');
-  tab.update(data, false);
-  assert.equal(tab.element.querySelector('.guitar-tab-highlight text')?.textContent, 'D1 / D♯1');
-  assert.equal(h.dom.window.document.activeElement?.getAttribute('data-pitch'), '39');
-  h.input(tab.element.querySelector<HTMLInputElement>('.piano-roll-position')!, '16', 'input');
-  assert.equal(tab.element.querySelector('.guitar-tab-highlight text'), null);
-});
-
-test("empty data disables beat navigation and both views can recover and dispose", t => {
-  const h = harness(t);
-  for (const kind of ["createGuitarFretboard", "createGuitarTab"] as const) {
-    const view = h.mount(kind, { durationBeats: 0, notes: [] });
-    if (kind === "createGuitarFretboard") {
-      assert.ok([...view.element.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button,input")].every(control => control.disabled));
-    } else assert.equal(view.element.querySelector<HTMLButtonElement>(".piano-roll-focus")!.disabled, true);
-    assert.equal(view.element.querySelectorAll("g[data-pitch]").length, 0);
-    view.update(openChord); assert.deepEqual(positions(view.element), [[40, 6, 0], [45, 5, 0], [50, 4, 0], [55, 3, 0], [59, 2, 0], [64, 1, 0]]);
-    view.dispose(); view.update(openChord); assert.equal(view.element.childElementCount, 0);
-  }
-});
-
-test("tab resize refreshes its readable width and dispose releases the observer", t => {
-  const h = harness(t);
-  let callback: (() => void) | undefined, observed: Element | undefined, disconnects = 0;
-  Object.defineProperty(h.dom.window, "ResizeObserver", { value: class {
-    constructor(refresh: () => void) { callback = refresh; }
-    observe(element: Element) { observed = element; }
-    disconnect() { disconnects += 1; }
-  } });
-  const tab = h.mount("createGuitarTab", openChord);
-  assert.equal(observed, tab.element);
-  const svg = tab.element.querySelector("svg")!;
-  svg.querySelector<SVGElement>('g[data-pitch]')!.focus();
-  t.mock.method(svg, "getBoundingClientRect", () => ({ width: 220 } as DOMRect));
-  callback!(); assert.match(svg.getAttribute("viewBox")!, /^0 0 220 /);
-  assert.equal(h.dom.window.document.activeElement?.getAttribute('data-pitch'), '40');
-  tab.dispose(); assert.equal(disconnects, 1); callback!();
-  assert.equal(tab.element.childElementCount, 0);
+  const view = h.mount("createGuitarFretboard", { durationBeats: 0, notes: [] });
+  assert.ok([...view.element.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button,input")].every(control => control.disabled));
+  assert.equal(view.element.querySelectorAll("g[data-pitch]").length, 0);
+  view.update(openChord); assert.deepEqual(positions(view.element), [[40, 6, 0], [45, 5, 0], [50, 4, 0], [55, 3, 0], [59, 2, 0], [64, 1, 0]]);
+  view.dispose(); view.update(openChord); assert.equal(view.element.childElementCount, 0);
 });
 
 test("fretboard follows offscreen fingers inside its own scroll container and keeps a visible manual viewport", t => {
@@ -279,10 +164,10 @@ test("fretboard fulfills a pending reveal after sizing and preserves manual scro
   width = 300; scroll.scrollLeft = 0; callback!(); assert.equal(scroll.scrollLeft, 0);
 });
 
-for (const kind of ['createGuitarFretboard', 'createGuitarTab'] as const) test(`${kind} retains the focused note through data and locale refreshes`, t => {
+test('fretboard retains the focused note through data and locale refreshes', t => {
   const h = harness(t);
   const data = { durationBeats: 4, notes: [{ pitch: 60, startTime: 0, duration: 2 }, { pitch: 64, startTime: 0, duration: 2 }] };
-  const view = h.mount(kind, data);
+  const view = h.mount("createGuitarFretboard", data);
   const finger = view.element.querySelector<SVGElement>('g[data-pitch]')!;
   finger.focus(); assert.equal(h.dom.window.document.activeElement, finger);
   view.update({ ...data, notes: data.notes.map(note => ({ ...note })).reverse() }, false);
@@ -296,14 +181,13 @@ for (const kind of ['createGuitarFretboard', 'createGuitarTab'] as const) test(`
   view.update(data, false); assert.equal(h.dom.window.document.activeElement, external);
 });
 
-for (const kind of ['createGuitarFretboard', 'createGuitarTab'] as const) test(`${kind} returns a disappearing note's focus to an operable local control`, t => {
+test("fretboard returns a disappearing note's focus to an operable local control", t => {
   const h = harness(t);
-  const view = h.mount(kind, { durationBeats: 32, notes: [{ pitch: 40, startTime: 0, duration: 1 }] });
+  const view = h.mount("createGuitarFretboard", { durationBeats: 32, notes: [{ pitch: 40, startTime: 0, duration: 1 }] });
   view.element.querySelector<SVGElement>('g[data-pitch]')!.focus();
-  if (kind === 'createGuitarFretboard') h.input(view.element.querySelector<HTMLInputElement>('input[type=number]')!, '3');
-  else h.input(view.element.querySelector<HTMLInputElement>('.piano-roll-position')!, '16', 'input');
+  h.input(view.element.querySelector<HTMLInputElement>('input[type=number]')!, '3');
   assert.ok(view.element.contains(h.dom.window.document.activeElement));
-  assert.equal(h.dom.window.document.activeElement, view.element.querySelector(kind === 'createGuitarFretboard' ? '.guitar-fretboard-scroll' : '.piano-roll-full'));
+  assert.equal(h.dom.window.document.activeElement, view.element.querySelector('.guitar-fretboard-scroll'));
 });
 
 test('fretboard preserves an offscreen manual viewport through refresh, hidden visibility and resize until explicit navigation', t => {

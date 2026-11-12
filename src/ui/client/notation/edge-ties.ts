@@ -6,7 +6,10 @@ type IdentifiedTie = Osmd.GraphicalTie['vfTies'][number] & { setStartNoteId(id: 
 /** OSMD 2.3 exposes tie layout as protected; this adapter reuses its system-break layout for fragment edges. */
 export function drawScoreEdgeTies(library: typeof Osmd, renderer: Osmd.OpenSheetMusicDisplay, page: StaffScorePage, color: string): void {
   class EdgeTieLayout extends library.VexFlowMusicSheetCalculator {
-    layout(tie: Osmd.GraphicalTie) { this.layoutGraphicalTie(tie, true, false); }
+    layout(tie: Osmd.GraphicalTie) {
+      const note = (tie.StartNote ?? tie.EndNote) as Osmd.VexFlowGraphicalNote;
+      this.layoutGraphicalTie(tie, true, !!note.getSVGGElement()?.classList.contains('vf-tabnote'));
+    }
   }
   let calculator: EdgeTieLayout | undefined;
   const start = page.measures[0]!.startBeat, end = page.measures.at(-1)!.endBeat;

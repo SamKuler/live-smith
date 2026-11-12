@@ -2,7 +2,7 @@ import { createNativeArtifactDragButton } from "./native-artifact-drag.js";
 import { artifactKey, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact } from "../../app/session/session-artifacts.js";
 import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
-import { createMidiPreview } from "./midi-preview.js";
+import { createMidiPreview, isScoreView } from "./midi-preview.js";
 import type { PluginResultActions } from "./plugin-results.js";
 import { isSessionArtifactDetail } from "./wire-contracts/artifacts.js";
 import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/parameters/contracts.js";
@@ -42,7 +42,7 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     const partLabel = node("label", "chat-artifact-part");
     partLabel.append(node("span", "", () => t("Preview part")));
     const part = node("select", ""); partLabel.append(part); partLabel.hidden = true;
-    const roll = createMidiPreview({ id: `chat-midi-${owner}-${ref.id}`, label: () => t("Saved MIDI note preview"),
+    const roll = createMidiPreview({ id: `chat-midi-${owner}-${ref.id}`, label: () => t("Saved MIDI note preview"), title: () => artifact?.label ?? t("Saved MIDI"),
       onViewChange() { renderNotes(); } });
     preview.append(partLabel, roll.element); preview.hidden = true;
     const controls = node("div", "artifact-actions"); controls.hidden = true;
@@ -85,8 +85,8 @@ export function createChatArtifactPreviews(deps: Dependencies) {
     function renderNotes(reset = false) {
       if (!artifact?.midi) return;
       const midi = artifact.midi;
-      part.options[0]!.disabled = roll.view === "staff";
-      if (roll.view === "staff" && midi.parts.length > 1 && !part.value) { part.value = midi.parts[0]!.id; reset = true; }
+      part.options[0]!.disabled = isScoreView(roll.view);
+      if (isScoreView(roll.view) && midi.parts.length > 1 && !part.value) { part.value = midi.parts[0]!.id; reset = true; }
       const selected = midi.parts.find((entry) => entry.id === part.value) ?? (midi.parts.length === 1 ? midi.parts[0] : undefined);
       roll.update({ notes: selected ? midi.notes.filter((note) => note.partId === selected.id) : midi.notes,
         durationBeats: selected?.durationBeats ?? midi.durationBeats,

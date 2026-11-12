@@ -103,3 +103,74 @@ test('empty 3/4 measures encode one complete-measure rest instead of three beat 
     timeSignatures: [{ tick: 0, sourceTrackIndex: 0, numerator: 3, denominatorPower: 2 }] } });
   assert.deepEqual(notes.map(note => [note.start, note.duration, note.fullRest, note.hidden]), [[0, 3, true, false], [3, 3, true, false]]);
 });
+
+test('TAB MusicXML preserves physical string/fret pitch, six sustained voices and title escaping', async () => {
+  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const data = { durationBeats: 8, notes: [n(40,0,4), n(50,0,3), n(55,0,2), n(59,0,1.5), n(64,0,1), n(69,0,.5)] };
+  const positions = prepareGuitarNotation(data);
+  const page = createStaffScorePage(data, { grid:'auto', barCount:8 });
+  const xml = scoreMusicXml(page, { view:'guitar-tab', guitarPositions:positions, title:'A & B <guitar>' });
+  assert.equal(XMLValidator.validate(xml), true);
+  const parsed = new XMLParser({ ignoreAttributes:false }).parse(xml)['score-partwise'];
+  assert.equal(parsed.work['work-title'], 'A & B <guitar>');
+  const measures = parsed.part.measure;
+  assert.equal(measures[0].attributes.clef.sign, 'TAB');
+  assert.equal(measures[0].attributes['staff-details']['staff-lines'], 6);
+  assert.deepEqual(measures[0].attributes['staff-details']['staff-tuning'].map((t: any) => [t['tuning-step'],t['tuning-octave']]), [['E',2],['A',2],['D',3],['G',3],['B',3],['E',4]]);
+  const sounding = measures.flatMap((measure: any) => measure.note).filter((note: any) => note.pitch);
+  assert.equal(new Set(sounding.map((note: any) => note.voice)).size, 6);
+  for (const note of sounding) {
+    assert.equal(note.staff, 1);
+    const technical = note.notations.technical;
+    const open = [64,59,55,50,45,40][technical.string - 1]!;
+    const step = {C:0,D:2,E:4,F:5,G:7,A:9,B:11}[note.pitch.step as 'C'];
+    assert.equal(open + technical.fret, (note.pitch.octave+1)*12+step+(note.pitch.alter??0));
+  }
+});
+
+test('guitar preparation reports every unmapped source note and leaves original MIDI intact', async () => {
+  const { prepareGuitarNotation, GuitarNotationError } = await import('../../../src/ui/client/notation/guitar.js');
+  const data = Object.freeze({ durationBeats:1, notes:Object.freeze([Object.freeze(n(39,0,1)),Object.freeze(n(89,0,1))]) });
+  assert.throws(() => prepareGuitarNotation(data as unknown as MidiPianoRollData), error => error instanceof GuitarNotationError && error.count===2 && error.range===2);
+  assert.deepEqual(data.notes.map(note=>note.pitch),[39,89]);
+});
+
+test('TAB preserves equal-pitch source notes on separate physical strings', async () => {
+  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const data = { durationBeats:1, notes:[n(64,0,1),n(64,0,1)] };
+  const xml = scoreMusicXml(createStaffScorePage(data,{grid:'auto',barCount:8}),{view:'guitar-tab',guitarPositions:prepareGuitarNotation(data)});
+  const parsed = new XMLParser({ignoreAttributes:false}).parse(xml)['score-partwise'].part.measure;
+  const notes = (Array.isArray(parsed) ? parsed : [parsed]).flatMap((measure:any)=>measure.note).filter((note:any)=>note.pitch);
+  assert.equal(notes.length,2);
+  assert.equal(new Set(notes.map((note:any)=>note.notations.technical.string)).size,2);
+  assert.ok('chord' in notes[1]);
+});
+
+test('TAB rejects source fingering collisions introduced by notation quantization', async () => {
+  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  const data = Object.freeze({durationBeats:1,notes:Object.freeze([Object.freeze(n(64,0,.01)),Object.freeze(n(65,.02,.01))])});
+  const original = JSON.stringify(data);
+  const positions = prepareGuitarNotation(data as unknown as MidiPianoRollData);
+  assert.deepEqual([...positions.values()],[{string:1,fret:0},{string:1,fret:1}]);
+  const page = createStaffScorePage(data as unknown as MidiPianoRollData,{grid:'auto',barCount:8,view:'guitar-tab'});
+  assert.throws(()=>scoreMusicXml(page,{view:'guitar-tab',guitarPositions:positions}),StaffScoreError);
+  assert.equal(JSON.stringify(data),original);
+});
+
+test('TAB accepts adjacent same-string notes and tied source fragments without changing fingering', async () => {
+  const { prepareGuitarNotation } = await import('../../../src/ui/client/notation/guitar.js');
+  for (const data of [
+    {durationBeats:2,notes:[n(64,0,1),n(65,1,1)]},
+    {durationBeats:48,notes:[n(64,0,40)]},
+  ]) {
+    const original = JSON.stringify(data);
+    const positions = prepareGuitarNotation(data);
+    const fingering = JSON.stringify([...positions]);
+    for (const startBeat of data.durationBeats>32 ? [0,32] : [0]) {
+      const page = createStaffScorePage(data,{grid:'auto',barCount:8,view:'guitar-tab',startBeat});
+      assert.equal(XMLValidator.validate(scoreMusicXml(page,{view:'guitar-tab',guitarPositions:positions})),true);
+    }
+    assert.equal(JSON.stringify(data),original);
+    assert.equal(JSON.stringify([...positions]),fingering);
+  }
+});

@@ -2,13 +2,23 @@ import type { InteractiveToolState, InteractiveToolUiSdk, ToolMidiView } from '.
 import { createToolMidiPreview } from './tool-midi-preview.js';
 let state: InteractiveToolState | undefined;
 let serial = 0;
-const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
+const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void; cleanup?(): void }>();
 const listeners = new Set<(state: InteractiveToolState) => void>();
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
-function call(method: string, params: unknown = {}): Promise<unknown> {
+function call(method: string, params: unknown = {}, signal?: AbortSignal): Promise<unknown> {
+  if (signal?.aborted) return Promise.reject(signal.reason);
   if (pending.size >= 32) return Promise.reject(new Error('Too many pending tool operations.'));
   const id = ++serial;
-  return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); parent.postMessage({ jsonrpc: '2.0', id, method: `tool/${method}`, params }, '*'); });
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      if (!pending.delete(id)) return;
+      parent.postMessage({ jsonrpc: '2.0', method: 'tool/cancelScoreExport', params: { requestId: id } }, '*');
+      reject(signal!.reason);
+    };
+    pending.set(id, { resolve, reject, ...(signal ? { cleanup: () => signal.removeEventListener('abort', abort) } : {}) });
+    signal?.addEventListener('abort', abort, { once: true });
+    parent.postMessage({ jsonrpc: '2.0', id, method: `tool/${method}`, params }, '*');
+  });
 }
 let readyResolve!: (state: InteractiveToolState) => void;
 const ready = new Promise<InteractiveToolState>(resolve => { readyResolve = resolve; });
@@ -21,7 +31,7 @@ window.addEventListener('message', event => {
     localization?.configure(state!.locale); readyResolve(clone(state!));
     for (const listener of listeners) { try { listener(clone(state!)); } catch (error) { report(error); } }
   } else if (typeof message.id === 'number') {
-    const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id);
+    const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); entry.cleanup?.();
     if (message.error) entry.reject(new Error(String(message.error.message).slice(0, 300))); else entry.resolve(clone(message.result));
   }
 });
@@ -48,7 +58,9 @@ function mountMidiPreview(target: HTMLElement, options?: { view?: ToolMidiView }
   }
   const view = options?.view ?? 'piano-roll';
   if (!['piano-roll', 'guitar-fretboard', 'guitar-tab', 'staff'].includes(view)) throw new Error('Choose a supported MIDI view.');
-  const component = createToolMidiPreview({ id: `live-smith-midi-${++componentSerial}`, view });
+  const component = createToolMidiPreview({ id: `live-smith-midi-${++componentSerial}`, view,
+    async exportScore(request, signal) { await call('exportScore', request, signal); },
+  });
   const render = (next: InteractiveToolState) => component.update(next);
   const handle = Object.freeze({
     element: component.element,

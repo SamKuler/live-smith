@@ -138,8 +138,8 @@ export function createMidiPianoRoll(input: { id: string; label(): string; focusL
   return createMidiTimeline({ ...input, render: (svg, data, range, t) => renderMidiPreview(svg, data, { ...midiScale(data), ...range }, t) });
 }
 
-export interface MidiTimelineRange { startBeat: number; beats: number }
-export function createMidiTimeline(input: {
+interface MidiTimelineRange { startBeat: number; beats: number }
+function createMidiTimeline(input: {
   id: string; label(): string; focusLabel?(): string;
   render(svg: SVGSVGElement, data: MidiPianoRollData, range: MidiTimelineRange,
     translate: (text: string, values?: Record<string, string>) => string): void;

@@ -3,6 +3,9 @@ import type { ToolDocumentConfiguration } from '../interactive-tool-document.js'
 import type { InteractiveToolState } from '../../tools/author-contract.js';
 import { isImeKeyboardEvent } from './ime-keyboard.js';
 import { createToolMidiPreview } from './tool-midi-preview.js';
+import { exportToolScore } from './tool-score-export.js';
+import { isToolScoreExportRequest } from './wire-contracts/tool-score-export.js';
+import { GuitarNotationError } from './notation/guitar.js';
 import { createNativeArtifactDragButton } from './native-artifact-drag.js';
 type Preset = { id: string; name: string };
 type Page = { unresolvedRunId?: string; uiLanguage?: 'system' | 'en' | 'zh-CN'; state: InteractiveToolState; html: string; inputKind: 'none' | 'midi'; versions: { id: string; name: string; version: number }[]; inputs: { id: string; label: string }[]; presets: Preset[]; runs: { id: string; createdAt: string; saved: boolean }[] };
@@ -12,6 +15,8 @@ const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmith
 const host = (window as typeof window & { LiveSmithHostAdapter?: { refreshLocale(): void; updateToolTitle(name: string): void } }).LiveSmithHostAdapter;
 const get = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0, frameGeneration = 0;
+let scoreExportController: AbortController | undefined;
+let scoreExportRequestId: number | undefined;
 let unresolvedRunId: string | undefined;
 let runRequest = 0;
 let savedId: string | undefined, frameToolId: string | undefined;
@@ -181,7 +186,7 @@ function loadPage(value: Page, reload: boolean) {
 }
 function reloadFrame() {
   embeddedMidiPreview = false; renderPreview();
-  ++frameGeneration; frameToolId = page?.state.tool.id; get('uiError').textContent = ''; get('uiStatus').hidden = true;
+  scoreExportController?.abort(); ++frameGeneration; frameToolId = page?.state.tool.id; get('uiError').textContent = ''; get('uiStatus').hidden = true;
   const replacement = frame.cloneNode(false) as HTMLIFrameElement; frame.replaceWith(replacement); frame = replacement; frame.style.height = '240px';
   frame.src = config.sandboxUrl;
 }
@@ -194,6 +199,12 @@ window.addEventListener('message', event => {
     post({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready', params: { html } }); return;
   }
   if (message.method === 'tool/ready') { post({ jsonrpc: '2.0', method: 'tool/state', params: state }); return; }
+  if (message.method === 'tool/cancelScoreExport') {
+    if (Object.keys(message).sort().join(',') === 'jsonrpc,method,params' && message.params && !Array.isArray(message.params)
+      && Object.keys(message.params).join(',') === 'requestId' && Number.isSafeInteger(message.params.requestId)
+      && message.params.requestId === scoreExportRequestId) scoreExportController?.abort();
+    return;
+  }
   if (message.method === 'tool/ui') {
     if (Object.keys(message).sort().join(',') === 'jsonrpc,method,params' && message.params && !Array.isArray(message.params) &&
       Object.keys(message.params).join(',') === 'midiPreview' && typeof message.params.midiPreview === 'boolean') {
@@ -211,9 +222,25 @@ window.addEventListener('message', event => {
     } return;
   }
   if (Object.keys(message).sort().join(',') !== 'id,jsonrpc,method,params' || !Number.isSafeInteger(message.id) || message.id < 1 || typeof message.method !== 'string' || JSON.stringify(message).length > 100_000) return;
-  const allowed = ['parameters', 'run', 'stop', 'save', 'presets', 'savePreset', 'applyPreset'];
   const method = message.method.startsWith('tool/') ? message.method.slice(5) : '';
   const generation = frameGeneration;
+  if (method === 'exportScore') {
+    if (!isToolScoreExportRequest(message.params) || scoreExportController) {
+      post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: t(scoreExportController ? 'A score export is already in progress.' : 'Choose a MIDI part to export.') } }); return;
+    }
+    const controller = new window.AbortController(); scoreExportController = controller; scoreExportRequestId = message.id;
+    void exportToolScore(() => {
+      if (!state || generation !== frameGeneration) throw new Error('The MIDI preview changed. Export the score again.');
+      return state;
+    }, message.params, controller.signal).then(() => {
+      if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, result: null });
+    }, error => {
+      if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(error instanceof Error ? error.message : 'The score could not be exported. Try again.',
+        error instanceof GuitarNotationError ? { count: String(error.count) } : undefined) } });
+    }).finally(() => { if (scoreExportController === controller) { scoreExportController = undefined; scoreExportRequestId = undefined; } });
+    return;
+  }
+  const allowed = ['parameters', 'run', 'stop', 'save', 'presets', 'savePreset', 'applyPreset'];
   if (!allowed.includes(method)) { post({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: t('Unknown tool operation.') } }); return; }
   const toolId = state.tool.id;
   const params = method === 'savePreset' ? { ...message.params, toolArtifactId: toolId } : message.params;
@@ -370,4 +397,4 @@ function renderRunSelection() {
 get('runs').addEventListener('change', renderRunSelection);
 const drag = createNativeArtifactDragButton(() => savedId ? { sessionId: config.sessionId, artifact: { kind: 'midi', id: savedId } } : undefined); if (drag) get('drag').append(drag);
 browser.LiveSmithUI = { requestClose() { socket.close(); window.close(); } };
-window.addEventListener('pagehide', () => { midiPreview.dispose(); socket.close(); });
+window.addEventListener('pagehide', () => { scoreExportController?.abort(); midiPreview.dispose(); socket.close(); });

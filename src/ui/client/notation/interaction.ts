@@ -51,15 +51,25 @@ export function bindScoreInteraction(container: HTMLElement, bindings: ScoreNote
     }
     return new Set();
   }
+  function color(note: VexFlowGraphicalNote, value: string) {
+    note.setColor(value, wholeNote);
+    // VexFlow TabNote draws stems, flags and dots within its note group;
+    // OSMD's separate stave-note getters do not identify those shapes.
+    const group = note.getSVGGElement();
+    if (group?.classList.contains('vf-tabnote')) for (const shape of group.querySelectorAll('path, text, circle, ellipse, line')) {
+      if (shape.getAttribute('fill') !== 'none') shape.setAttribute('fill', value);
+      if (shape.hasAttribute('stroke')) shape.setAttribute('stroke', value);
+    }
+  }
   function paint() {
-    for (const note of painted) note.setColor(colors.normal, wholeNote);
+    for (const note of painted) color(note, colors.normal);
     for (const note of paintedBeams) note.setColor(colors.normal, beamOnly);
     const selected = new Set([...hovered, ...focused]);
     const sources = new Set([...selected].flatMap(binding => binding.sourceIndices));
     const active = bindings.filter(binding => selected.has(binding) || binding.sourceIndices.some(index => sources.has(index)));
     painted = new Set(active.flatMap(binding => binding.notes));
     paintedBeams = new Set([...painted].flatMap(note => beamOwners.get(note) ?? []));
-    for (const note of painted) note.setColor(colors.active, wholeNote);
+    for (const note of painted) color(note, colors.active);
     for (const note of paintedBeams) note.setColor(colors.active, beamOnly);
   }
   const over = (event: Event) => { hovered = matching(event.target); paint(); };

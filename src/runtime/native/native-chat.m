@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -40,6 +41,7 @@ static NSDictionary *readMessage(void) {
 @property(strong) NSMutableDictionary<NSString *, NSURL *> *files;
 @property(strong) NSMutableDictionary<NSString *, NSDictionary *> *claims;
 @property(strong) NSString *activeDrag;
+@property(strong) NSSavePanel *scoreSavePanel;
 @property(strong) NSTimer *parentWatch;
 @property(assign) pid_t parent;
 @property(assign) BOOL ready;
@@ -66,7 +68,7 @@ static NSDictionary *readMessage(void) {
   if (json) [self.webView evaluateJavaScript:[NSString stringWithFormat:@"window.LiveSmithNativeDrag?.receive(%@)", json] completionHandler:nil];
 }
 - (void)terminate {
-  self.allowClose = YES; [NSApp terminate:nil];
+  self.allowClose = YES; [self cancelScoreSave]; [NSApp terminate:nil];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
   self.files = [NSMutableDictionary new]; self.claims = [NSMutableDictionary new];
@@ -78,6 +80,7 @@ static NSDictionary *readMessage(void) {
   configuration.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
   [configuration.userContentController addScriptMessageHandler:self name:@"live"];
   [configuration.userContentController addScriptMessageHandler:self name:@"nativeDrag"];
+  [configuration.userContentController addScriptMessageHandler:self name:@"scoreFile"];
   self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:configuration];
   self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   self.webView.navigationDelegate = self; self.webView.UIDelegate = self;
@@ -163,6 +166,52 @@ static NSDictionary *readMessage(void) {
   panel.canChooseDirectories = parameters.allowsDirectories; panel.canChooseFiles = YES;
   [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) { completionHandler(response == NSModalResponseOK ? panel.URLs : nil); }];
 }
+- (void)replyScoreFile:(NSString *)identifier status:(NSString *)status {
+  if (self.allowClose || ![self allowedDocument:self.webView.URL]) return;
+  NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"id":identifier, @"status":status} options:0 error:nil];
+  NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+  if (json) [self.webView evaluateJavaScript:[NSString stringWithFormat:@"window.LiveSmithScoreFiles?.receive(%@)", json] completionHandler:nil];
+}
+- (void)cancelScoreSave {
+  NSSavePanel *panel = self.scoreSavePanel;
+  self.scoreSavePanel = nil;
+  [panel cancel:nil];
+}
+- (void)windowWillClose:(NSNotification *)notification { [self cancelScoreSave]; }
+- (void)applicationWillTerminate:(NSNotification *)notification { [self cancelScoreSave]; }
+- (void)saveScoreFile:(NSDictionary *)body {
+  id identifier = body[@"id"];
+  if (![identifier isKindOfClass:NSString.class] || [identifier length] == 0 || [identifier length] > 128 ||
+      [identifier rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return;
+  id name = body[@"name"], format = body[@"format"], base64 = body[@"base64"];
+  NSSet *keys = [NSSet setWithArray:body.allKeys];
+  const NSUInteger maximumBytes = 32 * 1024 * 1024;
+  BOOL valid = [keys isEqualToSet:[NSSet setWithArray:@[@"id", @"name", @"format", @"base64"]]] &&
+    [name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 255 &&
+    [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
+    [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\:"]].location == NSNotFound &&
+    [format isKindOfClass:NSString.class] && [@[@"pdf", @"svg", @"musicxml"] containsObject:format] &&
+    [[name pathExtension] isEqualToString:format] && [base64 isKindOfClass:NSString.class] &&
+    [base64 length] > 0 && [base64 length] <= ((maximumBytes + 2) / 3) * 4;
+  NSData *bytes = valid ? [[NSData alloc] initWithBase64EncodedString:base64 options:0] : nil;
+  if (!bytes.length || bytes.length > maximumBytes || self.scoreSavePanel || self.allowClose) {
+    [self replyScoreFile:identifier status:@"error"]; return;
+  }
+  NSSavePanel *panel = [NSSavePanel savePanel];
+  panel.nameFieldStringValue = name;
+  panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:format]];
+  panel.allowsOtherFileTypes = NO;
+  self.scoreSavePanel = panel;
+  [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+    if (self.scoreSavePanel != panel) return;
+    self.scoreSavePanel = nil;
+    if (self.allowClose || !self.window.visible || ![self allowedDocument:self.webView.URL]) return;
+    if (response != NSModalResponseOK) { [self replyScoreFile:identifier status:@"cancelled"]; return; }
+    NSError *error = nil;
+    BOOL saved = panel.URL && [bytes writeToURL:panel.URL options:NSDataWritingAtomic error:&error];
+    [self replyScoreFile:identifier status:saved ? @"saved" : @"error"];
+  }];
+}
 - (void)updateMenuLabels:(id)payload {
   if (![payload isKindOfClass:NSDictionary.class]) return;
   NSDictionary *labels = payload;
@@ -180,6 +229,7 @@ static NSDictionary *readMessage(void) {
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
   if (!message.frameInfo.mainFrame || ![self allowedDocument:message.frameInfo.request.URL] || ![self allowedDocument:self.webView.URL] || ![message.body isKindOfClass:NSDictionary.class]) return;
   NSDictionary *body = message.body;
+  if ([message.name isEqualToString:@"scoreFile"]) { [self saveScoreFile:body]; return; }
   if ([message.name isEqualToString:@"live"]) {
     if ([body[@"method"] isEqual:@"close_and_send"]) [self terminate];
     else if ([body[@"method"] isEqual:@"update_tool_title"] && [self.documentRole isEqual:@"tool"]) {

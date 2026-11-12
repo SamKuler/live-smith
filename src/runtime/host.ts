@@ -1,4 +1,6 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
+import { throwIfAborted } from './cancellation.js';
+export { throwIfAborted } from './cancellation.js';
 
 export function resolveFetchImplementation(
   injected?: typeof fetch,
@@ -38,12 +40,6 @@ export function combineHostAbortSignals(signals: AbortSignal[]): AbortSignal {
 export function fetchRequestSignal(input: Parameters<typeof fetch>[0], init?: RequestInit): AbortSignal | undefined {
   if (init?.signal === null) return undefined;
   return init?.signal ?? (typeof input === "object" && "signal" in input ? input.signal : undefined);
-}
-
-export function throwIfAborted(signal?: AbortSignal): void {
-  if (!signal?.aborted) return;
-  if ("reason" in signal) throw signal.reason;
-  throw new Error("Operation aborted.");
 }
 
 /** Cancels only this caller's wait; ownership of the operation stays unchanged. */

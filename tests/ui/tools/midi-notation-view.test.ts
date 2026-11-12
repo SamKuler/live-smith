@@ -5,11 +5,11 @@ import { resolve } from 'node:path';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import type { createMidiStaff } from '../../../src/ui/client/midi-staff-view.js';
+import type { createMidiNotation } from '../../../src/ui/client/midi-notation-view.js';
 import { installNotationDom } from './support/notation-dom.js';
 import type { MidiPianoRollData } from '../../../src/ui/client/midi-piano-roll.js';
 
-const bundle = (await esbuild.build({ entryPoints: ['src/ui/client/midi-staff-view.ts'], bundle: true,
+const bundle = (await esbuild.build({ entryPoints: ['src/ui/client/midi-notation-view.ts'], bundle: true,
   platform: 'browser', format: 'iife', globalName: 'StaffViews', write: false,
   plugins: [{ name: 'controlled-real-notation-load', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'notation-engine', namespace: 'controlled-notation' }));
@@ -39,15 +39,15 @@ function harness(t: test.TestContext, options: { loadReady?: Promise<void> } = {
       result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text),
   } });
   dom.window.eval(`${bundle}\nglobalThis.StaffViews = StaffViews;`);
-  const factory = (dom.window as unknown as { StaffViews: { createMidiStaff: typeof createMidiStaff } }).StaffViews;
+  const factory = (dom.window as unknown as { StaffViews: { createMidiNotation: typeof createMidiNotation } }).StaffViews;
   let serial = 0;
-  const views: ReturnType<typeof createMidiStaff>[] = [];
-  const mount = (data: MidiPianoRollData) => {
-    const view = factory.createMidiStaff({ id: `staff-${++serial}`, label: () => dom.window.document.documentElement.lang === 'zh-CN' ? '乐句' : 'Phrase' });
+  const views: ReturnType<typeof createMidiNotation>[] = [];
+  const mount = (data: MidiPianoRollData, mode: 'staff' | 'guitar-tab' = 'staff') => {
+    const view = factory.createMidiNotation({ id: `staff-${++serial}`, view: mode, label: () => dom.window.document.documentElement.lang === 'zh-CN' ? '乐句' : 'Phrase' });
     views.push(view); dom.window.document.body.append(view.element); view.update(data); return view;
   };
   t.after(() => { for (const view of views) view.dispose(); dom.window.close(); assert.deepEqual(errors, []); });
-  async function rendered(view: ReturnType<typeof createMidiStaff>, previous?: Element | null) {
+  async function rendered(view: ReturnType<typeof createMidiNotation>, previous?: Element | null) {
     const deadline = Date.now() + 2500;
     while (Date.now() < deadline) {
       const status = view.element.querySelector<HTMLElement>('[role=status]')!;
@@ -58,13 +58,13 @@ function harness(t: test.TestContext, options: { loadReady?: Promise<void> } = {
     }
     assert.fail('The staff SVG did not render');
   }
-  const changeGrid = (view: ReturnType<typeof createMidiStaff>, value: string) => {
+  const changeGrid = (view: ReturnType<typeof createMidiNotation>, value: string) => {
     const select = view.element.querySelector<HTMLSelectElement>('select')!;
     select.value = value; select.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   };
   const notes = () => engines.at(-1)!.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(stave =>
     stave?.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes as VexFlowGraphicalNote[])) ?? []));
-  async function idle(view: ReturnType<typeof createMidiStaff>) {
+  async function idle(view: ReturnType<typeof createMidiNotation>) {
     const deadline = Date.now() + 2500;
     while (view.element.getAttribute('aria-busy') === 'true' && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
     assert.equal(view.element.getAttribute('aria-busy'), 'false');
@@ -366,4 +366,76 @@ test('fragment edges use real library partial ties and highlight the full sustai
   const count = svg.querySelectorAll('.vf-stavetie').length;
   view.element.style.setProperty('--color-text', '#eeeeee'); view.update(data); svg = await h.rendered(view, svg);
   assert.equal(svg.querySelectorAll('.vf-stavetie').length, count);
+});
+
+
+test('OSMD TAB renders real rhythm and retains six-string chords with a held bass', async t => {
+  const h = harness(t);
+  const view = h.mount({durationBeats: 8, notes: [
+    {pitch: 40, startTime: 0, duration: 4},
+    {pitch: 50, startTime: 0, duration: 3},
+    {pitch: 55, startTime: 0, duration: 2},
+    {pitch: 59, startTime: 0, duration: 1.5},
+    {pitch: 64, startTime: 0, duration: 1},
+    {pitch: 69, startTime: 0, duration: .5},
+    {pitch: 69, startTime: .5, duration: .5},
+  ]}, 'guitar-tab');
+  const svg = await h.rendered(view);
+  assert.deepEqual(pitches(svg), [40,50,55,59,64,69]);
+  assert.ok(svg.querySelector('.vf-tabnote .vf-stem'));
+  assert.equal(view.grid, 'auto');
+  const target = renderedNotes(svg)[0]!;
+  target.focus();
+  assert.equal(h.dom.window.document.activeElement, target);
+  assert.ok(target.getAttribute('aria-label')?.includes('Pitch'));
+  assert.ok([...target.querySelectorAll('path, text')].every(shape => shape.getAttribute('fill') === '#ff9f1a' || shape.getAttribute('stroke') === '#ff9f1a'));
+  target.blur();
+  assert.ok([...target.querySelectorAll('path, text')].every(shape => shape.getAttribute('fill') === '#f2f2f2' || shape.getAttribute('stroke') === '#f2f2f2'));
+});
+
+test('TAB fragment ties and chord highlight survive page navigation', async t => {
+  const h = harness(t);
+  const view = h.mount({ durationBeats: 48, notes: [
+    { pitch: 40, startTime: 0, duration: 40 },
+    { pitch: 64, startTime: 0, duration: 40 },
+  ] }, 'guitar-tab');
+  let svg = await h.rendered(view);
+  assert.ok(svg.querySelector('.vf-stavetie'));
+  view.element.querySelectorAll<HTMLButtonElement>('button')[1]!.click();
+  svg = await h.rendered(view, svg);
+  assert.deepEqual(pitches(svg), [40,64]);
+  const target = renderedNotes(svg)[0]!;
+  target.focus();
+  const ties = h.notes().filter(note => note.vfnote).flatMap(note => note.getTieSVGs());
+  assert.ok(ties.length > 0);
+  assert.ok(ties.some(tie => tie.querySelector('path')?.getAttribute('fill') === '#ff9f1a'));
+  target.blur();
+  assert.ok(ties.every(tie => tie.querySelector('path')?.getAttribute('fill') === '#f2f2f2'));
+});
+
+test('TAB engraves five independently sustained low strings with physical pitch and fret preserved', async t => {
+  const h = harness(t);
+  const data = { durationBeats:4, notes:[40,45,50,55,59].map((pitch,index)=>({pitch,startTime:0,duration:4-index*.5})) };
+  const view = h.mount(data,'guitar-tab');
+  const svg = await h.rendered(view);
+  assert.deepEqual(pitches(svg),[40,45,50,55,59]);
+  const notes = h.notes().filter(note=>note.sourceNote.Pitch);
+  for (const source of data.notes) {
+    const projected = notes.filter(note=>note.sourceNote.Pitch!.getHalfTone()+12===source.pitch);
+    assert.ok(projected.length>0);
+    assert.equal(projected.reduce((sum,note)=>sum+note.sourceNote.Length.RealValue*4,0),source.duration);
+  }
+  assert.ok([...svg.querySelectorAll('.vf-tabnote text')].every(text=>text.textContent==='0'));
+});
+
+test('TAB reports a projected same-string collision and clears the previous SVG', async t => {
+  const h = harness(t);
+  const view = h.mount({durationBeats:1,notes:[{pitch:64,startTime:0,duration:1}]},'guitar-tab');
+  await h.rendered(view);
+  await view.update({durationBeats:1,notes:[{pitch:64,startTime:0,duration:.01},{pitch:65,startTime:.02,duration:.01}]});
+  assert.equal(view.element.querySelector('svg'),null);
+  const status = view.element.querySelector<HTMLElement>('[role=status]')!;
+  assert.equal(status.hidden,false);
+  assert.equal(status.textContent,'Notation timing places overlapping notes on the same guitar string. Choose a finer score resolution or Staff notation.');
+  assert.equal(view.element.getAttribute('aria-busy'),'false');
 });

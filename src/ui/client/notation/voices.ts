@@ -1,3 +1,4 @@
+import type { ScoreView } from './musicxml.js';
 import { NOTATION_EPSILON, type DisplayNote } from './rhythm.js';
 
 export interface NotationVoice {
@@ -7,12 +8,13 @@ export interface NotationVoice {
 }
 
 /** Infer bounded rhythmic streams from one part's display-quantized notes. */
-export function assignNotationVoices(notes: DisplayNote[]): NotationVoice[] | null {
+export function assignNotationVoices(notes: DisplayNote[], view: ScoreView = 'staff'): NotationVoice[] | null {
   const result: NotationVoice[] = [];
-  for (const clef of ['treble', 'bass'] as const) {
+  const clefs: Array<'treble' | 'bass'> = view === 'guitar-tab' ? ['treble'] : ['treble', 'bass'];
+  for (const clef of clefs) {
     const chords = new Map<string, DisplayNote[]>();
     for (const note of notes) {
-      if ((note.pitch >= 60 ? 'treble' : 'bass') !== clef) continue;
+      if (view === 'staff' && (note.pitch >= 60 ? 'treble' : 'bass') !== clef) continue;
       const key = `${note.start}:${note.end}`;
       const chord = chords.get(key) ?? [];
       chord.push(note); chords.set(key, chord);
@@ -27,7 +29,7 @@ export function assignNotationVoices(notes: DisplayNote[]): NotationVoice[] | nu
         .sort((a, b) => Math.abs(a.center - group.center) - Math.abs(b.center - group.center)
           || b.end - a.end || a.voice.id - b.voice.id)[0];
       if (!chosen) {
-        if (voices.length >= 4) return null;
+        if (voices.length >= (view === 'guitar-tab' ? 6 : 4)) return null;
         chosen = { voice: { id: result.length + 1, clef, notes: [] }, end: group.start, center: group.center };
         voices.push(chosen); result.push(chosen.voice);
       }
