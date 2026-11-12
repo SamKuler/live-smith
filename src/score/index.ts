@@ -12,6 +12,7 @@ export interface IndexedScoreNote {
   element: Element;
   tuning: readonly (number | undefined)[] | undefined;
   transpose: number;
+  clef: string | undefined;
   divisions: string;
 }
 
@@ -54,11 +55,16 @@ export function midiToPitch(value: number): WrittenPitch {
   return { step, octave: Math.floor(value / 12) - 1, ...(alter ? { alter } : {}) };
 }
 
-function applyPitchAttributes(
+function applyStaffAttributes(
   entry: Element,
   tunings: Map<number, readonly (number | undefined)[]>,
   transpositions: Map<number, number>,
+  clefs: Map<number, string | undefined>,
 ): void {
+  for (const clef of childElements(entry, 'clef')) {
+    const staff = integer(clef.getAttribute('number') ?? undefined, 1, 'clef staff');
+    clefs.set(staff, childText(clef, 'sign'));
+  }
   for (const transpose of childElements(entry, 'transpose')) {
     const staff = integer(transpose.getAttribute('number') ?? undefined, 0, 'transpose staff');
     const chromatic = decimal(childText(transpose, 'chromatic'), 'chromatic transposition');
@@ -100,8 +106,9 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
     const result: ScoreIndex['parts'][number] = { id, name: declared.get(id)!, measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = { beats: 4, beatType: 4 };
     const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, number>();
+    const clefs = new Map<number, string | undefined>();
     for (const [measureIndex, measure] of childElements(part, 'measure').entries()) {
-      const pitchEvents: ({ at: Fraction; attributes: Element } | { at: Fraction; note: IndexedScoreNote })[] = [];
+      const contextEvents: ({ at: Fraction; attributes: Element } | { at: Fraction; note: IndexedScoreNote })[] = [];
       let cursor = new Fraction(0), extent = new Fraction(0), previousOnset: Fraction | undefined, previousDuration: Fraction | undefined;
       for (const entry of childElements(measure)) {
         if (entry.namespaceURI !== root.namespaceURI) continue;
@@ -116,7 +123,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
               meter = { beats: total, beatType: integer(childText(time, 'beat-type'), 4, 'meter denominator') };
             }
           }
-          pitchEvents.push({ at: cursor, attributes: entry });
+          contextEvents.push({ at: cursor, attributes: entry });
           continue;
         }
         if (entry.localName === 'backup' || entry.localName === 'forward') {
@@ -154,19 +161,20 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
             string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),
           } } : {}),
         };
-        const indexedNote: IndexedScoreNote = { view: note, element: entry, tuning: undefined, transpose: 0, divisions: divisions.toFraction() };
+        const indexedNote: IndexedScoreNote = { view: note, element: entry, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction() };
         view.notes.push(note); indexed.set(note.id, indexedNote);
-        pitchEvents.push({ at: onset, note: indexedNote });
+        contextEvents.push({ at: onset, note: indexedNote });
       }
       // MusicXML attributes apply in score time across voices. At a shared onset,
       // apply attributes first; stable sorting preserves declaration order between patches.
-      pitchEvents.sort((a, b) => a.at.compare(b.at) || Number('note' in a) - Number('note' in b));
-      for (const event of pitchEvents) {
-        if ('attributes' in event) applyPitchAttributes(event.attributes, tunings, transpositions);
+      contextEvents.sort((a, b) => a.at.compare(b.at) || Number('note' in a) - Number('note' in b));
+      for (const event of contextEvents) {
+        if ('attributes' in event) applyStaffAttributes(event.attributes, tunings, transpositions, clefs);
         else {
           const note = event.note;
           note.transpose = transpositions.get(note.view.staff) ?? transpositions.get(0) ?? 0;
           note.tuning = tunings.get(note.view.staff);
+          note.clef = clefs.get(note.view.staff);
           if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch) + note.transpose;
         }
       }

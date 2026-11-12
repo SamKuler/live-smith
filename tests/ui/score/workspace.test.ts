@@ -65,6 +65,59 @@ test('score workspace converts a selected rest, adds a chord and undoes the same
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.length, 2);
 });
 
+test('TAB rest selection accepts string and fret, adds a second string and preserves invalid drafts', async t => {
+  const h = harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const id = inspectScoreDocument(h.editor.snapshot()).notes[0]!.id; h.setUnresolved([id]); await h.view.whenIdle();
+  const list = h.view.element.querySelector<HTMLSelectElement>('[name=note-selection]')!;
+  list.value = id; list.dispatchEvent(new h.dom.window.Event('change')); await h.view.whenIdle();
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
+  const string = h.view.element.querySelector<HTMLSelectElement>('[name=string]')!;
+  const fret = h.view.element.querySelector<HTMLInputElement>('[name=fret]')!;
+  assert.equal(mode.value, 'tab'); assert.equal(string.options.length, 6);
+  const octave = h.view.element.querySelector<HTMLInputElement>('[name=octave]')!;
+  octave.value = '-10'; assert.equal(octave.disabled, true);
+  fret.value = '3'; fret.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  h.view.element.querySelector('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true })); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes[0]!.tab, { string: 1, fret: 3 });
+  string.value = '2'; string.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.control('Add chord tone').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => [note.midiPitch, note.tab]), [[67, { string: 1, fret: 3 }], [62, { string: 2, fret: 3 }]]);
+  const before = h.editor.snapshot();
+  string.value = '1'; fret.value = '5'; fret.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  h.control('Add chord tone').click(); await h.view.whenIdle();
+  assert.deepEqual(h.editor.snapshot(), before); assert.equal(fret.value, '5');
+  assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.hidden, false);
+});
+
+test('TAB drafts survive selection, locale and saved-state updates and submit multiselection atomically', async t => {
+  const h = harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  await h.view.whenIdle(); const ids = inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.id); await h.clickNote(ids[0]!);
+  const string = h.view.element.querySelector<HTMLSelectElement>('[name=string]')!, fret = h.view.element.querySelector<HTMLInputElement>('[name=fret]')!;
+  string.value = '2'; fret.value = '8'; fret.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  await h.clickNote(ids[1]!, { ctrlKey: true });
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.equal(string.value, '2'); assert.equal(fret.value, '8');
+  h.view.setReadOnly(true); assert.equal(fret.disabled, true); h.view.setReadOnly(false); assert.equal(fret.disabled, false);
+  h.view.element.querySelector('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true })); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.deepEqual(Array.from(h.calls[0]!.edits, edit => ({ ...edit })), ids.map(noteId => ({ type: 'set-tab', noteId, string: 2, fret: 8 })));
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [67, 67]);
+});
+
+test('TAB mode lists only known strings and pitch mode retains its native validation and input path', async t => {
+  const initial = createScoreDocument({ title: 'Partial', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  initial.xml = initial.xml.replace(/<staff-tuning line="[1-5]">.*?<\/staff-tuning>/gu, '');
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(initial).notes[0]!.id);
+  assert.deepEqual(Array.from(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.options, option => option.value), ['1']);
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
+  const fret = h.view.element.querySelector<HTMLInputElement>('[name=fret]')!;
+  fret.value = '-1'; mode.value = 'pitched'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  assert.equal(fret.disabled, true);
+  h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!.value = 'G';
+  h.view.element.querySelector('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true })); await h.view.whenIdle();
+  const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  assert.equal(note.midiPitch, 67); assert.deepEqual(note.tab, { string: 1, fret: 3 });
+});
+
 test('shift range and additive selection issue one atomic batch and preserve unrelated notes', async t => {
   const h = harness(t); await h.view.whenIdle();
   await h.clickNote('melody'); await h.clickNote('next', { shiftKey: true });
@@ -92,7 +145,7 @@ test('pending mutations block duplicate submissions and rejected edits retain th
 
 test('score shortcuts belong to the canvas and respect a child that already handled the event', async t => {
   const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
-  const toolbarControl = h.control('Set pitch');
+  const toolbarControl = h.control('Set TAB position');
   for (const [key, ctrlKey] of [['a', true], ['Escape', false], ['Delete', false], ['Backspace', false], ['ArrowDown', false]] as const) {
     toolbarControl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
     await h.view.whenIdle();
@@ -121,6 +174,8 @@ test('text-field keys keep native editing and newer host snapshots invalidate de
 test('microtonal input keeps the existing alteration and labels follow language changes', async t => {
   const source = annotatedScore.replace('<pitch><step>F</step><alter>1</alter><octave>4</octave></pitch>', '<pitch><step>F</step><alter>0.5</alter><octave>4</octave></pitch>');
   const h = harness(t, importScoreDocument(source)); await h.view.whenIdle(); await h.clickNote('next');
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
+  mode.value = 'pitched'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const form = h.view.element.querySelector('form')!;
   h.view.element.querySelector<HTMLInputElement>('input[name=octave]')!.value = '5';
   form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true })); await h.view.whenIdle();

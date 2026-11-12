@@ -75,7 +75,10 @@ async function harness(t: test.TestContext, trackPositioning = false) {
   const button = (label: string) => dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => dom.window.document.querySelector<T>(`[name="${name}"]`)!;
   const note = async (id: string) => { await wait(() => Boolean(dom.window.document.querySelector(`[data-note-id="${id}"]`))); return dom.window.document.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!; };
-  const clickNote = async (id: string) => (await note(id)).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  const clickNote = async (id: string) => {
+    (await note(id)).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    const mode = field<HTMLSelectElement>('note-input-mode'); mode.value = 'pitched'; mode.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  };
   const close = () => (dom.window as unknown as { LiveSmithUI: { requestClose(): Promise<void> } }).LiveSmithUI.requestClose();
   const beforeUnload = () => { const event = new dom.window.Event('beforeunload', { cancelable: true }); dom.window.dispatchEvent(event); return event.defaultPrevented; };
   socket.open(); reply(await next('state')); await note('melody');
@@ -100,6 +103,31 @@ test('trusted score document starts with canonical notes, sends selected edits a
   assert.equal(h.dom.window.document.documentElement.lang, 'zh-CN'); assert.equal(h.button('New score').textContent, '新建乐谱');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.midiPitch, 64);
   assert.ok(h.native.some(message => message.method === 'update_menu_labels'));
+});
+
+test('an empty TAB selected through the fallback list renders editable fret heads after note and chord input', async t => {
+  const h = await harness(t);
+  const editor = createScoreEditor(createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const state = () => h.state({ draft: { id: 'tab', sessionId: 'session', title: 'TAB', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' }, workspace: scoreWorkspaceState(editor) });
+  h.socket.receive({ state: state() });
+  const id = inspectScoreDocument(editor.snapshot()).notes[0]!.id;
+  await wait(() => Boolean(h.field<HTMLSelectElement>('note-selection')?.querySelector(`option[value="${id}"]`)));
+  const list = h.field<HTMLSelectElement>('note-selection'); list.value = id; list.dispatchEvent(new h.dom.window.Event('change'));
+  assert.equal(h.field<HTMLSelectElement>('note-input-mode').value, 'tab');
+  h.field<HTMLInputElement>('fret').value = '3'; h.field('fret').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  h.dom.window.document.querySelector('form.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const entered = await h.next('edit'); editor.apply(entered.params.edits as Parameters<typeof editor.apply>[0], 0); h.reply(entered, state());
+  const head = await h.note(id); assert.equal(head.textContent?.trim(), '3');
+  await wait(() => !h.button('Add chord tone').disabled);
+  h.field<HTMLSelectElement>('string').value = '2'; h.field('string').dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.field<HTMLInputElement>('fret').value = '5'; h.field('fret').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  h.button('Add chord tone').click();
+  const chord = await h.next('edit'); editor.apply(chord.params.edits as Parameters<typeof editor.apply>[0], 1); h.reply(chord, state());
+  const added = inspectScoreDocument(editor.snapshot()).notes.find(note => note.id !== id)!;
+  const addedHead = await h.note(added.id); assert.equal(addedHead.textContent?.trim(), '5');
+  assert.deepEqual(added.tab, { string: 2, fret: 5 });
+  addedHead.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.equal(h.field<HTMLSelectElement>('string').value, '2'); assert.equal(h.field<HTMLInputElement>('fret').value, '5');
 });
 
 test('empty score titles follow locale in window, picker and exported filename while authored titles retain their text', async t => {
@@ -187,9 +215,10 @@ test('file popup position observers stop on dismissal and document disposal', as
   h.dom.window.dispatchEvent(new h.dom.window.Event('pagehide')); assert.equal(active().length, 0);
 });
 
-test('same-document save and locale pushes preserve unsubmitted pitch fields while selection fills the new note', async t => {
+test('save, locale and selection updates preserve rejected unsubmitted pitch fields', async t => {
   const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
   const octave = h.field<HTMLInputElement>('octave'); octave.value = '5';
+  octave.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
   await wait(() => h.button('File').textContent === '文件'); assert.equal(octave.value, '5');
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
@@ -197,7 +226,7 @@ test('same-document save and locale pushes preserve unsubmitted pitch fields whi
   assert.equal((edit.params.edits as Array<{ pitch: { octave: number } }>)[0]!.pitch.octave, 5);
   h.socket.receive({ id: edit.id, error: 'Pitch rejected', state: h.state({ uiLanguage: 'zh-CN' }) });
   await wait(() => !h.button('Set pitch').disabled); assert.equal(octave.value, '5');
-  await h.clickNote('bass'); assert.equal(octave.value, '2');
+  await h.clickNote('bass'); assert.equal(octave.value, '5');
 });
 
 test('autosave errors retain edits, retry exact revision, and failed close keeps the window open', async t => {

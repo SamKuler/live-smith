@@ -48,6 +48,7 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   assert.equal((await readScoreOriginal(h.directory, h.session.id, draftId))!.bytes.toString(), annotatedScore);
   await waitForScore(() => Boolean(doc.querySelector('[data-note-id="melody"]')));
   doc.querySelector<HTMLElement>('[data-note-id="melody"]')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  field<HTMLSelectElement>('note-input-mode').value = 'pitched'; field('note-input-mode').dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   await waitForScore(() => !button('Set pitch').disabled);
   field<HTMLSelectElement>('pitch').value = 'F';
   doc.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));

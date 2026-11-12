@@ -106,3 +106,23 @@ test('staff-line changes reset unknown strings at the musical boundary and inher
   assert.deepEqual(editor.snapshot(), original);
   assert.equal(inspectScoreDocument(editor.apply([{ type: 'set-tab', noteId: 'next', string: 1, fret: 1 }], 0)).notes.at(-1)!.midiPitch, 65);
 });
+
+test('clef changes follow musical time across voices and same-onset declarations', () => {
+  const source = score(measure(initial + attributes('<clef><sign>G</sign><line>2</line></clef>') + note('first') +
+    attributes('<clef><sign>TAB</sign></clef>') + note('later') + backup(4) + note('other-first', 2, { voice: '2' }) +
+    note('other-later', 2, { voice: '2' }) + backup(4) + attributes('<clef><sign>F</sign><line>4</line></clef>')) + measure(note('next'), 2));
+  const document = parseMusicXml(source), before = serializeMusicXml(document);
+  assert.deepEqual([...indexMusicXml(document).notes.values()].map(entry => [entry.view.id, entry.clef]), [
+    ['first', 'F'], ['later', 'TAB'], ['other-first', 'F'], ['other-later', 'TAB'], ['next', 'TAB'],
+  ]);
+  assert.equal(serializeMusicXml(document), before);
+});
+
+test('clef signs are scoped to their staff and inherited independently across measures', () => {
+  const source = score(measure(initial + attributes('<clef><sign>G</sign><line>2</line></clef><clef number="2"><sign>TAB</sign></clef>') +
+    note('one') + backup(2) + note('two', 2, { staff: 2 }) + backup(2) + note('three', 2, { staff: 3 })) +
+    measure(note('next-one') + backup(2) + note('next-two', 2, { staff: 2 }) + backup(2) + note('next-three', 2, { staff: 3 }), 2));
+  assert.deepEqual([...indexed(source).notes.values()].map(entry => [entry.view.id, entry.clef]), [
+    ['one', 'G'], ['two', 'TAB'], ['three', undefined], ['next-one', 'G'], ['next-two', 'TAB'], ['next-three', undefined],
+  ]);
+});

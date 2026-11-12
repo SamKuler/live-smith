@@ -46,6 +46,14 @@
   font-size: var(--text-label);
 }
 
+.score-note-properties label[hidden] {
+  display: none;
+}
+
+.score-note-properties select[name='note-input-mode'] {
+  width: auto;
+}
+
 .score-note-properties input,
 .score-note-properties select {
   width: 5em;

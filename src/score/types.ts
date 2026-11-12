@@ -43,9 +43,12 @@ export interface ScorePart { id: string; name: string; measures: ScoreMeasure[] 
 export interface ScoreIndex { title: string; parts: ScorePart[]; notes: ScoreNote[] }
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
 export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
+export type ScoreNoteInput =
+  | { kind: 'pitched'; pitch: WrittenPitch }
+  | { kind: 'tab'; string: number; fret: number };
 export type ScoreEdit =
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
-  | { type: 'add-chord-note'; noteId: string; pitch: WrittenPitch }
+  | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }
   | { type: 'delete-note'; noteId: string }
   | { type: 'set-tab'; noteId: string; string: number; fret: number }
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }

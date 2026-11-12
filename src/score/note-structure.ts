@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Element } from '@xmldom/xmldom';
 import { pitchToMidi, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements } from './xml.js';
-import { ScoreError, type WrittenPitch } from './types.js';
+import { ScoreError, type ScoreNote, type WrittenPitch } from './types.js';
 
 /** MusicXML chord members share an onset; only their leading note advances the cursor. */
 function chordGroup(note: Element): Element[] {
@@ -55,7 +55,22 @@ function cloneStructure(source: Element): Element {
   return copy;
 }
 
-export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>): void {
+/** A new chord tone occupies its source's full rhythmic interval on the same staff. */
+export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): Set<number> {
+  const strings = new Set<number>(), group = new Set(chordGroup(source.element));
+  const start = new Fraction(source.view.at), end = start.add(source.view.duration);
+  for (const other of notes) {
+    if (other.view.partId !== source.view.partId || other.view.staff !== source.view.staff || !other.view.tab || other.view.kind !== 'pitched') continue;
+    if (source.view.grace || other.view.grace) {
+      if (group.has(other.element)) strings.add(other.view.tab.string);
+    } else if (new Fraction(other.view.at).compare(end) < 0 && new Fraction(other.view.at).add(other.view.duration).compare(start) > 0) {
+      strings.add(other.view.tab.string);
+    }
+  }
+  return strings;
+}
+
+export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): void {
   pitchToMidi(pitch);
   const soundingPitch = (value: WrittenPitch, transpose: number) => new Fraction(pitchToMidi({ ...value, alter: 0 })).add(value.alter ?? 0).add(transpose);
   const midi = soundingPitch(pitch, source.transpose);
@@ -84,6 +99,11 @@ export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, note
     if (!marks.length) continue;
     const notations = appendElement(added, 'notations');
     for (const mark of marks) notations.appendChild(cloneStructure(mark));
+  }
+  if (tab) {
+    const technical = appendElement(child(added, 'notations') ?? appendElement(added, 'notations'), 'technical');
+    appendElement(technical, 'string', String(tab.string));
+    appendElement(technical, 'fret', String(tab.fret));
   }
   source.element.parentNode!.insertBefore(added, source.element.nextSibling);
 }

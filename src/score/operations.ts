@@ -4,7 +4,7 @@ import { appendElement, child, childElements, ensureElement, setChildText } from
 import { SCORE_ARTICULATIONS, ScoreError, type ScoreEdit, type WrittenPitch } from './types.js';
 import { tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
-import { addChordNote, deleteNote } from './note-structure.js';
+import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
 
@@ -52,6 +52,25 @@ function tabPitch(note: IndexedScoreNote, string: number, fret: number): number 
   return note.tuning[string - 1]! + fret;
 }
 
+function availableTabPositions(note: IndexedScoreNote, midi: number, notes: Iterable<IndexedScoreNote>): { string: number; fret: number }[] {
+  const occupied = occupiedTabStrings(note, notes);
+  if (!note.tuning?.some(value => value !== undefined)) throw new ScoreError('invalid-edit', 'Set the string tuning before changing this TAB position.');
+  const positions = note.tuning.flatMap((open, index) => {
+    const fret = open === undefined ? -1 : midi - open;
+    return !occupied.has(index + 1) && Number.isSafeInteger(fret) && fret >= 0 ? [{ string: index + 1, fret }] : [];
+  });
+  const reference = note.view.tab?.fret ?? 0;
+  positions.sort((left, right) => Math.abs(left.fret - reference) - Math.abs(right.fret - reference) || left.fret - right.fret || left.string - right.string);
+  return positions;
+}
+
+function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<IndexedScoreNote>, string: number): { string: number; fret: number } {
+  const fret = midi - tabPitch(note, string, 0);
+  if (!Number.isSafeInteger(fret) || fret < 0) throw new ScoreError('invalid-edit', 'Choose another string for this pitch.');
+  if (occupiedTabStrings(note, notes).has(string)) throw new ScoreError('invalid-edit', 'This string is already occupied during the chord.');
+  return { string, fret };
+}
+
 export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerIds?: readonly string[]): readonly string[] | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
@@ -65,9 +84,23 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
     }) : tiedNotes(entry, index.notes.values());
   switch (edit.type) {
     case 'add-chord-note': {
-      const midi = pitchToMidi(edit.pitch) + entry.transpose;
-      for (const peer of peers()) {
-        addChordNote(peer, peer.transpose === entry.transpose ? edit.pitch : midiToPitch(midi - peer.transpose), index.notes.values());
+      const input = edit.input;
+      const midi = input.kind === 'tab' ? tabPitch(entry, input.string, input.fret) : pitchToMidi(input.pitch) + entry.transpose;
+      const group = peers(), tabPeers = group.filter(peer => peer.clef === 'TAB');
+      let string = input.kind === 'tab' ? input.string : undefined;
+      if (input.kind === 'pitched' && tabPeers.length) {
+        const positions = tabPeers.map(peer => availableTabPositions(peer, midi, index.notes.values()));
+        const preferred = positions[tabPeers.indexOf(entry)] ?? positions[0]!;
+        string = preferred.find(position => positions.every(options => options.some(option => option.string === position.string)))?.string;
+        if (string === undefined) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
+      }
+      for (const peer of group) {
+        const pitch = input.kind === 'pitched' && peer.transpose === entry.transpose ? input.pitch : midiToPitch(midi - peer.transpose);
+        let tab: { string: number; fret: number } | undefined;
+        if (input.kind === 'tab' || peer.clef === 'TAB') {
+          tab = chordTabPosition(peer, midi, index.notes.values(), string!);
+        }
+        addChordNote(peer, pitch, index.notes.values(), tab);
       }
       return;
     }
@@ -87,6 +120,10 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
           const fret = midi - tabPitch(peer, tab.string, 0);
           if (!Number.isSafeInteger(fret) || fret < 0) throw new ScoreError('invalid-edit', 'Choose another string for this pitch.');
           setTab(peer.element, tab.string, fret);
+        } else if (!tab && peer.view.kind === 'rest' && peer.clef === 'TAB') {
+          const position = availableTabPositions(peer, midi, index.notes.values())[0];
+          if (!position) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
+          setTab(peer.element, position.string, position.fret);
         }
         setPitch(peer.element, peer.transpose === entry.transpose ? edit.pitch : midiToPitch(midi - peer.transpose));
       }

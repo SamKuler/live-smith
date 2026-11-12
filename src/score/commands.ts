@@ -7,11 +7,16 @@ const noteId: Schema = { type: 'string', minLength: 1 };
 const pitch: Schema = { type: 'object', additionalProperties: false, required: ['step', 'octave'], properties: {
   step: { enum: [...WRITTEN_PITCH_STEPS] }, octave: { type: 'integer', minimum: 0, maximum: 9 }, alter: { type: 'number' },
 } };
+const string: Schema = { type: 'integer', minimum: 1 }, fret: Schema = { type: 'integer', minimum: 0 };
+const input: Schema = { oneOf: [
+  { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch } },
+  { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret } },
+] };
 const fields: Record<ScoreEdit['type'], Record<string, Schema>> = {
   'set-pitch': { noteId, pitch },
-  'add-chord-note': { noteId, pitch },
+  'add-chord-note': { noteId, input },
   'delete-note': { noteId },
-  'set-tab': { noteId, string: { type: 'integer', minimum: 1 }, fret: { type: 'integer', minimum: 0 } },
+  'set-tab': { noteId, string, fret },
   'set-lyric': { noteId, verse: { type: 'string', minLength: 1 }, text: { type: 'string' } },
   'set-articulation': { noteId, articulation: { enum: [...SCORE_ARTICULATIONS] }, enabled: { type: 'boolean' } },
 };

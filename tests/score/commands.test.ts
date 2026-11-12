@@ -23,3 +23,17 @@ test('command admission rejects authority fields and malformed music values befo
     [], { edits: [] },
   ]) assert.throws(() => parseScoreEdits(input), /valid score edit/);
 });
+
+test('chord input admits exactly one complete pitched or TAB source', () => {
+  for (const input of [{ kind: 'pitched', pitch: { step: 'E', octave: 4 } }, { kind: 'tab', string: 2, fret: 5 }]) {
+    const request = [{ type: 'add-chord-note', noteId: 'root', input }];
+    assert.deepEqual(parseScoreEdits(request), request);
+  }
+  for (const input of [
+    { kind: 'tab', string: 1 }, { kind: 'tab', string: 1, fret: -1 },
+    { kind: 'tab', string: 1, fret: 1.5 },
+    { kind: 'pitched', pitch: { step: 'E', octave: 4 }, string: 2, fret: 5 },
+    { kind: 'tab', string: 2, fret: 5, pitch: { step: 'E', octave: 4 } },
+  ]) assert.throws(() => parseScoreEdits([{ type: 'add-chord-note', noteId: 'root', input }]), /valid score edit/);
+  assert.throws(() => parseScoreEdits([{ type: 'add-chord-note', noteId: 'root', pitch: { step: 'E', octave: 4 } }]), /valid score edit/);
+});

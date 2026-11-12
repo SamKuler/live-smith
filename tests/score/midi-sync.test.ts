@@ -61,7 +61,7 @@ test('identical tied unisons edit only the selected exact source identity', asyn
 
 test('new tied chords have one explicit performance identity and deletion removes that identity only', async () => {
   const initial = await held(), editor = createScoreEditor(initial), before = new Set(notes(initial).map(note => note.id));
-  const result = editor.apply([{ type: 'add-chord-note', noteId: notes(initial)[0]!.id, pitch: { step: 'E', octave: 4 } }], 0);
+  const result = editor.apply([{ type: 'add-chord-note', noteId: notes(initial)[0]!.id, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0);
   const added = notes(result).filter(note => !before.has(note.id));
   assert.equal(added.length, notes(initial).length);
   const ids = new Set(added.flatMap(note => result.midi!.bindings.find(binding => binding.noteId === note.id)!.sourceIds));
@@ -72,6 +72,43 @@ test('new tied chords have one explicit performance identity and deletion remove
   assert.deepEqual(performance(deleted), performance(initial));
   assert.deepEqual(bytes(deleted), bytes(initial));
   assert.ok(deleted.midi!.bindings.every(binding => !ids.has(binding.sourceIds[0]!)));
+});
+
+test('TAB chord input gives every new tied segment one source identity with the original expressive endpoints', async () => {
+  const initial = await held();
+  initial.xml = initial.xml.replace('</attributes>', '<staff-details><staff-lines>2</staff-lines><staff-tuning line="1"><tuning-step>B</tuning-step><tuning-octave>3</tuning-octave></staff-tuning><staff-tuning line="2"><tuning-step>E</tuning-step><tuning-octave>4</tuning-octave></staff-tuning></staff-details></attributes>');
+  const editor = createScoreEditor(initial), originalIds = new Set(notes(initial).map(note => note.id)), source = performance(initial)[0]!;
+  const result = editor.apply([{ type: 'add-chord-note', noteId: notes(initial).at(-1)!.id, input: { kind: 'tab', string: 2, fret: 3 } }], 0);
+  const added = notes(result).filter(note => !originalIds.has(note.id));
+  assert.equal(added.length, originalIds.size);
+  assert.ok(added.every(note => note.midiPitch === 62 && note.tab?.string === 2 && note.tab.fret === 3));
+  const identities = new Set(added.flatMap(note => result.midi!.bindings.find(binding => binding.noteId === note.id)!.sourceIds));
+  assert.equal(identities.size, 1); assert.ok(!identities.has(source.id));
+  const created = performance(result).find(note => identities.has(note.id))!;
+  assert.deepEqual([created.startTick, created.endTick, created.velocity, created.releaseVelocity], [source.startTick, source.endTick, source.velocity, source.releaseVelocity]);
+  assert.deepEqual(performance(result).find(note => note.id === source.id), source);
+  assert.deepEqual(editor.undo(1).midi, initial.midi);
+  assert.deepEqual(editor.redo(2).midi, result.midi);
+});
+
+test('automatic TAB chords keep one string across source-bound segments and preserve expressive backing endpoints', async () => {
+  const initial = (await importMidiScore(file([on(60, 17), on(61, 463, 71), off(61, 480), off(60, 1439), end(1441)]), { title: 'Held TAB', grid: '1/16' })).document;
+  initial.xml = initial.xml.replace('<sign>G</sign>', '<sign>TAB</sign>').replace('</attributes>', '<staff-details><staff-lines>3</staff-lines><staff-tuning line="1"><tuning-step>G</tuning-step><tuning-octave>3</tuning-octave></staff-tuning><staff-tuning line="2"><tuning-step>C</tuning-step><tuning-alter>1</tuning-alter><tuning-octave>4</tuning-octave></staff-tuning><staff-tuning line="3"><tuning-step>C</tuning-step><tuning-octave>4</tuning-octave></staff-tuning></staff-details></attributes>');
+  const original = performance(initial), source = original.find(note => note.pitch === 60)!, other = original.find(note => note.pitch === 61)!;
+  const sourceId = initial.midi!.bindings.find(binding => binding.sourceIds.includes(source.id))!.noteId;
+  const otherId = initial.midi!.bindings.find(binding => binding.sourceIds.includes(other.id))!.noteId;
+  const editor = createScoreEditor(initial);
+  const prepared = editor.apply([{ type: 'set-tab', noteId: sourceId, string: 1, fret: 0 }, { type: 'set-tab', noteId: otherId, string: 2, fret: 0 }], 0);
+  const oldIds = new Set(notes(prepared).map(note => note.id));
+  const result = editor.apply([{ type: 'add-chord-note', noteId: sourceId, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1);
+  const added = notes(result).filter(note => !oldIds.has(note.id));
+  assert.ok(added.length > 1); assert.ok(added.every(note => note.tab?.string === 3 && note.tab.fret === 12));
+  const identities = new Set(added.flatMap(note => result.midi!.bindings.find(binding => binding.noteId === note.id)!.sourceIds));
+  assert.equal(identities.size, 1);
+  const created = performance(result).find(note => identities.has(note.id))!;
+  assert.deepEqual([created.pitch, created.startTick, created.endTick, created.velocity, created.releaseVelocity], [67, source.startTick, source.endTick, source.velocity, source.releaseVelocity]);
+  assert.deepEqual(performance(result).filter(note => !identities.has(note.id)), original);
+  assert.deepEqual(editor.undo(2).midi, prepared.midi); assert.deepEqual(editor.redo(3).midi, result.midi);
 });
 
 test('delete-to-rest and subsequent rest entry allocate fresh mapped source identities', async () => {
@@ -93,7 +130,7 @@ test('unsupported MIDI pitch and a later failing command roll back XML, performa
   assert.throws(() => editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'C', alter: 0.5, octave: 4 } }], 0), /integer|MIDI/u);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
   assert.throws(() => editor.apply([
-    { type: 'add-chord-note', noteId, pitch: { step: 'E', octave: 4 } },
+    { type: 'add-chord-note', noteId, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } },
     { type: 'set-pitch', noteId: 'absent', pitch: { step: 'F', octave: 4 } },
   ], 0), /selected note/u);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
@@ -178,7 +215,7 @@ test('one gesture restores inserted note IDs, allocation state and original MIDI
   const changed = editor.apply([
     { type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } },
     { type: 'set-pitch', noteId, pitch: { step: 'F', octave: 4 } },
-    { type: 'add-chord-note', noteId, pitch: { step: 'A', octave: 4 } },
+    { type: 'add-chord-note', noteId, input: { kind: 'pitched', pitch: { step: 'A', octave: 4 } } },
   ], 0);
   assert.equal(changed.revision, 1); assert.equal(performance(changed).length, 2);
   assert.ok(notes(changed).every(note => note.midiPitch === 65 || note.midiPitch === 69));
@@ -190,7 +227,7 @@ test('one gesture restores inserted note IDs, allocation state and original MIDI
 
 test('an unsupported new MIDI chord pitch leaves no notation, event or allocation changes', async () => {
   const initial = await held(), editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: notes(initial)[0]!.id, pitch: { step: 'E', alter: 0.5, octave: 4 } }], 0), /integer|MIDI/u);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: notes(initial)[0]!.id, input: { kind: 'pitched', pitch: { step: 'E', alter: 0.5, octave: 4 } } }], 0), /integer|MIDI/u);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
 });
 
@@ -292,9 +329,9 @@ test('revision exhaustion rejects a changed gesture without publishing unsafe st
 
 test('restored allocation cursors never reuse an existing performance identity', async () => {
   const initial = await held(), firstEditor = createScoreEditor(initial), noteId = notes(initial)[0]!.id;
-  const restored = firstEditor.apply([{ type: 'add-chord-note', noteId, pitch: { step: 'E', octave: 4 } }], 0);
+  const restored = firstEditor.apply([{ type: 'add-chord-note', noteId, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0);
   restored.midi!.performance.nextNoteId = 1;
-  const result = createScoreEditor(restored).apply([{ type: 'add-chord-note', noteId, pitch: { step: 'G', octave: 4 } }], 1);
+  const result = createScoreEditor(restored).apply([{ type: 'add-chord-note', noteId, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1);
   const before = performance(restored), after = performance(result);
   assert.equal(after.length, 3); assert.equal(new Set(after.map(note => note.id)).size, 3);
   for (const source of before) assert.deepEqual(after.find(note => note.id === source.id), source);

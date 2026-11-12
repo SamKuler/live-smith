@@ -496,6 +496,8 @@ interface error. **Continue in chat** selects the exact tool version to revise.
 力度及其他事件，谱面中的量化用于记谱。已保存乐谱列表用于切换当前会话的草稿。
 
 点击音符后可设置音高、添加和弦音或删除音符。选择休止符后设置音高可输入新音符。
+六线谱默认按弦号和品位输入，可在同一属性行切换到音高输入。添加和弦音时选择另一根
+琴弦；音高输入会依据当前调弦分配空闲琴弦。空白六线谱的休止符可从音符选择列表定位。
 Shift 选择一段，Command/Ctrl 点击增减选择；谱面内的上下方向键按半音移调，配合
 Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。无法直接命中的
 谱面元素可通过工具栏的音符选择列表定位。
