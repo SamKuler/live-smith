@@ -1,0 +1,232 @@
+import { Buffer } from 'node:buffer';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createSession } from '../../../src/storage/sessions.js';
+import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
+import { listScoreDrafts, readScoreDraft, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
+import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
+import { createHostAbortController } from '../../../src/runtime/host.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
+import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
+import { ToolScoreOperationError } from '../../../src/app/tools/interactive-scores.js';
+import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+import { saveMidiArtifact, readMidiArtifact } from '../../../src/storage/midi-artifacts.js';
+import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
+import type { InteractiveAlgorithmRunner } from '../../../src/app/tools/interactive-runner.js';
+
+async function setup(t: test.TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'tool-score-'));
+  const session = await createSession(directory, { title: 'Scores', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const tool = await saveToolArtifact(directory, session.id, { actor: { kind: 'model', profileId: 'test', model: 'test' }, definition: {
+    name: 'Score notes', description: 'Score fixture', inputKind: 'midi', source: 'function generate({input}) { return input; }',
+    html: '<main></main>', defaults: {}, parametersSchema: { type: 'object' },
+  } });
+  const bytes = writeStandardMidi({ durationBeats: 4, midiFile: { version: 1, ticksPerQuarterNote: 1920, globalEvents: [{ type: 'tempo', tick: 0, microsecondsPerQuarterNote: 500000 }, { type: 'time_signature', tick: 0, numerator: 4, denominatorPower: 2, clocksPerMetronomeClick: 24, thirtySecondNotesPerQuarter: 8 }] }, tracks: [60, 48].map((pitch, index) => ({ name: `Part ${index}`, channel: index + 1, notes: [{ pitch, startTime: 0, duration: 1, velocity: 90 }] })) });
+  const midi = await saveMidiArtifact(directory, session.id, { label: 'Two tracks', bytes, source: { kind: 'model', profileId: 'test', model: 'test' }, serverId: 'host', toolName: 'test', signal: createHostAbortController().signal });
+  let current = true;
+  const changes: ToolScoreState[] = [];
+  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'set', toolArtifactId: tool.id, locale: 'en' as const,
+    assertLiveSetCurrent() { if (!current) throw new Error('Set changed'); }, changed() {}, scoreChanged(value: ToolScoreState) { changes.push(value); },
+    runner: { run: async (value: { input: unknown }) => value.input } as InteractiveAlgorithmRunner };
+  const states: Awaited<ReturnType<typeof createInteractiveWindowState>>[] = [];
+  const cleanups: Array<() => Promise<void>> = [];
+  const open = async () => { const state = await createInteractiveWindowState(options); states.push(state); return state; };
+  const state = await open(); await state.operate('input', { id: midi.id });
+  t.after(async () => { current = true; for (const cleanup of cleanups) await cleanup(); for (const value of states) await value.close(); await rm(directory, { recursive: true, force: true }); });
+  const scope = { generation: 1, toolArtifactId: tool.id }; await state.operate('scoreFrame', scope);
+  const call = (method: string, params: unknown = {}) => state.operate('score', { scope, method, params });
+  return { directory, session, tool, midi, bytes, state, scope, call, open, changes, cleanup(action: () => Promise<void>) { cleanups.push(action); }, switchSet() { current = false; } };
+}
+const selected = (state: ToolScoreState) => ({ editorId: state.editorId, draftId: state.draftId, expectedRevision: state.workspace.document.revision });
+const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteId: inspectScoreDocument(state.workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }];
+
+test('MIDI capture preserves complete bytes, shares owner, persists edits and reopens after successful close', async t => {
+  const h = await setup(t), source = { kind: 'midi-input', artifactRef: h.midi.id };
+  const [first, second] = await Promise.all([h.call('scoreOpen', { source }), h.call('scoreOpen', { source })]) as ToolScoreState[];
+  assert.equal(first!.editorId, second!.editorId);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, first!.draftId))!.bytes, Buffer.from(h.bytes));
+  const doc = (await readScoreDraft(h.directory, h.session.id, first!.draftId)).document;
+  assert.equal(doc.midi!.performance.tracks.length, 3);
+  assert.equal(doc.midi!.performance.ticksPerQuarterNote, 1920);
+  const edited = await h.call('scoreEdit', { ...selected(first!), edits: pitch(first!) }) as ToolScoreUpdate;
+  assert.ok(edited.edit?.selection.length); assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
+  await h.call('scoreDetach', { editorId: first!.editorId });
+  const resumed = await h.call('scoreOpen', { source }) as ToolScoreState;
+  assert.equal(resumed.workspace.document.revision, 1); assert.equal(resumed.workspace.canUndo, true);
+  await h.state.close();
+  const reopened = await h.open(); await reopened.operate('scoreFrame', h.scope);
+  const list = await reopened.operate('score', { scope: h.scope, method: 'scoreDrafts', params: {} }) as Array<{ draftId: string }>;
+  assert.equal(list[0]!.draftId, first!.draftId);
+  const same = await reopened.operate('score', { scope: h.scope, method: 'scoreOpen', params: { source } }) as ToolScoreState;
+  assert.equal(same.draftId, first!.draftId); assert.equal(same.workspace.document.xml, edited.workspace.document.xml);
+});
+
+test('result captures remain independent from Run/Save MIDI and fresh copies allocate inside the storage transaction', async t => {
+  const h = await setup(t); const result = await h.state.operate('run', {}) as { resultId: string };
+  const source = { kind: 'midi-result' as const, resultId: result.resultId };
+  const first = await h.call('scoreOpen', { source }) as ToolScoreState;
+  const captured = await readScoreDraft(h.directory, h.session.id, first.draftId);
+  const original = await readScoreOriginal(h.directory, h.session.id, first.draftId);
+  const options = { source, toolGroupId: h.tool.version.groupId, toolArtifactId: h.tool.id, projectKey: 'set', fresh: true };
+  const copies = await Promise.all(['capture-a', 'capture-b'].map(id => openToolMidiScoreDraft(h.directory, h.session.id,
+    { ...options, capture: { id, document: captured.document, original: { name: original!.metadata.name, mediaType: 'audio/midi', bytes: original!.bytes } } })));
+  assert.deepEqual(copies.map(value => value!.summary.toolSource!.copyNumber).sort(), [2, 3]);
+  const retry = await openToolMidiScoreDraft(h.directory, h.session.id, { ...options, capture: { id: 'capture-a', document: captured.document, original: { name: original!.metadata.name, mediaType: 'audio/midi', bytes: original!.bytes } } });
+  assert.equal(retry!.summary.toolSource!.copyNumber, 2);
+  const newResult = await h.state.operate('run', {}) as { resultId: string };
+  assert.notEqual(newResult.resultId, result.resultId);
+  assert.equal((await h.call('scoreOpen', { source }) as ToolScoreState).draftId, first.draftId);
+  await assert.rejects(h.call('scoreOpen', { source, fresh: true }));
+  assert.deepEqual((await readMidiArtifact(h.directory, h.session.id, h.midi.id)).bytes, h.bytes);
+});
+
+test('failed saves retain accepted revisions, close can retry offline after Set changes, frame identity never grants Live authority', async t => {
+  const h = await setup(t), first = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  const restore = interceptStoredWrites(t, { beforeWrite({ key }) { if (key.includes('/drafts/')) throw new Error('Disk unavailable'); } });
+  let failed: ToolScoreState;
+  try {
+    await assert.rejects(h.call('scoreEdit', { ...selected(first), edits: pitch(first) }), error => {
+      assert.ok(error instanceof ToolScoreOperationError); failed = error.scoreState!; return true;
+    });
+    assert.equal(failed!.saveState, 'unsaved'); assert.equal(failed!.workspace.document.revision, 1);
+    await assert.rejects(h.state.close());
+    h.switchSet();
+    await assert.rejects(h.call('scoreEdit', { ...selected(failed!), edits: pitch(failed!) }));
+    const bytes = await h.state.scores.exportMidi(h.scope, selected(failed!), createHostAbortController().signal);
+    assert.ok(bytes.length);
+  } finally { restore(); }
+  const saved = await h.call('scoreSave', selected(failed!)) as ToolScoreState;
+  assert.equal(saved.saveState, 'saved');
+  await assert.rejects(h.call('scoreSave', { ...selected(saved), grant: true }));
+  await h.state.operate('scoreFrame', { ...h.scope, generation: 2 });
+  await assert.rejects(h.call('scoreState', { editorId: first.editorId }));
+  await h.state.close();
+  assert.equal((await readScoreDraft(h.directory, h.session.id, first.draftId)).document.revision, 1);
+});
+
+test('unknown capture acknowledgement reuses its reserved draft ID, and publication preserves the capture metadata', async t => {
+  const h = await setup(t), source = { kind: 'midi-input', artifactRef: h.midi.id };
+  let interrupted = false;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (!interrupted && writes.some(write => write.key.includes('/drafts/'))) { interrupted = true; throw new Error('Lost acknowledgement'); }
+  } });
+  try { await assert.rejects(h.call('scoreOpen', { source, fresh: true })); } finally { restore(); }
+  const pending = await listScoreDrafts(h.directory, h.session.id); assert.equal(pending.length, 1);
+  const resumed = await h.call('scoreOpen', { source, fresh: true }) as ToolScoreState;
+  assert.equal(resumed.draftId, pending[0]!.id); assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+  const published = await h.call('scoreSaveVersion', selected(resumed)) as ToolScoreState;
+  const artifact = await h.call('scoreOpen', { source: { kind: 'score-artifact', artifactRef: published.published!.artifactRef } }) as ToolScoreState;
+  assert.equal(artifact.editorId, resumed.editorId);
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, resumed.draftId)).summary.toolSource, pending[0]!.toolSource);
+  await assert.rejects(h.call('scoreOpen', { source: { kind: 'score-draft', draftId: resumed.draftId }, sessionId: h.session.id }));
+  await assert.rejects(h.call('scoreDrafts', { toolGroupId: h.tool.version.groupId }));
+  await assert.rejects(h.call('scoreSave', { ...selected(resumed), editorId: 'editor-unknown' }));
+  const other = await createSession(h.directory, { title: 'Other', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const original = await readScoreDraft(h.directory, h.session.id, resumed.draftId);
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  await createScoreDraft(h.directory, other.id, { id: 'foreign-draft', document: original.document });
+  await assert.rejects(h.call('scoreOpen', { source: { kind: 'score-draft', draftId: 'foreign-draft' } }));
+});
+
+test('closing several owners saves all before closing any, keeping the first owner editable after a later failure', async t => {
+  const h = await setup(t), source = { kind: 'midi-input', artifactRef: h.midi.id };
+  const first = await h.call('scoreOpen', { source }) as ToolScoreState;
+  const second = await h.call('scoreOpen', { source, fresh: true }) as ToolScoreState;
+  const restore = interceptStoredWrites(t, { beforeWrite({ key }) { if (key.includes(`/drafts/${second.draftId}.jsonl`)) throw new Error('Disk unavailable'); } });
+  try {
+    await assert.rejects(h.call('scoreEdit', { ...selected(second), edits: pitch(second) }));
+    await assert.rejects(h.state.close());
+    const changed = await h.call('scoreEdit', { ...selected(first), edits: pitch(first) }) as ToolScoreState;
+    assert.equal(changed.workspace.document.revision, 1); assert.equal(changed.saveState, 'saved');
+  } finally { restore(); }
+  await h.state.close();
+  assert.equal((await readScoreDraft(h.directory, h.session.id, second.draftId)).document.revision, 1);
+});
+
+test('UTF-8 admission accepts one exact 1 MiB edit batch and rejects one byte more without splitting revisions', async t => {
+  const { toolOperationJson, TOOL_RPC_BYTES } = await import('../../../src/tools/score-contract.js');
+  const h = await setup(t), initial = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  const noteId = inspectScoreDocument(initial.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const edits = [{ type: 'set-lyric', noteId, verse: '1', text: '' }];
+  const params = { ...selected(initial), edits };
+  const room = TOOL_RPC_BYTES - Buffer.byteLength(toolOperationJson('scoreEdit', params));
+  edits[0]!.text = '中🎵'.repeat(Math.floor(room / 7)) + 'a'.repeat(room % 7);
+  assert.equal(Buffer.byteLength(toolOperationJson('scoreEdit', params)), TOOL_RPC_BYTES);
+  const tooLarge = { ...params, edits: [{ ...edits[0]!, text: edits[0]!.text + 'a' }] };
+  await assert.rejects(h.call('scoreEdit', tooLarge), /1 MiB/);
+  assert.equal((await h.call('scoreState', { editorId: initial.editorId }) as ToolScoreState).workspace.document.revision, 0);
+  const accepted = await h.call('scoreEdit', params) as ToolScoreState;
+  assert.equal(accepted.workspace.document.revision, 1);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, initial.draftId)).document.revision, 1);
+});
+
+test('retiring a frame during persistence preserves its already accepted edit and rejects later old-frame requests', async t => {
+  const { interceptStoredMutationSetup } = await import('../../storage/support/sqlite-fault-test-helpers.js');
+  const h = await setup(t), initial = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  let activated: Promise<unknown> | undefined;
+  const hook = interceptStoredMutationSetup(t, key => key.includes(`/drafts/${initial.draftId}.jsonl`), () => {
+    h.state.scores.retire(); activated = h.state.operate('scoreFrame', { ...h.scope, generation: 2 });
+  });
+  const completed = await h.call('scoreEdit', { ...selected(initial), edits: pitch(initial) }) as ToolScoreState;
+  assert.ok(hook.fired()); hook.restore(); await activated;
+  assert.equal(completed.saveState, 'saved'); assert.equal(completed.workspace.document.revision, 1);
+  await assert.rejects(h.call('scoreState', { editorId: initial.editorId }));
+  const reopened = await h.state.operate('score', { scope: { ...h.scope, generation: 2 }, method: 'scoreOpen', params: { source: { kind: 'score-draft', draftId: initial.draftId } } }) as ToolScoreState;
+  assert.equal(reopened.workspace.canUndo, true);
+});
+
+test('first draft owner is registered only after asynchronous source reads pass current authority', async t => {
+  const { createInteractiveScores } = await import('../../../src/app/tools/interactive-scores.js');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const { withStorageTransaction } = await import('../../../src/storage/persistence.js');
+  const { setImmediate } = await import('node:timers/promises');
+  const h = await setup(t);
+  const imported = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  await createScoreDraft(h.directory, h.session.id, { id: 'unbound-source', document: (await readScoreDraft(h.directory, h.session.id, imported.draftId)).document });
+  let current = true, authorizations = 0;
+  const started = Promise.withResolvers<void>();
+  const scores = createInteractiveScores({ storageDirectory: h.directory, sessionId: h.session.id, projectKey: 'set',
+    state: h.state.snapshot, language: () => 'en', changed() {}, assertLiveSetCurrent() { if (!current) throw new Error('Set changed'); },
+    async authorize() { if (!current) throw new Error('Set changed'); if (++authorizations === 2) started.resolve(); },
+  });
+  h.cleanup(() => scores.close()); await scores.activate(h.scope);
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const gate = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; }); await held.promise;
+  const opening = scores.operation(h.scope, 'scoreOpen', { source: { kind: 'score-draft', draftId: 'unbound-source' } });
+  const outcome = opening.then(value => ({ value }), error => ({ error }));
+  await started.promise; await setImmediate(); current = false; release.resolve(); await gate;
+  assert.ok('error' in await outcome);
+  assert.equal(scores.hasOwners, false);
+  await assert.rejects(scores.operation(h.scope, 'scoreOpen', { source: { kind: 'score-draft', draftId: 'unbound-source' } }), /Set changed/);
+  current = true;
+  const admitted = await scores.operation(h.scope, 'scoreOpen', { source: { kind: 'score-draft', draftId: 'unbound-source' } }) as ToolScoreState;
+  current = false;
+  assert.equal((await scores.operation(h.scope, 'scoreSave', selected(admitted)) as ToolScoreState).saveState, 'saved');
+});
+
+test('host frame identity rejects an old edit whose authorization completes after reconnect repeats generation one', async t => {
+  const { createInteractiveScores } = await import('../../../src/app/tools/interactive-scores.js');
+  const h = await setup(t), initial = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  let admissionGate: Promise<void> | undefined;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const scores = createInteractiveScores({ storageDirectory: h.directory, sessionId: h.session.id, projectKey: 'set',
+    state: h.state.snapshot, language: () => 'en', changed() {}, assertLiveSetCurrent() {},
+    async authorize() { if (admissionGate) { started.resolve(); await admissionGate; } },
+  });
+  h.cleanup(() => scores.close()); await scores.activate(h.scope);
+  const opened = await scores.operation(h.scope, 'scoreOpen', { source: { kind: 'score-draft', draftId: initial.draftId } }) as ToolScoreState;
+  admissionGate = release.promise;
+  const stale = scores.operation(h.scope, 'scoreEdit', { ...selected(opened), edits: pitch(opened) });
+  const outcome = stale.then(value => ({ value }), error => ({ error }));
+  await started.promise; scores.retire(); await scores.activate(h.scope);
+  const rebound = await scores.operation(h.scope, 'scoreOpen', { source: { kind: 'score-draft', draftId: initial.draftId } }) as ToolScoreState;
+  admissionGate = undefined; release.resolve();
+  assert.ok('error' in await outcome);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, initial.draftId)).document.revision, 0);
+  const current = await scores.operation(h.scope, 'scoreEdit', { ...selected(rebound), edits: pitch(rebound) }) as ToolScoreState;
+  assert.equal(current.workspace.document.revision, 1);
+});

@@ -44,7 +44,7 @@ export async function interactiveWindowFixture(t: { after(fn: () => Promise<void
   let bridge: Awaited<ReturnType<typeof startInteractiveWindowBridge>> | undefined;
   let current = true;
   const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'fixture', toolArtifactId: tool.id, runner: runtime, locale,
-    assertLiveSetCurrent() { if (!current) throw new Error('Set changed'); }, changed(artifactsChanged?: boolean) { bridge?.publish(artifactsChanged); } };
+    assertLiveSetCurrent() { if (!current) throw new Error('Set changed'); }, changed(artifactsChanged?: boolean) { bridge?.publish(artifactsChanged); }, scoreChanged(value: import('../../../../src/tools/score-contract.js').ToolScoreState) { bridge?.publishScore(value); } };
   const state = await createInteractiveWindowState(options);
   bridge = await startInteractiveWindowBridge({ state, storageDirectory: directory, sessionId: session.id, native, render: document.render, revise: async () => {} });
   t.after(async () => { await bridge!.close(); for (const cleanup of cleanups) await cleanup(); await rm(directory, { recursive: true, force: true }); });

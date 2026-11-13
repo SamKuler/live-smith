@@ -1,5 +1,6 @@
 @layer theme, base, components, utilities;
 @import "./tokens.css";
+@import "./score.css";
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @import "./components/focus.css";
 @import "./components/controls.css";
@@ -25,7 +26,7 @@
 }
 
 @layer components {
-  button:not(:where(.midi-preview *)) {
+  button:not(:where(.midi-preview *, .score-workspace *)) {
     min-height: var(--spacing-control);
     padding: 0 var(--spacing-3);
     border: 1px solid var(--color-border);
@@ -33,12 +34,12 @@
     color: var(--color-text);
   }
 
-  button:not(:where(.midi-preview *)):not(:disabled):hover {
+  button:not(:where(.midi-preview *, .score-workspace *)):not(:disabled):hover {
     background: var(--color-surface-hover);
   }
 
-  button:not(:where(.midi-preview *))[aria-pressed="true"],
-  button:not(:where(.midi-preview *))[aria-pressed="true"]:not(:disabled):is(:hover, :focus-visible) {
+  button:not(:where(.midi-preview *, .score-workspace *))[aria-pressed="true"],
+  button:not(:where(.midi-preview *, .score-workspace *))[aria-pressed="true"]:not(:disabled):is(:hover, :focus-visible) {
     border-color: transparent;
     background: var(--color-accent);
     color: var(--color-accent-ink);
@@ -53,7 +54,7 @@
     width: 10ch;
   }
 
-  input:not(:where(.midi-preview *)):is([type="range"], [type="checkbox"], [type="radio"]) {
+  input:not(:where(.midi-preview *, .score-workspace *)):is([type="range"], [type="checkbox"], [type="radio"]) {
     height: auto;
     padding: 0;
     border: 0;

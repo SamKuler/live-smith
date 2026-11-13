@@ -51,7 +51,7 @@ function harness(t: test.TestContext, initial = importScoreDocument(annotatedSco
     const note = view.element.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!;
     note.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, ...flags })); await view.whenIdle();
   };
-  const control = (label: string) => view.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const control = (label: string) => view.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
@@ -96,7 +96,7 @@ test('rhythm input inserts inside silence and duration editing leaves following 
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
   const inserted = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
   assert.deepEqual([...h.view.selection()], [inserted.id]);
-  h.control('Note input').click(); change(h, 'note-value', 'eighth'); h.control('Set duration').click(); await h.view.whenIdle();
+  h.control('Note input').click(); change(h, 'note-value', 'eighth'); h.control('Apply').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === inserted.id)!.duration, '1/2');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.at === '2')!.duration, '2');
   h.control('Undo').click(); await h.view.whenIdle();
@@ -167,13 +167,13 @@ test('compound-meter beat positions use exact eighth units and fractional cursor
 
 test('notation split uses an explicit internal beat and the duration control keeps the whole tied sustain', async t => {
   const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
-  h.control('Set pitch').click(); await h.view.whenIdle();
+  h.control('Apply').click(); await h.view.whenIdle();
   change(h, 'cursor-beat', '2'); h.control('Split notation').click(); await h.view.whenIdle();
   assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
   const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched'); assert.ok(notes.length > 1);
   await h.clickNote(notes.at(-1)!.id);
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'whole');
-  change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').reduce((sum, note) => sum + Number(note.duration), 0), 2);
 });
 
@@ -202,8 +202,8 @@ test('triplet entry consumes exact fractional positions and retains written dura
 test('mixed selections require an explicit duration and invalid position drafts survive locale and state pushes', async t => {
   const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('bass', { ctrlKey: true });
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, '');
-  assert.equal(h.control('Set duration').disabled, true);
-  change(h, 'note-value', 'eighth'); assert.equal(h.control('Set duration').disabled, false);
+  assert.equal(h.control('Apply').disabled, true);
+  change(h, 'note-value', 'eighth'); assert.equal(h.control('Apply').disabled, false);
   h.control('Note input').click(); change(h, 'cursor-beat', '1/0'); change(h, 'fret', '7');
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot()); await h.view.whenIdle();
   assert.equal(h.control('Insert note').textContent, '输入音符');
@@ -230,9 +230,9 @@ test('unmetered cursor positions use explicit quarter units without a false mete
 
 test('native pitch submission validates its active fields while an unfinished rhythm position remains a draft', async t => {
   const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
-  change(h, 'cursor-measure', ''); change(h, 'pitch', 'G'); h.control('Set pitch').click(); await h.view.whenIdle();
+  change(h, 'cursor-measure', ''); change(h, 'pitch', 'G'); h.control('Apply').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 67);
-  change(h, 'octave', '-2'); h.control('Set pitch').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  change(h, 'octave', '-2'); h.control('Apply').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
 });
 
 test('rhythm collision errors are localized and leave the confirmed document unchanged', async t => {
@@ -293,8 +293,8 @@ test('pitch and chord edits occupy cursor history while no-change edits leave th
   h.control('Note input').click(); change(h, 'pitch', 'F'); h.control('Add chord tone').click(); await h.view.whenIdle();
   h.control('Note input').click(); h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
-  h.control('Note input').click(); change(h, 'pitch', 'D'); h.control('Set pitch').click(); await h.view.whenIdle();
-  const revision = h.editor.snapshot().revision; h.control('Set pitch').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, revision);
+  h.control('Note input').click(); change(h, 'pitch', 'D'); h.control('Apply').click(); await h.view.whenIdle();
+  const revision = h.editor.snapshot().revision; h.control('Apply').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, revision);
   h.control('Note input').click(); h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 1);
@@ -346,7 +346,7 @@ test('selected TAB position survives entering input and successive cursor option
 
 test('committed duration drafts refresh from the restored selection after Undo and Redo', async t => {
   const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
-  change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
   h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'whole');
@@ -357,19 +357,19 @@ test('committed duration drafts refresh from the restored selection after Undo a
 test('successful pitch and duration submissions preserve newer unsubmitted field drafts', async t => {
   const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
-  change(h, 'note-value', 'half'); h.control('Set duration').click(); change(h, 'note-value', 'eighth'); release(); await h.view.whenIdle();
+  change(h, 'note-value', 'half'); h.control('Apply').click(); change(h, 'note-value', 'eighth'); release(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '2');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'eighth');
-  h.control('Set duration').click(); await h.view.whenIdle();
+  h.control('Apply').click(); await h.view.whenIdle();
   h.setGate(new Promise<void>(resolve => { release = resolve; }));
-  change(h, 'pitch', 'D'); h.control('Set pitch').click(); change(h, 'pitch', 'G'); release(); await h.view.whenIdle();
+  change(h, 'pitch', 'D'); h.control('Apply').click(); change(h, 'pitch', 'G'); release(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 62);
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!.value, 'G');
 });
 
 test('failed duration submission preserves its draft until a later explicit change', async t => {
   const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
-  h.reject(); change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  h.reject(); change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
   h.view.update(h.snapshot()); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'half');
@@ -535,7 +535,7 @@ test('pending mutations block duplicate submissions and rejected edits retain th
 
 test('score shortcuts belong to the canvas and respect a child that already handled the event', async t => {
   const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
-  const toolbarControl = h.control('Set TAB position');
+  const toolbarControl = h.control('Apply');
   for (const [key, ctrlKey] of [['a', true], ['Escape', false], ['Delete', false], ['Backspace', false], ['ArrowDown', false]] as const) {
     toolbarControl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
     await h.view.whenIdle();
@@ -556,7 +556,7 @@ test('text-field keys keep native editing and newer host snapshots invalidate de
   octave.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
   assert.equal(h.calls.length, 0);
   h.editor.apply([{ type: 'delete-note', noteId: 'chord' }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
-  assert.deepEqual([...h.view.selection()], []); assert.equal(h.control('Set pitch').disabled, true);
+  assert.deepEqual([...h.view.selection()], []); assert.equal(h.control('Apply').disabled, true);
   h.view.update({ document: importScoreDocument(annotatedScore), canUndo: false, canRedo: false }); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('[data-note-id=chord]'), null);
 });
@@ -567,14 +567,14 @@ test('microtonal input keeps the existing alteration and labels follow language 
   const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
   mode.value = 'pitched'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const form = h.view.element.querySelector('form')!;
-  h.view.element.querySelector<HTMLInputElement>('input[name=octave]')!.value = '5';
+  change(h, 'octave', '5');
   form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true })); await h.view.whenIdle();
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'next')!.pitch, { step: 'F', alter: 0.5, octave: 5 });
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); await h.view.whenIdle();
-  assert.equal(h.control('Set pitch').textContent, '设置音高');
+  assert.equal(h.control('Apply').textContent, '应用');
   assert.equal(h.view.element.querySelector('output')!.textContent, '已选 1 项');
   h.dom.window.document.documentElement.lang = 'en'; h.view.translate(); await h.view.whenIdle();
-  assert.equal(h.control('Set pitch').textContent, 'Set pitch');
+  assert.equal(h.control('Apply').textContent, 'Apply');
 });
 
 test('notes without an unambiguous engraved hit target remain selectable for editing', async t => {
@@ -669,4 +669,115 @@ test('keyboard transposition edits two neighboring tied chord tones in one batch
   assert.deepEqual(changed.map(note => note.midiPitch), [61, 62, 61, 62, 62]);
   await h.key('z', { ctrlKey: true }); assert.equal(h.editor.snapshot().xml, initial.xml);
   assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+});
+
+test('property button and Enter submit edits directly while IME Enter preserves the current draft', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle();
+  await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const form = h.view.element.querySelector('form')!;
+  let submissions = 0; form.addEventListener('submit', () => { submissions++; });
+  change(h, 'pitch', 'D'); h.control('Apply').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 62);
+  assert.equal(submissions, 0);
+  const octave = change(h, 'octave', '5');
+  octave.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+  await h.view.whenIdle(); assert.equal(h.editor.documentView().revision, 1);
+  octave.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 74);
+  assert.deepEqual(h.calls.map(call => call.revision), [0, 1]); assert.equal(submissions, 0);
+});
+
+test('context properties submit only changed groups and combine pitch with duration in one revision', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const properties = h.view.element.querySelector<HTMLFormElement>('.score-note-properties')!;
+  assert.equal(properties.hidden, true);
+  await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  assert.equal(properties.hidden, false); assert.equal(h.control('Apply').disabled, false);
+  change(h, 'pitch', 'D'); h.control('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls[0]!.edits].map(edit => edit.type), ['set-pitch']);
+  assert.equal(h.control('Apply').disabled, true);
+  change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls[1]!.edits].map(edit => edit.type), ['set-duration']);
+  change(h, 'pitch', 'E'); change(h, 'note-value', 'quarter'); h.control('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls[2]!.edits].map(edit => edit.type), ['set-pitch', 'set-duration']);
+  assert.equal(h.editor.documentView().revision, 3);
+  const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  assert.equal(note.midiPitch, 64); assert.equal(note.duration, '1');
+  change(h, 'pitch', 'G'); change(h, 'pitch', 'E'); assert.equal(h.control('Apply').disabled, true);
+});
+
+test('edit menu keeps chord drafts independent, position controls accessible, and localized history actions functional', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const noteId = inspectScoreDocument(h.editor.snapshot()).notes[0]!.id;
+  await h.clickNote(noteId); h.control('Apply').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 60);
+  change(h, 'pitch', 'E');
+  const editButton = [...h.view.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!;
+  editButton.click(); assert.equal(editButton.getAttribute('aria-expanded'), 'true');
+  h.control('Add chord tone').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [60, 64]);
+  assert.equal(editButton.getAttribute('aria-expanded'), 'false');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  h.view.element.querySelector<HTMLButtonElement>('button[aria-label="撤销"]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [60]);
+  h.view.element.querySelector<HTMLButtonElement>('button[aria-label="重做"]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [60, 64]);
+  h.dom.window.document.documentElement.lang = 'en'; h.view.translate(); await h.clickNote(noteId);
+  const position = h.view.element.querySelector<HTMLDetailsElement>('.score-position')!;
+  position.querySelector('summary')!.click(); assert.equal(position.open, true);
+  change(h, 'cursor-beat', '2'); editButton.click(); h.control('Split notation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
+  editButton.click(); h.control('Delete note').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'delete-note');
+});
+
+test('atomic properties preserve newer pitch and duration drafts while their prior batch saves', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  h.control('Apply').click(); await h.view.whenIdle();
+  const gate = Promise.withResolvers<void>(); h.setGate(gate.promise);
+  change(h, 'pitch', 'D'); change(h, 'note-value', 'half'); h.control('Apply').click();
+  change(h, 'pitch', 'G'); change(h, 'note-value', 'quarter'); gate.resolve(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls[1]!.edits].map(edit => edit.type), ['set-pitch', 'set-duration']);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!.value, 'G');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'quarter');
+  assert.equal(h.control('Apply').disabled, false);
+  h.control('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls[2]!.edits].map(edit => edit.type), ['set-pitch', 'set-duration']);
+  const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  assert.equal(note.midiPitch, 67); assert.equal(note.duration, '1');
+});
+
+for (const mixed of [false, true]) test(`duration-only edits preserve rests in a ${mixed ? 'mixed selection' : 'single rest'}`, async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle();
+  await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  if (mixed) {
+    h.control('Apply').click(); await h.view.whenIdle();
+    change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
+    const notes = inspectScoreDocument(h.editor.snapshot()).notes;
+    await h.clickNote(notes.find(note => note.kind === 'pitched')!.id);
+    await h.clickNote(notes.find(note => note.kind === 'rest')!.id, { ctrlKey: true });
+  }
+  const beforeKinds = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length;
+  change(h, 'note-value', mixed ? 'quarter' : 'half'); h.control('Apply').click(); await h.view.whenIdle();
+  assert.deepEqual([...h.calls.at(-1)!.edits].map(edit => edit.type), ['set-duration']);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, beforeKinds);
+});
+
+test('Edit retains visible focus and blocks reentry while its command is busy', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  h.control('Apply').click(); await h.view.whenIdle(); change(h, 'pitch', 'E');
+  const gate = Promise.withResolvers<void>(); h.setGate(gate.promise);
+  const trigger = [...h.view.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!;
+  trigger.click(); h.control('Add chord tone').click();
+  const elsewhere = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(elsewhere);
+  try {
+    assert.equal(trigger.disabled, false); assert.equal(trigger.getAttribute('aria-disabled'), 'true');
+    trigger.click(); assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    assert.equal(h.dom.window.document.activeElement, trigger);
+    assert.equal(h.dom.window.document.activeElement!.closest('[hidden]'), null);
+    elsewhere.focus();
+  } finally { gate.resolve(); await h.view.whenIdle(); }
+  assert.equal(trigger.disabled, false); assert.equal(trigger.getAttribute('aria-disabled'), 'false');
+  assert.equal(h.dom.window.document.activeElement, elsewhere);
 });

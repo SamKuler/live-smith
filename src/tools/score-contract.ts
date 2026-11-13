@@ -1,0 +1,37 @@
+import type { ArtifactVersion } from '../agent/artifact-contracts.js';
+import type { ScoreEdit, ScoreEditResult } from '../score/types.js';
+import type { ScoreWorkspaceState } from '../score/workspace-state.js';
+
+export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
+export type ToolScoreSource = { kind: 'score-artifact'; artifactRef: string } | { kind: 'score-draft'; draftId: string } | ToolMidiScoreSource;
+export type ToolScoreFormat = 'musicxml' | 'midi' | 'pdf' | 'svg';
+export type ToolScoreSaveResult = 'saved' | 'cancelled' | 'downloaded';
+export interface ToolScorePublication { artifactRef: string; documentRevision: number; version: ArtifactVersion }
+export interface ToolScoreState {
+  editorId: string; sequence: number; draftId: string; workspace: ScoreWorkspaceState;
+  saveState: 'saved' | 'unsaved'; published?: ToolScorePublication;
+}
+export type ToolScoreUpdate = ToolScoreState & { edit?: Pick<ScoreEditResult, 'selection' | 'cursor'> };
+export interface ToolScoreDraftSummary {
+  draftId: string; title: string; revision: number; updatedAt: string;
+  source: ToolMidiScoreSource; toolArtifactId: string; copyNumber: number;
+}
+export interface ToolScoreEditor {
+  readonly element: HTMLElement;
+  ready(): Promise<ToolScoreState>;
+  getState(): ToolScoreState;
+  onStateChange(listener: (state: ToolScoreState) => void): () => void;
+  edit(edits: readonly ScoreEdit[], expectedRevision: number): Promise<ToolScoreUpdate>;
+  history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
+  save(expectedRevision: number): Promise<ToolScoreState>;
+  reload(): Promise<ToolScoreState>;
+  saveVersion(expectedRevision: number): Promise<ToolScorePublication>;
+  export(format: ToolScoreFormat, expectedRevision: number, options?: { signal?: AbortSignal }): Promise<ToolScoreSaveResult>;
+  dispose(): void;
+}
+export interface ToolScoreMountOptions { source: ToolScoreSource; fresh?: boolean }
+export const TOOL_RPC_BYTES = 1024 * 1024;
+export const TOOL_RPC_ENVELOPE_BYTES = 4096;
+/** All three admission points count this same operation, excluding routing metadata. */
+export function toolOperationJson(method: string, params: unknown): string { return JSON.stringify({ method, params }); }
+export const toolScoreMethods = ['scoreDrafts', 'scoreOpen', 'scoreState', 'scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion', 'scoreDetach'] as const;

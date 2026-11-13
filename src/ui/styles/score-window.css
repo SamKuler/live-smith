@@ -10,7 +10,6 @@
 
 #scoreWindow { height: 100%; min-width: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); transition: none; }
 #scoreStartup { padding: var(--spacing-4); color: var(--color-muted); }
-.score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 .score-file-panel {
   position: fixed;
   top: 0;

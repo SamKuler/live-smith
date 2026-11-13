@@ -72,13 +72,14 @@ const liveState = document.createElement('span'); liveState.className = 'score-l
 const checkLive = button('Check Live result');
 let previewToken: string | undefined;
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
-const retry = button('Retry save'); retry.hidden = true; saveState.append(retry);
+const retry = button('Retry save'); retry.hidden = true; panel.append(retry);
 type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | 'original';
 const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
 const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }); exportMenu.element.hidden = false;
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
-controls.append(fileControl, exportMenu.element, cancelExport, saveState, published, linkLive, liveState, checkLive);
+panel.append(linkLive, checkLive);
+controls.append(fileControl, exportMenu.element, cancelExport, saveState, published, liveState);
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -98,7 +99,7 @@ function updateControls() {
   fileButton.disabled = !connected || !snapshot || fileBusy || closing;
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
-  saveState.hidden = retry.hidden;
+  saveState.hidden = retry.hidden; saveState.textContent = t('Unsaved changes');
   exportMenu.update(Boolean(exportController), snapshot?.draft.original ? [...generatedFormats, 'original'] : generatedFormats);
   exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
   cancelExport.hidden = !exportController;

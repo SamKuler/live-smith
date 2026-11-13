@@ -1,3 +1,5 @@
+import { createToolScoreEditor } from './tool-score-editor.js';
+import { TOOL_RPC_BYTES, toolOperationJson, type ToolScoreEditor, type ToolScoreState, type ToolScoreMountOptions } from '../../tools/score-contract.js';
 import type { InteractiveToolState, InteractiveToolUiSdk, ToolMidiView } from '../../tools/author-contract.js';
 import { createToolMidiPreview } from './tool-midi-preview.js';
 let state: InteractiveToolState | undefined;
@@ -7,13 +9,13 @@ const listeners = new Set<(state: InteractiveToolState) => void>();
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 function call(method: string, params: unknown = {}, signal?: AbortSignal): Promise<unknown> {
   if (signal?.aborted) return Promise.reject(signal.reason);
+  if (new TextEncoder().encode(toolOperationJson(method, params)).byteLength > TOOL_RPC_BYTES) return Promise.reject(new Error('The tool operation exceeds the 1 MiB request limit.'));
   if (pending.size >= 32) return Promise.reject(new Error('Too many pending tool operations.'));
   const id = ++serial;
   return new Promise((resolve, reject) => {
     const abort = () => {
-      if (!pending.delete(id)) return;
+      if (!pending.has(id)) return;
       parent.postMessage({ jsonrpc: '2.0', method: 'tool/cancelScoreExport', params: { requestId: id } }, '*');
-      reject(signal!.reason);
     };
     pending.set(id, { resolve, reject, ...(signal ? { cleanup: () => signal.removeEventListener('abort', abort) } : {}) });
     signal?.addEventListener('abort', abort, { once: true });
@@ -30,8 +32,11 @@ window.addEventListener('message', event => {
     const localization = window.LiveSmithI18n as (NonNullable<typeof window.LiveSmithI18n> & { configure(locale: string): boolean }) | undefined;
     localization?.configure(state!.locale); readyResolve(clone(state!));
     for (const listener of listeners) { try { listener(clone(state!)); } catch (error) { report(error); } }
+  } else if (message.method === 'tool/scoreState') {
+    scoreUpdate(message.params);
   } else if (typeof message.id === 'number') {
     const entry = pending.get(message.id); if (!entry) return; pending.delete(message.id); entry.cleanup?.();
+    if (message.error?.data?.scoreState) scoreUpdate(message.error.data.scoreState);
     if (message.error) entry.reject(new Error(String(message.error.message).slice(0, 300))); else entry.resolve(clone(message.result));
   }
 });
@@ -43,11 +48,37 @@ function report(error: unknown) {
 }
 window.addEventListener('error', event => report(event.message));
 window.addEventListener('unhandledrejection', event => report(event.reason));
-const components = new Set<ReturnType<InteractiveToolUiSdk['ui']['mountMidiPreview']>>();
+const components = new Set<{ element: HTMLElement; dispose(): void }>();
+const midiComponents = new Set<{ element: HTMLElement; dispose(): void }>();
+const scoreListeners = new Map<string, Set<(state: ToolScoreState) => void>>();
+const detachedScores = new Set<string>();
+let openingScores = 0;
+function scoreUpdate(value: ToolScoreState) { for (const listener of scoreListeners.get(value.editorId) ?? []) listener(clone(value)); }
+function releaseScores() { if (openingScores) return; for (const id of detachedScores) { detachedScores.delete(id); if (!scoreListeners.get(id)?.size) void call('scoreDetach', { editorId: id }).catch(() => {}); } }
+function watchComponents() {
+  if (componentObserver) return;
+  componentObserver = new MutationObserver(() => { for (const mounted of components) if (mounted.element.getRootNode() !== document) mounted.dispose(); });
+  componentObserver.observe(document.documentElement, { childList: true, subtree: true });
+}
+function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): ToolScoreEditor {
+  if (!(target instanceof HTMLElement) || target.getRootNode() !== document) throw new Error("Mount the score editor in a connected element in this tool document's light DOM.");
+  const captured = clone(options);
+  openingScores++;
+  const component = createToolScoreEditor({ source: captured, call,
+    subscribe(id, listener) { let entries = scoreListeners.get(id); if (!entries) { entries = new Set(); scoreListeners.set(id, entries); } entries.add(listener);
+      return () => { entries!.delete(listener); if (!entries!.size) scoreListeners.delete(id); }; },
+    opened() { openingScores--; releaseScores(); },
+    release(id) { detachedScores.add(id); releaseScores(); },
+  });
+  const translate = () => component.translate(); listeners.add(translate);
+  const handle = Object.freeze({ ...component.handle, dispose() { if (!components.delete(handle)) return; listeners.delete(translate); component.handle.dispose();
+    if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; } } });
+  target.append(handle.element); components.add(handle); watchComponents(); return handle;
+}
 let componentSerial = 0, announcedPreview = false;
 let componentObserver: MutationObserver | undefined;
 function notifyComponents() {
-  const midiPreview = components.size > 0;
+  const midiPreview = midiComponents.size > 0;
   if (midiPreview === announcedPreview) return;
   announcedPreview = midiPreview;
   parent.postMessage({ jsonrpc: '2.0', method: 'tool/ui', params: { midiPreview } }, '*');
@@ -66,25 +97,20 @@ function mountMidiPreview(target: HTMLElement, options?: { view?: ToolMidiView }
     element: component.element,
     dispose() {
       if (!components.delete(handle)) return;
-      listeners.delete(render); component.dispose(); component.element.remove();
+      midiComponents.delete(handle); listeners.delete(render); component.dispose(); component.element.remove();
       if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; }
       notifyComponents();
     },
   });
-  target.append(component.element); components.add(handle); listeners.add(render);
+  target.append(component.element); components.add(handle); midiComponents.add(handle); listeners.add(render);
   if (state) render(clone(state));
-  if (!componentObserver) {
-    componentObserver = new MutationObserver(() => {
-      for (const mounted of components) if (mounted.element.getRootNode() !== document) mounted.dispose();
-    });
-    componentObserver.observe(document.documentElement, { childList: true, subtree: true });
-  }
+  watchComponents();
   notifyComponents();
   return handle;
 }
 window.addEventListener('pagehide', () => { for (const component of components) component.dispose(); });
 const sdk: InteractiveToolUiSdk = {
-  ui: Object.freeze({ mountMidiPreview }),
+  ui: Object.freeze({ mountMidiPreview, mountScoreEditor, listScoreDrafts: () => call('scoreDrafts') as ReturnType<InteractiveToolUiSdk['ui']['listScoreDrafts']> }),
   ready: () => ready.then(clone),
   getState() { if (!state) throw new Error('Await LiveSmithTool.ready() first.'); return clone(state); },
   setParameters: (parameters, seed) => call('parameters', { parameters, seed: seed ?? state?.seed ?? 0 }) as Promise<InteractiveToolState>,

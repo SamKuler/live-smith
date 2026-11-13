@@ -1,3 +1,5 @@
+.score-workspace [hidden] { display: none !important; }
+
 .score-workspace {
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr) auto;
@@ -109,3 +111,28 @@
 .artifact-score-preview { display: grid; gap: var(--spacing-3); min-width: 0; }
 .artifact-score-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-3); flex-wrap: wrap; }
 .artifact-score-preview .score-canvas-scroll { max-height: 70dvh; min-height: 160px; }
+
+.score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
+
+.score-workspace-toolbar .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-property-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); min-width: 0; }
+.score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
+.score-selection-count { color: var(--color-muted); font-size: var(--text-label); }
+.score-position { flex-basis: 100%; min-width: 0; color: var(--color-muted); font-size: var(--text-label); }
+.score-position > summary { cursor: pointer; width: fit-content; min-height: var(--spacing-control); align-content: center; }
+.score-position > summary:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.score-position-fields { display: flex; flex-wrap: wrap; gap: var(--spacing-2); padding-block: var(--spacing-2); min-width: 0; }
+.score-position-fields label { min-width: 0; flex: 0 1 auto; }
+.score-position-fields input, .score-position-fields select { min-width: 0; max-width: 100%; }
+.tool-score-editor { min-width: 0; }
+.tool-score-editor .score-workspace { height: auto; grid-template-rows: auto auto auto auto; }
+.tool-score-editor .score-canvas-scroll { max-height: 36rem; }
+@media (max-width: 600px) {
+  .score-workspace-toolbar h1 { flex-basis: 100%; }
+  .score-note-properties { align-items: flex-start; }
+  .score-property-group + .score-property-group { margin-inline-start: 0; }
+}
+
+.score-export > button[aria-disabled='true'] { opacity: 0.45; cursor: default; }
+.score-export > button[aria-disabled='true']:hover { background: var(--color-pane-raised); }

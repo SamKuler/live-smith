@@ -82,7 +82,7 @@ async function harness(t: test.TestContext, trackPositioning = false) {
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
   const reply = (request: Request, result: ScoreWindowCommandResult = state()) => socket.receive({ id: request.id, result });
-  const button = (label: string) => dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"]`)!;
+  const button = (label: string) => dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => dom.window.document.querySelector<T>(`[name="${name}"]`)!;
   const note = async (id: string) => { await wait(() => Boolean(dom.window.document.querySelector(`[data-note-id="${id}"]`))); return dom.window.document.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!; };
   const clickNote = async (id: string) => {
@@ -102,8 +102,8 @@ test('trusted score document starts with canonical notes, sends selected edits a
   const h = await harness(t);
   assert.equal(h.dom.window.document.title, 'Theme & variation 🎵 — Live Smith'); assert.equal(h.beforeUnload(), false);
   await h.clickNote('melody');
-  await wait(() => !h.button('Set pitch').disabled);
-  h.field<HTMLSelectElement>('pitch').value = 'F';
+  await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0); assert.equal(edit.params.draftId, 'first'); assert.equal(h.beforeUnload(), true);
   h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
@@ -119,7 +119,7 @@ test('trusted score document starts with canonical notes, sends selected edits a
 for (const newerDocument of [false, true]) test(`edit selection follows its exact document revision after a ${newerDocument ? 'document' : 'locale'} publication`, async t => {
   const h = await harness(t); await h.clickNote('melody');
   const before = new Set(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.id));
-  h.field<HTMLSelectElement>('pitch').value = 'A';
+  h.field<HTMLSelectElement>('pitch').value = 'A'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.button('Add chord tone').click();
   const request = await h.next('edit');
   h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
@@ -227,8 +227,8 @@ test('file publication actions submit only the saved draft revision and keep art
   h.reply(favorite, { ...h.state({ draft: initial.draft, drafts: initial.drafts }), favoriteId: 'material_a_saved' });
   await wait(() => !h.button('File').disabled);
   assert.ok(h.dom.window.document.querySelector('.score-publication-state')!.textContent!.includes('Saved to Library'));
-  await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
-  h.field<HTMLSelectElement>('pitch').value = 'F'; h.button('Set pitch').click();
+  await h.clickNote('melody'); await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); h.button('Apply').click();
   const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0);
   h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
   const edited = h.state(); edited.draft.published = published; h.reply(edit, edited);
@@ -238,7 +238,7 @@ test('file publication actions submit only the saved draft revision and keep art
 });
 
 test('File and Export keyboard navigation keeps selected notes unchanged while canvas arrows transpose', async t => {
-  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
   const key = (target: Element, value: string) => target.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
   const initialRequests = h.requests.length;
   h.button('File').focus(); key(h.button('File'), 'ArrowDown');
@@ -270,7 +270,7 @@ test('file popup position observers stop on dismissal and document disposal', as
 });
 
 test('save, locale and selection updates preserve rejected unsubmitted pitch fields', async t => {
-  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
   const octave = h.field<HTMLInputElement>('octave'); octave.value = '5';
   octave.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
@@ -279,7 +279,7 @@ test('save, locale and selection updates preserve rejected unsubmitted pitch fie
   const edit = await h.next('edit');
   assert.equal((edit.params.edits as Array<{ pitch: { octave: number } }>)[0]!.pitch.octave, 5);
   h.socket.receive({ id: edit.id, error: 'Pitch rejected', state: h.state({ uiLanguage: 'zh-CN' }) });
-  await wait(() => !h.button('Set pitch').disabled); assert.equal(octave.value, '5');
+  await wait(() => !h.field<HTMLSelectElement>('pitch').disabled); assert.equal(octave.value, '5');
   await h.clickNote('bass'); assert.equal(octave.value, '5');
 });
 
@@ -298,14 +298,14 @@ test('autosave errors retain edits, retry exact revision, and failed close keeps
 });
 
 test('a correlated edit reply cannot overwrite a newer pushed document or its next expected revision', async t => {
-  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
-  h.field<HTMLSelectElement>('pitch').value = 'F';
+  const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   const form = h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!;
   form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const request = await h.next('edit'); h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0); const older = h.state();
   h.editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 1);
   h.socket.receive({ state: h.state() }); h.reply(request, older);
-  await wait(() => !h.button('Set pitch').disabled); assert.equal(h.field<HTMLSelectElement>('pitch').value, 'G');
+  await wait(() => !h.field<HTMLSelectElement>('pitch').disabled); assert.equal(h.field<HTMLSelectElement>('pitch').value, 'G');
   h.button('Undo').click(); const undo = await h.next('history'); assert.equal(undo.params.expectedRevision, 2); h.editor.undo(2); h.reply(undo);
 });
 
@@ -347,9 +347,21 @@ test('MIDI export requests the displayed revision and saves the returned bytes t
   assert.equal(new Headers(call.options.headers).get('Content-Type'), 'application/json');
   assert.equal(h.files[0]!.name, 'Theme & variation 🎵.mid');
   assert.deepEqual(Buffer.from(h.files[0]!.base64, 'base64'), Buffer.from(bytes));
-  assert.equal(exportButton.disabled, true);
-  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
-  await wait(() => !exportButton.disabled);
+  assert.equal(exportButton.getAttribute('aria-busy'), 'true');
+  exportButton.focus(); exportButton.click();
+  exportButton.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  assert.equal(h.dom.window.document.activeElement, exportButton);
+  assert.equal(exportButton.getAttribute('aria-expanded'), 'false'); assert.equal(h.files.length, 1); assert.equal(h.uploadCall(), call);
+  const bridge = (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles;
+  bridge.receive({ id: 'unrelated-midi', status: 'error' }); await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(exportButton.getAttribute('aria-busy'), 'true'); exportButton.click();
+  assert.equal(exportButton.getAttribute('aria-expanded'), 'false'); assert.equal(h.files.length, 1); assert.equal(h.uploadCall(), call);
+  bridge.receive({ id: h.files[0]!.id, status: 'saved' });
+  await wait(() => exportButton.getAttribute('aria-busy') === 'false');
+  exportButton.click(); assert.equal(exportButton.getAttribute('aria-expanded'), 'true');
+  [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('.score-export-menu button')].find(button => button.textContent === 'MIDI')!.click();
+  await wait(() => h.files.length === 2); assert.notEqual(h.uploadCall(), call);
+  bridge.receive({ id: h.files[1]!.id, status: 'cancelled' }); await wait(() => exportButton.getAttribute('aria-busy') === 'false');
   assert.equal(h.requests.length, 1);
 });
 
@@ -361,7 +373,7 @@ test('MIDI export rejection preserves the score and cancelling a pending export 
   assert.equal(h.files.length, 0); assert.equal(h.editor.documentView().revision, 0);
   const previousCall = h.uploadCall(), held = Promise.withResolvers<void>(); h.midiResult({ ok: true, bytes: new Uint8Array([1, 2, 3]) }, held.promise); run();
   await wait(() => h.uploadCall() !== previousCall);
-  h.button('Cancel export').click(); held.resolve(); await wait(() => !exportButton.disabled);
+  h.button('Cancel export').click(); held.resolve(); await wait(() => exportButton.getAttribute('aria-busy') === 'false');
   assert.equal(h.uploadCall()!.options.signal!.aborted, true); assert.equal(h.files.length, 0);
 });
 
@@ -403,7 +415,7 @@ test('Link reviews existing edits, sends exact confirmation and turns off while 
   h.button('Sync current changes').click(); const confirm = await h.next('live_confirm');
   assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'review-token' });
   h.reply(confirm, h.state({ live: { status: 'pending', linked: true, canChoose: true, canLink: true, source } }));
-  await h.clickNote('melody'); h.field<HTMLSelectElement>('pitch').value = 'F';
+  await h.clickNote('melody'); h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const edit = await h.next('edit');
   h.button('Linked editing').click(); const off = await h.next('live_off');

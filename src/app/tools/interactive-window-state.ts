@@ -1,3 +1,8 @@
+import { Buffer } from 'node:buffer';
+import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
+import { TOOL_RPC_BYTES, toolOperationJson } from '../../tools/score-contract.js';
+import { createInteractiveScores, type ToolScoreScope } from './interactive-scores.js';
+import type { ToolScoreState } from '../../tools/score-contract.js';
 import { InteractiveMidiError } from "./interactive-midi-error.js";
 import { isSessionArtifactDeleted, readSessionArtifactDeletions } from "../../storage/artifact-deletions.js";
 import { createHostAbortController } from "../../runtime/host.js";
@@ -38,7 +43,7 @@ export class InteractivePreviewError extends Error {
 
 export async function createInteractiveWindowState(options: InteractiveToolAuthority & {
   toolArtifactId: string; runner: InteractiveAlgorithmRunner; uiLanguage?: 'system' | 'en' | 'zh-CN'; locale: 'en' | 'zh-CN';
-  changed(artifactsChanged?: boolean): void;
+  changed(artifactsChanged?: boolean): void; scoreChanged?(state: ToolScoreState): void;
 }) {
   let instance = await createInteractiveToolInstance(options);
   const groupId = instance.artifact.version.groupId;
@@ -88,8 +93,17 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
     if (run.inputSource?.kind === 'artifact') state.input = await readInput(run.inputSource.id).catch(() => null);
   }
   const snapshot = () => JSON.parse(JSON.stringify(state)) as InteractiveToolState;
+  const scores = createInteractiveScores({ ...options, state: snapshot, language: () => uiLanguage, authorize: check,
+    changed: value => options.scoreChanged?.(value) });
+  let closeWork: Promise<void> | undefined;
+  let cachedPage: Awaited<ReturnType<typeof catalog>> | undefined;
+  const scoreScope = (value: unknown): ToolScoreScope => {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactKeys(value as Record<string, unknown>, ['generation', 'toolArtifactId'])) throw new Error('Invalid score frame.');
+    return value as ToolScoreScope;
+  };
   return {
     snapshot,
+    scores,
     async reconcileArtifacts(): Promise<boolean> {
       if (closed) return false;
       const deletions = await readSessionArtifactDeletions(options.storageDirectory, options.sessionId);
@@ -114,15 +128,37 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       return !closed;
     },
     language() { return uiLanguage; },
-    updateLanguage(language: 'system' | 'en' | 'zh-CN') { if (uiLanguage !== language) { uiLanguage = language; notify(); } },
-    async page() { await check(); const admitted = generation; const listing = await catalog(); if (admitted !== generation) throw new Error("Source changed."); return { ...(unresolvedRunId ? { unresolvedRunId } : {}), uiLanguage, state: snapshot(), html: instance.definition.html, inputKind: instance.definition.inputKind, ...listing }; },
+    updateLanguage(language: 'system' | 'en' | 'zh-CN') { if (uiLanguage !== language) { uiLanguage = language; scores.updateLanguage(language); notify(); } },
+    async page() {
+      let toolAvailable = true;
+      try { await check(); } catch (error) { if (!scores.hasOwners || closed) throw error; toolAvailable = false; }
+      const admitted = generation;
+      const listing = toolAvailable ? await catalog() : cachedPage!;
+      if (admitted !== generation) throw new Error('Source changed.');
+      if (listing) cachedPage = listing;
+      return { ...(unresolvedRunId ? { unresolvedRunId } : {}), uiLanguage, state: snapshot(), html: instance.definition.html,
+        inputKind: instance.definition.inputKind, ...(listing ?? { versions: [], inputs: [], presets: [], runs: [] }), toolAvailable };
+    },
     async operate(method: string, params: unknown): Promise<unknown> {
+      if (method !== 'score' && Buffer.byteLength(toolOperationJson(method, params)) > TOOL_RPC_BYTES) throw new UiMessageError(uiMessage('The tool operation exceeds the 1 MiB request limit.'));
+      if (method === 'scoreFrame') return scores.activate(scoreScope(params));
+      if (method === 'score') {
+        if (!params || typeof params !== 'object' || Array.isArray(params) || !hasExactKeys(params as Record<string, unknown>, ['scope', 'method', 'params'])) throw new Error('Invalid score request.');
+        const envelope = params as { scope: unknown; method: string; params: unknown };
+        return scores.operation(scoreScope(envelope.scope), envelope.method, envelope.params);
+      }
+      if (method === 'scoreExportState') {
+        if (!params || typeof params !== 'object' || Array.isArray(params) || !hasExactKeys(params as Record<string, unknown>, ['scope', 'params'])) throw new Error('Invalid score request.');
+        const envelope = params as { scope: unknown; params: unknown };
+        return scores.exportState(scoreScope(envelope.scope), envelope.params);
+      }
+      if (method === 'prepareClose') { if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Invalid close.'); await scores.close(); return null; }
+      if (method === 'state') { if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Invalid operation.'); return this.page(); }
       const source = instance;
       await check();
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('Invalid operation.');
       const p = params as Record<string, unknown>;
       const exact = (keys: string[]) => { if (!hasExactKeys(p, keys)) throw new Error('Invalid operation arguments.'); };
-      if (method === 'state') { exact([]); return this.page(); }
       if (transitioning) throw new Error('Wait for the source to finish changing.');
       if (method === 'parameters') {
         exact(['parameters', 'seed']);
@@ -143,7 +179,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
           if (!available.versions.some(version => version.id === p.id)) throw new Error('Invalid version.');
           const next = await createInteractiveToolInstance({ ...options, toolArtifactId: p.id });
           if (admitted !== generation || closed) { await next.close(); throw new Error('Version replaced.'); }
-          await instance.close(); if (admitted !== generation || closed) { await next.close(); throw new Error('Version replaced.'); } instance = next; state = initial(); unresolvedRunId = undefined;
+          await instance.close(); if (admitted !== generation || closed) { await next.close(); throw new Error('Version replaced.'); } scores.retire(); instance = next; state = initial(); unresolvedRunId = undefined;
         }
         notify(); return method === 'version' ? await this.page() : snapshot();
         } finally { transitioning = undefined; notify(); }
@@ -220,7 +256,10 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       if (artifact.source?.kind !== 'tool' || artifact.source.toolArtifactId !== instance.artifact.id) throw new Error('Choose saved output from this tool.');
       await check(); return artifact;
     },
-    async close() { closed = true; lifetime.abort(); ++generation; await instance.close(); },
+    close(): Promise<void> {
+      return closeWork ??= (async () => { await scores.close(); closed = true; lifetime.abort(); ++generation; await instance.close(); })()
+        .catch(error => { closeWork = undefined; throw error; });
+    },
   };
 }
 export type InteractiveWindowState = Awaited<ReturnType<typeof createInteractiveWindowState>>;

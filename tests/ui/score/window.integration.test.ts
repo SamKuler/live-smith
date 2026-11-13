@@ -36,7 +36,7 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   installNotationDom(dom.window);
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); for (const socket of sockets) socket.terminate(); assert.deepEqual(errors, []); });
   const doc = dom.window.document;
-  const button = (label: string) => doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"]`)!;
+  const button = (label: string) => doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
   const file = new dom.window.File([annotatedScore], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });
@@ -49,9 +49,9 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   await waitForScore(() => Boolean(doc.querySelector('[data-note-id="melody"]')));
   doc.querySelector<HTMLElement>('[data-note-id="melody"]')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   field<HTMLSelectElement>('note-input-mode').value = 'pitched'; field('note-input-mode').dispatchEvent(new dom.window.Event('change', { bubbles: true }));
-  await waitForScore(() => !button('Set pitch').disabled);
-  field<HTMLSelectElement>('pitch').value = 'F';
-  doc.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitForScore(() => !field<HTMLSelectElement>('pitch').disabled);
+  field<HTMLSelectElement>('pitch').value = 'F'; field('pitch').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  button('Apply').click();
   await waitForScore(() => h.state.snapshot().workspace.document.revision === 1 && h.state.snapshot().saveState === 'saved' && !button('Undo').disabled);
   assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, draftId)).document).notes.find(note => note.id === 'melody')!.midiPitch, 65);
   button('Undo').click();

@@ -25,6 +25,7 @@ async function setup(t: test.TestContext, systemLocale = false, example = "drum"
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const html = await (await fetch(fixture.bridge.url)).text();
   const dom = new JSDOM(html, { url: fixture.bridge.url, runScripts: 'dangerously', virtualConsole: console, beforeParse(window) {
+    Object.defineProperty(window, 'TextEncoder', { value: TextEncoder });
     Object.defineProperty(window.navigator, 'languages', { value: ['zh-CN'] });
     window.WebSocket = class extends WebSocket { constructor(url: string | URL) { super(String(url), { origin: new URL(fixture.bridge.url).origin }); } } as unknown as typeof window.WebSocket;
   } });
@@ -205,6 +206,7 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   const origin = new URL(frame.src).origin;
   const ui = new JSDOM('<input id="control">', { runScripts: 'outside-only', url: 'about:blank' }); t.after(async () => ui.window.close());
   const proxy = { postMessage(data: unknown) { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: frame.contentWindow!, origin, data })); } };
+  Object.defineProperty(ui.window, 'TextEncoder', { value: TextEncoder });
   Object.defineProperty(ui.window, 'parent', { value: proxy });
   frame.contentWindow!.postMessage = (data: unknown) => { ui.window.dispatchEvent(new ui.window.MessageEvent('message', { source: proxy as unknown as Window, origin: 'null', data })); };
   ui.window.eval(fixture.document.sdk);
@@ -262,6 +264,7 @@ async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awai
     assert.deepEqual(errors, []);
   });
   const proxy = { postMessage(data: unknown) { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: sourceWindow, origin, data })); } };
+  Object.defineProperty(ui.window, 'TextEncoder', { value: TextEncoder });
   Object.defineProperty(ui.window, 'parent', { value: proxy });
   sourceWindow.postMessage = (data: unknown) => { ui.window.dispatchEvent(new ui.window.MessageEvent('message', { source: proxy as unknown as Window, origin: 'null', data })); };
   const config = (dom.window as unknown as { __LIVE_SMITH_TOOL__: { i18n: string } }).__LIVE_SMITH_TOOL__;
@@ -733,4 +736,145 @@ for (const cancel of ['source', 'version', 'disconnect'] as const) test(`pending
     ? 'This tool window has disconnected. Reopen it from the artifact library.' : '');
   assert.equal(fixture.state.snapshot().result, undefined);
   assert.deepEqual(errors, []);
+});
+
+test('embedded score workspace edits shared host drafts with independent selection and trusted complete exports', async t => {
+  const { fixture, dom, errors } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const initial = sdk.getState();
+  const source = { kind: 'midi-input' as const, artifactRef: initial.input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source });
+  const second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  const [a, b] = await Promise.all([first.ready(), second.ready()]);
+  assert.equal(a.editorId, b.editorId);
+  await waitForCondition(() => first.element.querySelectorAll('[data-note-id]').length >= 3 && second.element.querySelectorAll('[data-note-id]').length >= 3);
+  const heads = [...first.element.querySelectorAll<SVGElement>('[data-note-id]')];
+  heads[0]!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const otherHead = second.element.querySelector<SVGElement>(`[data-note-id="${heads[1]!.dataset.noteId}"]`)!;
+  otherHead.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const noteId = heads[0]!.dataset.noteId!;
+  const pitchControl = first.element.querySelector<HTMLSelectElement>('select[name="pitch"]')!;
+  pitchControl.value = 'D'; pitchControl.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+  first.element.querySelector<HTMLButtonElement>('button[data-label="Apply"]')!.click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 1 && second.getState().workspace.document.revision === 1);
+  const changed = first.getState();
+  assert.equal(first.element.querySelector(`[data-note-id="${noteId}"]`)?.getAttribute('aria-pressed'), 'true');
+  assert.equal(second.element.querySelector(`[data-note-id="${otherHead.dataset.noteId}"]`)?.getAttribute('aria-pressed'), 'true');
+  assert.equal(first.getState().saveState, 'saved');
+  await second.history('undo', changed.workspace.document.revision);
+  await waitForCondition(() => first.getState().workspace.document.revision === 2);
+  const fileButton = [...first.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('File'))!;
+  const publication = first.element.querySelector<HTMLButtonElement>('button[data-label="Save version"]')!;
+  assert.equal(publication.closest<HTMLElement>('[role=menu]')!.hidden, true);
+  fileButton.click(); assert.equal(publication.closest<HTMLElement>('[role=menu]')!.hidden, false); publication.click();
+  assert.equal(ui.window.document.activeElement, fileButton); assert.equal(ui.window.document.activeElement!.closest('[hidden]'), null);
+  await waitForCondition(() => first.getState().published?.documentRevision === 2);
+  assert.ok(first.getState().published!.artifactRef);
+  const exported: Array<{ id: string; name: string; base64: string }> = [];
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; name: string; base64: string }) {
+    exported.push(value);
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
+  } } } } });
+  assert.equal(await first.export('musicxml', 2), 'saved');
+  assert.equal(Buffer.from(exported[0]!.base64, 'base64').toString(), first.getState().workspace.document.xml);
+  Object.defineProperty(dom.window, 'fetch', { value: async (url: string, init: RequestInit) => {
+    const controller = new AbortController(); const cancel = () => controller.abort(); init.signal?.addEventListener('abort', cancel, { once: true });
+    if (init.signal?.aborted) cancel();
+    try { return await fetch(new URL(url, fixture.bridge.url), { ...init, signal: controller.signal, headers: { ...init.headers, Origin: new URL(fixture.bridge.url).origin } }); }
+    finally { init.signal?.removeEventListener('abort', cancel); }
+  } });
+  assert.equal(await first.export('midi', 2), 'saved');
+  assert.equal(Buffer.from(exported[1]!.base64, 'base64').subarray(0, 4).toString(), 'MThd');
+  first.dispose(); first.dispose();
+  const still = second.getState(); await second.history('redo', still.workspace.document.revision);
+  assert.equal(second.getState().workspace.document.revision, 3);
+  const current = JSON.stringify(sdk.getState().input);
+  await sdk.run(); assert.equal(JSON.stringify(sdk.getState().input), current); assert.equal(second.getState().workspace.document.revision, 3);
+  const list = await sdk.ui.listScoreDrafts(); assert.equal(list[0]!.draftId, a.draftId);
+  second.dispose();
+  const reopened = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source });
+  assert.equal((await reopened.ready()).workspace.document.revision, 3); reopened.dispose();
+  assert.deepEqual(errors, []);
+});
+
+test('editor export cancellation after native handoff preserves the real save result', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const state = sdk.getState();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: state.input!.ref.id } });
+  await editor.ready();
+  let request: { id: string } | undefined;
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string }) { request = value; } } } } });
+  const controller = new ui.window.AbortController();
+  let settled = false;
+  const exported = editor.export('musicxml', 0, { signal: controller.signal }).then(result => { settled = true; return result; });
+  await waitForCondition(() => Boolean(request)); controller.abort(); editor.dispose();
+  await new Promise(resolve => setImmediate(resolve)); assert.equal(settled, false);
+  (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: request!.id, status: 'saved' });
+  assert.equal(await exported, 'saved');
+});
+
+test('score editor specimen consumes the real SDK and restores its persisted draft after an authored frame reload', async t => {
+  const { readFile } = await import('node:fs/promises');
+  const { fixture, dom, button } = await setup(t, false, 'score-editor');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const definition = JSON.parse(await readFile('tests/ui/tools/fixtures/score-editor.json', 'utf8')) as { html: string };
+  async function authored() {
+    const connected = await connectAuthoredSdk(t, dom, fixture); installNotationDom(connected.ui.window);
+    const parsed = new connected.ui.window.DOMParser().parseFromString(definition.html, 'text/html');
+    connected.ui.window.document.body.innerHTML = parsed.body.innerHTML;
+    for (const script of parsed.querySelectorAll('script')) connected.ui.window.eval(script.textContent!);
+    return connected;
+  }
+  const first = await authored(); await first.sdk.ready();
+  await first.sdk.run();
+  await waitForCondition(() => Boolean(first.ui.window.document.querySelector('#source option[value^="result:"]')));
+  const choice = first.ui.window.document.getElementById('source') as HTMLSelectElement;
+  choice.value = choice.querySelector<HTMLOptionElement>('option[value^="result:"]')!.value;
+  choice.dispatchEvent(new first.ui.window.Event('change'));
+  first.ui.window.document.getElementById('open')!.click();
+  await waitForCondition(() => Boolean(first.ui.window.document.querySelector('.score-workspace')));
+  const list = await first.sdk.ui.listScoreDrafts(); assert.equal(list.length, 1);
+  first.ui.window.dispatchEvent(new first.ui.window.Event('pagehide')); button('reload').click();
+  const next = await authored();
+  await waitForCondition(() => Boolean(next.ui.window.document.querySelector('.score-workspace')));
+  await waitForCondition(() => (next.ui.window.document.getElementById('source') as HTMLSelectElement).value === `draft:${list[0]!.draftId}` && !(next.ui.window.document.getElementById('open') as HTMLButtonElement).disabled);
+  assert.equal((await next.sdk.ui.listScoreDrafts()).length, 1);
+  const currentSource = next.ui.window.document.getElementById('source') as HTMLSelectElement;
+  currentSource.value = currentSource.querySelector<HTMLOptionElement>('option[value^="result:"]')!.value;
+  currentSource.dispatchEvent(new next.ui.window.Event('change'));
+  next.ui.window.document.querySelector<HTMLElement>('.source-options > summary')!.click();
+  next.ui.window.document.getElementById('fresh')!.click();
+  await waitForCondition(() => currentSource.value.startsWith('draft:') && currentSource.value !== `draft:${list[0]!.draftId}` && !(next.ui.window.document.getElementById('open') as HTMLButtonElement).disabled);
+  assert.equal((await next.sdk.ui.listScoreDrafts()).length, 2);
+});
+
+test('SDK and trusted parent reject oversized Unicode score edits with the same atomic byte limit', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, proxy } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const state = sdk.getState();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: state.input!.ref.id } });
+  const opened = await editor.ready();
+  const edits = [{ type: 'set-lyric' as const, noteId: 'note', verse: '1', text: '中🎵'.repeat(150000) }];
+  await assert.rejects(editor.edit(edits, 0), /1 MiB/);
+  const reply = new Promise<{ error: { message: string } }>(resolve => {
+    ui.window.addEventListener('message', event => { if (event.data?.id === 999999) resolve(event.data); });
+  });
+  proxy.postMessage({ jsonrpc: '2.0', id: 999999, method: 'tool/scoreEdit', params: { editorId: opened.editorId, draftId: opened.draftId, expectedRevision: 0, edits } });
+  assert.match((await reply).error.message, /1 MiB/);
+  assert.equal(editor.getState().workspace.document.revision, 0); editor.dispose();
 });

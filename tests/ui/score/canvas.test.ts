@@ -84,8 +84,10 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   };
   const notes = () => globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(staff =>
     staff?.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes as VexFlowGraphicalNote[])) ?? []));
-  t.after(() => { canvas.dispose(); dom.window.close(); assert.deepEqual(errors, []); });
+  const beforeClose: Array<() => void> = [];
+  t.after(() => { for (const cleanup of beforeClose) cleanup(); canvas.dispose(); dom.window.close(); assert.deepEqual(errors, []); });
   return { dom, canvas, selections, fallbacks, globals, started, head, click, key, pointer, notes,
+    beforeClose(cleanup: () => void) { beforeClose.unshift(cleanup); },
     routeSelection(handler: (selection: ScoreCanvasSelection) => void) { selectionHandler = handler; },
     resize(value: number) { width = value; resize(); },
     flushFrames() { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(1); },
@@ -317,7 +319,7 @@ test('the real workspace expands ties while slurs and triplets retain independen
     async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(edits, revision); return { ...snapshot(), edit }; },
     async history(direction, revision) { editor[direction](revision); return snapshot(); },
   } });
-  h.dom.window.document.body.append(workspace.element); t.after(() => workspace.dispose()); await workspace.whenIdle();
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   h.click('end'); await workspace.whenIdle();
   assert.deepEqual([...workspace.selection()].sort(), ['end', 'start']);
   assert.equal(workspace.element.querySelector('output')!.textContent, '1 selected');
@@ -337,7 +339,7 @@ test('the real workspace expands ties while slurs and triplets retain independen
 
 test('saved read-only previews retain ordinary engraving without interaction drawing adapters', async t => {
   const h = harness(t), preview = h.globals.ScoreCanvas.createScoreCanvas();
-  h.dom.window.document.body.append(preview.element); t.after(() => preview.dispose());
+  h.dom.window.document.body.append(preview.element); h.beforeClose(() => preview.dispose());
   await preview.update(score(note('note', 'C', { extra: '<accidental>sharp</accidental>' }).replace('</step>', '</step><alter>1</alter>')), []);
   assert.ok(preview.element.querySelector('svg')); assert.equal(preview.element.querySelector('[role=button]'), null);
   assert.equal(preview.element.querySelector('.vf-score-modifier'), null);

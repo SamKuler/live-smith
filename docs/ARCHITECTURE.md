@@ -251,6 +251,34 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 源拍坐标。缺少观测快照的卡片只展示拟写入音符；执行结果由操作状态独立呈现。
 每个工具结果携带运行时的输入快照；历史结果恢复后，比较视图沿用该快照，当前输入选择继续用于下一次运行。
 
+### 工具内的乐谱工作副本
+
+`LiveSmithTool.ui.mountScoreEditor` 接受乐谱产物、草稿、当前 MIDI 输入或当前运行结果。
+`tools/score-contract.ts` 统一来源、状态、handle 和 UTF-8 请求预算；作者合同复用
+`SCORE_EDITS_SCHEMA`。`app/tools/interactive-scores.ts` 在工具窗口内按草稿 ID 管理
+`createScoreWindowState`，所有组件命令调用普通 `operate`。可信独立窗口的手势授权与
+Live 联动入口保持独立。
+
+MIDI 捕获读取完整来源并经过 `importMidiScore`，宿主持有演奏数据和原件；作者组件
+获得 MusicXML 文档视图。`storage/score-drafts.ts` 的可选 `toolSource` 记录工具作品组、
+捕获版本、精确来源和副本序号。来源查询、序号分配、预留 ID 与创建复用既有存储事务，
+未知确认可按该 ID 恢复。`listScoreDrafts` 由宿主限定到当前会话与工具作品组。
+
+工具窗口共享同稿 owner，每个组件保持独立选择。frame 的激活、退役绑定真实连接和
+工具版本；退役后的新命令失效，已进入的本地保存可以完成。首次捕获、编辑、撤销和
+发表经过工具接纳；已绑定草稿的读取、保存、恢复、导出和最终关闭使用固定会话的
+存储权限。切换 Live Set 后已打开的内容仍可保存和导出。关闭先保存全部 owner，
+再释放窗口资源；保存失败保留可重试的连接与草稿。
+
+`tool-score-editor.ts` 复用 `score/workspace.ts`、OSMD 画布、主题和翻译。
+`tool-editor-export.ts` 在可信父文档取得宿主当前完整文档，生成 MusicXML/PDF/SVG；
+MIDI 通过认证 HTTP 出口调用 owner 的 `exportMidi`。SDK、可信父页与宿主统一计量
+`{ method, params }` 的 1 MiB UTF-8 请求预算，路由封装另留 4 KiB。取消在系统保存
+交接前终止生成；交接后等待真实保存结果，组件移除同样遵守此结果边界。
+开发接口示例见[开发文档](DEVELOPMENT.md#嵌入乐谱编辑器)。
+
+### 嵌入 MIDI 预览
+
 作者通过 `LiveSmithTool.ui.mountMidiPreview(target, options?)` 挂载预览。
 `options.view` 接受 `piano-roll`、`guitar-fretboard`、`guitar-tab` 或 `staff`，默认钢琴卷帘，
 组件内可切换视图。吉他指板按原始精确 beat 提供拍点选择与前后音符导航；

@@ -370,3 +370,39 @@ for (const resolution of [480, 1920]) test(`consumed transformer example runs an
   assert.equal(recovered.artifactRef, saved.artifactRef);
   assert.deepEqual((await readMidiArtifact(h.directory, h.session.id, recovered.artifactRef)).bytes, midi.bytes);
 });
+
+test('persistent score bridge retains authenticated recovery after failed close and exports offline after a Set change', async t => {
+  const { inspectScoreDocument } = await import('../../../src/score/document.js');
+  const { readScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const { interceptStoredWrites } = await import('../../storage/support/sqlite-fault-test-helpers.js');
+  const h = await interactiveWindowFixture(t, 'transform');
+  const page = await h.state.page(); await h.state.operate('input', { id: page.inputs[0]!.id });
+  const config = JSON.parse((await (await fetch(h.bridge.url)).text()).match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  let channel = await connect(h.bridge.url, config.instanceId); await channel.call('state');
+  const scope = { generation: 1, toolArtifactId: h.tool.id };
+  await channel.call('scoreFrame', scope);
+  const call = (method: string, params: unknown) => channel.call('score', { scope, method, params });
+  const first = await call('scoreOpen', { source: { kind: 'midi-input', artifactRef: page.inputs[0]!.id } });
+  const noteId = inspectScoreDocument(first.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const restore = interceptStoredWrites(t, { beforeWrite({ key }) { if (key.includes('/drafts/')) throw new Error('Storage unavailable'); } });
+  try {
+    await assert.rejects(call('scoreEdit', { editorId: first.editorId, draftId: first.draftId, expectedRevision: 0, edits: [{ type: 'set-pitch', noteId, pitch: { step: 'E', octave: 4 } }] }));
+    await assert.rejects(h.bridge.close());
+    assert.equal(channel.socket.readyState, WebSocket.OPEN);
+  } finally { restore(); }
+  await new Promise<void>(resolve => { channel.socket.once('close', resolve); channel.socket.close(); });
+  h.invalidate();
+  assert.equal((await fetch(h.bridge.url)).status, 200);
+  channel = await connect(h.bridge.url, config.instanceId);
+  assert.equal((await channel.call('state')).toolAvailable, false);
+  await channel.call('scoreFrame', scope);
+  const reopened = await call('scoreOpen', { source: { kind: 'score-draft', draftId: first.draftId } });
+  assert.equal(reopened.workspace.document.revision, 1); assert.equal(reopened.saveState, 'unsaved');
+  const selected = { editorId: reopened.editorId, draftId: reopened.draftId, expectedRevision: 1 };
+  const url = new URL(h.bridge.url); url.pathname = '/export/midi';
+  const exported = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params: selected }) });
+  assert.equal(exported.status, 200); assert.ok((await exported.arrayBuffer()).byteLength);
+  await call('scoreSave', selected);
+  await h.bridge.close();
+  assert.equal((await readScoreDraft(h.directory, h.session.id, first.draftId)).summary.revision, 1);
+});

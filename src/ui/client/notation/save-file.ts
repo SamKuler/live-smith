@@ -12,7 +12,7 @@ const identity = Math.random().toString(36).slice(2);
 const objectUrls = new Set<string>();
 window.addEventListener('pagehide', () => {
   for (const url of objectUrls) URL.revokeObjectURL(url); objectUrls.clear();
-  for (const entry of waiters.values()) entry.reject(new Error('The window was closed.')); waiters.clear();
+  for (const entry of waiters.values()) entry.reject(new Error('The window closed before the save result could be confirmed.')); waiters.clear();
 });
 
 /** Only trusted top-level documents call the native save bridge. */

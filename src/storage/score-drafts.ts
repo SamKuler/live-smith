@@ -1,3 +1,4 @@
+import type { ToolMidiScoreSource } from '../tools/score-contract.js';
 import { serializeScoreDocument } from './score-content.js';
 import { isArtifactLabel, isArtifactVersion, type ArtifactVersion } from '../agent/artifact-contracts.js';
 import { Buffer } from 'node:buffer';
@@ -43,7 +44,11 @@ export interface ScoreDraftPendingPublication {
   base?: { id: string; version: ArtifactVersion };
 }
 
+export interface ScoreDraftToolSource {
+  version: 1; toolGroupId: string; toolArtifactId: string; source: ToolMidiScoreSource; copyNumber: number;
+}
 export interface ScoreDraftSummary {
+  toolSource?: ScoreDraftToolSource;
   id: string;
   sessionId: string;
   title: string;
@@ -65,6 +70,7 @@ export interface CreateScoreDraftInput extends ScoreDraftMutation {
   /** Reserved by the caller so an unknown commit can be retried under the same identity. */
   id: string;
   document: ScoreDocument;
+  toolSource?: ScoreDraftToolSource;
   original?: { name: string; bytes: Uint8Array; mediaType: string };
 }
 
@@ -90,6 +96,7 @@ export class ScoreDraftRevisionError extends ScoreDraftStorageError {
 export async function createScoreDraft(directory: string | undefined, sessionId: string, input: CreateScoreDraftInput): Promise<ScoreDraftSummary> {
   requireDirectory(directory);
   const original = snapshotScoreOriginal(input.original);
+  if (input.toolSource !== undefined && !isScoreDraftToolSource(input.toolSource)) throw new ScoreDraftStorageError();
   const snapshot = { ...input, document: snapshotScoreDocument(input.document),
     ...(original ? { original: { name: original.metadata.name, mediaType: original.metadata.mediaType, bytes: original.bytes } } : {}) };
   return withStorageTransaction(directory, transaction => createScoreDraftInTransaction(transaction, directory, sessionId, snapshot));
@@ -99,6 +106,7 @@ export async function createScoreDraftInTransaction(transaction: StorageTransact
   input: CreateScoreDraftInput, lastPublished?: ScoreDraftPublishedVersion): Promise<ScoreDraftSummary> {
   requireActiveStorageTransaction(transaction, directory);
   const { id, projectKey } = input;
+  if (input.toolSource !== undefined && !isScoreDraftToolSource(input.toolSource)) throw new ScoreDraftStorageError();
   const key = draftKey(sessionId, id);
   const document = snapshotScoreDocument(input.document);
   const original = snapshotScoreOriginal(input.original);
@@ -108,14 +116,14 @@ export async function createScoreDraftInTransaction(transaction: StorageTransact
   current();
   if (await storedEntry(directory, key)) {
     const existing = await readDraftRecord(directory, sessionId, id);
-    if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original)) {
+    if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original) || !isDeepStrictEqual(input.toolSource, existing.summary.toolSource)) {
       throw new ScoreDraftStorageError('This score draft ID already has a different saved snapshot.');
     }
     if (existing.summary.original) await readOriginalRecord(directory, sessionId, id, existing.summary.original);
     current();
     return existing.summary;
   }
-  const summary = { ...summarize(sessionId, id, document, original?.metadata), ...(lastPublished ? { lastPublished } : {}) };
+  const summary = { ...summarize(sessionId, id, document, original?.metadata), ...(input.toolSource ? { toolSource: input.toolSource } : {}), ...(lastPublished ? { lastPublished } : {}) };
   const bytes = recordBytes(summary, document);
   await persistTransientSessionInTransaction(transaction, directory, sessionId);
   let createdOriginal = false;
@@ -190,6 +198,7 @@ export async function saveScoreDraft(directory: string | undefined, sessionId: s
       throw new ScoreDraftRevisionError();
     }
     const summary = { ...summarize(sessionId, id, document, previous.summary.original),
+      ...(previous.summary.toolSource ? { toolSource: previous.summary.toolSource } : {}),
       ...(previous.summary.lastPublished ? { lastPublished: previous.summary.lastPublished } : {}) };
     await persistTransientSessionInTransaction(transaction, directory, sessionId);
     await writeStoredBytes(directory, key, recordBytes(summary, document), { storage: 'file', assertCurrent: current });
@@ -277,9 +286,10 @@ function summarize(sessionId: string, id: string, document: ScoreDocument, origi
   return { id, sessionId, title, revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
 }
 function parseSummary(value: unknown, sessionId: string, id: string): ScoreDraftSummary {
-  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...['original', 'lastPublished', 'pendingPublication'].filter(key => Object.hasOwn(value, key))]) ||
+  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...['original', 'lastPublished', 'pendingPublication', 'toolSource'].filter(key => Object.hasOwn(value, key))]) ||
       value.id !== id || value.sessionId !== sessionId || typeof value.title !== 'string' || Buffer.byteLength(value.title) > 1024 || /[\u0000-\u001f\u007f]/u.test(value.title) || !isRevision(value.revision) ||
       typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt)) || value.original !== undefined && !isScoreOriginalMetadata(value.original) ||
+      value.toolSource !== undefined && !isScoreDraftToolSource(value.toolSource) ||
       value.lastPublished !== undefined && !isPublished(value.lastPublished) ||
       value.pendingPublication !== undefined && (!isPending(value.pendingPublication) || value.pendingPublication.documentRevision !== value.revision)) {
     throw new ScoreDraftStorageError();
@@ -364,4 +374,39 @@ export async function updateScoreDraftPublication(transaction: StorageTransactio
 export async function readScoreOriginalInTransaction(transaction: StorageTransactionContext, directory: string, summary: ScoreDraftSummary) {
   requireActiveStorageTransaction(transaction, directory);
   return summary.original ? readOriginalRecord(directory, summary.sessionId, summary.id, summary.original) : undefined;
+}
+
+function isScoreDraftToolSource(value: unknown): value is ScoreDraftToolSource {
+  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['version', 'toolGroupId', 'toolArtifactId', 'source', 'copyNumber']) ||
+      value.version !== 1 || !isSafeStorageId(value.toolGroupId) || !isSafeStorageId(value.toolArtifactId) ||
+      !Number.isSafeInteger(value.copyNumber) || (value.copyNumber as number) < 1 || !isPlainJsonObject(value.source)) return false;
+  return value.source.kind === 'midi-input' ? hasExactKeys(value.source, ['kind', 'artifactRef']) && isSafeStorageId(value.source.artifactRef)
+    : value.source.kind === 'midi-result' && hasExactKeys(value.source, ['kind', 'resultId']) && isSafeStorageId(value.source.resultId);
+}
+
+/** Resolve and allocate capture copies under the existing storage serialization boundary. */
+export async function openToolMidiScoreDraft(directory: string, sessionId: string, input: ScoreDraftMutation & {
+  toolGroupId: string; toolArtifactId: string; source: ToolMidiScoreSource;
+  capture?: Pick<CreateScoreDraftInput, 'id' | 'document' | 'original'>; fresh?: boolean;
+}) {
+  return withStorageTransaction(directory, async transaction => {
+    await requireSession(directory, sessionId, true, input.projectKey); publicationGuard(input)();
+    const drafts = await listScoreDraftsInTransaction(transaction, directory, sessionId);
+    const matches = drafts.filter(draft => draft.toolSource?.toolGroupId === input.toolGroupId && isDeepStrictEqual(draft.toolSource.source, input.source));
+    const reserved = input.capture && drafts.find(draft => draft.id === input.capture!.id);
+    if (reserved) {
+      if (!matches.includes(reserved) || reserved.toolSource!.toolArtifactId !== input.toolArtifactId ||
+          !isDeepStrictEqual(reserved.original, snapshotScoreOriginal(input.capture!.original)?.metadata)) throw new ScoreDraftStorageError();
+      return readScoreDraftInTransaction(transaction, directory, sessionId, reserved.id, input);
+    }
+    const latest = matches.sort((a, b) => b.toolSource!.copyNumber - a.toolSource!.copyNumber)[0];
+    if (!input.fresh && latest) return readScoreDraftInTransaction(transaction, directory, sessionId, latest.id, input);
+    if (!input.capture) return undefined;
+    const toolSource: ScoreDraftToolSource = { version: 1, toolGroupId: input.toolGroupId, toolArtifactId: input.toolArtifactId,
+      source: input.source, copyNumber: (latest?.toolSource!.copyNumber ?? 0) + 1 };
+    const summary = await createScoreDraftInTransaction(transaction, directory, sessionId, { ...input.capture, toolSource,
+      ...(input.projectKey ? { projectKey: input.projectKey } : {}), ...(input.signal ? { signal: input.signal } : {}),
+      ...(input.assertCurrent ? { assertCurrent: input.assertCurrent } : {}) });
+    return { summary, document: snapshotScoreDocument(input.capture.document) };
+  });
 }

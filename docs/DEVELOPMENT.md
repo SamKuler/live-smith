@@ -165,6 +165,45 @@ DOM 测试覆盖坐标域、缩放和定位交互。
 检查窗口布局时使用实际浏览器，检查 macOS 原生关闭与 MIDI 拖出时使用 Ableton Live
 宿主。窗口测试使用测试 Session；实际拖出前准备独立测试工程。
 
+### 嵌入乐谱编辑器
+
+`LiveSmithTool.ui.mountScoreEditor(target, { source, fresh? })` 复用独立窗口的乐谱工作区、
+选择、输入、撤销和导出控件。目标须已连接到作者文档的普通 DOM 树。
+`source` 支持以下四种精确来源：
+
+- `{ kind: 'score-artifact', artifactRef }`：当前会话中的乐谱版本。
+- `{ kind: 'score-draft', draftId }`：当前会话中的已保存草稿。
+- `{ kind: 'midi-input', artifactRef }`：工具当前选择的 MIDI 输入。
+- `{ kind: 'midi-result', resultId }`：工具当前运行结果。
+
+MIDI 来源读取完整文件并建立独立工作副本。相同来源默认恢复已有副本；显式设置
+`fresh: true` 可重新捕获 MIDI 来源。再次运行工具保留已打开的乐谱草稿。
+`LiveSmithTool.ui.listScoreDrafts()` 返回当前会话、当前工具作品组的已保存 MIDI 工作副本，
+可用于窗口关闭后的恢复入口。
+
+```js
+const toolState = await LiveSmithTool.ready();
+const editor = LiveSmithTool.ui.mountScoreEditor(document.getElementById('score'), {
+  source: { kind: 'midi-input', artifactRef: toolState.input.ref.id },
+});
+await editor.ready();
+const state = editor.getState();
+await editor.saveVersion(state.workspace.document.revision);
+```
+
+调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
+`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
+编辑采用 `ScoreEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
+`redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
+`export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
+返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
+`{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
+
+同一草稿的多个组件共享修订，各自保留选择和游标。移除组件释放其视图和订阅；
+工具窗口负责草稿保存与关闭。组件的本地编辑通过普通乐谱操作入口接纳，Live 联动由
+独立乐谱窗口管理。`tests/ui/tools/fixtures/score-editor.json` 提供使用实际 SDK 的工具定义；
+`tests/app/tools/interactive-scores.test.ts` 覆盖临时存储、来源、修订和恢复边界。
+
 ### 乐谱编辑器验证
 
 `tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。

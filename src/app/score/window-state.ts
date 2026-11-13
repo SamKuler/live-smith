@@ -119,6 +119,7 @@ export async function createScoreWindowState(options: {
       await reconcilePublication(); remember(await persist());
     }
     pendingSave = undefined;
+    invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
   }
   async function save() {
     await ensureOwner();
