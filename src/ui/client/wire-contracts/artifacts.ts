@@ -4,6 +4,7 @@ import { isArtifactRef, isArtifactVersion, MAX_MIDI_ARTIFACT_OVERVIEW_NOTES } fr
 import type { MidiPartPreview, SessionArtifact, SessionArtifactDetail, SessionArtifacts } from "../../../app/session/session-artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery } from "../../../app/session/search-contracts.js";
 import { isDeviceParameterSnapshot, isDeviceParameterTarget, MAX_DEVICE_PARAMETERS } from "../../../agent/device-parameter-contracts.js";
+import { isScoreArtifactPreview } from "./score-artifacts.js";
 // Mirrors MAX_MIDI_ARTIFACT_NOTES in storage/midi-artifacts.ts, which requires Node.
 const MAX_SOURCE_NOTES = 4096;
 const record = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -20,11 +21,12 @@ export function isMidiPartPreview(value: unknown): value is MidiPartPreview {
 }
 export function isSessionArtifactDetail(value: unknown): value is SessionArtifactDetail {
   if (!record(value) || !text(value.sessionId, 128) || !isSessionArtifact(value.artifact, MAX_SOURCE_NOTES)) return false;
+  if (value.artifact.ref.kind === "score") return isScoreArtifactPreview(value.artifact.score, true);
   return value.artifact.ref.kind === "device-parameters" ? value.artifact.deviceParameters?.parameters !== undefined : value.artifact.ref.kind !== "midi" || value.artifact.midi!.omittedNoteCount === 0;
 }
 export function isSessionArtifacts(value: unknown): value is SessionArtifacts {
   return record(value) && text(value.sessionId, 128) && Array.isArray(value.artifacts) && value.artifacts.length <= 24 &&
-    (value.kind === undefined || typeof value.kind === "string" && ["audio", "midi", "device-parameters", "tool"].includes(value.kind)) &&
+    (value.kind === undefined || typeof value.kind === "string" && ["audio", "midi", "device-parameters", "tool", "score"].includes(value.kind)) &&
     (value.query === undefined || text(value.query, MAX_SEARCH_QUERY_LENGTH) && value.query.length > 0 && normalizeSearchQuery(value.query) === value.query) &&
     finite(value.total) && finite(value.offset) && finite(value.unavailableCount) &&
     (value.continuation === undefined || isArtifactRef(value.continuation)) && value.artifacts.every((artifact) => isSessionArtifact(artifact, MAX_MIDI_ARTIFACT_OVERVIEW_NOTES));
@@ -39,7 +41,7 @@ function isSessionArtifact(artifact: unknown, maximumMidiNotes: number): artifac
       isArtifactVersion({ groupId: artifact.version.groupId, number: artifact.version.number,
         ...(artifact.version.derivedFromId === undefined ? {} : { derivedFromId: artifact.version.derivedFromId }) }, ref.id) &&
       text(artifact.version.groupLabel, 512)) &&
-    (artifact.versions === undefined || Array.isArray(artifact.versions) && artifact.versions.length > 0 && artifact.versions.length <= 256 &&
+    (artifact.versions === undefined || Array.isArray(artifact.versions) && artifact.versions.length > 0 &&
       artifact.versions.every((version) => record(version) && isArtifactRef({ kind: ref.kind, id: version.id }) && text(version.label, 512) &&
         Number.isSafeInteger(version.number) && Number(version.number) > 0 && text(version.createdAt, 64) &&
         (version.derivedFromId === undefined || isArtifactRef({ kind: ref.kind, id: version.derivedFromId })))) &&
@@ -58,7 +60,8 @@ function isSessionArtifact(artifact: unknown, maximumMidiNotes: number): artifac
       (artifact.generation.requestEventId === undefined || text(artifact.generation.requestEventId, 128)) &&
       text(artifact.generation.parameters, 4000) && typeof artifact.generation.parametersTruncated === "boolean") &&
     (artifact.toolRun === undefined || record(artifact.toolRun) && isArtifactRef({ kind: "tool", id: artifact.toolRun.toolArtifactId }) && text(artifact.toolRun.runId, 128) && (artifact.toolRun.name === undefined || text(artifact.toolRun.name, 160)) && (artifact.toolRun.version === undefined || Number.isInteger(artifact.toolRun.version) && Number(artifact.toolRun.version) > 0)) &&
-    (ref.kind === "tool" ? record(artifact.tool) && text(artifact.tool.description, 4096) && ["none", "midi"].includes(String(artifact.tool.inputKind))
+    (ref.kind === "score" ? isScoreArtifactPreview(artifact.score)
+      : ref.kind === "tool" ? record(artifact.tool) && text(artifact.tool.description, 4096) && ["none", "midi"].includes(String(artifact.tool.inputKind))
       : ref.kind === "device-parameters" ? record(artifact.deviceParameters) && isDeviceParameterTarget(artifact.deviceParameters.target) &&
       ["captured", "model", "mcp"].includes(String(artifact.deviceParameters.source)) && Number.isSafeInteger(artifact.deviceParameters.parameterCount) &&
       Number(artifact.deviceParameters.parameterCount) > 0 && Number(artifact.deviceParameters.parameterCount) <= MAX_DEVICE_PARAMETERS &&

@@ -778,6 +778,7 @@ async function createDialogHarness(
     "session_edit_scopes_changed",
     "confirm_request",
     "confirm_resolved",
+    "material_library_invalidated",
     "global_state_invalidated",
     "global_settings_changed",
     "oauth_auth_changed",

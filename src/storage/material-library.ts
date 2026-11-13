@@ -1,3 +1,7 @@
+import { cloneScoreMaterial, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
+import type { ScoreDocument } from '../score/types.js';
+import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from "node:util";
 import { isArtifactLabel, isArtifactRef, type ArtifactRef } from "../agent/artifact-contracts.js";
 import { normalizeSearchQuery, searchTextMatches } from "../app/session/search-contracts.js";
@@ -11,7 +15,7 @@ import {
 import { cloneMidiMaterial, midiArtifactVersion, readRetainedMidiMaterial, retainMidiMaterial, type MidiArtifact, type ParsedMidiArtifact } from "./midi-artifacts.js";
 import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from "./persistence.js";
 import { listSessions } from "./sessions.js";
-import { listStoredChildren, readStoredText, removeStoredTree, storedEntry, writeStoredJson } from "./sqlite.js";
+import { listStoredChildren, readStoredBytes, readStoredText, removeStoredTree, storedEntry, writeStoredJson } from "./sqlite.js";
 import { cloneToolMaterial, listRetainedToolPresets, retainToolMaterial, type ToolArtifact, type ToolPresetSummary } from "./tool-artifacts.js";
 
 export const MATERIAL_LIBRARY_ROOT = "live-smith-material-library";
@@ -35,12 +39,14 @@ interface MaterialBase {
 }
 
 export type MaterialSummary = MaterialBase & (
+  | { kind: "score"; score: ScoreArtifactSummary }
   | { kind: "midi"; midi: { noteCount: number; durationBeats: number } }
   | { kind: "audio"; audio: Omit<AudioMaterialMedia, "sha256"> }
   | { kind: "tool"; tool: Pick<ToolArtifact, "description" | "inputKind"> & { presetCount: number } }
 );
 
 export type MaterialDetail =
+  | { entry: MaterialSummary & { kind: "score" }; score: { artifact: ScoreArtifact; document: ScoreDocument } }
   | { entry: MaterialSummary & { kind: "midi" }; midi: ParsedMidiArtifact }
   | { entry: MaterialSummary & { kind: "audio" } }
   | { entry: MaterialSummary & { kind: "tool" }; presets: ToolPresetSummary[] };
@@ -48,6 +54,7 @@ export type MaterialDetail =
 export interface MaterialPage { entries: MaterialSummary[]; total: number; offset: number; query?: string; kind?: MaterialKind }
 
 type MaterialRecord = MaterialBase & { sourceSessionId: string; sourceArtifactId: string } & (
+  | { kind: "score"; artifact: ScoreArtifact }
   | { kind: "midi"; artifact: MidiArtifact }
   | { kind: "audio"; media: AudioMaterialMedia }
   | { kind: "tool"; artifact: ToolArtifact; presetCount: number }
@@ -65,7 +72,7 @@ function sourceKey(sessionId: string, ref: MaterialArtifactRef): string {
 function root(key: string): string { return `${MATERIAL_LIBRARY_ROOT}/${key}`; }
 function keys(key: string) {
   const entry = root(key);
-  return { meta: `${entry}/item.json`, content: `${entry}/content`, presets: `${entry}/presets` };
+  return { meta: `${entry}/item.json`, content: `${entry}/content`, original: `${entry}/original`, presets: `${entry}/presets` };
 }
 
 function keyForId(id: string): string {
@@ -93,6 +100,7 @@ async function readRecord(directory: string, key: string): Promise<MaterialRecor
       record.kind !== "audio" && (record.artifact.id !== record.sourceArtifactId || record.artifact.sessionId !== record.sourceSessionId) ||
       record.kind === "tool" && (!Number.isSafeInteger(record.presetCount) || record.presetCount < 0 ||
         typeof record.artifact.description !== "string" || (record.artifact.inputKind !== "midi" && record.artifact.inputKind !== "none")) ||
+      record.kind === "score" && !isScoreArtifact(record.artifact) ||
       record.kind === "midi" && (!Number.isSafeInteger(record.artifact.noteCount) || record.artifact.noteCount < 1 ||
         !Number.isFinite(record.artifact.durationBeats) || record.artifact.durationBeats <= 0)) throw new MaterialLibraryError();
   return record;
@@ -101,6 +109,7 @@ async function readRecord(directory: string, key: string): Promise<MaterialRecor
 function summarize(record: MaterialRecord): MaterialSummary {
   const { id, label, version, savedAt, origin, kind } = record;
   const base = { id, label, version, savedAt, origin };
+  if (kind === "score") return { ...base, kind, score: scoreArtifactSummary(record.artifact) };
   if (kind === "midi") {
     const { noteCount, durationBeats } = record.artifact;
     return { ...base, kind, midi: { noteCount, durationBeats } };
@@ -146,15 +155,25 @@ export async function saveLibraryMaterial(directory: string, input: {
     };
     await assertSource();
     const existing = await readRecord(directory, key);
-    if (existing) return summarize(existing);
-    const { content, presets, meta } = keys(key);
+    const { content, original, presets, meta } = keys(key);
+    if (existing) {
+      if (existing.kind === 'score') await readRetainedScoreMaterial(directory, { document: content, original }, existing.artifact, signal);
+      await assertSource();
+      return summarize(existing);
+    }
     // An interrupted save may leave references without a published owner.
     await removeStoredTree(directory, root(key));
     const base = { id: createStorageId(`material_${key}`), sourceSessionId: sessionId, sourceArtifactId: ref.id, savedAt: new Date().toISOString() };
     const source = { sessionId, artifactId: ref.id };
     let record: MaterialRecord;
     try {
-      if (ref.kind === "midi") {
+      if (ref.kind === "score") {
+        const artifact = await retainScoreMaterial(transaction, directory, sessionId, ref.id, { document: content, original }, signal);
+        const version = artifact.version.number;
+        record = { ...base, kind: ref.kind, label: label ?? artifact.label, version, artifact,
+          origin: artifact.source.kind === 'library' ? artifact.source.origin : { ...source, version, createdAt: artifact.createdAt,
+            sourceLabel: artifact.source.kind === 'mcp' ? artifact.source.clientName : artifact.source.kind === 'model' ? 'AI-generated score' : 'Score editor' } };
+      } else if (ref.kind === "midi") {
         const artifact = await retainMidiMaterial(transaction, directory, sessionId, ref.id, content, signal);
         const version = midiArtifactVersion(artifact).number;
         record = { ...base, kind: ref.kind, label: label ?? artifact.label, version, artifact,
@@ -219,9 +238,11 @@ async function requireRecord(directory: string, id: string): Promise<MaterialRec
 export async function inspectLibraryMaterial(directory: string, id: string, signal: AbortSignal): Promise<MaterialDetail> {
   const record = await requireRecord(directory, id);
   const entry = summarize(record);
-  const { content, presets } = keys(keyForId(id));
+  const { content, original, presets } = keys(keyForId(id));
   let detail: MaterialDetail;
-  if (entry.kind === "midi" && record.kind === "midi") {
+  if (entry.kind === "score" && record.kind === "score") {
+    detail = { entry, score: await readRetainedScoreMaterial(directory, { document: content, original }, record.artifact, signal) };
+  } else if (entry.kind === "midi" && record.kind === "midi") {
     detail = { entry, midi: await readRetainedMidiMaterial(directory, content, record.artifact, signal) };
   } else if (entry.kind === "tool" && record.kind === "tool") {
     detail = { entry, presets: await listRetainedToolPresets(directory, presets, record.sourceArtifactId, MATERIAL_PAGE_SIZE) };
@@ -270,7 +291,7 @@ export async function cloneLibraryMaterial(directory: string, input: {
   id: string; sessionId: string; projectKey?: string; signal: AbortSignal; assertCurrent: CurrentCheck;
 }): Promise<MaterialArtifactRef> {
   const { id, sessionId, projectKey, signal } = input;
-  const { content, presets } = keys(keyForId(id));
+  const { content, original, presets } = keys(keyForId(id));
   return withStorageTransaction(directory, async transaction => {
     const record = await requireRecord(directory, id);
     const identity = record.kind === "audio" ? record.media : record.artifact;
@@ -287,7 +308,9 @@ export async function cloneLibraryMaterial(directory: string, input: {
       throwIfAborted(signal);
       input.assertCurrent();
     } };
-    const copied = record.kind === "midi"
+    const copied = record.kind === "score"
+      ? await cloneScoreMaterial(transaction, directory, sessionId, { ...common, artifact: record.artifact, keys: { document: content, original } })
+      : record.kind === "midi"
       ? await cloneMidiMaterial(transaction, directory, sessionId, { ...common, artifact: record.artifact })
       : record.kind === "audio"
         ? await cloneAudioMaterial(transaction, directory, sessionId, { ...common, media: record.media })
@@ -295,4 +318,20 @@ export async function cloneLibraryMaterial(directory: string, input: {
           presetCount: record.presetCount, keys: { definition: content, presets } });
     return { kind: record.kind, id: copied.id };
   });
+}
+
+/** Original recovery is independent of the saved document body and source Session. */
+export async function libraryScoreOriginal(directory: string, id: string, signal: AbortSignal): Promise<{ metadata: import('./score-drafts.js').ScoreOriginalMetadata; bytes: Buffer } | undefined> {
+  const record = await requireRecord(directory, id);
+  if (record.kind !== 'score') throw new MaterialLibraryError();
+  const metadata = record.artifact.original;
+  if (!metadata) return undefined;
+  throwIfAborted(signal);
+  const key = keys(keyForId(id)).original;
+  if (!matchesMaterialContent(await storedEntry(directory, key), metadata)) throw new MaterialLibraryError();
+  const bytes = await readStoredBytes(directory, key);
+  if (bytes.length !== metadata.byteLength || createHash('sha256').update(bytes).digest('hex') !== metadata.sha256 ||
+      !isDeepStrictEqual(await requireRecord(directory, id), record)) throw new MaterialLibraryError();
+  throwIfAborted(signal);
+  return { metadata, bytes };
 }

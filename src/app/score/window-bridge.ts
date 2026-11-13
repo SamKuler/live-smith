@@ -9,6 +9,7 @@ import { scoreWindowError, type ScoreWindowState } from './window-state.js';
 import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
 import { createHostAbortController } from '../../runtime/host.js';
 import { assertJsonContentType, readJsonBody } from '../chat/chat-bridge-http.js';
+import { scoreMediaTypes } from '../../score/export-contracts.js';
 
 async function readImport(request: IncomingMessage): Promise<Buffer> {
   const declared = Number(request.headers['content-length']);
@@ -51,6 +52,18 @@ export async function startScoreWindowBridge(options: {
         try { name = decodeURIComponent(request.headers['x-score-filename']); } catch { throw new UiMessageError(uiMessage('Choose a valid score file name.')); }
         const state = await options.state.importFile(name, await readImport(request));
         if (!response.destroyed) { response.writeHead(200, { ...headers, 'Content-Type': 'application/json' }); response.end(JSON.stringify(state)); }
+        return;
+      }
+      if (request.method === 'GET' && url.pathname.startsWith('/original/')) {
+        const controller = createHostAbortController(), cancel = () => controller.abort(); response.once('close', cancel);
+        try {
+          const file = await options.state.exportOriginal(url.pathname.slice('/original/'.length), controller.signal);
+          if (!response.destroyed) {
+            response.writeHead(200, { ...headers, 'Content-Type': scoreMediaTypes[file.format], 'Content-Length': file.bytes.byteLength,
+              'X-Score-Filename': encodeURIComponent(file.name), 'X-Score-Format': file.format });
+            response.end(Buffer.from(file.bytes));
+          }
+        } finally { response.off('close', cancel); }
         return;
       }
       if (request.method === 'POST' && url.pathname === '/export/midi') {

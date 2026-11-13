@@ -212,6 +212,31 @@ test('file controls create, import raw bytes and switch drafts while stale snaps
   assert.equal(new Headers(h.uploadCall()!.options.headers).get('Content-Type'), 'application/octet-stream');
 });
 
+test('file publication actions submit only the saved draft revision and keep artifact versions separate from edits', async t => {
+  const h = await harness(t);
+  h.button('File').click(); h.button('Save version').click(); h.button('Save version').click();
+  const publish = await h.next('publish');
+  assert.deepEqual(publish.params, { draftId: 'first', expectedRevision: 0 });
+  const published = { id: 'score-version', version: { groupId: 'score-version', number: 1 }, documentRevision: 0 };
+  const initial = h.state(); initial.draft.published = published; initial.drafts[0]!.published = published;
+  h.reply(publish, initial);
+  await wait(() => !h.button('File').disabled);
+  assert.equal(h.dom.window.document.querySelector('.score-publication-state')!.textContent, 'v1');
+  h.button('File').click(); h.button('Save to Library').click();
+  const favorite = await h.next('favorite'); assert.deepEqual(favorite.params, publish.params);
+  h.reply(favorite, { ...h.state({ draft: initial.draft, drafts: initial.drafts }), favoriteId: 'material_a_saved' });
+  await wait(() => !h.button('File').disabled);
+  assert.ok(h.dom.window.document.querySelector('.score-publication-state')!.textContent!.includes('Saved to Library'));
+  await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
+  h.field<HTMLSelectElement>('pitch').value = 'F'; h.button('Set pitch').click();
+  const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0);
+  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  const edited = h.state(); edited.draft.published = published; h.reply(edit, edited);
+  await wait(() => !h.button('Undo').disabled);
+  assert.equal((h.dom.window.document.querySelector('.score-publication-state') as HTMLElement).hidden, true);
+  assert.equal(h.requests.filter(request => request.method === 'publish').length, 1);
+});
+
 test('File and Export keyboard navigation keeps selected notes unchanged while canvas arrows transpose', async t => {
   const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Set pitch').disabled);
   const key = (target: Element, value: string) => target.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));

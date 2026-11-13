@@ -10,12 +10,13 @@ import { createMidiArtifactAuthoringToolset, midiArtifactAuthoringTool } from ".
 import { createParameterArtifactToolset, parameterArtifactTools } from "../parameters/parameter-artifact-tools.js";
 import { createRequestPluginTools } from "../plugins/request-plugin-tools.js";
 import { createSessionArtifactToolset, sessionArtifactTools } from "../session/session-artifact-tools.js";
+import { createScoreArtifactToolset, scoreArtifactTools } from "../score/artifact-tools.js";
 
 export function sessionNativeTools(storageAvailable: boolean, readArrangementAudio: boolean) {
   return [...liveSmithTools({ readArrangementAudio,
     ...(storageAvailable ? { additionalActionSchemas: [midiArtifactImportActionSchema] } : {}) }),
     creativeBriefProposalTool,
-    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...parameterArtifactTools, ...interactiveTools] : [])];
+    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...scoreArtifactTools, ...parameterArtifactTools, ...interactiveTools] : [])];
 }
 
 /** Owns the same host-executable toolsets for internal and external callers. */
@@ -40,6 +41,8 @@ export async function createSessionToolRuntime(input: {
         ...(artifactSource?.kind === "tool" ? { revisionOf: artifactSource.id } : {}) }), createSessionArtifactToolset({ storageDirectory, sessionId, signal }),
         createMidiArtifactAuthoringToolset({ storageDirectory, sessionId, signal, actor: input.actor,
           ...(artifactSource?.kind === "midi" ? { revisionOf: artifactSource.id } : {}) }),
+        createScoreArtifactToolset({ storageDirectory, sessionId, signal, actor: input.actor, projectKey: input.projectKey, assertLiveSetCurrent,
+          ...(artifactSource?.kind === "score" ? { revisionOf: artifactSource.id } : {}) }),
         createParameterArtifactToolset({ context, storageDirectory, sessionId, signal, target, assertLiveSetCurrent,
           actor: input.actor, projectKey: input.projectKey,
           ...(artifactSource?.kind === "device-parameters" ? { revisionOf: artifactSource.id } : {}) })] : []),

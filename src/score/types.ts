@@ -15,6 +15,7 @@ export interface ScoreDocument {
   xml: string;
   midi?: MidiScoreBacking;
 }
+export type ScoreDocumentView = Pick<ScoreDocument, 'format' | 'version' | 'revision' | 'xml'>;
 
 export const WRITTEN_PITCH_STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const;
 export interface WrittenPitch { step: typeof WRITTEN_PITCH_STEPS[number]; alter?: number; octave: number }

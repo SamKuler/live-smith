@@ -4,7 +4,7 @@
 
 Live Smith is an AI assistant inside Ableton Live. Start from a track, Clip or
 device, ask for a change, and follow its plan and results in the conversation.
-Conversations, saved MIDI, audio results, device snapshots and interactive tools
+Conversations, saved MIDI, scores, audio results, device snapshots and interactive tools
 stay together in Sessions.
 
 [Download](https://github.com/SamKuler/live-smith/releases/latest) · [Get started](#getting-started) · [User guide](docs/USER_GUIDE.md) · [Model connections](docs/MODEL_PROVIDERS.md)
@@ -21,11 +21,14 @@ stay together in Sessions.
 - **Build reusable MIDI tools.** Ask the model for a generator or transformer
   with its own controls. Run it locally, refine a preview and save the MIDI you
   want to keep.
+- **Write and edit notation.** Open the independent score editor, create or import
+  MIDI and MusicXML, edit staff notation or guitar TAB, and export MIDI, MusicXML,
+  PDF or SVG. Ask the model to create or revise saved score versions.
 - **Explore device settings.** Capture parameter snapshots, compare variations,
   apply a saved version, and restore the previous values after listening.
 - **Keep useful versions.** Save MIDI and audio results as artifacts, compare
   MIDI revisions, export files, or use a saved version as the source for more work.
-  Keep exact MIDI, audio and tool versions in Material Library for other Sessions.
+  Keep exact MIDI, score, audio and tool versions in Material Library for other Sessions.
 - **Generate and process audio.** Connect optional music, sound-effect and stem
   separation services, then preview and import their saved results.
 - **Extend your workflow.** Add musical instructions through Skills, connect

@@ -4,6 +4,7 @@
 @import "./components/focus.css";
 @import "./components/controls.css";
 @import "./components/midi-preview.css";
+@import "./score.css";
 @import "./components/disclosures.css";
 @import "./components/auth.css";
 @import "./components/mcp-service.css";
@@ -2079,8 +2080,8 @@ details.timeline-item > .timeline-content {
 .artifact-controls { @apply m-0 grid min-w-0 gap-3 border-0 p-0; }
 .artifact-search { padding: 0 4px; }
 .artifact-search > span { @apply text-small text-muted; }
-.artifact-filters { display: flex; gap: 2px; }
-.artifact-filters button { flex: 1; min-width: 0; padding: 4px 3px; border-color: transparent; background: transparent; font-size: 12px; }
+.artifact-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.artifact-filters button { flex: 0 0 auto; min-width: 0; padding: 4px 8px; white-space: nowrap; border-color: transparent; background: transparent; font-size: 12px; }
 .artifact-filters button[aria-pressed="true"] { background: var(--color-pane-raised); color: var(--color-text); }
 .artifact-page-controls, .artifact-actions { @apply flex flex-wrap items-center gap-2; }
 .artifact-page-controls button { @apply text-small; }

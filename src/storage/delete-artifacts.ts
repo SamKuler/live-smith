@@ -1,3 +1,4 @@
+import { listScoreArtifactRecords, removeScoreArtifactFiles } from './score-artifacts.js';
 import { artifactKey, artifactVersion, isArtifactRef, type ArtifactRef, type ArtifactVersion } from "../agent/artifact-contracts.js";
 import { readSessionArtifactDeletions, recordSessionArtifactDeletions } from "./artifact-deletions.js";
 import { listAudioAssetRecords, removeAudioAssetFiles } from "./audio-assets.js";
@@ -22,7 +23,8 @@ export async function deleteStoredSessionArtifacts(directory: string, sessionId:
     const { kind } = input.artifact;
     const previous = await readSessionArtifactDeletions(directory, sessionId);
     let records: VersionRecord[];
-    if (kind === "midi") records = await listMidiArtifactRecords(directory, sessionId);
+    if (kind === "score") records = await listScoreArtifactRecords(directory, sessionId);
+    else if (kind === "midi") records = await listMidiArtifactRecords(directory, sessionId);
     else if (kind === "tool") records = await listToolArtifactRecords(directory, sessionId);
     else if (kind === "device-parameters") records = await listDeviceParameterArtifactRecords(directory, sessionId);
     else records = [...await listSavedAudioArtifactRecords(directory, sessionId),
@@ -44,7 +46,8 @@ export async function deleteStoredSessionArtifacts(directory: string, sessionId:
 }
 
 async function removeFiles(transaction: StorageTransactionContext, directory: string, sessionId: string, artifact: ArtifactRef): Promise<void> {
-  if (artifact.kind === "midi") await removeMidiArtifactFiles(transaction, directory, sessionId, artifact.id);
+  if (artifact.kind === "score") await removeScoreArtifactFiles(transaction, directory, sessionId, artifact.id);
+  else if (artifact.kind === "midi") await removeMidiArtifactFiles(transaction, directory, sessionId, artifact.id);
   else if (artifact.kind === "tool") await removeToolArtifactFiles(transaction, directory, sessionId, artifact.id);
   else if (artifact.kind === "device-parameters") await removeDeviceParameterArtifactFiles(transaction, directory, sessionId, artifact.id);
   else if (artifact.id.startsWith("audio_artifact_")) await removeSavedAudioArtifactFiles(transaction, directory, sessionId, artifact.id);
@@ -76,14 +79,16 @@ async function artifactFilesRemaining(directory: string, sessionId: string): Pro
     const query = database.prepare("SELECT path FROM entries WHERE preserved=0 AND path>=? AND path<?");
     const roots = [
       ["live-smith-midi", "midi"], ["live-smith-audio", "audio"], ["live-smith-audio-artifacts", "audio"],
-      ["live-smith-device-parameters", "device-parameters"], ["live-smith-tool-artifacts", "tool"],
+      ["live-smith-score-artifacts", "score"], ["live-smith-device-parameters", "device-parameters"], ["live-smith-tool-artifacts", "tool"],
     ] as const;
     for (const [root, kind] of roots) {
       const prefix = `${root}/${sessionId}/`;
       for (const entry of query.iterate(prefix, `${root}/${sessionId}0`)) {
         const relative = String(entry.path).slice(prefix.length);
         let id: string | undefined;
-        if (kind === "tool") {
+        if (kind === "score") {
+          id = /^(?:versions|documents)\/([^/]+)\.json$/u.exec(relative)?.[1] ?? /^originals\/([^/]+)\.bin$/u.exec(relative)?.[1];
+        } else if (kind === "tool") {
           id = /^(?:versions|definitions)\/([^/]+)\.json$/u.exec(relative)?.[1] ??
             /^presets\/([^/]+)\//u.exec(relative)?.[1];
         } else if (!relative.includes("/")) {

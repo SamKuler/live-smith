@@ -1,3 +1,4 @@
+import { subscribeMaterialLibraryInvalidations } from '../../../src/app/session/material-library-events.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,6 +13,8 @@ import { createSession, setSessionArchived } from '../../../src/storage/sessions
 import { readScoreDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
 import { StorageCommitOutcomeUnknownError } from '../../../src/storage/persistence.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
+import { listScoreArtifacts, publishScoreDraftVersion, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { listLibraryMaterials, inspectLibraryMaterial, MATERIAL_LIBRARY_ROOT } from '../../../src/storage/material-library.js';
 import { interceptStoredWrites, interceptStoredMutationSetup } from '../../storage/support/sqlite-fault-test-helpers.js';
 
 async function harness(t: test.TestContext) {
@@ -35,7 +38,7 @@ test('a new piano draft has two staves and completed edits and history survive r
   await h.state.operate('history', { ...h.input(), direction: 'undo' });
   assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.kind, 'rest');
   await h.state.operate('history', { ...h.input(), direction: 'redo' });
-  const reopened = await createScoreWindowState({ ...h.options, draftId: next.draft.id }); t.after(() => reopened.close());
+  const reopened = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: next.draft.id } }); t.after(() => reopened.close());
   assert.equal(inspectScoreDocument(reopened.snapshot().workspace.document).notes[0]!.midiPitch, 60);
 });
 
@@ -57,6 +60,25 @@ test('MIDI import owns the supplied bytes and saves source events without exposi
   for (const input of [{ ...h.input(), draftId: 'other' }, { ...h.input(), expectedRevision: 0 }, { ...h.input(), xml: '<score/>' }]) {
     await assert.rejects(h.state.exportMidi(input));
   }
+});
+
+for (const [name, expected] of [
+  ['a'.repeat(140) + '.XML', 'a'.repeat(140) + '.XML'],
+  [('e\u0301🎼').repeat(50) + '.MusicXML', ('e\u0301🎼').repeat(50) + '.MusicXML'],
+  ['a'.repeat(248) + '🎼tail.XML', 'a'.repeat(248) + '🎼t.XML'],
+  ['a'.repeat(250) + '🎼.XML', 'a'.repeat(250) + '.XML'],
+  ['folder\\segment:score.XML', 'folder_segment_score.XML'],
+  ['score\u0085\u200e.XML', 'score__.XML'],
+]) test(`original export preserves safe names and bounds unsafe names: ${JSON.stringify(name)}`, async t => {
+  const h = await harness(t), bytes = Buffer.from(h.state.snapshot().workspace.document.xml);
+  const imported = await h.state.importFile(name!, bytes);
+  const retained = await readScoreOriginal(h.directory, h.session.id, imported.draft.id);
+  assert.equal(retained!.metadata.name, name);
+  const exported = await h.state.exportOriginal(imported.draft.id);
+  assert.equal(exported.name, expected);
+  assert.ok(exported.name.length <= 255);
+  assert.equal(exported.format, 'musicxml');
+  assert.deepEqual(exported.bytes, bytes);
 });
 
 test('MIDI recovery export uses unsaved in-memory notes without retrying storage or changing history', async t => {
@@ -99,6 +121,78 @@ test('edit replies return exact selected identities without moving selection in 
   assert.equal('edit' in h.state.snapshot(), false);
   assert.equal('edit' in await h.state.operate('state', {}), false);
   assert.equal('midi' in result.workspace.document, false);
+});
+
+test('publishing and favoriting exact draft revisions preserve immutable versions and expose only view metadata', async t => {
+  const h = await harness(t);
+  await h.edit('C');
+  const first = await h.state.operate('publish', h.input()), published = first.draft.published!;
+  assert.equal(published.version.number, 1); assert.equal(published.documentRevision, 1);
+  assert.deepEqual(Object.keys(published).sort(), ['documentRevision', 'id', 'version']);
+  assert.equal('pendingPublication' in first.draft, false); assert.equal('lastPublished' in first.draft, false);
+  assert.equal((await h.state.operate('publish', h.input())).draft.published!.id, published.id);
+  await h.edit('D');
+  assert.equal(inspectScoreDocument((await readScoreArtifact(h.directory, h.session.id, published.id)).document).notes[0]!.midiPitch, 60);
+  const favorited = await h.state.operate('favorite', h.input());
+  assert.equal(favorited.draft.published!.version.number, 2); assert.equal(favorited.draft.published!.version.derivedFromId, published.id);
+  const item = await inspectLibraryMaterial(h.directory, favorited.favoriteId!, new AbortController().signal);
+  assert.equal(item.entry.kind, 'score'); assert.ok('score' in item);
+  assert.equal(inspectScoreDocument(item.score.document).notes[0]!.midiPitch, 62);
+  assert.equal((await h.state.operate('favorite', h.input())).favoriteId, favorited.favoriteId);
+  assert.equal((await listScoreArtifacts(h.directory, h.session.id)).artifacts.length, 2);
+});
+
+test('opening an immutable score preserves an edited draft and reuses only an unchanged working copy', async t => {
+  const h = await harness(t); await h.edit('C');
+  const first = await h.state.operate('publish', h.input()), artifactId = first.draft.published!.id, editedDraftId = first.draft.id;
+  await h.edit('D');
+  const opened = await h.state.operate('open_artifact', { artifactId });
+  assert.notEqual(opened.draft.id, editedDraftId); assert.equal(inspectScoreDocument(opened.workspace.document).notes[0]!.midiPitch, 60);
+  assert.equal((await h.state.operate('open_artifact', { artifactId })).draft.id, opened.draft.id);
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, editedDraftId)).document).notes[0]!.midiPitch, 62);
+  await h.state.operate('open', { draftId: editedDraftId });
+  const resumed = await h.state.operate('publish', h.input());
+  assert.equal(resumed.draft.published!.version.number, 2); assert.equal(resumed.draft.published!.version.groupId, artifactId);
+  await assert.rejects(h.state.operate('publish', { ...h.input(), expectedRevision: 0 }));
+  assert.equal((await listScoreArtifacts(h.directory, h.session.id)).artifacts.length, 2);
+});
+
+test('an unknown version publication reconciles before later autosave without republishing the new edit', async t => {
+  const h = await harness(t); await h.edit('C');
+  let publishing = false, failed = false;
+  const restore = interceptStoredWrites(t, {
+    beforeWrite(write) { if (write.key.includes('live-smith-score-artifacts/') && write.key.includes('/versions/')) publishing = true; },
+    afterCommit() { if (publishing && !failed) { failed = true; throw new Error('lost publication acknowledgement'); } },
+  });
+  try { await assert.rejects(h.state.operate('publish', h.input()), StorageCommitOutcomeUnknownError); }
+  finally { restore(); }
+  assert.equal(failed, true);
+  await h.edit('D');
+  const artifacts = (await listScoreArtifacts(h.directory, h.session.id)).artifacts;
+  assert.equal(artifacts.length, 1);
+  assert.equal(inspectScoreDocument((await readScoreArtifact(h.directory, h.session.id, artifacts[0]!.id)).document).notes[0]!.midiPitch, 60);
+  const stored = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
+  assert.equal(stored.summary.pendingPublication, undefined); assert.equal(stored.summary.lastPublished!.id, artifacts[0]!.id);
+  assert.equal(inspectScoreDocument(stored.document).notes[0]!.midiPitch, 62);
+});
+
+test('autosave discovers a peer publication reservation and preserves the original compare-and-swap revision', async t => {
+  const h = await harness(t); await h.edit('C');
+  const peer = await createScoreWindowState(h.options); t.after(() => peer.close());
+  const initial = peer.snapshot();
+  await peer.operate('edit', { draftId: initial.draft.id, expectedRevision: initial.draft.revision,
+    edits: [{ type: 'set-pitch', noteId: h.firstId(), pitch: { step: 'G', octave: 4 } }] });
+  let publishing = false, failed = false;
+  const restore = interceptStoredWrites(t, {
+    beforeWrite(write) { if (write.key.includes('live-smith-score-artifacts/') && write.key.includes('/versions/')) publishing = true; },
+    afterCommit() { if (publishing && !failed) { failed = true; throw new Error('lost publication acknowledgement'); } },
+  });
+  try { await assert.rejects(publishScoreDraftVersion(h.directory, h.session.id, initial.draft.id, { expectedRevision: 2, label: 'Peer' }), StorageCommitOutcomeUnknownError); }
+  finally { restore(); }
+  await assert.rejects(h.edit('D'), /revision changed/);
+  assert.equal(h.state.snapshot().saveState, 'unsaved');
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.midiPitch, 62);
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document).notes[0]!.midiPitch, 67);
 });
 
 test('failed save keeps the edit and its undo history in memory until an exact retry succeeds', async t => {
@@ -178,4 +272,36 @@ test('close drains an already admitted save and later archive prevents publicati
   await setSessionArchived(h.directory, h.session.id, true);
   await assert.rejects(second.operate('create', { title: 'Denied', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }), /Session/);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+});
+
+
+for (const outcome of ['success', 'unknown', 'rejected'] as const) test(`Library notifications follow a score favorite storage outcome: ${outcome}`, async t => {
+  const h = await harness(t); await h.edit('C'); await h.state.operate('publish', h.input());
+  const observed: Array<Promise<string[]>> = [];
+  const unsubscribe = subscribeMaterialLibraryInvalidations(h.directory, () => {
+    observed.push(listLibraryMaterials(h.directory, { offset: 0, signal: new AbortController().signal }).then(page => page.entries.map(entry => entry.id)));
+  });
+  t.after(unsubscribe);
+  let attempted = false;
+  const restore = interceptStoredWrites(t, {
+    beforeWrite(write) {
+      if (!write.key.startsWith(MATERIAL_LIBRARY_ROOT + '/')) return;
+      assert.equal(observed.length, 0, 'Library reads cannot start before the storage outcome');
+      attempted = true;
+      if (outcome === 'rejected') throw new Error('Library write rejected');
+    },
+    afterCommit(writes) {
+      if (outcome === 'unknown' && writes.some(write => write.key.startsWith(MATERIAL_LIBRARY_ROOT + '/') && write.key.endsWith('/item.json'))) throw new Error('Library receipt lost');
+    },
+  });
+  let favoriteId: string | undefined;
+  try {
+    if (outcome === 'success') favoriteId = (await h.state.operate('favorite', h.input())).favoriteId;
+    else await assert.rejects(h.state.operate('favorite', h.input()), outcome === 'unknown' ? StorageCommitOutcomeUnknownError : /Library write rejected/);
+  } finally { restore(); }
+  assert.equal(attempted, true);
+  const committed = await listLibraryMaterials(h.directory, { offset: 0, signal: new AbortController().signal });
+  assert.equal(observed.length, outcome === 'rejected' ? 0 : 1);
+  assert.equal(committed.total, outcome === 'rejected' ? 0 : 1);
+  if (outcome !== 'rejected') assert.deepEqual(await observed[0], [favoriteId ?? committed.entries[0]!.id]);
 });

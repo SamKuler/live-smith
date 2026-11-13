@@ -248,3 +248,10 @@ test('invalid structural documents and unsafe identities cannot publish storage 
   await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: '../escape', document }));
   assert.deepEqual(await listStoredEntries(h.directory, SCORE_DRAFT_ROOT), []);
 });
+
+test('draft creation keeps the original byte-array admission boundary before reserving ownership', async t => {
+  const h = await setup(t), document = emptyScore();
+  await assert.rejects(createScoreDraft(h.directory, h.session.id, { id: 'invalid-original', document,
+    original: { name: 'source.xml', mediaType: 'application/xml', bytes: document.xml as unknown as Uint8Array } }));
+  assert.deepEqual(await listScoreDrafts(h.directory, h.session.id), []);
+});

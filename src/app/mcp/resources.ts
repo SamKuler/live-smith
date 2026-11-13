@@ -12,6 +12,8 @@ import { readDeviceParameterArtifact } from "../../storage/device-parameter-arti
 import { isSafeStorageId } from "../../storage/id.js";
 import type { McpServerClient } from "../../storage/mcp-server-auth.js";
 import { midiArtifactExport } from "../../storage/midi-artifacts.js";
+import { readScoreArtifact, readScoreArtifactOriginal } from "../../storage/score-artifacts.js";
+import { scoreFileName, scoreMediaTypes } from "../../score/export-contracts.js";
 import type { SessionFileExport } from "../../storage/file-export.js";
 import { appendSessionEvent, loadConsumedAttachmentIds } from "../../storage/events.js";
 import { invalidateSessionState } from "../session/session-state-events.js";
@@ -31,20 +33,25 @@ export async function listMcpResources(directory: string, client: McpServerClien
   await requireMcpSession(directory, client);
   const catalog = await readSessionArtifactCatalog({ storageDirectory: directory, sessionId: client.sessionId, signal, includeHostMidi: true });
   return { resources: [
-    ...catalog.artifacts.filter(artifact => artifact.ref.kind !== "tool").map(artifact => ({ uri: mcpResourceUri(client.sessionId, artifact.ref.kind, artifact.ref.id), name: artifact.label,
-      mimeType: artifact.ref.kind === "midi" ? "audio/midi" : artifact.ref.kind === "audio" ? artifact.audio!.mediaType : "application/json" })),
+    ...catalog.artifacts.filter(artifact => artifact.ref.kind !== "tool").flatMap(artifact => [
+      { uri: mcpResourceUri(client.sessionId, artifact.ref.kind, artifact.ref.id), name: artifact.label,
+        mimeType: artifact.ref.kind === "midi" ? "audio/midi" : artifact.ref.kind === "audio" ? artifact.audio!.mediaType : artifact.ref.kind === "score" ? scoreMediaTypes.musicxml : "application/json" },
+      ...(artifact.ref.kind === "score" && artifact.score?.original ? [{ uri: mcpResourceUri(client.sessionId, 'score-original', artifact.ref.id),
+        name: artifact.score.original.name, mimeType: artifact.score.original.mediaType }] : []),
+    ]),
     ...(await listSessionAttachments(directory, client.sessionId)).map(attachment => ({ uri: mcpResourceUri(client.sessionId, "attachment", attachment.id), name: attachment.fileName, mimeType: attachment.mediaType })),
   ] };
 }
 export async function readMcpResourceBytes(directory: string, client: McpServerClient, uri: string, signal: AbortSignal) {
   await requireMcpSession(directory, client);
-  const match = /^livesmith:\/\/sessions\/([^/]+)\/artifacts\/(midi|audio|device-parameters|attachment)\/([^/]+)$/u.exec(uri);
+  const match = /^livesmith:\/\/sessions\/([^/]+)\/artifacts\/(midi|audio|score|score-original|device-parameters|attachment)\/([^/]+)$/u.exec(uri);
   if (!match || match[1] !== client.sessionId || !isSafeStorageId(match[3])) throw new Error("Resource is unavailable in this Session.");
   const id = match[3];
   // Inline resources use the same verified export boundary as downloads.
-  if (match[2] === "midi" || match[2] === "audio" || match[2] === "attachment") {
+  if (match[2] === "midi" || match[2] === "audio" || match[2] === "attachment" || match[2] === "score" || match[2] === "score-original") {
     const file = match[2] === "midi" ? await midiArtifactExport(directory, client.sessionId, id)
       : match[2] === "audio" ? await sessionAudioArtifactExport(directory, client.sessionId, id)
+      : match[2] === "score" || match[2] === "score-original" ? await scoreResourceFile(directory, client.sessionId, id, match[2] === "score-original", signal)
       : await sessionAttachmentExport(directory, client.sessionId, id);
     if (file.byteLength > 512 * 1024) throw new Error("Resource exceeds the inline response limit.");
     const stream = await file.open(signal);
@@ -82,14 +89,28 @@ export async function readMcpResource(directory: string, client: McpServerClient
 
 async function mcpResourceExport(directory: string, client: McpServerClient, uri: string, signal: AbortSignal): Promise<SessionFileExport> {
   await requireMcpSession(directory, client);
-  const match = /^livesmith:\/\/sessions\/([^/]+)\/artifacts\/(midi|audio|device-parameters|attachment)\/([^/]+)$/u.exec(uri);
+  const match = /^livesmith:\/\/sessions\/([^/]+)\/artifacts\/(midi|audio|score|score-original|device-parameters|attachment)\/([^/]+)$/u.exec(uri);
   if (!match || match[1] !== client.sessionId || !isSafeStorageId(match[3])) throw new Error("Resource is unavailable in this Session.");
   const id = match[3];
   if (match[2] === "midi") return midiArtifactExport(directory, client.sessionId, id);
   if (match[2] === "audio") return sessionAudioArtifactExport(directory, client.sessionId, id);
   if (match[2] === "attachment") return sessionAttachmentExport(directory, client.sessionId, id);
+  if (match[2] === "score" || match[2] === "score-original") return scoreResourceFile(directory, client.sessionId, id, match[2] === "score-original", signal);
   const { bytes, mimeType, name } = await readMcpResourceBytes(directory, client, uri, signal);
   return { fileName: name, mediaType: mimeType, byteLength: bytes.byteLength, open: async () => Readable.from([bytes]) };
+}
+
+async function scoreResourceFile(directory: string, sessionId: string, id: string, original: boolean, signal: AbortSignal): Promise<SessionFileExport> {
+  if (original) {
+    const source = await readScoreArtifactOriginal(directory, sessionId, id, signal);
+    if (!source) throw new Error('The original score file is unavailable.');
+    return { fileName: source.metadata.name, mediaType: source.metadata.mediaType, byteLength: source.bytes.byteLength,
+      open: async () => Readable.from([source.bytes]) };
+  }
+  const { artifact, document } = await readScoreArtifact(directory, sessionId, id, signal);
+  const bytes = Buffer.from(document.xml);
+  return { fileName: scoreFileName(artifact.label, 'musicxml'), mediaType: scoreMediaTypes.musicxml, byteLength: bytes.byteLength,
+    open: async () => Readable.from([bytes]) };
 }
 export async function handleMcpFileRequest(directory: string, client: McpServerClient, request: IncomingMessage, response: ServerResponse, signal: AbortSignal): Promise<boolean> {
   const url = new URL(request.url ?? "/", "http://127.0.0.1");

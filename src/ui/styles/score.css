@@ -93,7 +93,7 @@
   min-width: 0;
 }
 
-.score-canvas [data-note-id] {
+.score-canvas [data-note-id][role='button'] {
   cursor: pointer;
 }
 
@@ -106,3 +106,6 @@
   cursor: grab;
   touch-action: none;
 }
+.artifact-score-preview { display: grid; gap: var(--spacing-3); min-width: 0; }
+.artifact-score-preview-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--spacing-3); flex-wrap: wrap; }
+.artifact-score-preview .score-canvas-scroll { max-height: 70dvh; min-height: 160px; }

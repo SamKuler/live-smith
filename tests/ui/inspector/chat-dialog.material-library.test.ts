@@ -29,7 +29,7 @@ const copiedTool: SessionArtifact = { ref: { kind: "tool", id: "tool-copied" }, 
   sourceLabel: "Material Library", version: { groupId: "tool-copied", groupLabel: toolMaterial.label, number: 1 },
   tool: { description: "Builds harmony from MIDI.", inputKind: "midi" } };
 
-async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" = "en", midiPreview = midi) {
+async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" = "en", midiPreview = midi, activeSessionId = "session-1") {
   const state = stateFixture();
   state.openSettingsOnLoad = false;
   state.settings.uiLanguage = language;
@@ -73,7 +73,8 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
         return reply({ ...base, page: { offset, query, kind, total: filtered.length, entries: filtered.slice(offset, offset + 24) } });
       }
       case "inspect": {
-        const entry = available.find(entry => entry.id === input.id)!;
+        const entry = available.find(entry => entry.id === input.id);
+        if (!entry) return { ok: false, status: 404, json: async () => ({ error: "This Library item is unavailable." }) };
         return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi: midiPreview } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
       }
       case "use": {
@@ -86,13 +87,14 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
         return reply({ ...base, removed: true });
     }
   } });
+  if (activeSessionId !== state.activeSessionId) { h.click(`.session-entry[data-session-id="${activeSessionId}"] .session-row`); await h.settle(); }
   h.click("#artifactsShortcut"); h.click("#openArtifactsButton");
   const button = (label: string) => [...h.document.querySelectorAll<HTMLButtonElement>("#artifactLibrary button")]
     .find(node => node.textContent === label && !node.hidden);
   const click = (label: string) => { const target = button(label); assert.ok(target, label); target.click(); };
   const detail = () => h.document.querySelector(".artifact-detail")!;
   const waitButton = (label: string) => waitForCondition(() => Boolean(button(label) && !button(label)?.disabled), label);
-  return { h, state, requests, ownedReads, waveforms, button, click, detail, waitButton };
+  return { h, state, owner: activeSessionId, requests, ownedReads, waveforms, button, click, detail, waitButton, replaceMaterials: (entries: MaterialSummary[]) => { available = [...entries]; } };
 }
 
 test("favorite the visible version, preview retained MIDI without copying, and open the Session-owned copy", async () => {
@@ -237,15 +239,41 @@ for (const action of ['use', 'remove'] as const) test(`Library ${action} binds i
     await waitForCondition(() => detail().textContent?.includes('Wide voicings'), 'Expected browsing tool B');
     held.release();
     if (action === 'use') {
+      await waitForCondition(() => h.document.getElementById('status')!.textContent?.includes('Added “Lead line”'), 'Expected the copied source completion');
+      await waitButton('Use in this chat');
+      assert.deepEqual(ownedReads, []);
+      assert.match(detail().textContent!, /Chord tool/);
+      click('This chat'); await waitButton('Import into Live');
+      h.document.querySelector<HTMLButtonElement>('#artifactCatalog button[data-artifact-key="midi:midi-copied"]')!.click();
       await waitButton('Import into Live');
-      assert.deepEqual(ownedReads, ['midi-copied']);
-      assert.match(detail().textContent!, /Lead line/);
+      assert.equal(h.document.querySelectorAll('#artifactCatalog .artifact-open').length, 2);
+      assert.deepEqual(requests.find(request => request.action === 'use'), { action: 'use', sessionId: 'session-1', id: midiMaterial.id });
     } else {
       await waitButton('Use in this chat');
       assert.match(detail().textContent!, /Chord tool/);
       assert.equal(h.document.querySelectorAll('#artifactCatalog .artifact-open').length, 1);
     }
     assert.equal(requests.filter(request => request.action === action).length, 1);
+    assert.deepEqual(h.errors, []);
+  } finally { held.release(); h.close(); }
+});
+
+test('a delayed tool copy preserves the newly selected MIDI preview and remains in its chat', async () => {
+  const { h, requests, click, waitButton, detail } = await setup([toolMaterial, midiMaterial]);
+  const held = await holdLibrary(h, 'use');
+  try {
+    await waitButton('Remove from Library'); click('Material Library'); await waitButton('Use in this chat');
+    click('Use in this chat'); await held.started;
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${midiMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('[aria-label="Saved MIDI note preview"]')), 'Expected the newer MIDI preview');
+    held.release();
+    await waitForCondition(() => h.document.getElementById('status')!.textContent?.includes('Added “Chord tool”'), 'Expected the tool copy completion');
+    await waitButton('Use in this chat');
+    assert.match(detail().textContent!, /Lead line/);
+    assert.equal(commandCalls(h).some(call => (call.body as { kind?: string }).kind === 'open_tool'), false);
+    assert.deepEqual(requests.find(request => request.action === 'use'), { action: 'use', sessionId: 'session-1', id: toolMaterial.id });
+    click('This chat'); await waitButton('Import into Live');
+    assert.ok(h.document.querySelector('#artifactCatalog [data-artifact-key="tool:tool-copied"]'));
     assert.deepEqual(h.errors, []);
   } finally { held.release(); h.close(); }
 });
@@ -384,6 +412,249 @@ test("Library empty search restores its preview when the search field is cleared
     assert.equal(h.document.querySelector<HTMLInputElement>("#artifactSearch")!.value, "");
     assert.equal(h.document.querySelector<HTMLElement>(".artifact-list-feedback")!.hidden, true);
     assert.equal(h.document.querySelector(".artifact-workspace")!.classList.contains("has-detail"), true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+
+test('Library invalidation refreshes different Session views and preserves a retained selection and player', async () => {
+  const views = await Promise.all(['session-1', 'session-2'].map(owner => setup([midiMaterial, audioMaterial], 'en', midi, owner)));
+  try {
+    for (const view of views) {
+      await view.waitButton('Remove from Library'); view.click('Material Library'); await view.waitButton('Use in this chat');
+      view.h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+      await waitForCondition(() => Boolean(view.detail().querySelector('audio')), 'Expected retained audio');
+    }
+    const players = views.map(view => view.detail().querySelector('audio'));
+    const stateReads = views.map(view => view.h.calls.filter(call => new URL(call.url).pathname === '/state').length);
+    for (const view of views) {
+      view.replaceMaterials([toolMaterial, audioMaterial]);
+      view.h.emitServerEvent({ type: 'material_library_invalidated' });
+    }
+    for (const [index, view] of views.entries()) {
+      await waitForCondition(() => view.h.document.querySelectorAll('#artifactCatalog .artifact-open').length === 2 &&
+        Boolean(view.h.document.querySelector(`#artifactCatalog button[aria-label="${toolMaterial.label} · v2"]`)), 'Expected a peer Library write');
+      assert.equal(view.detail().querySelector('audio'), players[index]);
+      assert.equal(view.h.calls.filter(call => new URL(call.url).pathname === '/state').length, stateReads[index], 'Library notifications keep model and settings state reads unchanged');
+      const libraryReads = view.requests.length;
+      view.h.emitServerEvent({ type: 'global_state_invalidated' }); await view.h.settle();
+      assert.equal(view.requests.length, libraryReads, 'Settings refresh keeps Library reads unchanged');
+      assert.equal(view.h.document.querySelector(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.getAttribute('aria-current'), 'true');
+      assert.equal(view.requests.filter(request => request.action === 'list').at(-1)!.sessionId, view.owner);
+      view.replaceMaterials([toolMaterial]); view.h.emitServerEvent({ type: 'material_library_invalidated' });
+      await waitForCondition(() => Boolean(view.detail().textContent?.includes('Wide voicings')), 'Expected removed selection recovery');
+      assert.deepEqual(view.h.errors, []);
+    }
+  } finally { views.forEach(view => view.h.close()); }
+});
+
+test('Library changes refresh visible favorite status and defer hidden Library detail reads until reopening', async () => {
+  const view = await setup([midiMaterial]);
+  const { h, requests, click, waitButton } = view;
+  try {
+    await waitButton('Remove from Library');
+    view.replaceMaterials([]); h.emitServerEvent({ type: 'material_library_invalidated' });
+    await waitButton('Save to Library');
+    const statuses = requests.filter(request => request.action === 'status').length;
+    h.setServerState(view.state); h.emitServerEvent({ type: 'session_state_invalidated', sessionId: 'session-1' }); await h.settle();
+    assert.equal(requests.filter(request => request.action === 'status').length, statuses);
+    click('Material Library'); await h.settle(); h.click('#closeArtifactsButton');
+    const reads = requests.length;
+    view.replaceMaterials([toolMaterial]); h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.equal(requests.length, reads);
+    h.click('#openArtifactsButton'); await waitButton('Use in this chat');
+    assert.match(view.detail().textContent!, /Wide voicings/u);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+
+test('reconnecting a Library view reloads missed changes while keeping its retained preview', async () => {
+  const view = await setup([audioMaterial]); const { h, click, waitButton } = view;
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    const player = view.detail().querySelector('audio');
+    h.emitServerEventError(); view.replaceMaterials([audioMaterial, toolMaterial]); h.emitServerEventOpen();
+    await waitForCondition(() => Boolean(h.document.querySelector(`#artifactCatalog button[aria-label="${toolMaterial.label} · v2"]`)), 'Expected missed Library change after reconnect');
+    assert.equal(view.detail().querySelector('audio'), player);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+
+test('Session publication invalidation retains the current Library page before its Library write notification', async () => {
+  const entries = Array.from({ length: 26 }, (_, index) => ({ ...toolMaterial,
+    id: `material_${index.toString(16).padStart(64, '0')}_snapshot`, label: `Tool ${index + 1}` }));
+  const view = await setup(entries); const { h, click, waitButton, requests } = view;
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    click('Next page');
+    await waitForCondition(() => Boolean(view.detail().textContent?.includes('Tool 25')), 'Expected second Library page');
+    const reads = requests.filter(request => request.action === 'list').length;
+    h.emitServerEvent({ type: 'session_state_invalidated', sessionId: 'session-1' });
+    await waitForCondition(() => requests.filter(request => request.action === 'list').length > reads, 'Expected Session publication refresh');
+    await h.settle();
+    h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.ok(requests.filter(request => request.action === 'list').slice(reads).every(request => request.action === 'list' && request.offset === 24));
+    assert.match(view.detail().textContent!, /Tool 25/u);
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), 'Tool 25 · v2');
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+
+function libraryTools(count: number) {
+  return Array.from({ length: count }, (_, index) => ({ ...toolMaterial,
+    id: `material_${index.toString(16).padStart(64, '0')}_snapshot`, label: `Tool ${index + 1}` }));
+}
+
+for (const shift of ['new favorites', 'earlier deletion'] as const) test(`Library refresh retains an available selection shifted outside its page by ${shift}`, async () => {
+  const tools = libraryTools(24);
+  const initial = shift === 'new favorites' ? [...tools.slice(0, 23), audioMaterial] : [...tools, audioMaterial, midiMaterial];
+  const view = await setup(initial); const { h, click, waitButton, detail, requests } = view;
+  try {
+    await waitButton(shift === 'new favorites' ? 'Save to Library' : 'Remove from Library'); click('Material Library'); await waitButton('Use in this chat');
+    if (shift === 'earlier deletion') { click('Next page'); await waitButton('Use in this chat'); }
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected selected audio');
+    const player = detail().querySelector('audio'), body = detail().querySelector('.artifact-card');
+    const reads = requests.length;
+    view.replaceMaterials(shift === 'new favorites' ? [midiMaterial, ...initial] : initial.slice(1));
+    h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.equal(detail().querySelector('audio'), player);
+    assert.equal(detail().querySelector('.artifact-card'), body);
+    assert.equal(requests.filter(request => request.action === 'list').at(-1)?.offset, shift === 'new favorites' ? 0 : 24);
+    assert.deepEqual(requests.slice(reads).filter(request => request.action === 'inspect').map(request => request.action === 'inspect' && request.id), [audioMaterial.id]);
+    assert.equal(h.document.querySelector(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`), null);
+    view.replaceMaterials((shift === 'new favorites' ? [midiMaterial, ...initial] : initial.slice(1)).filter(entry => entry.id !== audioMaterial.id));
+    h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.equal(player!.isConnected, false);
+    assert.equal(detail().querySelector('audio'), null);
+    assert.ok(h.document.querySelector('#artifactCatalog button[aria-current="true"]'));
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test('explicit Library pages and filters choose from their destination after a retained selection moves off page', async () => {
+  const tools = libraryTools(23), initial = [...tools, audioMaterial];
+  const view = await setup(initial); const { h, click, waitButton, detail } = view;
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected audio selection');
+    const player = detail().querySelector('audio');
+    view.replaceMaterials([midiMaterial, toolMaterial, ...initial]);
+    h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.equal(detail().querySelector('audio'), player);
+    click('Next page'); await h.settle();
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), 'Tool 23 · v2');
+    assert.equal(player!.isConnected, false);
+    h.click('[data-artifact-kind="audio"]'); await h.settle();
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), `${audioMaterial.label} · v1`);
+    assert.ok(detail().querySelector('audio'));
+    h.input('#artifactSearch', 'unmatched'); await h.settle();
+    assert.equal(detail().querySelector('audio'), null);
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+for (const navigation of ['row', 'filter'] as const) test(`a stale Library membership response preserves a newer ${navigation} selection`, async () => {
+  const tools = libraryTools(23), initial = [...tools, audioMaterial];
+  const view = await setup(initial); const { h, click, waitButton, detail } = view;
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let holding = false;
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected audio selection');
+    const original = h.window.fetch;
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+      const input = new URL(String(target)).pathname === '/material-library' ? JSON.parse(String(init?.body)) : undefined;
+      if (!holding && input?.action === 'inspect' && input.id === audioMaterial.id) {
+        holding = true; const result = await original(target, init); started.resolve(); await release.promise; return result;
+      }
+      return original(target, init);
+    } });
+    view.replaceMaterials([midiMaterial, toolMaterial, ...initial.filter(entry => navigation === 'filter' || entry.id !== audioMaterial.id)]);
+    h.emitServerEvent({ type: 'material_library_invalidated' });
+    await Promise.race([started.promise, waitForCondition(() => holding, 'Expected exact selected-item read')]);
+    if (navigation === 'row') h.document.querySelector<HTMLButtonElement>('#artifactCatalog button[aria-label="Tool 2 · v2"]')!.click();
+    if (navigation === 'filter') h.click('[data-artifact-kind="tool"]');
+    await h.settle();
+    const body = detail().querySelector('.artifact-card');
+    const title = detail().querySelector('h2')?.textContent;
+    release.resolve(); await h.settle();
+    assert.equal(detail().querySelector('h2')?.textContent, title);
+    assert.equal(detail().querySelector('.artifact-card'), body);
+    assert.equal(detail().querySelector('audio'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { release.resolve(); h.close(); }
+});
+
+
+test('a failed exact Library lookup preserves its retained preview and retries without treating failure as removal', async () => {
+  const tools = libraryTools(23), initial = [...tools, audioMaterial];
+  const view = await setup(initial); const { h, click, waitButton, detail } = view;
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Use in this chat');
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected audio selection');
+    const player = detail().querySelector('audio'), original = h.window.fetch; let failed = false;
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+      const input = new URL(String(target)).pathname === '/material-library' ? JSON.parse(String(init?.body)) : undefined;
+      if (!failed && input?.action === 'inspect' && input.id === audioMaterial.id) {
+        failed = true; return { ok: false, status: 503, json: async () => ({ error: 'Lookup temporarily unavailable' }) };
+      }
+      return original(target, init);
+    } });
+    view.replaceMaterials([midiMaterial, ...initial]); h.emitServerEvent({ type: 'material_library_invalidated' });
+    await waitButton('Retry'); assert.equal(detail().querySelector('audio'), player);
+    click('Retry'); await h.settle();
+    assert.equal(detail().querySelector('audio'), player);
+    assert.equal(h.document.querySelector(`#artifactCatalog button[aria-label="${midiMaterial.label} · v1"]`) !== null, true);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+
+for (const change of ['type', 'search'] as const) test(`a shared ${change} change from This chat releases the prior Library selection`, async () => {
+  const view = await setup([midiMaterial, audioMaterial]); const { h, click, waitButton, detail, requests } = view;
+  try {
+    await waitButton('Remove from Library'); click('Material Library'); await waitButton('Use in this chat');
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected Library audio selection');
+    click('This chat'); await waitButton('Remove from Library');
+    if (change === 'type') h.click('[data-artifact-kind="midi"]');
+    else h.input('#artifactSearch', 'Lead line');
+    await h.settle();
+    await waitButton('Remove from Library');
+    const chatBody = detail().querySelector('.artifact-card');
+    assert.ok(chatBody);
+    h.emitServerEvent({ type: 'material_library_invalidated' }); await h.settle();
+    assert.equal(detail().querySelector('.artifact-card'), chatBody);
+    assert.ok(detail().querySelector('.midi-preview'));
+    const reads = requests.length;
+    click('Material Library'); await h.settle();
+    assert.equal(detail().querySelector('audio'), null);
+    assert.ok(detail().querySelector('.midi-preview'));
+    assert.equal(h.document.querySelectorAll('#artifactCatalog .artifact-open').length, 1);
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), `${midiMaterial.label} · v1`);
+    assert.deepEqual(requests.slice(reads).filter(request => request.action === 'inspect').map(request => request.action === 'inspect' && request.id), [midiMaterial.id]);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
+
+test('a scope round trip with the same shared query restores the retained Library selection', async () => {
+  const view = await setup([midiMaterial, audioMaterial]); const { h, click, waitButton, detail } = view;
+  try {
+    await waitButton('Remove from Library'); click('Material Library'); await waitButton('Use in this chat');
+    h.document.querySelector<HTMLButtonElement>(`#artifactCatalog button[aria-label="${audioMaterial.label} · v1"]`)!.click();
+    await waitForCondition(() => Boolean(detail().querySelector('audio')), 'Expected audio selection');
+    click('This chat'); await waitButton('Remove from Library');
+    click('Material Library'); await h.settle();
+    assert.ok(detail().querySelector('audio'));
+    assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), `${audioMaterial.label} · v1`);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });

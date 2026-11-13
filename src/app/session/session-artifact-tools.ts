@@ -8,12 +8,14 @@ import { midiArtifactView } from "../midi/midi-artifact-tools.js";
 import { defaultSessionArtifact, groupSessionArtifacts, readSessionArtifactCatalog, type SessionArtifact } from "./session-artifacts.js";
 import { readDeviceParameterArtifact } from "../../storage/device-parameter-artifacts.js";
 import { parameterArtifactView } from "../parameters/parameter-artifacts.js";
+import { readScoreArtifact } from "../../storage/score-artifacts.js";
+import { scoreArtifactView } from "../score/artifact-tools.js";
 
 export const sessionArtifactTools = [{
   type: "function",
   function: {
     name: "list_session_artifacts",
-    description: "List Session-owned MIDI, audio, device-parameter and interactive tool artifacts, including saved outputs whose tool result was not confirmed. Each work marks its primary or newest readable version with defaultForWork; exact artifactRef requests preserve that version. MIDI bytes are verified and unavailable files produce a warning; audio bytes are verified when consumed. Read MIDI with inspect_midi_artifact and parameter snapshots with inspect_device_parameter_artifact. Use create_midi_clip_from_artifact with a listed partId or explicit mergeParts to import MIDI. Parameter snapshots are compared and applied through their Artifact card. Listing does not run a Plugin or change Live.",
+    description: "List Session-owned MIDI, audio, scores, device-parameter and interactive tool artifacts, including saved outputs whose tool result was not confirmed. Each work marks its primary or newest readable version with defaultForWork; exact artifactRef requests preserve that version. MIDI bytes are verified and unavailable files produce a warning; audio bytes are verified when consumed. Read MIDI with inspect_midi_artifact, scores with inspect_score_artifact and parameter snapshots with inspect_device_parameter_artifact. Use create_midi_clip_from_artifact with a listed partId or explicit mergeParts to import MIDI. Parameter snapshots are compared and applied through their Artifact card. Listing does not run a Plugin or change Live.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
   },
 }, {
@@ -79,6 +81,13 @@ export function createSessionArtifactToolset(
               kind: "audio", artifactRef: artifact.ref.id, label: artifact.label, createdAt: artifact.createdAt,
               mediaType: artifact.audio!.mediaType, durationSeconds: artifact.audio!.durationSeconds, version,
             } });
+            continue;
+          }
+          if (artifact.ref.kind === "score") {
+            try {
+              const { artifact: saved } = await readScoreArtifact(input.storageDirectory, input.sessionId, artifact.ref.id, input.signal);
+              current.push({ artifact, revision: saved.sha256, view: scoreArtifactView(saved) });
+            } catch { throwIfAborted(input.signal); unavailableCount += 1; }
             continue;
           }
           try {

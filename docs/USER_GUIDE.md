@@ -201,15 +201,17 @@ this Session's complete saved catalog. Results are grouped and paginated after
 matching; opening a match selects its matching version. Clear the search to
 return to the full catalog. Type filters combine with search across the complete catalog before pagination. Searching does not call a model or audio provider.
 
-Select **Save to Library** in a MIDI, audio or tool version to keep that exact
+Select **Save to Library** in a MIDI, score, audio or tool version to keep that exact
 version in **Material Library** across chats and Live Sets. A tool favorite
 includes the presets saved to that version at the time. Open the Library to
 search by name, filter by type and preview a saved item. MIDI and audio
-favorites preserve the original files and their origin. Tool favorites keep a
-runnable definition and its presets.
+favorites preserve the original files and their origin. Score favorites retain
+the complete notation document, source performance and any imported original.
+Tool favorites keep a runnable definition and its presets.
 
 **Use in this chat** adds a Session-owned v1 and opens its artifact details.
-For a tool, it also opens the copied tool. Using the same favorite again in the
+For a tool, it also opens the copied tool. Scores provide **Edit in this chat**,
+which opens their copied version in the score editor. Using the same favorite again in the
 same chat selects its existing copy. The copy can have its own versions and
 preset edits. Later edits to the source presets and later tool versions leave
 the favorite's captured presets and version intact. You can remove a favorite
@@ -513,6 +515,19 @@ Shift 按八度移调。Command/Ctrl+Z 撤销，Command/Ctrl+Shift+Z 重做。�
 
 每次编辑自动保存到当前草稿。保存失败时保留当前内容，可选择 **重试保存**，或先导出
 当前乐谱。**重新载入已保存乐谱**用于恢复磁盘中的版本，放弃未保存修改前会要求确认。
+
+**文件 → 保存版本**将当前乐谱保存为所属对话的产物，再次修改并保存会生成下一版。
+原样保存会使用已经保存的版本。**收藏到素材库**收藏当前版本，可在其他对话中继续使用。
+从产物卡片打开编辑器时，会打开所选版本的工作副本；已有修改的草稿可从 **已保存乐谱**
+列表继续打开。素材库的 **在此对话中编辑**会先建立本对话的副本，再打开编辑器。
+
+对话中的 **产物**与**素材库**均可查看完整谱面并导出。导入过文件的乐谱还可在导出菜单
+选择 **原始文件**，取得导入时的内容。删除源对话后，素材库中的收藏及原件仍可使用；
+移除收藏会保留其他对话里的副本。
+
+可以在对话中要求 AI 生成五线谱或六线谱。选择乐谱产物的 **继续创作**后，AI 可以读取
+该版本的声部、音符和标注，再保存修改后的版本。人工草稿和已有版本保持独立。
+
 导出菜单提供 MIDI、MusicXML、SVG 和 PDF。后三种格式保留完整文档的标题、作者与受支持的
 谱面标注。MIDI 来源的草稿保留演奏偏移、力度和其他原始事件；MusicXML 来源的 MIDI 导出
 按谱面生成音符、延音、拍号、速度、支持的反复及显式踏板和乐器设置。未注明力度时使用

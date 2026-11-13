@@ -15,6 +15,7 @@ import { formatUiMessage } from '../../../src/i18n/ui-message.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { channelUrl, connectScoreWindow, scoreWindowFixture, waitForScore } from './support/window-fixture.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
 
 const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, pitch: { step, octave: 4 } }];
 const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
@@ -119,6 +120,22 @@ test('MIDI download admits only the authenticated selected revision and returns 
   }
   assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body })).status, 400);
   assert.deepEqual(h.state.snapshot(), beforeExport);
+});
+
+test('original download preserves imported XML bytes and its filename after notation edits', async t => {
+  const h = await scoreWindowFixture(t), bytes = Buffer.from(annotatedScore);
+  const imported = await h.state.importFile('原谱.XML', bytes);
+  await h.state.operate('edit', { ...selected(imported), edits: pitchEdit('melody') });
+  const before = h.state.snapshot();
+  const url = new URL(h.bridge.url); url.pathname = `/original/${imported.draft.id}`;
+  const response = await fetch(url);
+  assert.equal(response.status, 200); assert.equal(response.headers.get('x-score-format'), 'musicxml');
+  assert.equal(decodeURIComponent(response.headers.get('x-score-filename')!), '原谱.XML');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), bytes); assert.deepEqual(h.state.snapshot(), before);
+  const wrong = new URL(url); wrong.searchParams.set('token', 'foreign'); assert.equal((await fetch(wrong)).status, 403);
+  const stale = new URL(url); stale.pathname = '/original/other_draft'; assert.equal((await fetch(stale)).status, 400);
+  await h.state.operate('create', { title: 'New', kind: 'piano', measures: 1, meter: { beats: 4, beatType: 4 } });
+  assert.equal((await fetch(url)).status, 400);
 });
 
 test('abandoning a MIDI download cancels its projection without closing the editor', async t => {

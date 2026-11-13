@@ -16,6 +16,9 @@ import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery } from "../../app/session
 import { createParameterArtifactView } from "./parameter-artifacts.js";
 import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/parameters/contracts.js";
 import { formatUiMessage, type UiMessage } from "../../i18n/ui-message.js";
+import { artifactKindLabel } from "./artifact-summary.js";
+import { createSavedScorePreview } from "./score/preview.js";
+import { readOriginalScoreFile } from "./score/read-original.js";
 
 type DeleteScope = "version" | "group";
 type DeleteError = UiMessage | (() => string);
@@ -36,6 +39,8 @@ interface Dependencies {
   remove(input: { sessionId: string; artifact: ArtifactRef; scope: DeleteScope }, reportError: (message: DeleteError) => void): Promise<boolean>;
   transfer(kind: "export_artifact" | "attach_artifact", input: { sessionId: string; artifact: ArtifactRef }): Promise<boolean>;
   openTool?(input: { sessionId: string; toolArtifactId: string }): Promise<boolean>;
+  openScore?(input: { sessionId: string; artifactId: string }): Promise<boolean>;
+  originalScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string): string;
   useInChat(text: string): Promise<void>;
   resultActions: PluginResultActions;
   audioUrl(sessionId: string, id: string): string;
@@ -61,6 +66,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   let libraryConfirmation: AbortController | undefined;
   let materialPlayer: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
   let materialMidiPreview: ReturnType<typeof createMidiPreview> | undefined;
+  let materialScorePreview: ReturnType<typeof createSavedScorePreview> | undefined;
   const materialRows = new Map<string, HTMLButtonElement>();
   let revealedArtifact: SessionArtifact | undefined;
   let pending = false;
@@ -128,7 +134,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   content.addEventListener("keydown", (event) => { if (event.key === "Escape" && !chooser.hidden && workspace.classList.contains("catalog-open")) { event.preventDefault(); event.stopPropagation(); showCatalog(false); chooser.focus(); } });
   const filters = element("div", "artifact-filters"); filters.setAttribute("role", "group");
   bindings.attribute(filters, "aria-label", () => t("Artifact type"));
-  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["tool", "Tools"]] as const) {
+  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["score", "Score"], ["tool", "Tools"]] as const) {
     const filter = element("button", "secondary", () => t(title)); filter.type = "button"; filter.dataset.artifactKind = value;
     filter.setAttribute("aria-pressed", String(value === ""));
     filter.addEventListener("click", () => {
@@ -217,6 +223,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     const nextQuery = normalizeSearchQuery(search.value);
     if (nextQuery === query && !queryNeedsRead) return;
     cancelSearchTimer(); cancelListRead(); query = nextQuery; queryNeedsRead = true;
+    clearMaterialPreview(true);
+    if (scope === "library") detail.replaceChildren(emptyDetail);
     snapshot = undefined; libraryPage = undefined; revealedArtifact = undefined; renderSnapshot();
     listStatus(() => t("Loading saved artifacts…"), "loading");
     if (composing) return;
@@ -228,6 +236,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     if (pending) { queryNeedsRead = true; return; }
     cancelSearchTimer(); cancelListRead();
     const id = sessionId!; const requestedQuery = query; const requestedKind = kind;
+    const retainedMaterial = selectedMaterial;
     const controller = new window.AbortController(); listRead = controller; queryNeedsRead = false; syncBusy();
     const isCurrentRead = () => current(id) && listRead === controller;
     listStatus(() => t("Loading saved artifacts…"), "loading");
@@ -238,6 +247,20 @@ function createArtifactLibraryView(deps: Dependencies) {
         if (!isCurrentRead()) return;
         if (!("page" in result) || (result.page.query ?? "") !== requestedQuery || result.page.kind !== requestedKind ||
             result.page.offset !== offset) throw new Error(t("The Library operation could not finish. Try again."));
+        if (retainedMaterial && selectedMaterial === retainedMaterial && !result.page.entries.some(entry => entry.id === retainedMaterial)) {
+          try {
+            const selected = await libraryRequest({ action: "inspect", sessionId: id, id: retainedMaterial }, controller.signal);
+            if (!isCurrentRead()) return;
+            if (!("detail" in selected) || selected.detail.entry.id !== retainedMaterial) throw new Error(t("This Library item is unavailable."));
+            if (selectedMaterial === retainedMaterial && loadedMaterial !== retainedMaterial && !materialRead) void openMaterial(selected.detail.entry, selected.detail);
+          } catch (error) {
+            if (!isCurrentRead()) return;
+            if (selectedMaterial === retainedMaterial) {
+              if (!(error instanceof Error) || !("httpStatus" in error) || error.httpStatus !== 404) throw error;
+              clearMaterialPreview(true); detail.replaceChildren(emptyDetail);
+            }
+          }
+        }
         libraryPage = result.page;
       } else {
         const result = await deps.read({ sessionId: id, offset, ...(requestedQuery ? { query: requestedQuery } : {}), ...(requestedKind ? { kind: requestedKind } : {}) }, controller.signal);
@@ -310,6 +333,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     materialRead?.abort(); materialRead = undefined;
     materialPlayer?.dispose(); materialPlayer = undefined;
     materialMidiPreview?.dispose(); materialMidiPreview = undefined;
+    materialScorePreview?.dispose(); materialScorePreview = undefined;
     loadedMaterial = undefined;
     libraryConfirmation?.abort(); libraryConfirmation = undefined;
     if (clearSelection) selectedMaterial = undefined;
@@ -329,7 +353,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     snapshot = undefined; libraryPage = undefined; revealedArtifact = undefined; renderSnapshot();
     if (refresh) void read();
   }
-  const materialKindLabel = (entry: MaterialSummary) => t(entry.kind === "tool" ? "Tools" : entry.kind === "midi" ? "MIDI" : "Audio");
+  const materialKindLabel = (entry: MaterialSummary) => t(artifactKindLabel(entry.kind));
   function renderMaterials() {
     const entries = libraryPage?.entries ?? [];
     const present = new Set(entries.map(entry => entry.id));
@@ -350,11 +374,11 @@ function createArtifactLibraryView(deps: Dependencies) {
       position = row.nextElementSibling;
     }
     const selected = entries.find(entry => entry.id === selectedMaterial);
-    if (selected) { if (loadedMaterial !== selected.id && !materialRead) void openMaterial(selected); return; }
+    if (selectedMaterial) { if (selected && loadedMaterial !== selected.id && !materialRead) void openMaterial(selected); return; }
     if (entries[0]) void openMaterial(entries[0]);
     else { clearMaterialPreview(Boolean(libraryPage)); detail.replaceChildren(emptyDetail); }
   }
-  async function openMaterial(entry: MaterialSummary) {
+  async function openMaterial(entry: MaterialSummary, retained?: LibraryDetail) {
     const id = sessionId!;
     if (!current(id) || !visible || scope !== "library") return;
     if (selectedMaterial === entry.id && (loadedMaterial === entry.id || materialRead)) return;
@@ -369,7 +393,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     const state = element("p", "field-hint", () => t("Loading Library item…")); state.setAttribute("role", "status");
     detail.replaceChildren(heading, body); body.append(state);
     try {
-      const result = await libraryRequest({ action: "inspect", sessionId: id, id: entry.id }, controller.signal);
+      const result = retained ? { sessionId: id, detail: retained } : await libraryRequest({ action: "inspect", sessionId: id, id: entry.id }, controller.signal);
       if (!current(id) || materialRead !== controller) return;
       if (!("detail" in result) || result.detail.entry.id !== entry.id || result.detail.entry.kind !== entry.kind) throw new Error(t("This Library item is unavailable."));
       loadedMaterial = entry.id;
@@ -392,6 +416,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       pending = true; syncBusy();
       let refresh = false;
       const ownsWorkspace = () => current(owner) && visible && attempt === serial;
+      const ownsMaterialView = () => ownsWorkspace() && scope === "library" && selectedMaterial === entry.id && body.isConnected;
       const report = (message: LocalizedText, isError = false) => {
         if (ownsWorkspace() && scope === "library" && selectedMaterial === entry.id && actionStatus.isConnected) {
           actionStatus.hidden = false; bindings.text(actionStatus, message);
@@ -408,9 +433,9 @@ function createArtifactLibraryView(deps: Dependencies) {
         }
         if (!("artifact" in result) || result.artifact.kind !== entry.kind) throw new Error(t("The Library operation could not finish. Try again."));
         const copied = result.artifact;
-        if (!ownsWorkspace()) { report(() => t("Added “{name}” to its chat.", { name: entry.label })); return; }
+        if (!ownsMaterialView()) { report(() => t("Added “{name}” to its chat.", { name: entry.label })); return; }
         const loaded = await deps.readArtifact({ sessionId: owner, artifact: copied });
-        if (!ownsWorkspace()) { report(() => t("Added “{name}” to its chat.", { name: entry.label })); return; }
+        if (!ownsMaterialView()) { report(() => t("Added “{name}” to its chat.", { name: entry.label })); return; }
         if (!isSessionArtifactDetail(loaded) || loaded.sessionId !== owner || artifactKey(loaded.artifact.ref) !== artifactKey(copied)) {
           throw new Error(t("Saved version is unavailable."));
         }
@@ -419,6 +444,10 @@ function createArtifactLibraryView(deps: Dependencies) {
         if (copied.kind === "tool" && deps.openTool) {
           const opened = await deps.openTool({ sessionId: owner, toolArtifactId: copied.id }).catch(() => false);
           if (!opened && ownsWorkspace()) rows.get(groupKey(loaded.artifact))?.notify(() => t("The tool could not open. Try again."));
+        }
+        if (copied.kind === "score" && deps.openScore) {
+          const opened = await deps.openScore({ sessionId: owner, artifactId: copied.id }).catch(() => false);
+          if (!opened && ownsWorkspace()) rows.get(groupKey(loaded.artifact))?.notify(() => t("The score editor could not open. Try again."));
         }
       } catch (error) {
         report(() => error instanceof Error ? error.message : t("The Library operation could not finish. Try again."), true);
@@ -429,7 +458,7 @@ function createArtifactLibraryView(deps: Dependencies) {
         }
       }
     }
-    const use = button("Use in this chat", () => { void changeMaterial("use"); });
+    const use = button(entry.kind === "score" ? "Edit in this chat" : "Use in this chat", () => { void changeMaterial("use"); });
     const remove = button("Remove from Library", () => { void changeMaterial("remove"); });
     use.dataset.artifactWrite = ""; remove.dataset.artifactWrite = "";
     actions.append(use, remove);
@@ -476,6 +505,10 @@ function createArtifactLibraryView(deps: Dependencies) {
         partLabel.append(select); metadata.append(partLabel);
       }
       renderNotes(true);
+    } else if (entry.kind === "score" && value.score?.document) {
+      materialScorePreview = createSavedScorePreview(value.score.document, entry.label,
+        entry.score.original && deps.originalScoreUrl ? signal => readOriginalScoreFile(deps.originalScoreUrl!(owner, 'library', entry.id), signal) : undefined);
+      body.append(materialScorePreview.element);
     } else if (entry.kind === "tool") {
       body.append(element("p", "field-hint", entry.tool.description), element("p", "field-hint",
         () => t(entry.tool.inputKind === "midi" ? "Requires MIDI input" : "No MIDI input required")));
@@ -491,6 +524,10 @@ function createArtifactLibraryView(deps: Dependencies) {
   }
   function createCard(artifact: SessionArtifact) {
       let toolOpen: HTMLButtonElement | undefined;
+      let scoreOpen: HTMLButtonElement | undefined;
+      let scorePreview: ReturnType<typeof createSavedScorePreview> | undefined;
+      const scoreOwner = sessionId!;
+      const scoreOriginal = (signal: AbortSignal) => readOriginalScoreFile(deps.originalScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal);
       let player: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
       let pianoRoll: ReturnType<typeof createMidiPreview> | undefined;
       let plottedPartId: string | undefined;
@@ -563,10 +600,12 @@ function createArtifactLibraryView(deps: Dependencies) {
       for (const button of transfers.querySelectorAll<HTMLButtonElement>("button:not([data-artifact-write])")) button.dataset.artifactTransfer = "";
       if (artifact.ref.kind !== "midi" && artifact.ref.kind !== "audio") for (const button of transfers.querySelectorAll("[data-artifact-transfer]")) button.remove();
       let syncFavoriteButton: (() => void) | undefined;
+      let invalidateFavorite: (() => void) | undefined;
       let favoriteButton: HTMLButtonElement | undefined;
       let favoriteId: string | undefined;
       let favoritePending = false;
       let favoriteRead: AbortController | undefined;
+      let favoriteDirty = false;
       const ref = artifact.ref;
       if (ref.kind !== "device-parameters") {
         const ownedRef = { kind: ref.kind, id: ref.id };
@@ -574,6 +613,7 @@ function createArtifactLibraryView(deps: Dependencies) {
         const favoriteStatus = () => t(favoriteId ? "Remove from Library" : "Save to Library");
         const canUpdate = () => current(owner) && scope === "chat" && card.isConnected;
         const readFavorite = async () => {
+          favoriteDirty = false;
           favoriteRead?.abort();
           const controller = new window.AbortController(); favoriteRead = controller;
           try {
@@ -606,11 +646,17 @@ function createArtifactLibraryView(deps: Dependencies) {
         actions.append(favoriteButton);
         function syncFavorite() {
           if (!favoriteButton) return;
+          if (favoriteDirty && visible && canUpdate() && !favoritePending && !favoriteRead) void readFavorite();
           bindings.text(favoriteButton, favoriteStatus);
           favoriteButton.setAttribute("aria-pressed", String(Boolean(favoriteId)));
           favoriteButton.disabled = favoritePending || Boolean(favoriteRead) || operationPending();
         }
         syncFavoriteButton = syncFavorite;
+        invalidateFavorite = () => {
+          favoriteDirty = true;
+          favoriteRead?.abort(); favoriteRead = undefined;
+          syncFavorite();
+        };
         void readFavorite();
       }
       const parameterView = artifact.ref.kind === "device-parameters" ? createParameterArtifactView(parameterDependencies(sessionId!), artifact) : undefined;
@@ -627,6 +673,19 @@ function createArtifactLibraryView(deps: Dependencies) {
         }); toolOpen = open; actions.append(open);
       }
       if (artifact.toolRun?.name) card.append(element("p", "field-hint", `${artifact.toolRun.name} · v${artifact.toolRun.version}`));
+      if (artifact.ref.kind === "score") {
+        scoreOpen = button("Open score editor", () => {
+          if (!current() || operationPending() || !deps.openScore) return;
+          const owner = sessionId!, ref = { ...artifact.ref }, attempt = ++serial;
+          pending = true; syncBusy();
+          void deps.openScore({ sessionId: owner, artifactId: ref.id }).then(opened => {
+            if (!current(owner) || !card.isConnected) return;
+            actionStatus.hidden = opened; bindings.text(actionStatus, () => opened ? "" : t("The score editor could not open. Try again."));
+          }, () => { if (current(owner) && card.isConnected) { actionStatus.hidden = false; bindings.text(actionStatus, () => t("The score editor could not open. Try again.")); } })
+            .finally(() => { if (attempt === serial) { pending = false; syncBusy(); } });
+        }); actions.append(scoreOpen);
+        if (artifact.score?.document) { scorePreview = createSavedScorePreview(artifact.score.document, artifact.label, artifact.score.original && deps.originalScoreUrl ? scoreOriginal : undefined); card.append(scorePreview.element); }
+      }
       let diff: ReturnType<typeof createMidiArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
       if (artifact.audio) {
@@ -716,6 +775,10 @@ function createArtifactLibraryView(deps: Dependencies) {
       }
       function update(value: SessionArtifact) {
           artifact = value; bindings.text(source, () => t(value.sourceLabel)); renderHistory(value);
+          if (value.score?.document) {
+            if (scorePreview) scorePreview.update(value.score.document, value.label);
+            else { scorePreview = createSavedScorePreview(value.score.document, value.label, value.score.original && deps.originalScoreUrl ? scoreOriginal : undefined); card.insertBefore(scorePreview.element, provenance); }
+          }
           if (normalizePreviewPart()) { void readPart(); return; }
           if (toolOpen && toolSource) toolOpen.hidden = isDeleted({ kind: "tool", id: toolSource });
           const latestImport = value.history?.find((record) => record.action === "import");
@@ -769,15 +832,17 @@ function createArtifactLibraryView(deps: Dependencies) {
           }
       }
       return { element: card, update,
-        syncBusy() { syncFavoriteButton?.(); parameterView?.setBusy(busy || operationPending()); if (toolOpen) toolOpen.disabled = busy || operationPending(); },
+        syncBusy() { syncFavoriteButton?.(); parameterView?.setBusy(busy || operationPending()); if (toolOpen) toolOpen.disabled = busy || operationPending(); if (scoreOpen) scoreOpen.disabled = busy || operationPending(); },
+        invalidateLibrary() { invalidateFavorite?.(); },
         invalidateParameters() { parameterView?.invalidate(); },
         notify(message?: LocalizedText) { actionStatus.hidden = message === undefined; if (message !== undefined) bindings.text(actionStatus, message); },
-        pause() { cardSuspended = true; player?.suspend(); parameterView?.suspend(); },
+        pause() { cardSuspended = true; player?.suspend(); parameterView?.suspend(); scorePreview?.suspend(); },
         suspend() {
           cardSuspended = true; player?.suspend(); parameterView?.suspend(); diff?.dispose();
+          scorePreview?.suspend();
           previewRead?.abort(); previewRead = undefined; previewLoading = false;
         },
-        dispose() { previewRead?.abort(); favoriteRead?.abort(); diff?.dispose(); parameterView?.dispose(); player?.dispose(); pianoRoll?.dispose(); card.remove(); },
+        dispose() { previewRead?.abort(); favoriteRead?.abort(); diff?.dispose(); parameterView?.dispose(); player?.dispose(); pianoRoll?.dispose(); scorePreview?.dispose(); card.remove(); },
       };
   }
   function createRow(initial: SessionArtifact) {
@@ -792,9 +857,12 @@ function createArtifactLibraryView(deps: Dependencies) {
     let confirmation: AbortController | undefined;
     const owner = sessionId!;
     const key = groupKey(initial);
-    const needsMidiDetail = (value: SessionArtifact) => Boolean(value.midi &&
+    const needsDetail = (value: SessionArtifact) => value.ref.kind === "score" ? !value.score?.document : Boolean(value.midi &&
       (value.midi.omittedNoteCount || value.midi.notationTiming === undefined));
-    function retainMidiDetail(value: SessionArtifact) {
+    function retainCompleteDetail(value: SessionArtifact) {
+      if (artifact.ref.id === value.ref.id && artifact.score?.document && value.score && artifact.score.documentRevision === value.score.documentRevision) {
+        return { ...value, score: { ...value.score, document: artifact.score.document } };
+      }
       return artifact.ref.id === value.ref.id && artifact.midi?.omittedNoteCount === 0
         ? { ...value, midi: artifact.midi } : value;
     }
@@ -930,13 +998,13 @@ function createArtifactLibraryView(deps: Dependencies) {
       const versionCount = head.versions?.length ?? 1;
       const name = head.version?.groupLabel ?? head.label;
       expand.replaceChildren(element("strong", "artifact-work-name", name), element("span", "artifact-work-meta", () =>
-        `${t(head.ref.kind === "tool" ? "Tools" : head.ref.kind === "device-parameters" ? "Parameters" : head.ref.kind === "midi" ? "MIDI" : "Audio")} · ${t(versionCount === 1 ? "{count} version" : "{count} versions", { count: String(versionCount) })}`));
+        `${t(artifactKindLabel(head.ref.kind))} · ${t(versionCount === 1 ? "{count} version" : "{count} versions", { count: String(versionCount) })}`));
       if (head.deviceParameters) expand.append(element("span", "artifact-work-target", `${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}`));
       expand.setAttribute("aria-label", name); expand.setAttribute("aria-current", String(opened));
       expand.setAttribute("aria-expanded", String(opened)); body.hidden = !opened;
       if (!opened) return;
       bindings.text(title, name);
-      bindings.text(description, () => head.deviceParameters ? `${t("Parameters")} · ${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}` : t(head.ref.kind === "tool" ? "Tools" : head.ref.kind === "midi" ? "MIDI" : "Audio"));
+      bindings.text(description, () => head.deviceParameters ? `${t("Parameters")} · ${head.deviceParameters.target.trackName} · ${head.deviceParameters.target.deviceName}` : t(artifactKindLabel(head.ref.kind)));
       deleteVersion.hidden = !hasVersions();
       bindings.text(deleteGroup, () => t(hasVersions() ? "Delete entire artifact" : "Delete artifact"));
       const selectedId = versionRead ? version.value : artifact.ref.id;
@@ -967,8 +1035,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       if (!opened || !current(owner) || isDeleted({ kind: artifact.ref.kind, id })) return;
       if (id !== artifact.ref.id) { closeMenu(); cancelConfirmation(); }
       versionRead?.abort(); versionRead = undefined; readStatus.hidden = true; retryRead.hidden = true;
-      if (id === artifact.ref.id && !needsMidiDetail(artifact)) { render(); return; }
-      if (id === head.ref.id && !needsMidiDetail(head)) { artifact = head; render(); return; }
+      if (id === artifact.ref.id && !needsDetail(artifact)) { render(); return; }
+      if (id === head.ref.id && !needsDetail(head)) { artifact = head; render(); return; }
       const controller = new window.AbortController(); versionRead = controller;
       readStatus.hidden = false; bindings.text(readStatus, () => t("Loading version…")); render();
       try {
@@ -981,7 +1049,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       } catch (error) {
         if (!current(owner) || !row.isConnected || versionRead !== controller) return;
         bindings.text(readStatus, () => error instanceof Error ? error.message : t("Saved version is unavailable."));
-        retryRead.hidden = !needsMidiDetail(artifact);
+        retryRead.hidden = !needsDetail(artifact);
       } finally {
         if (current(owner) && row.isConnected && versionRead === controller) { versionRead = undefined; render(); }
       }
@@ -992,27 +1060,28 @@ function createArtifactLibraryView(deps: Dependencies) {
         const previousId = artifact.ref.id;
         head = value;
         if (artifact.ref.id === value.ref.id) {
-          artifact = retainMidiDetail(value);
+          artifact = retainCompleteDetail(value);
         } else if (value.versions && !value.versions.some((entry) => entry.id === artifact.ref.id)) {
           cancelConfirmation(); artifact = value;
         }
         else artifact = { ...artifact, history: value.history ?? [], ...(value.versions ? { versions: value.versions } : {}) };
         if (value.primary) artifact.primary = value.primary; else delete artifact.primary;
         render();
-        if (opened && artifact.ref.id !== previousId && needsMidiDetail(artifact)) void readVersion(artifact.ref.id);
+        if (opened && artifact.ref.id !== previousId && needsDetail(artifact)) void readVersion(artifact.ref.id);
       },
-      open(value?: SessionArtifact) { if (opened && !value) return; closeMenu(); cancelConfirmation(); cancelRead(); artifact = retainMidiDetail(value ?? head); opened = true; detail.replaceChildren(body); render();
-        if (needsMidiDetail(artifact)) void readVersion(artifact.ref.id);
+      open(value?: SessionArtifact) { if (opened && !value) return; closeMenu(); cancelConfirmation(); cancelRead(); artifact = retainCompleteDetail(value ?? head); opened = true; detail.replaceChildren(body); render();
+        if (needsDetail(artifact)) void readVersion(artifact.ref.id);
       },
       close() { opened = false; closeMenu(); cancelConfirmation(); cancelRead(); card?.dispose(); card = undefined; cardKey = ""; body.remove(); render(); },
       browse(id: string) { focusDetail(); return readVersion(id); },
       notify(message?: LocalizedText) { card?.notify(message); },
+      invalidateLibrary() { card?.invalidateLibrary(); },
       invalidateParameters() { card?.invalidateParameters(); },
       suspend() { closeMenu(); cancelConfirmation(); cancelRead(); card?.suspend(); },
       resume() {
         if (!opened) return;
         render();
-        if (needsMidiDetail(artifact) && !versionRead) void readVersion(artifact.ref.id);
+        if (needsDetail(artifact) && !versionRead) void readVersion(artifact.ref.id);
       },
       dispose() { closeMenu(); cancelConfirmation(); cancelRead(); card?.dispose(); body.remove(); row.remove(); },
     };
@@ -1066,8 +1135,13 @@ function createArtifactLibraryView(deps: Dependencies) {
   }
   retryList.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
   load.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
-  previous.addEventListener("click", () => { revealedArtifact = undefined; void read(Math.max(0, (currentPage()?.offset ?? 0) - 24)); });
-  next.addEventListener("click", () => { revealedArtifact = undefined; void read((currentPage()?.offset ?? 0) + 24); });
+  function changePage(offset: number) {
+    revealedArtifact = undefined;
+    if (scope === "library") { clearMaterialPreview(true); detail.replaceChildren(emptyDetail); }
+    void read(offset);
+  }
+  previous.addEventListener("click", () => changePage(Math.max(0, (currentPage()?.offset ?? 0) - 24)));
+  next.addEventListener("click", () => changePage((currentPage()?.offset ?? 0) + 24));
   search.addEventListener("input", () => changeQuery());
   search.addEventListener("compositionstart", () => { composing = true; cancelSearchTimer(); });
   search.addEventListener("compositionend", () => { composing = false; changeQuery(); });
@@ -1100,7 +1174,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   }
   return {
     render() {
-      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); materialMidiPreview?.refresh(); renderSnapshot(); }
+      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); materialMidiPreview?.refresh(); materialScorePreview?.refresh(); renderSnapshot(); }
       const state = deps.getState();
       const nextDeleted = (state.deletedArtifacts ?? []).map(artifactKey);
       const deletedKey = JSON.stringify(nextDeleted);
@@ -1133,10 +1207,14 @@ function createArtifactLibraryView(deps: Dependencies) {
     openArtifact(value: SessionArtifact) {
       showArtifact(value);
     },
+    invalidateLibrary() {
+      for (const row of rows.values()) row.invalidateLibrary();
+      if (scope === "library" && visible) void read(libraryPage?.offset ?? 0);
+    },
     invalidateParameters(owner: string) {
       if (owner !== sessionId || !current(owner)) return;
       captureView?.invalidate(); for (const row of rows.values()) row.invalidateParameters();
-      if (visible) void read(snapshot?.offset ?? 0);
+      if (visible) void read(currentPage()?.offset ?? 0);
     },
     setBusy(value: boolean) { busy = value; syncBusy(); },
     setVisible(value: boolean) {
@@ -1169,6 +1247,7 @@ function createArtifactLibrary(deps: Dependencies) {
       view.openArtifact(value);
     },
     setBusy(value: boolean) { busy = value; view?.setBusy(value); },
+    invalidateLibrary() { view?.invalidateLibrary(); },
     invalidateParameters(owner: string) { view?.invalidateParameters(owner); },
     setVisible(value: boolean) {
       if (!view) { view = createArtifactLibraryView(deps); view.setBusy(busy); view.render(); }

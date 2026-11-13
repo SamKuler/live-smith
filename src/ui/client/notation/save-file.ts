@@ -1,4 +1,4 @@
-import { scoreMediaTypes, type ScoreFile } from './export.js';
+import { scoreMediaTypes, type ScoreFile } from '../../../score/export-contracts.js';
 
 type SaveResult = 'saved' | 'cancelled' | 'downloaded';
 interface SaveReply { id: string; status: 'saved' | 'cancelled' | 'error' }

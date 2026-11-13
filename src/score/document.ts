@@ -1,7 +1,7 @@
 import { DOMImplementation } from '@xmldom/xmldom';
 import { appendElement, parseMusicXml, serializeMusicXml } from './xml.js';
 import { indexMusicXml, midiToPitch, STANDARD_GUITAR_TUNING } from './index.js';
-import { ScoreError, type ScoreDocument, type ScoreIndex, type ScoreMeter } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
 export type { ScoreDocument, ScoreIndex, ScoreEdit, ScoreNote, WrittenPitch } from './types.js';
 
 export function importScoreDocument(xml: string): ScoreDocument {
@@ -12,6 +12,9 @@ export function inspectScoreDocument(score: ScoreDocument): ScoreIndex {
   return indexMusicXml(parseMusicXml(score.xml)).view;
 }
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }
+export function scoreDocumentView(score: ScoreDocument): ScoreDocumentView {
+  return { format: score.format, version: score.version, revision: score.revision, xml: score.xml };
+}
 
 export function createScoreDocument(options: {
   title: string; parts: Array<{ id: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand' }>;

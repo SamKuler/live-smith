@@ -13,7 +13,11 @@ import type { LiveInteractionContext } from '../../../src/live/context.js';
 import type { NativeChatHost, NativeChatWindow } from '../../../src/runtime/native-chat-window.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { listScoreDrafts, readScoreDraft } from '../../../src/storage/score-drafts.js';
-import { deleteSession, listSessions } from '../../../src/storage/sessions.js';
+import { createSession, deleteSession, listSessions } from '../../../src/storage/sessions.js';
+import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { importScoreDocument } from '../../../src/score/document.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
+import { projectKeyForContext } from '../../../src/app/context/session-context.js';
 import { loadAgentSettings } from '../../../src/storage/settings.js';
 import type { ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import { interceptStoredMutationSetup, interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
@@ -101,6 +105,28 @@ test('native score entry owns its route and draft, reuses its window, and receiv
   assert.equal((await client.call('state')).uiLanguage, 'zh-CN');
   await h.owner.close();
   await waitForScore(() => client.socket.readyState === WebSocket.CLOSED);
+});
+
+test('an artifact opens its exact Session and version without creating an empty draft or replacing edited work', async t => {
+  const h = await fixture(t); await h.owner.open(h.interaction);
+  const first = await h.clients[0]!.call('state');
+  const session = await createSession(h.directory, { title: 'Another chat', projectKey: projectKeyForContext(h.context), scope: h.interaction.scope });
+  const artifact = await saveScoreArtifact(h.directory, session.id, { document: importScoreDocument(annotatedScore), label: 'Theme', source: { kind: 'editor' } });
+  const selected = { sessionId: session.id, artifactId: artifact.id };
+  await h.owner.open(h.interaction, selected);
+  assert.equal(h.nativeInputs.length, 2); assert.equal(h.configurations[1]!.sessionId, session.id);
+  const client = h.clients[1]!, initial = await client.call('state');
+  assert.equal(initial.draft.published!.id, artifact.id); assert.equal((await listScoreDrafts(h.directory, session.id)).length, 1);
+  const edited = await client.call('edit', { ...selection(initial), edits: [{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }] });
+  await h.owner.open(h.interaction, selected);
+  const reopened = await client.call('state');
+  assert.notEqual(reopened.draft.id, edited.draft.id); assert.equal(inspectScoreDocument(reopened.workspace.document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, session.id, edited.draft.id)).document).notes.find(note => note.id === 'melody')!.midiPitch, 67);
+  assert.equal(h.windows[1]!.focuses, 1); assert.equal(h.nativeInputs.length, 2);
+  assert.equal((await h.clients[0]!.call('state')).draft.id, first.draft.id);
+  await assert.rejects(h.owner.open(h.interaction, { sessionId: first.sessionId, artifactId: artifact.id }));
+  const foreign = await createSession(h.directory, { title: 'Other Set', projectKey: 'foreign-set', scope: h.interaction.scope });
+  await assert.rejects(h.owner.open(h.interaction, { sessionId: foreign.id, artifactId: artifact.id }), /Session/);
 });
 
 test('unsupported native hosting falls back to a browser and a failed relaunch preserves the admitted owner', { timeout: 10_000 }, async t => {

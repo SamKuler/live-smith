@@ -178,6 +178,12 @@ WKWebView 中验收，协议测试与编译只覆盖对应边界。
 连续输入、跨小节续接及撤销后继续输入。MIDI、PDF、SVG 和 MusicXML 应从实际导出入口
 生成后重新读取；MIDI 使用独立解码器核对演奏事件，PDF 需渲染页面检查文字、符号与分页。
 
+版本与素材库验收包含保存 v1、收藏、继续编辑后保存 v2，以及打开旧版本时保留已修改草稿。
+检查源对话删除、移除收藏后其他副本仍可读取，原件下载与上传字节一致。产物和素材库的
+实际 chat DOM 用例位于 `tests/ui/inspector/chat-dialog.score-artifacts.test.ts`；窗口与
+HTTP 集成用例覆盖发布确认丢失、精确 Session 打开、原件导出及取消。模型工具和 MCP
+共用运行时，定向测试验证固定来源修订、分页、原件/MIDI 保留与未知结果核对。
+
 ### MCP 服务验证
 
 对外 MCP 使用官方 Server 与 Node Adapter，官方 Client 用于互操作验证；

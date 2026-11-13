@@ -1,3 +1,5 @@
+import { serializeScoreDocument } from './score-content.js';
+import { isArtifactLabel, isArtifactVersion, type ArtifactVersion } from '../agent/artifact-contracts.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -9,7 +11,7 @@ import type { ScoreDocument } from '../score/types.js';
 import { hasExactKeys } from '../tools/contracts.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
 import { isSafeStorageId, requireSafeStorageId } from './id.js';
-import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from './persistence.js';
+import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { listSessions, persistTransientSessionInTransaction } from './sessions.js';
 import {
   listStoredChildren, openStoredRangeReader, readStoredBytes, removeStoredEntry, removeStoredTree,
@@ -26,6 +28,21 @@ export interface ScoreOriginalMetadata {
   byteLength: number;
 }
 
+export interface ScoreDraftPublishedVersion {
+  id: string;
+  version: ArtifactVersion;
+  documentRevision: number;
+  sha256: string;
+}
+export interface ScoreDraftPendingPublication {
+  id: string;
+  documentRevision: number;
+  sha256: string;
+  label: string;
+  createdAt: string;
+  base?: { id: string; version: ArtifactVersion };
+}
+
 export interface ScoreDraftSummary {
   id: string;
   sessionId: string;
@@ -33,6 +50,8 @@ export interface ScoreDraftSummary {
   revision: number;
   updatedAt: string;
   original?: ScoreOriginalMetadata;
+  lastPublished?: ScoreDraftPublishedVersion;
+  pendingPublication?: ScoreDraftPendingPublication;
 }
 
 export interface ScoreDraftMutation {
@@ -60,74 +79,87 @@ export class ScoreDraftStorageError extends Error {
   }
 }
 
+export class ScoreDraftPublicationPendingError extends ScoreDraftStorageError {
+  constructor() { super('Reconcile the pending score publication before saving changes.'); this.name = 'ScoreDraftPublicationPendingError'; }
+}
+
 export class ScoreDraftRevisionError extends ScoreDraftStorageError {
   constructor() { super('The score draft revision changed. Reload before saving.'); this.name = 'ScoreDraftRevisionError'; }
 }
 
 export async function createScoreDraft(directory: string | undefined, sessionId: string, input: CreateScoreDraftInput): Promise<ScoreDraftSummary> {
   requireDirectory(directory);
+  const original = snapshotScoreOriginal(input.original);
+  const snapshot = { ...input, document: snapshotScoreDocument(input.document),
+    ...(original ? { original: { name: original.metadata.name, mediaType: original.metadata.mediaType, bytes: original.bytes } } : {}) };
+  return withStorageTransaction(directory, transaction => createScoreDraftInTransaction(transaction, directory, sessionId, snapshot));
+}
+
+export async function createScoreDraftInTransaction(transaction: StorageTransactionContext, directory: string, sessionId: string,
+  input: CreateScoreDraftInput, lastPublished?: ScoreDraftPublishedVersion): Promise<ScoreDraftSummary> {
+  requireActiveStorageTransaction(transaction, directory);
   const { id, projectKey } = input;
   const key = draftKey(sessionId, id);
   const document = snapshotScoreDocument(input.document);
-  const original = snapshotOriginal(input.original);
+  const original = snapshotScoreOriginal(input.original);
   const current = publicationGuard(input);
   current();
-  return withStorageTransaction(directory, async transaction => {
-    await requireSession(directory, sessionId, true, projectKey);
+  await requireSession(directory, sessionId, true, projectKey);
+  current();
+  if (await storedEntry(directory, key)) {
+    const existing = await readDraftRecord(directory, sessionId, id);
+    if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original)) {
+      throw new ScoreDraftStorageError('This score draft ID already has a different saved snapshot.');
+    }
+    if (existing.summary.original) await readOriginalRecord(directory, sessionId, id, existing.summary.original);
     current();
-    if (await storedEntry(directory, key)) {
-      const existing = await readDraftRecord(directory, sessionId, id);
-      if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original)) {
-        throw new ScoreDraftStorageError('This score draft ID already has a different saved snapshot.');
-      }
-      if (existing.summary.original) await readOriginalRecord(directory, sessionId, id, existing.summary.original);
-      current();
-      return existing.summary;
+    return existing.summary;
+  }
+  const summary = { ...summarize(sessionId, id, document, original?.metadata), ...(lastPublished ? { lastPublished } : {}) };
+  const bytes = recordBytes(summary, document);
+  await persistTransientSessionInTransaction(transaction, directory, sessionId);
+  let createdOriginal = false;
+  try {
+    const sourceKey = originalKey(sessionId, id);
+    const previousOriginal = await storedEntry(directory, sourceKey);
+    if (previousOriginal) {
+      if (!original) throw new ScoreDraftStorageError('This score draft ID already owns an original file.');
+      await readOriginalRecord(directory, sessionId, id, original.metadata);
+    } else if (original) {
+      await writeStoredBytes(directory, sourceKey, original.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+      createdOriginal = true;
     }
-    const summary = summarize(sessionId, id, document, original?.metadata);
-    const bytes = recordBytes(summary, document);
-    await persistTransientSessionInTransaction(transaction, directory, sessionId);
-    let createdOriginal = false;
-    try {
-      const sourceKey = originalKey(sessionId, id);
-      const previousOriginal = await storedEntry(directory, sourceKey);
-      if (previousOriginal) {
-        if (!original) throw new ScoreDraftStorageError('This score draft ID already owns an original file.');
-        await readOriginalRecord(directory, sessionId, id, original.metadata);
-      } else if (original) {
-        await writeStoredBytes(directory, sourceKey, original.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
-        createdOriginal = true;
-      }
-      await writeStoredBytes(directory, key, bytes, { storage: 'file', createOnly: true, assertCurrent: current });
-      return summary;
-    } catch (error) {
-      // A confirmed local original can be compensated only when draft publication
-      // is known to have failed. Unknown outcomes retain every possible owner.
-      if (createdOriginal && !isStorageCommitOutcomeUnknownError(error)) {
-        try {
-          if (!await storedEntry(directory, key)) await removeStoredEntry(directory, originalKey(sessionId, id));
-        } catch { /* Preserve the original when the owning record cannot be checked. */ }
-      }
-      throw error;
+    await writeStoredBytes(directory, key, bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+    return summary;
+  } catch (error) {
+    // A confirmed local original can be compensated only when draft publication
+    // is known to have failed. Unknown outcomes retain every possible owner.
+    if (createdOriginal && !isStorageCommitOutcomeUnknownError(error)) {
+      try {
+        if (!await storedEntry(directory, key)) await removeStoredEntry(directory, originalKey(sessionId, id));
+      } catch { /* Preserve the original when the owning record cannot be checked. */ }
     }
-  });
+    throw error;
+  }
+
 }
 
 export async function listScoreDrafts(directory: string | undefined, sessionId: string): Promise<ScoreDraftSummary[]> {
   if (!directory) return [];
   requireDirectory(directory);
-  return withStorageTransaction(directory, async () => {
-    await requireSession(directory, sessionId);
-    const root = `${sessionRoot(sessionId)}/drafts`;
-    const names = await listStoredChildren(directory, root);
-    const summaries: ScoreDraftSummary[] = [];
-    for (const name of names) {
-      const id = name.endsWith('.jsonl') ? name.slice(0, -6) : '';
-      requireSafeStorageId(id, 'Score draft ID');
-      summaries.push(await readDraftSummary(directory, sessionId, id));
-    }
-    return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
-  });
+  return withStorageTransaction(directory, transaction => listScoreDraftsInTransaction(transaction, directory, sessionId));
+}
+export async function listScoreDraftsInTransaction(transaction: StorageTransactionContext, directory: string, sessionId: string): Promise<ScoreDraftSummary[]> {
+  requireActiveStorageTransaction(transaction, directory);
+  await requireSession(directory, sessionId);
+  const names = await listStoredChildren(directory, `${sessionRoot(sessionId)}/drafts`);
+  const summaries: ScoreDraftSummary[] = [];
+  for (const name of names) {
+    const id = name.endsWith('.jsonl') ? name.slice(0, -6) : '';
+    requireSafeStorageId(id, 'Score draft ID');
+    summaries.push(await readDraftSummary(directory, sessionId, id));
+  }
+  return summaries.sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id));
 }
 
 export async function readScoreDraft(directory: string | undefined, sessionId: string, id: string): Promise<{ summary: ScoreDraftSummary; document: ScoreDocument }> {
@@ -153,10 +185,12 @@ export async function saveScoreDraft(directory: string | undefined, sessionId: s
     if (document.revision === previous.summary.revision && isDeepStrictEqual(document, previous.document) && expectedRevision <= document.revision) {
       return previous.summary;
     }
+    if (previous.summary.pendingPublication) throw new ScoreDraftPublicationPendingError();
     if (expectedRevision !== previous.summary.revision || document.revision <= previous.summary.revision) {
       throw new ScoreDraftRevisionError();
     }
-    const summary = summarize(sessionId, id, document, previous.summary.original);
+    const summary = { ...summarize(sessionId, id, document, previous.summary.original),
+      ...(previous.summary.lastPublished ? { lastPublished: previous.summary.lastPublished } : {}) };
     await persistTransientSessionInTransaction(transaction, directory, sessionId);
     await writeStoredBytes(directory, key, recordBytes(summary, document), { storage: 'file', assertCurrent: current });
     return summary;
@@ -224,17 +258,17 @@ function isRevision(value: unknown): value is number { return typeof value === '
 function isText(value: unknown, maximumBytes: number): value is string {
   return typeof value === 'string' && value.trim().length > 0 && Buffer.byteLength(value) <= maximumBytes && !/[\u0000-\u001f\u007f]/u.test(value);
 }
-function isOriginal(value: unknown): value is ScoreOriginalMetadata {
+export function isScoreOriginalMetadata(value: unknown): value is ScoreOriginalMetadata {
   return isPlainJsonObject(value) && hasExactKeys(value, ['name', 'mediaType', 'sha256', 'byteLength']) &&
     isText(value.name, 1024) && isText(value.mediaType, 256) && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256) &&
     typeof value.byteLength === 'number' && Number.isSafeInteger(value.byteLength) && value.byteLength > 0;
 }
-function snapshotOriginal(value: CreateScoreDraftInput['original']): { metadata: ScoreOriginalMetadata; bytes: Buffer } | undefined {
+export function snapshotScoreOriginal(value: CreateScoreDraftInput['original']): { metadata: ScoreOriginalMetadata; bytes: Buffer } | undefined {
   if (value === undefined) return undefined;
   if (!(value.bytes instanceof Uint8Array)) throw new ScoreDraftStorageError('The original score file is invalid.');
   const bytes = Buffer.from(value.bytes);
   const metadata = { name: value.name, mediaType: value.mediaType, sha256: hash(bytes), byteLength: bytes.length };
-  if (!isOriginal(metadata)) throw new ScoreDraftStorageError('The original score file is invalid.');
+  if (!isScoreOriginalMetadata(metadata)) throw new ScoreDraftStorageError('The original score file is invalid.');
   return { metadata, bytes };
 }
 function summarize(sessionId: string, id: string, document: ScoreDocument, original?: ScoreOriginalMetadata): ScoreDraftSummary {
@@ -242,9 +276,11 @@ function summarize(sessionId: string, id: string, document: ScoreDocument, origi
   return { id, sessionId, title, revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
 }
 function parseSummary(value: unknown, sessionId: string, id: string): ScoreDraftSummary {
-  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...(Object.hasOwn(value, 'original') ? ['original'] : [])]) ||
+  if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...['original', 'lastPublished', 'pendingPublication'].filter(key => Object.hasOwn(value, key))]) ||
       value.id !== id || value.sessionId !== sessionId || typeof value.title !== 'string' || Buffer.byteLength(value.title) > 1024 || /[\u0000-\u001f\u007f]/u.test(value.title) || !isRevision(value.revision) ||
-      typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt)) || value.original !== undefined && !isOriginal(value.original)) {
+      typeof value.updatedAt !== 'string' || !Number.isFinite(Date.parse(value.updatedAt)) || value.original !== undefined && !isScoreOriginalMetadata(value.original) ||
+      value.lastPublished !== undefined && !isPublished(value.lastPublished) ||
+      value.pendingPublication !== undefined && (!isPending(value.pendingPublication) || value.pendingPublication.documentRevision !== value.revision)) {
     throw new ScoreDraftStorageError();
   }
   return value as unknown as ScoreDraftSummary;
@@ -270,6 +306,7 @@ async function readDraftRecord(directory: string, sessionId: string, id: string)
   const summary = parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
   const document = snapshotScoreDocument(parseJson(bytes.subarray(split + 1)));
   if (summary.revision !== document.revision || summary.title !== summarize(sessionId, id, document).title) throw new ScoreDraftStorageError();
+  if (summary.pendingPublication && summary.pendingPublication.sha256 !== serializeScoreDocument(document).sha256) throw new ScoreDraftStorageError();
   return { summary, document };
 }
 async function readDraftSummary(directory: string, sessionId: string, id: string): Promise<ScoreDraftSummary> {
@@ -287,4 +324,43 @@ async function readOriginalRecord(directory: string, sessionId: string, id: stri
     throw new ScoreDraftStorageError('The original score file is unavailable or has different content.');
   }
   return { metadata: { ...metadata }, bytes: await readStoredBytes(directory, key) };
+}
+
+function isPublished(value: unknown): value is ScoreDraftPublishedVersion {
+  return isPlainJsonObject(value) && hasExactKeys(value, ['id', 'version', 'documentRevision', 'sha256']) &&
+    isSafeStorageId(value.id) && isArtifactVersion(value.version, value.id) && isRevision(value.documentRevision) &&
+    typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256);
+}
+function isPending(value: unknown): value is ScoreDraftPendingPublication {
+  return isPlainJsonObject(value) && hasExactKeys(value, ['id', 'documentRevision', 'sha256', 'label', 'createdAt', ...(Object.hasOwn(value, 'base') ? ['base'] : [])]) &&
+    isSafeStorageId(value.id) && isRevision(value.documentRevision) && typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256) &&
+    isArtifactLabel(value.label) && typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt)) &&
+    (value.base === undefined || isPlainJsonObject(value.base) && hasExactKeys(value.base, ['id', 'version']) &&
+      isSafeStorageId(value.base.id) && isArtifactVersion(value.base.version, value.base.id));
+}
+
+/** Publication owns lineage changes while this module owns the saved draft record. */
+export async function readScoreDraftInTransaction(transaction: StorageTransactionContext, directory: string, sessionId: string,
+  id: string, options: ScoreDraftMutation = {}) {
+  requireActiveStorageTransaction(transaction, directory);
+  await requireSession(directory, sessionId, true, options.projectKey);
+  publicationGuard(options)();
+  return readDraftRecord(directory, sessionId, id);
+}
+export async function updateScoreDraftPublication(transaction: StorageTransactionContext, directory: string,
+  previous: { summary: ScoreDraftSummary; document: ScoreDocument },
+  lineage: { lastPublished?: ScoreDraftPublishedVersion; pendingPublication?: ScoreDraftPendingPublication }, options: ScoreDraftMutation) {
+  requireActiveStorageTransaction(transaction, directory);
+  const { sessionId, id } = previous.summary;
+  const actual = await readScoreDraftInTransaction(transaction, directory, sessionId, id, options);
+  if (!isDeepStrictEqual(actual.summary, previous.summary)) throw new ScoreDraftRevisionError();
+  const { lastPublished: _last, pendingPublication: _pending, ...base } = actual.summary;
+  const summary = parseSummary({ ...base, ...lineage }, sessionId, id);
+  if (summary.pendingPublication && summary.pendingPublication.sha256 !== serializeScoreDocument(actual.document).sha256) throw new ScoreDraftStorageError();
+  await writeStoredBytes(directory, draftKey(sessionId, id), recordBytes(summary, actual.document), { storage: 'file', assertCurrent: publicationGuard(options) });
+  return { summary, document: actual.document };
+}
+export async function readScoreOriginalInTransaction(transaction: StorageTransactionContext, directory: string, summary: ScoreDraftSummary) {
+  requireActiveStorageTransaction(transaction, directory);
+  return summary.original ? readOriginalRecord(directory, summary.sessionId, summary.id, summary.original) : undefined;
 }

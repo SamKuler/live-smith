@@ -3,6 +3,7 @@ import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { applyScoreEdit } from './operations.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
+import { scoreDocumentView } from './document.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult } from './types.js';
@@ -30,9 +31,7 @@ export function createScoreEditor(initial: ScoreDocument) {
   }
   return {
     snapshot,
-    documentView: (): Pick<ScoreDocument, 'format' | 'version' | 'revision' | 'xml'> => ({
-      format: score.format, version: score.version, revision: score.revision, xml: score.xml,
-    }),
+    documentView: () => scoreDocumentView(score),
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },
     apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {

@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Validator, type Schema } from '@cfworker/json-schema';
+import { runAgentLoop } from '../../../src/agent/loop.js';
+import { createScoreArtifactToolset, scoreArtifactTools, scoreArtifactView } from '../../../src/app/score/artifact-tools.js';
+import { createSessionArtifactToolset } from '../../../src/app/session/session-artifact-tools.js';
+import { createSessionToolRuntime } from '../../../src/app/tools/tool-runtime.js';
+import { createHostAbortController } from '../../../src/runtime/host.js';
+import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreEditor } from '../../../src/score/editor.js';
+import { importMidiScore } from '../../../src/score/midi.js';
+import type { ScoreEdit, WrittenPitch } from '../../../src/score/types.js';
+import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
+import { listScoreArtifacts, readScoreArtifact, readScoreArtifactOriginal, saveScoreArtifact, openScoreArtifactDraft } from '../../../src/storage/score-artifacts.js';
+import { listScoreDrafts, readScoreDraft, saveScoreDraft } from '../../../src/storage/score-drafts.js';
+import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
+import { listStoredEntries } from '../../../src/storage/sqlite.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
+import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
+import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
+import { interceptStoredMutationSetup, interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+
+async function setup(t: test.TestContext) {
+  const storageDirectory = await mkdtemp(join(tmpdir(), 'score-authoring-'));
+  t.after(() => rm(storageDirectory, { recursive: true, force: true }));
+  const session = await createSession(storageDirectory, { title: 'Music', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' }, editScopes: [] });
+  const controller = createHostAbortController();
+  let current = true;
+  const input = { storageDirectory, sessionId: session.id, projectKey: 'set', signal: controller.signal,
+    actor: { kind: 'model' as const, profileId: 'profile', model: 'composer' }, assertLiveSetCurrent() { if (!current) throw new Error('Set changed'); } };
+  const tools = createScoreArtifactToolset(input);
+  const call = (name: string, args: unknown) => tools.callTool({ id: 'call', name, arguments: JSON.stringify(args) });
+  const save = (args: unknown = { label: 'Theme', xml: annotatedScore }) => call('save_score_artifact', args);
+  const inspect = (artifactRef: string, section = 'summary', page: Record<string, unknown> = {}) => call('inspect_score_artifact', { artifactRef, section, ...page });
+  return { input, tools, call, save, inspect, controller, invalidate: () => { current = false; } };
+}
+const pitchEdit = (step: WrittenPitch['step'] = 'G', noteId = 'melody'): ScoreEdit => ({ type: 'set-pitch', noteId, pitch: { step, octave: 4 } });
+
+test('new and empty scores publish exact model artifacts and share their list summary without creating drafts', async t => {
+  const h = await setup(t), saved = await h.save();
+  assert.equal(saved.failed, undefined, saved.content);
+  const id = saved.artifacts![0]!.id;
+  const { artifact, document } = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, id);
+  assert.equal(document.revision, 0); assert.deepEqual(artifact.source, h.input.actor);
+  assert.deepEqual(JSON.parse(saved.content).artifacts, [scoreArtifactView(artifact)]);
+  const catalog = await createSessionArtifactToolset(h.input).callTool({ id: 'list', name: 'list_session_artifacts', arguments: '{}' });
+  assert.deepEqual(JSON.parse(catalog.content), [{ ...scoreArtifactView(artifact), defaultForWork: true }]);
+  const empty = createScoreDocument({ title: 'Empty', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const result = await h.save({ label: 'Empty', xml: empty.xml });
+  assert.equal(result.failed, undefined, result.content); assert.equal(JSON.parse(result.content).artifacts[0].noteCount, 0);
+  assert.deepEqual(await listScoreDrafts(h.input.storageDirectory, h.input.sessionId), []);
+});
+
+test('shared command schema rejects injected fields and mutually exclusive save shapes before storage', async t => {
+  const h = await setup(t);
+  const schema = new Validator(scoreArtifactTools[0]!.function.parameters as Schema);
+  const valid = { edits: [pitchEdit()], expectedRevision: 0, revisionOf: 'source' };
+  assert.ok(schema.validate(valid).valid);
+  for (const args of [
+    { ...valid, xml: annotatedScore }, { ...valid, actor: h.input.actor }, { ...valid, sessionId: 'other' },
+    { ...valid, midi: {} }, { ...valid, path: '/tmp/score.xml' }, { ...valid, approved: true },
+    { ...valid, expectedRevision: 0.5 }, { ...valid, edits: [{ ...pitchEdit(), bypass: true }] },
+    { ...valid, edits: [] }, { label: 'New', xml: annotatedScore, revisionOf: 'source' },
+  ]) {
+    assert.equal(schema.validate(args).valid, false);
+    assert.equal((await h.save(args)).invalidArguments, true);
+  }
+  assert.equal((await h.save({ edits: [pitchEdit()], expectedRevision: 0 })).invalidArguments, true);
+  assert.equal((await h.save({ label: ' ', xml: annotatedScore })).invalidArguments, true);
+  assert.equal((await h.save({ label: 'Bad', xml: '<broken' })).invalidArguments, true);
+  assert.equal((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.length, 0);
+});
+
+test('exact-source locking, expected revisions and batched edits preserve immutable branches independently of human drafts', async t => {
+  const h = await setup(t), first = (await h.save()).artifacts![0]!.id;
+  const source = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, first);
+  const draft = await openScoreArtifactDraft(h.input.storageDirectory, h.input.sessionId, first);
+  const editor = createScoreEditor(draft.document);
+  const human = editor.apply([pitchEdit('A')], 0).document;
+  await saveScoreDraft(h.input.storageDirectory, h.input.sessionId, draft.summary.id, { document: human, expectedRevision: 0 });
+  const locked = createScoreArtifactToolset({ ...h.input, revisionOf: first });
+  const save = (args: unknown) => locked.callTool({ id: 'edit', name: 'save_score_artifact', arguments: JSON.stringify(args) });
+  assert.equal((await save({ label: 'Replacement', xml: annotatedScore })).invalidArguments, true);
+  assert.equal((await save({ edits: [pitchEdit()], expectedRevision: 0, revisionOf: 'different' })).invalidArguments, true);
+  assert.equal((await save({ edits: [pitchEdit()], expectedRevision: 1 })).invalidArguments, true);
+  assert.equal((await save({ edits: [pitchEdit('G', 'absent')], expectedRevision: 0 })).invalidArguments, true);
+  assert.equal((await save({ edits: [pitchEdit('G'), pitchEdit('G', 'absent')], expectedRevision: 0 })).invalidArguments, true);
+  assert.equal((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.length, 1);
+  const notes = JSON.parse((await h.inspect(first, 'notes')).content).notes as Array<{ id: string }>;
+  const changed = await save({ expectedRevision: 0, edits: [pitchEdit('G', notes[0]!.id), { type: 'set-lyric', noteId: notes[0]!.id, verse: '1', text: '新曲 🎵' }] });
+  assert.equal(changed.failed, undefined, changed.content);
+  const second = (await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, changed.artifacts![0]!.id)).artifact;
+  const third = await save({ expectedRevision: 0, label: 'Branch', edits: [pitchEdit('B')] });
+  assert.equal(third.failed, undefined, third.content);
+  const branch = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, third.artifacts![0]!.id);
+  assert.deepEqual(second.version, { groupId: first, number: 2, derivedFromId: first });
+  assert.deepEqual(branch.artifact.version, { groupId: first, number: 3, derivedFromId: first });
+  assert.deepEqual((await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, first)).document, source.document);
+  assert.deepEqual((await readScoreDraft(h.input.storageDirectory, h.input.sessionId, draft.summary.id)).document, human);
+  assert.equal(inspectScoreDocument(branch.document).notes.find(note => note.id === 'melody')!.pitch!.step, 'B');
+});
+
+test('no-op editing returns the exact existing version and progress identity', async t => {
+  const h = await setup(t), created = await h.save(), first = created.artifacts![0]!.id;
+  const unchanged = await h.save({ revisionOf: first, expectedRevision: 0, edits: [{ type: 'set-articulation', noteId: 'melody', articulation: 'staccato', enabled: true }] });
+  assert.equal(unchanged.failed, undefined, unchanged.content);
+  assert.equal(JSON.parse(unchanged.content).unchanged, true);
+  assert.deepEqual(unchanged.artifacts, created.artifacts); assert.equal(unchanged.progressKey, created.progressKey);
+  assert.equal((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.length, 1);
+});
+
+test('notes and parts pages expose exact IDs and rational times; Unicode XML pages reassemble without splitting characters', async t => {
+  const h = await setup(t), id = (await h.save()).artifacts![0]!.id;
+  const source = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, id);
+  const indexed = inspectScoreDocument(source.document);
+  const notes = [];
+  for (let offset = 0; offset < indexed.notes.length; offset += 2) {
+    const result = await h.inspect(id, 'notes', { offset, limit: 2 }), page = JSON.parse(result.content);
+    assert.equal(page.paginationUnit, 'items'); assert.equal(page.timing.unit, 'quarter-note-beats');
+    notes.push(...page.notes);
+  }
+  assert.deepEqual(notes.map(({ offset: _offset, ...note }) => note), indexed.notes);
+  assert.equal(notes.find(note => note.id === 'next').offset, '1/3');
+  assert.equal(notes.find(note => note.kind === 'rest').measureIndex, 1);
+  const part = JSON.parse((await h.inspect(id, 'parts', { limit: 1 })).content);
+  assert.equal(part.parts[0].partId, indexed.parts[0]!.id); assert.equal(part.parts[0].measureCount, 2);
+  let xml = '', offset = 0;
+  while (true) {
+    const page = JSON.parse((await h.inspect(id, 'xml', { offset, limit: 71 })).content);
+    assert.equal(page.paginationUnit, 'unicode-code-points');
+    assert.equal(page.xml.isWellFormed(), true); xml += page.xml;
+    if (page.nextOffset === undefined) break;
+    offset = page.nextOffset;
+  }
+  assert.equal(xml, source.document.xml);
+  const emojiOffset = Array.from(xml.slice(0, xml.indexOf('🎵'))).length;
+  const emoji = JSON.parse((await h.inspect(id, 'xml', { offset: emojiOffset, limit: 1 })).content);
+  assert.equal(emoji.xml, '🎵'); assert.equal(emoji.nextOffset, emojiOffset + 1);
+  const end = JSON.parse((await h.inspect(id, 'notes', { offset: indexed.notes.length })).content);
+  assert.deepEqual(end.notes, []); assert.equal(end.nextOffset, undefined);
+  for (const [section, page] of [['notes', { offset: 999 }], ['xml', { offset: 1e6 }], ['parts', { limit: 257 }],
+    ['notes', { offset: -1 }], ['notes', { limit: 0 }], ['xml', { limit: 16385 }], ['summary', { offset: 1 }], ['summary', { limit: 2 }]] as const) {
+    assert.equal((await h.inspect(id, section, page)).invalidArguments, true);
+  }
+});
+
+test('MIDI revisions preserve the complete backing and exact original bytes through the canonical editor', async t => {
+  const h = await setup(t), bytes = midiBytes({ tracks: [noteTrack({ pitch: 60 })] });
+  const { document } = await importMidiScore(bytes, { title: 'Performance' });
+  const source = await saveScoreArtifact(h.input.storageDirectory, h.input.sessionId, { document, label: 'Performance', source: { kind: 'editor' }, original: { name: 'take.mid', mediaType: 'audio/midi', bytes } });
+  const note = JSON.parse((await h.inspect(source.id, 'notes')).content).notes.find((note: { kind: string }) => note.kind === 'pitched');
+  const edits = [{ type: 'set-pitch' as const, noteId: note.id as string, pitch: { step: 'G' as const, octave: 4 } }];
+  const saved = await h.save({ revisionOf: source.id, expectedRevision: 0, edits });
+  assert.equal(saved.failed, undefined, saved.content);
+  const id = saved.artifacts![0]!.id, retained = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, id);
+  assert.deepEqual(retained.document, createScoreEditor(document).apply(edits, 0).document);
+  assert.ok(retained.document.midi); assert.deepEqual(retained.artifact.original, source.original);
+  assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id))!.bytes, Buffer.from(bytes));
+  const inspected = JSON.parse((await h.inspect(id)).content);
+  assert.equal(inspected.midi, undefined); assert.deepEqual(inspected.original, source.original);
+});
+
+test('foreign, deleted, archived and changed ownership reject reads or writes, and cancellation propagates', async t => {
+  const h = await setup(t), id = (await h.save()).artifacts![0]!.id;
+  const other = await createSession(h.input.storageDirectory, { title: 'Other', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const foreign = createScoreArtifactToolset({ ...h.input, sessionId: other.id });
+  assert.equal((await foreign.callTool({ id: 'foreign', name: 'inspect_score_artifact', arguments: JSON.stringify({ artifactRef: id, section: 'summary' }) })).failed, true);
+  await deleteStoredSessionArtifacts(h.input.storageDirectory, h.input.sessionId, { artifact: { kind: 'score', id }, scope: 'version' }, () => {});
+  assert.equal((await h.save({ revisionOf: id, expectedRevision: 0, edits: [pitchEdit()] })).stop, true);
+  await setSessionArchived(h.input.storageDirectory, h.input.sessionId, true);
+  assert.equal((await h.save()).stop, true);
+  await setSessionArchived(h.input.storageDirectory, h.input.sessionId, false);
+  const wrongSet = createScoreArtifactToolset({ ...h.input, projectKey: 'different' });
+  assert.equal((await wrongSet.callTool({ id: 'wrong', name: 'save_score_artifact', arguments: JSON.stringify({ label: 'Wrong', xml: annotatedScore }) })).stop, true);
+  h.invalidate(); assert.equal((await h.save()).stop, true);
+  h.controller.abort(); await assert.rejects(h.save(), { name: 'AbortError' });
+  const deleted = await setup(t); await deleteSession(deleted.input.storageDirectory, deleted.input.sessionId);
+  assert.equal((await deleted.save()).stop, true);
+});
+
+test('ownership is rechecked inside the final score metadata publication', async t => {
+  const h = await setup(t);
+  const interception = interceptStoredMutationSetup(t, key => key.includes('/versions/score_'), h.invalidate);
+  const result = await h.save();
+  interception.restore(); assert.ok(interception.fired()); assert.equal(result.stop, true);
+  assert.deepEqual(await listStoredEntries(h.input.storageDirectory, 'live-smith-score-artifacts'), []);
+});
+
+test('cancellation during score metadata publication propagates and leaves no saved artifact', async t => {
+  const h = await setup(t);
+  const interception = interceptStoredMutationSetup(t, key => key.includes('/versions/score_'), () => h.controller.abort());
+  await assert.rejects(h.save(), { name: 'AbortError' });
+  interception.restore(); assert.ok(interception.fired());
+  assert.deepEqual(await listStoredEntries(h.input.storageDirectory, 'live-smith-score-artifacts'), []);
+});
+
+test('unknown publication stops the actual model loop after one reserved write and remains inspectable', async t => {
+  const h = await setup(t);
+  let fired = false, calls = 0, result: Awaited<ReturnType<typeof h.save>> | undefined;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (!fired && writes.some(write => write.key.includes('/versions/score_'))) { fired = true; throw new Error('lost commit acknowledgement'); }
+  } });
+  await runAgentLoop({ maxConsecutiveFailures: 2, externalTools: { names: ['save_score_artifact'], execute: async call => { calls++; result = await h.tools.callTool(call); return result; } },
+    askModel: async () => ({ content: null, toolCalls: ['first', 'duplicate'].map(id => ({ id, name: 'save_score_artifact', arguments: JSON.stringify({ label: 'Theme', xml: annotatedScore }) })) }),
+    observe: async () => '', confirmActions: async () => false, executeActions: async () => ({ results: [], mutationCount: 0 }) });
+  restore(); assert.ok(fired); assert.equal(calls, 1); assert.ok(result);
+  assert.equal(result.failed, true); assert.equal(result.stop, true); assert.equal(result.outcomeUnknown, true);
+  const reservedId = JSON.parse(result.content).artifactRef;
+  const records = await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId);
+  assert.equal(records.artifacts.length, 1); assert.equal(records.artifacts[0]!.id, reservedId);
+  const inspected = await h.inspect(reservedId); assert.equal(inspected.failed, undefined, inspected.content);
+  assert.equal(JSON.parse(inspected.content).artifactRef, reservedId);
+  assert.deepEqual(await listScoreDrafts(h.input.storageDirectory, h.input.sessionId), []);
+});
+
+test('the shared native runtime lists and executes score tools with the host-selected source and model actor', async t => {
+  const h = await setup(t), live = deviceParameterFixture();
+  const source = (await h.save()).artifacts![0]!.id;
+  const runtime = await createSessionToolRuntime({ actor: h.input.actor, projectKey: h.input.projectKey, creativeBrief: '',
+    algorithmRunner: { run: async () => assert.fail('Score tools must not run interactive algorithms') },
+    plugins: { storageDirectory: h.input.storageDirectory, sessionId: h.input.sessionId, signal: h.input.signal },
+    audio: { ...h.input, context: live.context, requestId: 'request', attachmentRefs: [], target: {},
+      artifactSource: { kind: 'score', id: source }, onProgress() {}, onAssets() {} } });
+  t.after(() => runtime.close());
+  for (const definition of scoreArtifactTools) assert.deepEqual(runtime.tools(false).find(tool => tool.function.name === definition.function.name), definition);
+  const rejected = await runtime.externalTools.callTool({ id: 'replace', name: 'save_score_artifact', arguments: JSON.stringify({ label: 'Replace', xml: annotatedScore }) });
+  assert.equal(rejected.invalidArguments, true);
+  const saved = await runtime.externalTools.callTool({ id: 'save', name: 'save_score_artifact', arguments: JSON.stringify({ expectedRevision: 0, edits: [pitchEdit()] }) });
+  assert.equal(saved.failed, undefined, saved.content);
+  const read = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, saved.artifacts![0]!.id);
+  assert.equal(read.artifact.version.derivedFromId, source); assert.deepEqual(read.artifact.source, h.input.actor);
+  assert.deepEqual(live.writes, []); assert.equal(live.song.tempo, 120);
+});

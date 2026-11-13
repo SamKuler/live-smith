@@ -1,0 +1,153 @@
+import { Validator, type Schema } from '@cfworker/json-schema';
+import Fraction from 'fraction.js';
+import { isArtifactLabel } from '../../agent/artifact-contracts.js';
+import type { ToolActor } from '../../agent/tool-actor.js';
+import type { ModelTool } from '../../model/provider.js';
+import type { Toolset } from '../../plugins/registry.js';
+import { throwIfAborted } from '../../runtime/host.js';
+import { SCORE_EDITS_SCHEMA, parseScoreEdits } from '../../score/commands.js';
+import { importScoreDocument, inspectScoreDocument } from '../../score/document.js';
+import { createScoreEditor } from '../../score/editor.js';
+import { snapshotScoreDocument } from '../../score/snapshot.js';
+import { ScoreError, type ScoreDocument } from '../../score/types.js';
+import { createStorageId, isSafeStorageId } from '../../storage/id.js';
+import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
+import { readScoreArtifact, readScoreArtifactOriginal, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact, type SaveScoreArtifactInput } from '../../storage/score-artifacts.js';
+
+const saveSchema = {
+  type: 'object', additionalProperties: false,
+  properties: {
+    label: { type: 'string', minLength: 1, maxLength: 120 }, xml: { type: 'string', minLength: 1 },
+    revisionOf: { type: 'string' }, expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
+  },
+  oneOf: [
+    { required: ['label', 'xml'], not: { anyOf: [{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }] } },
+    { required: ['edits', 'expectedRevision'], not: { required: ['xml'] } },
+  ],
+} satisfies Schema;
+const inspectSchema = {
+  type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
+  properties: { artifactRef: { type: 'string' }, section: { enum: ['summary', 'parts', 'notes', 'xml'] },
+    offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
+} satisfies Schema;
+const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
+
+export const scoreArtifactTools = [{ type: 'function', function: {
+  name: 'save_score_artifact',
+  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. Read note IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
+  parameters: saveSchema,
+} }, { type: 'function', function: {
+  name: 'inspect_score_artifact',
+  description: 'Read an exact Session score version. Choose summary, parts, notes or xml. Summary has counts, version, documentRevision and original-file metadata. Parts and notes use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  parameters: inspectSchema,
+} }] satisfies ModelTool[];
+
+export function scoreArtifactView(artifact: ScoreArtifact) {
+  return { kind: 'score' as const, artifactRef: artifact.id, label: artifact.label, createdAt: artifact.createdAt,
+    version: artifact.version, ...scoreArtifactSummary(artifact) };
+}
+
+export function createScoreArtifactToolset(input: {
+  storageDirectory: string; sessionId: string; actor: ToolActor; signal: AbortSignal;
+  projectKey: string; assertLiveSetCurrent(): void; revisionOf?: string;
+}): Toolset {
+  function current() { throwIfAborted(input.signal); input.assertLiveSetCurrent(); }
+  return { id: 'live-smith.score-authoring', tools: () => scoreArtifactTools,
+    async callTool(call) {
+      let args: Record<string, unknown>;
+      try {
+        const value: unknown = JSON.parse(call.arguments);
+        const validator = call.name === 'save_score_artifact' ? saveValidator : call.name === 'inspect_score_artifact' ? inspectValidator : undefined;
+        if (!validator?.validate(value).valid) throw new ScoreError('invalid-edit', 'Provide valid score tool arguments.');
+        args = value as Record<string, unknown>;
+        if (args.label !== undefined && !isArtifactLabel(args.label) || args.revisionOf !== undefined && !isSafeStorageId(args.revisionOf) ||
+            args.artifactRef !== undefined && !isSafeStorageId(args.artifactRef)) throw new ScoreError('invalid-edit', 'Choose a valid label and exact Session score reference.');
+        if (call.name === 'save_score_artifact') {
+          if (input.revisionOf && (args.xml !== undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
+            throw new ScoreError('invalid-edit', 'Apply edits to the score source selected by the user; omit revisionOf or use that exact reference.');
+          }
+          if (args.edits !== undefined && !isSafeStorageId(input.revisionOf ?? args.revisionOf)) {
+            throw new ScoreError('invalid-edit', 'Provide revisionOf for the exact saved score to edit.');
+          }
+        }
+      } catch (error) { throwIfAborted(input.signal); return invalid(error); }
+
+      let reservedId: string | undefined;
+      try {
+        current();
+        if (call.name === 'inspect_score_artifact') {
+          const { artifact, document } = await readScoreArtifact(input.storageDirectory, input.sessionId, args.artifactRef as string, input.signal);
+          const content = inspectPage(artifact, document, args);
+          current();
+          return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, content.offset, content.limit]) };
+        }
+        const revisionOf = input.revisionOf ?? args.revisionOf as string | undefined;
+        let document: ScoreDocument, label: string, original: SaveScoreArtifactInput['original'];
+        if (revisionOf) {
+          const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
+          document = createScoreEditor(source.document).apply(parseScoreEdits(args.edits), args.expectedRevision as number).document;
+          if (document.revision === source.document.revision) {
+            current();
+            return savedResult(source.artifact, true);
+          }
+          label = args.label as string ?? source.artifact.label;
+          const retained = await readScoreArtifactOriginal(input.storageDirectory, input.sessionId, revisionOf, input.signal);
+          if (retained) original = { name: retained.metadata.name, mediaType: retained.metadata.mediaType, bytes: retained.bytes };
+        } else {
+          document = snapshotScoreDocument(importScoreDocument(args.xml as string));
+          label = args.label as string;
+        }
+        current();
+        reservedId = createStorageId('score');
+        const artifact = await saveScoreArtifact(input.storageDirectory, input.sessionId, {
+          id: reservedId, document, label, source: input.actor, projectKey: input.projectKey, signal: input.signal, assertCurrent: current,
+          ...(revisionOf ? { revisionOf } : {}), ...(original ? { original } : {}),
+        });
+        return savedResult(artifact);
+      } catch (error) {
+        const outcomeUnknown = isStorageCommitOutcomeUnknownError(error);
+        if (!outcomeUnknown) throwIfAborted(input.signal);
+        if (error instanceof ScoreError) return invalid(error);
+        return { content: JSON.stringify({ error: 'Score storage could not be confirmed. Inspect this Session’s saved score artifacts before retrying.',
+          ...(reservedId ? { artifactRef: reservedId } : {}) }), failed: true, stop: true,
+          ...(outcomeUnknown ? { outcomeUnknown: true } : {}) };
+      }
+    },
+  };
+}
+
+function savedResult(artifact: ScoreArtifact, unchanged = false) {
+  return { content: JSON.stringify({ artifacts: [scoreArtifactView(artifact)], ...(unchanged ? { unchanged: true } : {}) }),
+    artifacts: [{ kind: 'score' as const, id: artifact.id }], progressKey: JSON.stringify([artifact.id, artifact.sha256]) };
+}
+function invalid(error: unknown) {
+  return { content: error instanceof ScoreError ? error.message : 'Provide valid score tool arguments.', failed: true, invalidArguments: true };
+}
+function inspectPage(artifact: ScoreArtifact, document: ScoreDocument, args: Record<string, unknown>) {
+  const section = args.section as string, offset = args.offset as number ?? 0;
+  const limit = args.limit as number ?? (section === 'xml' ? 8192 : section === 'summary' ? 1 : 64);
+  if (section === 'summary') {
+    if (offset !== 0 || limit !== 1) throw new ScoreError('invalid-edit', 'Summary uses offset 0 and limit 1.');
+    return { ...scoreArtifactView(artifact), section, offset, limit };
+  }
+  if (section === 'xml') {
+    let total = 0, xml = '';
+    for (const character of document.xml) {
+      if (total >= offset && total < offset + limit) xml += character;
+      total++;
+    }
+    if (offset > total) throw new ScoreError('invalid-edit', 'XML page is out of range.');
+    return { ...scoreArtifactView(artifact), section, offset, limit, total, paginationUnit: 'unicode-code-points', xml,
+      ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
+  }
+  if (limit > 256) throw new ScoreError('invalid-edit', 'Parts and notes pages accept a limit of at most 256 items.');
+  const index = inspectScoreDocument(document);
+  const total = section === 'parts' ? index.parts.length : index.notes.length;
+  if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
+  const entries = section === 'parts' ? index.parts.slice(offset, offset + limit).map(part => ({ partId: part.id, name: part.name,
+    measureCount: part.measures.length, firstMeasure: part.measures[0], lastMeasure: part.measures.at(-1) })) : index.notes.slice(offset, offset + limit).map(note => ({ ...note,
+    offset: new Fraction(note.at).sub(index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).toFraction() }));
+  return { ...scoreArtifactView(artifact), section, offset, limit, total, paginationUnit: 'items',
+    timing: { unit: 'quarter-note-beats', encoding: 'fraction', at: 'score-start', offset: 'measure-start', measureIndex: 'zero-based' },
+    [section]: entries, ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
+}

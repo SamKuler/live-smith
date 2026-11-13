@@ -6836,6 +6836,7 @@
           eventStreamStateRefresh = null;
           requireView().invalidateSessionSearch();
           requireView().invalidateParameterArtifacts(activeSessionId());
+          requireView().invalidateMaterialLibrary();
           presentStatus({ source: "event-stream" });
           syncOperationState();
           const state = getState();
@@ -6929,6 +6930,11 @@
           }
           if (payload.type === "command_confirm_request") {
             receiveCommandConfirmation(payload);
+            return;
+          }
+          if (payload.type === "material_library_invalidated") {
+            if (!hasOnlyWireKeys(payload, ["type", "bridgeStateRevision"]) || !receiveStateChangeRevision(payload)) return;
+            requireView().invalidateMaterialLibrary();
             return;
           }
           if (payload.type === "session_state_invalidated") {
@@ -8044,7 +8050,11 @@
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
           });
           const result = await response.json();
-          if (!response.ok) throw new Error(t(result.error || "The Library operation could not finish. Try again."));
+          if (!response.ok) {
+            const error = new Error(t(result.error || "The Library operation could not finish. Try again."));
+            error.httpStatus = response.status;
+            throw error;
+          }
           return result;
         },
         readSessionArtifact: async (input, signal) => {

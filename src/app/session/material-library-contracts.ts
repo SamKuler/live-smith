@@ -17,7 +17,7 @@ export function isMaterialLibraryRequest(value: unknown): value is MaterialLibra
     return Object.keys(input).every(key => ["sessionId", "action", "offset", "query", "kind"].includes(key)) &&
       Number.isSafeInteger(input.offset) && Number(input.offset) >= 0 &&
       (input.query === undefined || typeof input.query === "string" && input.query.length <= MAX_SEARCH_QUERY_LENGTH) &&
-      (input.kind === undefined || input.kind === "midi" || input.kind === "audio" || input.kind === "tool");
+      (input.kind === undefined || input.kind === "midi" || input.kind === "audio" || input.kind === "tool" || input.kind === "score");
   }
   if (input.action === "favorite" || input.action === "status") {
     return Object.keys(input).length === 3 && isArtifactRef(input.artifact) && input.artifact.kind !== "device-parameters";

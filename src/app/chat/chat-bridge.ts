@@ -28,6 +28,7 @@ import type { MidiArtifactDiff } from "../midi/midi-artifact-diff.js";
 import type { MidiPartPreview, SessionArtifactDetail } from "../session/session-artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery, type SessionSearchInput, type SessionSearchResult } from "../session/search-contracts.js";
 import type { SessionFileExport } from "../../storage/file-export.js";
+import { scoreMediaTypes, type ScoreFile } from "../../score/export-contracts.js";
 import { MAX_PENDING_ATTACHMENT_COUNT } from "../../attachments/contracts.js";
 import type { SessionAttachmentRef } from "../../storage/attachments.js";
 import type { SessionModelSelection } from "../../storage/sessions.js";
@@ -382,6 +383,7 @@ export interface ChatBridge {
   ): void;
   publishSessionStateInvalidation(sessionId: string, sourceViewId?: string): void;
   publishGlobalStateInvalidation(sourceViewId?: string): void;
+  publishMaterialLibraryInvalidation(): void;
   publishOAuthAuthState(
     profileId: string,
     provider: OAuthSubscriptionProvider,
@@ -413,6 +415,7 @@ export interface ChatBridgeOptions {
   searchSessions?(input: SessionSearchInput, signal: AbortSignal): Promise<SessionSearchResult>;
   materialLibrary?(input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse>;
   readLibraryAudio?(sessionId: string, id: string, signal: AbortSignal): Promise<SessionFileExport>;
+  readOriginalScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal): Promise<ScoreFile>;
   readLibraryWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionArtifacts?(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal: AbortSignal): Promise<unknown>;
   readDeviceParameters?(input: ParameterArtifactRead, signal: AbortSignal): Promise<unknown>;
@@ -639,6 +642,9 @@ type StateChangeEventPayloadBase =
       sessionId: string;
     }
   | {
+      type: "material_library_invalidated";
+    }
+  | {
       type: "global_state_invalidated";
     }
   | {
@@ -817,6 +823,7 @@ export async function createChatBridge(
     string,
     Extract<StateChangeEventPayload, { type: "session_state_invalidated" }>
   >();
+  let latestMaterialLibraryInvalidation: Extract<StateChangeEventPayload, { type: "material_library_invalidated" }> | undefined;
   let latestGlobalStateInvalidation:
     | Extract<StateChangeEventPayload, { type: "global_state_invalidated" }>
     | undefined;
@@ -1832,6 +1839,23 @@ export async function createChatBridge(
         return;
       }
 
+      if (request.method === "GET" && url.pathname.startsWith("/score-original/")) {
+        assertExactQueryParameters(url, ["token", "sessionId"], "Original score request");
+        const match = /^\/score-original\/(artifact|library)\/([^/]+)$/u.exec(url.pathname), sessionId = url.searchParams.get("sessionId");
+        if (!match || !isSafeStorageId(match[2]) || !isSafeStorageId(sessionId) || url.searchParams.getAll("sessionId").length !== 1) {
+          throw new ChatBridgeRequestValidationError("Original score request is invalid.");
+        }
+        if (!options.readOriginalScore) { response.writeHead(404).end("Not found"); return; }
+        const signal = beginReadOnlyBuild(response, handlerTerminal);
+        const file = await options.readOriginalScore(sessionId, match[1] as 'artifact' | 'library', match[2], signal);
+        if (!closing && !response.destroyed) {
+          response.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': scoreMediaTypes[file.format], 'Content-Length': file.bytes.byteLength,
+            'X-Content-Type-Options': 'nosniff', 'X-Score-Filename': encodeURIComponent(file.name), 'X-Score-Format': file.format });
+          response.end(Buffer.from(file.bytes));
+        }
+        return;
+      }
+
       if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/library-audio/")) {
         assertExactQueryParameters(url, ["token", "sessionId", "waveform"], "Library audio request");
         const id = url.pathname.slice("/library-audio/".length);
@@ -2344,7 +2368,7 @@ export async function createChatBridge(
         const input = await readRequestBody(request) as Record<string, unknown>;
         if (!input || typeof input !== "object" || Array.isArray(input) ||
             Object.keys(input).some((key) => !["sessionId", "offset", "query", "kind"].includes(key)) || !isSafeStorageId(input.sessionId) ||
-            input.kind !== undefined && (typeof input.kind !== "string" || !["audio", "midi", "device-parameters", "tool"].includes(input.kind)) ||
+            input.kind !== undefined && (typeof input.kind !== "string" || !["audio", "midi", "device-parameters", "tool", "score"].includes(input.kind)) ||
             input.query !== undefined && (typeof input.query !== "string" || input.query.length > MAX_SEARCH_QUERY_LENGTH) ||
             input.offset !== undefined && (!Number.isSafeInteger(input.offset) || (input.offset as number) < 0)) {
           throw new ChatBridgeRequestValidationError("Choose a Session artifact page.");
@@ -3293,6 +3317,7 @@ export async function createChatBridge(
         if (latestGlobalStateInvalidation) {
           replay(latestGlobalStateInvalidation);
         }
+        if (latestMaterialLibraryInvalidation) replay(latestMaterialLibraryInvalidation);
         for (const published of latestOAuthAuthChanges.values()) {
           replay(published);
         }
@@ -3418,6 +3443,10 @@ export async function createChatBridge(
           if (id !== sourceViewId) required.sessions.set(sessionId, published.bridgeStateRevision);
         }
       }
+    },
+    publishMaterialLibraryInvalidation: () => {
+      const published = broadcastStateChange({ type: "material_library_invalidated" });
+      if (published?.type === "material_library_invalidated") latestMaterialLibraryInvalidation = published;
     },
     publishGlobalStateInvalidation: (sourceViewId) => {
       const published = broadcastStateChange({ type: "global_state_invalidated" }, sourceViewId);
@@ -3787,7 +3816,7 @@ function isSessionCommand(input: ChatBridgeCommandInput): boolean {
     input.kind === "load_session_tools" ||
     input.kind === "run_plugin_tool" || input.kind === "run_audio_tool" ||
     input.kind === "export_artifact" || input.kind === "attach_artifact" ||
-    input.kind === "open_attachment" || input.kind === "open_tool" ||
+    input.kind === "open_attachment" || input.kind === "open_tool" || input.kind === "open_score" ||
     input.kind === "import_midi_artifact" ||
     input.kind === "select_artifact" || input.kind === "delete_artifact" ||
     input.kind === "capture_device_parameters" || input.kind === "apply_device_parameters" ||

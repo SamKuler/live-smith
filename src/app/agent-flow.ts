@@ -1,6 +1,7 @@
+import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from "./session/material-library-events.js";
 import {
   cloneLibraryMaterial, deleteLibraryMaterial, findLibraryFavorite, inspectLibraryMaterial,
-  libraryAudioExport, libraryAudioWaveform, listLibraryMaterials, MaterialLibraryError, saveLibraryMaterial,
+  libraryAudioExport, libraryAudioWaveform, libraryScoreOriginal, listLibraryMaterials, MaterialLibraryError, saveLibraryMaterial,
 } from "../storage/material-library.js";
 import type { MaterialLibraryRequest } from "./session/material-library-contracts.js";
 import type { MaterialLibraryResponse } from "./session/material-library-view.js";
@@ -69,6 +70,10 @@ import { listAudioJobs } from "../storage/audio-jobs.js";
 import { hasSessionMidiContent } from "../storage/midi-artifacts.js";
 import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { hasSessionScoreContent } from "../storage/score-drafts.js";
+import { hasSessionScoreArtifactContent, readScoreArtifactOriginal, scoreArtifactSummary, ScoreArtifactStorageError } from "../storage/score-artifacts.js";
+import { originalScoreFile } from "../score/export-contracts.js";
+import { scoreDocumentView } from "../score/document.js";
+import { initializeScoreWindows } from "./score/windows.js";
 import { searchSessions } from "./session/session-search.js";
 import {
   createHostAbortController,
@@ -2503,6 +2508,12 @@ export async function createAgentRuntime(
       await initializeInteractiveWindows(context).open(commandInput.sessionId, commandInput.toolArtifactId);
       return buildStateAfterCommandMutation(undefined, { signal });
     }
+    if (commandInput.kind === "open_score") {
+      if (commandInput.sessionId !== activeSessionId) throw new UiMessageError(uiMessage("Choose a score from the active Session."));
+      await attachmentSession(commandInput.sessionId);
+      await initializeScoreWindows(context).open(interaction, { sessionId: commandInput.sessionId, artifactId: commandInput.artifactId });
+      return buildStateAfterCommandMutation(undefined, { signal });
+    }
 
     if (commandInput.kind === "open_attachment") {
       if (dependencies.openAttachment) {
@@ -2890,7 +2901,8 @@ export async function createAgentRuntime(
             if (storageDirectory !== undefined && (await listAudioJobs(storageDirectory, current.id)).length) return undefined;
             if (await hasSessionMidiContent(storageDirectory, current.id) ||
                 await hasSessionToolContent(storageDirectory, current.id) ||
-                await hasSessionScoreContent(storageDirectory, current.id)) return undefined;
+                await hasSessionScoreContent(storageDirectory, current.id) ||
+                await hasSessionScoreArtifactContent(storageDirectory, current.id)) return undefined;
             const attachments = await listPendingSessionAttachments(
               storageDirectory,
               current.id,
@@ -2972,6 +2984,7 @@ export async function createAgentRuntime(
           await authorize();
           return { sessionId, detail: { entry: detail.entry,
             ...("midi" in detail ? { midi: midiArtifactPreview(detail.midi, MAX_MIDI_ARTIFACT_NOTES) } : {}),
+            ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), document: scoreDocumentView(detail.score.document) } } : {}),
             ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
         }
         case "status": {
@@ -2980,11 +2993,11 @@ export async function createAgentRuntime(
           return { sessionId, ...(favoriteId ? { favoriteId } : {}) };
         }
         case "favorite": {
-          const entry = await saveLibraryMaterial(directory, { ...input, projectKey, signal, assertCurrent });
+          const entry = await mutateMaterialLibrary(directory, () => saveLibraryMaterial(directory, { ...input, projectKey, signal, assertCurrent }));
           return { sessionId, favoriteId: entry.id };
         }
         case "remove":
-          return { sessionId, removed: await deleteLibraryMaterial(directory, input.id, assertCurrent) };
+          return { sessionId, removed: await mutateMaterialLibrary(directory, () => deleteLibraryMaterial(directory, input.id, assertCurrent)) };
         case "use": {
           if (sessionMutationFence.hasQueuedOrActive(sessionMutationFenceKey(storageDirectory, sessionId), "send")) {
             throw new ChatBridgeConflictError("Wait for this chat's current operation before using Library material.");
@@ -3579,6 +3592,20 @@ export async function createAgentRuntime(
         return result;
       },
       materialLibrary,
+      readOriginalScore: async (sessionId, kind, id, signal) => {
+        await authorizeLibraryRead(sessionId, signal);
+        try {
+          const source = kind === 'library' ? await libraryScoreOriginal(requireLibraryStorage(), id, signal)
+            : await readScoreArtifactOriginal(requireLibraryStorage(), sessionId, id, signal);
+          await authorizeLibraryRead(sessionId, signal);
+          if (!source) throw new ChatBridgeResourceNotFoundError('The original score file is unavailable.');
+          return originalScoreFile(source.metadata.name, source.bytes);
+        } catch (error) {
+          throwIfAborted(signal);
+          if (error instanceof ScoreArtifactStorageError || error instanceof MaterialLibraryError) throw new ChatBridgeResourceNotFoundError('The original score file is unavailable.');
+          throw error;
+        }
+      },
       readLibraryAudio: async (sessionId, id, signal) => {
         await authorizeLibraryRead(sessionId, signal);
         try {
@@ -3675,6 +3702,8 @@ export async function createAgentRuntime(
   let unsubscribeProfileSettings: (() => void) | undefined;
   let unsubscribeSessionState: (() => void) | undefined;
   let unsubscribeGlobalState: (() => void) | undefined;
+  let unsubscribeMaterialLibrary: (() => void) | undefined;
+  let pendingMaterialLibraryInvalidation = false;
   const pendingSessionStateInvalidations = new Set<string>();
   let pendingGlobalStateInvalidation = false;
   let pendingProfileSettingsChange: ProfileSettingsChange | undefined;
@@ -3689,6 +3718,7 @@ export async function createAgentRuntime(
     unsubscribeProfileSettings?.();
     unsubscribeSessionState?.();
     unsubscribeGlobalState?.();
+    unsubscribeMaterialLibrary?.();
     await Promise.allSettled([...viewModelStates].map(model => model.stopBrowserLaunches()));
     try {
       await bridgeClosed;
@@ -3698,6 +3728,10 @@ export async function createAgentRuntime(
     }
   })();
   try {
+    unsubscribeMaterialLibrary = subscribeMaterialLibraryInvalidations(storageDirectory, () => {
+      if (bridge) bridge.publishMaterialLibraryInvalidation();
+      else pendingMaterialLibraryInvalidation = true;
+    });
     unsubscribeSessionState = subscribeSessionStateInvalidations(
       storageDirectory,
       ({ sessionId, source, target }) => {
@@ -3725,6 +3759,7 @@ export async function createAgentRuntime(
     await sessionLifecycle.reconcileStartupOrphans();
     const initialView = createRuntimeView();
     bridge = await createChatBridge({ ...initialView, createView: (viewId, sessionId) => createRuntimeView(sessionId, viewId) });
+    if (pendingMaterialLibraryInvalidation) bridge.publishMaterialLibraryInvalidation();
     if (pendingGlobalStateInvalidation) {
       bridge.publishGlobalStateInvalidation();
     }

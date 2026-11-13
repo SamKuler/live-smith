@@ -34,7 +34,7 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
   let work: Promise<unknown> = Promise.resolve();
   const serialize = <T>(operation: () => Promise<T>): Promise<T> => { const task = work.then(operation, operation); work = task.catch(() => {}); return task; };
   return {
-    open(interaction: LiveInteractionContext): Promise<void> {
+    open(interaction: LiveInteractionContext, selected?: { sessionId: string; artifactId: string }): Promise<void> {
       const controller = createHostAbortController();
       openings.add(controller);
       return serialize(async () => {
@@ -43,16 +43,23 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
         if (!context.environment.storageDirectory) throw new UiMessageError(uiMessage('Score storage is unavailable.'));
         const guard = createLiveSetGuard(context), projectKey = projectKeyForContext(context);
         const directory = await canonicalStorageDirectory(context.environment.storageDirectory);
-        const session = await getOrCreateDefaultSession(directory, interaction, projectKey);
+        const session = selected
+          ? (await listSessions(directory, projectKey)).find(value => value.id === selected.sessionId && !value.archivedAt)
+          : await getOrCreateDefaultSession(directory, interaction, projectKey);
+        if (!session) throw new UiMessageError(uiMessage('The owning Session is unavailable for this score.'));
         const key = JSON.stringify([directory, projectKey, session.id]);
         const settings = await loadAgentSettings(directory);
         guard(); assertOpening();
         let entry = windows.get(key);
         const reused = Boolean(entry);
-        if (entry?.window) { entry.window.focus?.(); return; }
+        if (entry?.window) {
+          if (selected) await entry.state.operate('open_artifact', { artifactId: selected.artifactId });
+          guard(); assertOpening(); entry.window.focus?.(); return;
+        }
         if (!entry) {
           let bridge: Entry['bridge'] | undefined;
           const state = await createScoreWindowState({ storageDirectory: directory, sessionId: session.id, projectKey,
+            ...(selected ? { source: { kind: 'artifact', id: selected.artifactId } as const } : {}),
             uiLanguage: settings.uiLanguage, changed: () => bridge?.publish() });
           try { assertOpening(); bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: settings.interfaceMode !== 'browser' && native.supported }); }
           catch (error) { await state.close(); throw error; }
@@ -78,6 +85,8 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
           windows.set(key, created); entry = created;
         }
         try {
+          guard(); assertOpening();
+          if (selected && reused) await entry.state.operate('open_artifact', { artifactId: selected.artifactId });
           guard(); assertOpening();
           if (settings.interfaceMode !== 'browser' && native.supported) {
             const title = entry.state.snapshot().draft.title || (settings.uiLanguage === 'zh-CN' ? '未命名乐谱' : 'Untitled score');

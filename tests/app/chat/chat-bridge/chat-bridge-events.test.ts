@@ -149,3 +149,28 @@ test("event channel rejects client messages and bridge shutdown closes upgraded 
     await ended;
   } finally { await client.close(); await bridge.close(); }
 });
+
+
+test('Library invalidations retain the latest revision across a disconnected event stream without state builds', { timeout: 5000 }, async () => {
+  let builds = 0;
+  const state = {} as ChatDialogState;
+  const bridge = await createChatBridge({ buildState: async () => { builds++; return state; }, renderHtml: () => '',
+    handleCommand: async () => state, handleSend: async () => {} });
+  const endpoint = new URL(bridge.url); endpoint.pathname = '/events';
+  let events = await openBridgeEvents(endpoint);
+  try {
+    const initialBuilds = builds;
+    bridge.publishMaterialLibraryInvalidation();
+    const first = await readEvent(events, 'material_library_invalidated');
+    assert.deepEqual(first, { type: 'material_library_invalidated', bridgeStateRevision: '1' });
+    await events.close();
+    bridge.publishMaterialLibraryInvalidation(); bridge.publishMaterialLibraryInvalidation();
+    events = await openBridgeEvents(endpoint);
+    const replay = await readEvent(events, 'material_library_invalidated');
+    assert.deepEqual(replay, { type: 'material_library_invalidated', bridgeStateRevision: '3' });
+    assert.equal(builds, initialBuilds);
+    bridge.publishSessionStateInvalidation('barrier-session');
+    await readEvent(events, 'session_state_invalidated');
+    assert.equal(events.received.filter(event => event.type === 'material_library_invalidated').length, 1);
+  } finally { await events.close(); await bridge.close(); }
+});

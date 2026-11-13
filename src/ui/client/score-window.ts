@@ -2,7 +2,9 @@ import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandRes
 import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
-import { createMusicXmlScoreFile, scoreFileName, type ScoreFile } from './notation/export.js';
+import { createMusicXmlScoreFile } from './notation/export.js';
+import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
+import { readOriginalScoreFile } from './score/read-original.js';
 import { createScoreExportMenu } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
@@ -23,6 +25,7 @@ let connected = false, serial = 0, fileBusy = false, fileMutation = false, closi
 let closeTask: Promise<void> | undefined, exportController: AbortController | undefined;
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
+let favorite: { draftId: string; revision: number } | undefined;
 const pending = new Map<string, { resolve(value: ScoreWindowCommandResult): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
@@ -31,6 +34,8 @@ const fileButton = button('File'); fileButton.setAttribute('aria-expanded', 'fal
 const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true;
 const fileActions = document.createElement('div'); fileActions.className = 'score-file-actions';
 const newButton = button('New score'), importButton = button('Import score'); fileActions.append(newButton, importButton);
+const publishActions = document.createElement('div'); publishActions.className = 'score-file-actions';
+const publishButton = button('Save version'), favoriteButton = button('Save to Library'); publishActions.append(publishButton, favoriteButton);
 const drafts = document.createElement('select'); drafts.name = 'score-draft';
 const draftField = field('Saved scores', drafts);
 const reload = button('Reload saved score'); reload.classList.add('score-reload');
@@ -50,12 +55,15 @@ const formActions = document.createElement('div'); formActions.className = 'scor
 const cancelNew = button('Cancel'), create = button('Create score'); create.type = 'submit'; create.className = 'primary';
 formActions.append(cancelNew, create);
 form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
-panel.append(fileActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
+panel.append(fileActions, publishActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
 const retry = button('Retry save'); retry.hidden = true; saveState.append(retry);
-const exportMenu = createScoreExportMenu(['midi', 'musicxml', 'pdf', 'svg'] as const, format => { void exportScore(format); }); exportMenu.element.hidden = false;
+type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | 'original';
+const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
+const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }); exportMenu.element.hidden = false;
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
-controls.append(fileControl, exportMenu.element, cancelExport, saveState);
+const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
+controls.append(fileControl, exportMenu.element, cancelExport, saveState, published);
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -76,8 +84,12 @@ function updateControls() {
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
   saveState.hidden = retry.hidden;
-  exportMenu.update(Boolean(exportController)); exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
+  exportMenu.update(Boolean(exportController), snapshot?.draft.original ? [...generatedFormats, 'original'] : generatedFormats);
+  exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
   cancelExport.hidden = !exportController;
+  const version = snapshot?.draft.published;
+  published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
+  published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   if (workspace) {
     workspace.element.inert = fileBusy || closing;
     workspace.setReadOnly(!connected);
@@ -128,7 +140,7 @@ async function mutate(method: string, params: unknown) {
 }
 function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  panel.hidden = true; form.hidden = true; fileActions.hidden = draftField.hidden = reload.hidden = false;
+  panel.hidden = true; form.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
   fileButton.setAttribute('aria-expanded', 'false'); if (focus) fileButton.focus();
 }
 function openPanel() {
@@ -161,7 +173,7 @@ function fileOperation(operation: () => Promise<unknown>, writesDocument = false
   })();
   return fileIdle;
 }
-async function exportScore(format: ScoreFile['format']) {
+async function exportScore(format: EditorExportChoice) {
   if (!snapshot || exportController || fileBusy || closing) return;
   const controller = new window.AbortController(); exportController = controller; updateControls(); workspace?.clearError();
   try {
@@ -169,7 +181,9 @@ async function exportScore(format: ScoreFile['format']) {
     if (controller.signal.aborted) return;
     const current = snapshot;
     let file: ScoreFile;
-    if (format === 'midi') {
+    if (format === 'original') {
+      file = await readOriginalScoreFile(`/original/${encodeURIComponent(current.draft.id)}?token=${encodeURIComponent(configuration.token)}`, controller.signal);
+    } else if (format === 'midi') {
       const response = await window.fetch(`/export/midi?token=${encodeURIComponent(configuration.token)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ draftId: current.draft.id, expectedRevision: current.workspace.document.revision }), signal: controller.signal,
@@ -210,10 +224,18 @@ function requestClose(): Promise<void> {
 
 fileButton.addEventListener('click', () => { if (panel.hidden) openPanel(); else closePanel(); });
 newButton.addEventListener('click', () => {
-  fileActions.hidden = draftField.hidden = reload.hidden = true; form.hidden = false;
+  fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = true; form.hidden = false;
   title.value = ''; title.placeholder = t('Untitled score'); title.focus();
 });
-cancelNew.addEventListener('click', () => { form.hidden = true; fileActions.hidden = draftField.hidden = reload.hidden = false; newButton.focus(); });
+cancelNew.addEventListener('click', () => { form.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false; newButton.focus(); });
+for (const [element, method] of [[publishButton, 'publish'], [favoriteButton, 'favorite']] as const) element.addEventListener('click', () => {
+  void fileOperation(async () => {
+    const current = snapshot!;
+    const result = await request(method, { draftId: current.draft.id, expectedRevision: current.workspace.document.revision });
+    if (result.favoriteId) favorite = { draftId: result.draft.id, revision: result.workspace.document.revision };
+    updateControls();
+  });
+});
 form.addEventListener('submit', event => {
   event.preventDefault(); if (!form.reportValidity()) return;
   const options: NewScoreOptions = { title: title.value.trim(), kind: kind.value as NewScoreOptions['kind'], measures: Number(measures.value), meter: { beats: Number(beats.value), beatType: Number(beatType.value) } };

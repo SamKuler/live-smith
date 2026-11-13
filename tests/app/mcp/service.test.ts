@@ -34,6 +34,9 @@ import { createSessionAudioJob } from "../../../src/app/audio/audio-job-runtime.
 import { saveAudioAsset } from "../../../src/storage/audio-assets.js";
 import { generationJobCases } from "../../storage/support/audio-storage-test-helpers.js";
 import { connectPluginMcpServer } from "../../../src/plugins/mcp/client.js";
+import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/score-artifacts.js";
+import { scoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
+import { annotatedScore } from "../../score/support/musicxml.js";
 
 async function setup(t: import("node:test").TestContext) {
   const directory = await mkdtemp("/private/tmp/live-smith-service-");
@@ -85,6 +88,45 @@ test("actual MCP service lists full schemas and creates MIDI without a configure
   }
   await h.service.revokeClient(h.grant.client.id, h.grant.client.generation);
   assert.equal((await fetch(h.grant.url, { headers: { Authorization: `Bearer ${h.grant.token}` } })).status, 401);
+});
+
+test("actual MCP service authors, inspects and revises immutable scores under its client actor", async t => {
+  const h = await setup(t);
+  const tools = (await h.client.listTools()).tools;
+  for (const definition of scoreArtifactTools) assert.deepEqual(tools.find(tool => tool.name === definition.function.name)?.inputSchema, definition.function.parameters);
+  const created = await h.result("save_score_artifact", { label: "MCP score", xml: annotatedScore });
+  assert.equal(created.status, "completed", JSON.stringify(created));
+  const first = (created.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  const inspected = await h.result("inspect_score_artifact", { artifactRef: first, section: "notes", limit: 1 });
+  assert.equal(inspected.status, "completed", JSON.stringify(inspected));
+  const page = inspected.result as { documentRevision: number; notes: { id: string }[] };
+  const revised = await h.result("save_score_artifact", { revisionOf: first, expectedRevision: page.documentRevision,
+    edits: [{ type: "set-pitch", noteId: page.notes[0]!.id, pitch: { step: "G", octave: 4 } }] });
+  assert.equal(revised.status, "completed", JSON.stringify(revised));
+  const second = (revised.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  const artifact = (await readScoreArtifact(h.directory, h.grant.client.sessionId, second)).artifact;
+  assert.deepEqual(artifact.source, { kind: "mcp", clientId: h.grant.client.id, clientName: h.grant.client.name });
+  assert.deepEqual(artifact.version, { groupId: first, number: 2, derivedFromId: first });
+  const listed = await h.result("list_session_artifacts", {});
+  assert.equal(listed.status, "completed");
+  assert.deepEqual((listed.result as { artifactRef: string }[]).map(entry => entry.artifactRef).sort(), [first, second].sort());
+  assert.deepEqual(h.writes, []); assert.equal(h.song.tempo, 120); assert.deepEqual(h.opened, []);
+});
+
+test("actual MCP unknown score publication exposes one reserved version for inspection in the next operation", async t => {
+  const h = await setup(t);
+  let fired = false;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (!fired && writes.some(write => write.key.includes("/versions/score_"))) { fired = true; throw new Error("lost score commit acknowledgement"); }
+  } });
+  const result = await h.result("save_score_artifact", { label: "Unconfirmed", xml: annotatedScore });
+  restore(); assert.ok(fired); assert.equal(result.status, "failed", JSON.stringify(result));
+  assert.equal(result.outcomeUnknown, true);
+  const reservedId = (result.result as { artifactRef: string }).artifactRef;
+  assert.deepEqual((await listScoreArtifacts(h.directory, h.grant.client.sessionId)).artifacts.map(artifact => artifact.id), [reservedId]);
+  const inspected = await h.result("inspect_score_artifact", { artifactRef: reservedId, section: "summary" });
+  assert.equal(inspected.status, "completed", JSON.stringify(inspected));
+  assert.equal((inspected.result as { artifactRef: string }).artifactRef, reservedId);
 });
 
 test("manual MCP mutation waits for exact UI approval and rejects state drift", async t => {

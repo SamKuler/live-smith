@@ -1,3 +1,4 @@
+import { hasSessionScoreArtifactContent } from '../../storage/score-artifacts.js';
 import type { ExtensionContext } from "@ableton-extensions/sdk";
 
 import { EDIT_SCOPES, resolveEditScopes } from "../../agent/edit-scopes.js";
@@ -237,7 +238,8 @@ export async function sessionSummaries(
         if (!hasContent) {
           hasContent = await hasSessionMidiContent(storageDirectory, session.id) ||
             await hasSessionToolContent(storageDirectory, session.id) ||
-            await hasSessionScoreContent(storageDirectory, session.id);
+            await hasSessionScoreContent(storageDirectory, session.id) ||
+            await hasSessionScoreArtifactContent(storageDirectory, session.id);
         }
       }
     } catch {

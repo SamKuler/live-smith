@@ -282,6 +282,7 @@ export type ChatBridgeCommandInput =
   | { kind: "resume_audio_job"; sessionId: string; jobId: string }
   | { kind: "download_audio_output"; sessionId: string; jobId: string; outputKey: string }
   | { kind: "open_tool"; sessionId: string; toolArtifactId: string }
+  | { kind: "open_score"; sessionId: string; artifactId: string }
   | { kind: "export_artifact"; sessionId: string; artifact: ArtifactRef }
   | { kind: "attach_artifact"; sessionId: string; artifact: ArtifactRef }
   | { kind: "open_attachment"; sessionId: string; attachmentId: string }
@@ -1327,6 +1328,11 @@ export function parseCommandInput(value: unknown): ChatBridgeCommandInput {
     assertOnlyInputKeys(input, ["kind", "sessionId", "toolArtifactId"], "open_tool command");
     if (!isSafeStorageId(input.sessionId) || !isSafeStorageId(input.toolArtifactId)) throw new ChatBridgeRequestValidationError("Choose a saved tool in this Session.");
     return { kind, sessionId: input.sessionId, toolArtifactId: input.toolArtifactId };
+  }
+  if (kind === "open_score") {
+    assertOnlyInputKeys(input, ["kind", "sessionId", "artifactId"], "open_score command");
+    if (!isSafeStorageId(input.sessionId) || !isSafeStorageId(input.artifactId)) throw new ChatBridgeRequestValidationError("Choose a saved score in this Session.");
+    return { kind, sessionId: input.sessionId, artifactId: input.artifactId };
   }
   if (kind === "open_attachment") {
     assertOnlyInputKeys(input, ["kind", "sessionId", "attachmentId"], "open_attachment command");

@@ -1,3 +1,4 @@
+import type { ArtifactRef } from '../../src/agent/artifact-contracts.js';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { captureParameterDevice } from "../../src/live/device-parameters.js";
@@ -28,7 +29,7 @@ const definition: ToolDefinition = { name: "Pattern", description: "Creates note
 async function setup(t: test.TestContext) {
   const h = await audioStorageHarness(t, generationJobCases[0]!.input);
   return { ...h, midi: (revisionOf?: string) => saveMidiArtifact(h.storage, h.session.id, { ...source, bytes, signal: h.signal, ...(revisionOf ? { revisionOf } : {}) }),
-    remove: (kind: "midi" | "audio" | "tool" | "device-parameters", id: string, scope: "version" | "group" = "version") =>
+    remove: (kind: ArtifactRef["kind"], id: string, scope: "version" | "group" = "version") =>
       deleteStoredSessionArtifacts(h.storage, h.session.id, { artifact: { kind, id }, scope }, assertCurrent) };
 }
 

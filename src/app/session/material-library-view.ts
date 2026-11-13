@@ -5,6 +5,7 @@ export interface LibraryDetail {
   entry: MaterialSummary;
   midi?: NonNullable<SessionArtifact["midi"]>;
   presets?: { name: string }[];
+  score?: NonNullable<SessionArtifact['score']> & { document: NonNullable<NonNullable<SessionArtifact['score']>['document']> };
 }
 
 export type MaterialLibraryResponse =

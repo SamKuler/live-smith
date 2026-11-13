@@ -1,3 +1,4 @@
+import { deleteSessionScoreArtifacts, listSessionScoreArtifactDirectoryIds } from '../../storage/score-artifacts.js';
 import { deleteSessionPluginAudioArtifacts, listSessionPluginAudioDirectoryIds } from "../../storage/audio-artifacts.js";
 import { deleteSessionArtifactDeletions, listSessionArtifactDeletionDirectoryIds } from "../../storage/artifact-deletions.js";
 import { reconcileSessionArtifactDeletions } from "../../storage/delete-artifacts.js";
@@ -47,6 +48,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
     await deleteSessionDeviceParameters(storageDirectory, sessionId);
     await deleteSessionToolArtifacts(storageDirectory, sessionId);
     await deleteSessionScoreDrafts(storageDirectory, sessionId);
+    await deleteSessionScoreArtifacts(storageDirectory, sessionId);
     await deleteSessionArtifactDeletions(storageDirectory, sessionId);
   };
 
@@ -120,6 +122,7 @@ export function createSessionLifecycle(dependencies: SessionLifecycleOptions) {
       ...await listSessionDeviceParameterDirectoryIds(storageDirectory),
       ...await listSessionToolArtifactDirectoryIds(storageDirectory),
       ...await listSessionScoreDraftDirectoryIds(storageDirectory),
+      ...await listSessionScoreArtifactDirectoryIds(storageDirectory),
       ...await listSessionArtifactDeletionDirectoryIds(storageDirectory),
       ...await listSessionAttachmentDirectoryIds(
         storageDirectory,

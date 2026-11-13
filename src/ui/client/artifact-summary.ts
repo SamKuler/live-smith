@@ -4,6 +4,9 @@ import type { ChatSessionEvent } from "../chat-state.js";
 import { isSessionArtifacts } from "./wire-contracts/artifacts.js";
 import { createLocaleBindings } from "./locale-bindings.js";
 
+const artifactKindNames = { midi: 'MIDI', audio: 'Audio', 'device-parameters': 'Parameters', tool: 'Tools', score: 'Score' };
+export const artifactKindLabel = (kind: ArtifactRef['kind']): string => artifactKindNames[kind];
+
 interface Dependencies {
   getState(): { activeSessionId?: string; events?: ChatSessionEvent[]; deletedArtifacts?: ArtifactRef[] };
   read(input: { sessionId: string; offset: number }, signal?: AbortSignal): Promise<unknown>;
@@ -80,7 +83,7 @@ export function createArtifactSummary(deps: Dependencies) {
         row = { element, update(value) {
           selected = value; element.dataset.artifactRef = value.ref.id;
           bindings.text(name, value.version?.groupLabel ?? value.label);
-          bindings.text(metadata, () => `${t(value.ref.kind === "tool" ? "Tools" : value.ref.kind === "device-parameters" ? "Parameters" : value.ref.kind === "midi" ? "MIDI" : "Audio")}${value.version ? ` · v${value.version.number}` : ""}`);
+          bindings.text(metadata, () => `${t(artifactKindLabel(value.ref.kind))}${value.version ? ` · v${value.version.number}` : ""}`);
           const record = value.history?.[0];
           outcome.hidden = !record;
           bindings.text(outcome, () => {

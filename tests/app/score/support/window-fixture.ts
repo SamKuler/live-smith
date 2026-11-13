@@ -17,17 +17,16 @@ import type { ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../../../.
 let shell: Promise<Uint8Array> | undefined;
 async function scoreDocumentFixture(directory: string) {
   shell ??= (async () => {
-    const [client, chat, score, window, i18n, host] = await Promise.all([
+    const [client, chat, window, i18n, host] = await Promise.all([
       buildClientScript('src/ui/client/score-window.ts', false),
       compileUiStyles('src/ui/styles/chat.css', false),
-      compileUiStyles('src/ui/styles/score.css', false),
       compileUiStyles('src/ui/styles/score-window.css', false),
       readFile('src/ui/client/i18n.script.html', 'utf8'),
       readFile('src/ui/client/host-adapter.script.html', 'utf8'),
     ]);
     const bundle = await build({ entryPoints: ['src/ui/score-document.ts'], platform: 'node', format: 'cjs', bundle: true, write: false,
       define: { __LIVE_SMITH_TOOL_I18N_SCRIPT__: JSON.stringify(i18n), __LIVE_SMITH_TOOL_HOST_SCRIPT__: JSON.stringify(host),
-        __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(chat), __LIVE_SMITH_SCORE_STYLES__: JSON.stringify(`${score}\n${window}`),
+        __LIVE_SMITH_CHAT_STYLES__: JSON.stringify(chat), __LIVE_SMITH_SCORE_STYLES__: JSON.stringify(window),
         __LIVE_SMITH_SCORE_WINDOW_SCRIPT__: JSON.stringify(client) } });
     return bundle.outputFiles[0]!.contents;
   })();

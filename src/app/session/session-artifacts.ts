@@ -1,6 +1,9 @@
 import { listToolArtifacts, readToolArtifact } from "../../storage/tool-artifacts.js";
 import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
-import { MAX_MIDI_ARTIFACT_OVERVIEW_NOTES, artifactKey, artifactVersion, pendingArtifactParentFromEvents, primaryArtifactsFromEvents, type ArtifactRef, type ArtifactSelection, type ArtifactVersion, type ArtifactVersionSummary } from "../../agent/artifact-contracts.js";
+import { MAX_MIDI_ARTIFACT_OVERVIEW_NOTES, artifactKey, artifactVersion, isArtifactRef, pendingArtifactParentFromEvents, primaryArtifactsFromEvents, type ArtifactRef, type ArtifactSelection, type ArtifactVersion, type ArtifactVersionSummary } from "../../agent/artifact-contracts.js";
+import { listScoreArtifacts, readScoreArtifact, scoreArtifactSummary, type ScoreArtifactSummary } from "../../storage/score-artifacts.js";
+import { scoreDocumentView } from "../../score/document.js";
+import type { ScoreDocumentView } from "../../score/types.js";
 import { audioOutputDescriptor } from "../../audio-services/audio-output.js";
 import type { MidiPreviewNote } from "../../agent/action-preview.js";
 import { readAudioSessionState } from "../../storage/audio-assets.js";
@@ -47,6 +50,7 @@ export interface SessionArtifact {
   midi?: { durationBeats: number; noteCount: number; parts: MidiArtifactPartSummary[];
     notes: (MidiPreviewNote & { partId: string })[]; omittedNoteCount: number; notationTiming?: MidiNotationTiming };
   tool?: { description: string; inputKind: "none" | "midi" };
+  score?: ScoreArtifactSummary & { document?: ScoreDocumentView };
   toolRun?: { toolArtifactId: string; runId: string; name?: string; version?: number };
   deviceParameters?: { parameterCount: number; target: DeviceParameterSnapshot["target"]; source: "captured" | "model" | "mcp"; parameters?: DeviceParameterSnapshot["parameters"] };
 }
@@ -107,7 +111,7 @@ export function artifactGenerationsFromEvents(events: readonly SessionEvent[]): 
     if (!record(result) || result.isError === true || result.status === "failed") continue;
     const meta = record(result._meta) ? result._meta["io.github.samkuler/live-smith-artifacts"] : undefined;
     const entries = record(meta) && meta.version === 1 ? meta.artifacts : result.artifacts;
-    const refs = Array.isArray(entries) ? entries.flatMap((entry) => record(entry) && (entry.kind === "midi" || entry.kind === "audio" || entry.kind === "device-parameters" || entry.kind === "tool") && typeof entry.artifactRef === "string"
+    const refs = Array.isArray(entries) ? entries.flatMap((entry) => record(entry) && isArtifactRef({ kind: entry.kind, id: entry.artifactRef })
       ? [`${entry.kind}:${entry.artifactRef}`] : []) : [];
     if (typeof result.id === "string" && typeof result.createdAt === "string" && call.createdAt <= result.createdAt) refs.push(`job:${result.id}`);
     for (const ref of refs) {
@@ -131,6 +135,7 @@ async function requireSession(input: SessionInput): Promise<void> {
 export async function assertSessionArtifact(input: SessionInput & { artifact: ArtifactRef }): Promise<void> {
   await requireSession(input);
   if (input.artifact.kind === "midi") await readMidiArtifact(input.storageDirectory, input.sessionId, input.artifact.id, input.signal);
+  else if (input.artifact.kind === "score") await readScoreArtifact(input.storageDirectory, input.sessionId, input.artifact.id, input.signal);
   else if (input.artifact.kind === "tool") await readToolArtifact(input.storageDirectory, input.sessionId, input.artifact.id);
   else if (input.artifact.kind === "device-parameters") await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, input.artifact.id);
   else {
@@ -177,7 +182,7 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
   artifacts: SessionArtifact[]; unavailableCount: number; continuation?: ArtifactRef;
 }> {
   await requireSession(input);
-  const [listing, audio, pluginAudio, events, parameters, applications, tools] = await Promise.all([
+  const [listing, audio, pluginAudio, events, parameters, applications, tools, scores] = await Promise.all([
     inspectMidiArtifacts(input.storageDirectory, input.sessionId), input.storageDirectory
       ? readAudioSessionState(input.storageDirectory, input.sessionId) : Promise.resolve({ jobs: [], assets: [] }),
     listSavedAudioArtifacts(input.storageDirectory, input.sessionId),
@@ -185,6 +190,7 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     listDeviceParameterArtifacts(input.storageDirectory, input.sessionId),
     listDeviceParameterApplications(input.storageDirectory, input.sessionId),
     listToolArtifacts(input.storageDirectory, input.sessionId),
+    listScoreArtifacts(input.storageDirectory, input.sessionId),
   ]);
   const { jobs, assets } = audio;
   const generations = artifactGenerationsFromEvents(events);
@@ -198,6 +204,10 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     ? selectedContinuation : undefined;
   const jobMap = new Map(jobs.map((job) => [job.id, job]));
   const summaries: SessionArtifact[] = [
+    ...scores.artifacts.map((artifact): SessionArtifact => ({ ref: { kind: "score", id: artifact.id }, label: artifact.label,
+      createdAt: artifact.createdAt, sourceLabel: artifact.source.kind === "library" ? "Material Library" : artifact.source.kind === "mcp" ? artifact.source.clientName : artifact.source.kind === "model" ? "AI-generated score" : "Score editor",
+      ...generationAt(`score:${artifact.id}`, artifact.createdAt),
+      version: { ...artifact.version, groupLabel: artifact.label }, score: scoreArtifactSummary(artifact) })),
     ...tools.map((artifact): SessionArtifact => ({ ref: { kind: "tool", id: artifact.id }, label: artifact.label,
       createdAt: artifact.createdAt, sourceLabel: artifact.librarySource ? "Material Library" : artifact.actor.kind === "mcp" ? artifact.actor.clientName : "Interactive MIDI tool",
       version: { ...artifact.version, groupLabel: artifact.label },
@@ -274,14 +284,14 @@ export async function readSessionArtifactCatalog(input: SessionInput & { include
     }
     const primary = selectedPrimaries.get(key);
     if (!primary || !group.some((artifact) => artifactKey(artifact.ref) === artifactKey(primary))) continue;
-    if (primary.kind === "midi") {
+    if (primary.kind === "midi" || primary.kind === "score") {
       try { await assertSessionArtifact({ ...input, artifact: primary }); }
       catch { throwIfAborted(input.signal); continue; }
     }
     for (const artifact of group) artifact.primary = { ...primary };
   }
   await requireSession(input);
-  return { artifacts, unavailableCount: listing.unavailableCount, ...(continuation ? { continuation } : {}) };
+  return { artifacts, unavailableCount: listing.unavailableCount + scores.unavailableCount, ...(continuation ? { continuation } : {}) };
 }
 
 async function hydrateMidiArtifact(input: SessionInput, artifact: SessionArtifact, maximumNotes = MAX_MIDI_ARTIFACT_OVERVIEW_NOTES): Promise<SessionArtifact> {
@@ -335,6 +345,10 @@ export async function listSessionArtifacts(input: SessionInput & { offset?: numb
     const ordered = [selected, ...group.filter((artifact) => artifact !== selected)];
     for (const artifact of ordered) {
       throwIfAborted(input.signal);
+      if (artifact.ref.kind === "score") {
+        try { await assertSessionArtifact({ ...input, artifact: artifact.ref }); artifacts.push(artifact); break; }
+        catch { throwIfAborted(input.signal); unavailableCount += 1; continue; }
+      }
       if (artifact.ref.kind !== "midi") { artifacts.push(artifact); break; }
       try { artifacts.push(await hydrateMidiArtifact(input, artifact)); break; }
       catch { throwIfAborted(input.signal); unavailableCount += 1; }
@@ -352,6 +366,10 @@ export async function readSessionArtifact(input: SessionInput & { artifact: Arti
   let artifact = catalog.artifacts.find((entry) => artifactKey(entry.ref) === artifactKey(input.artifact));
   if (!artifact) throw new Error("That saved artifact is not available in this Session.");
   if (artifact.ref.kind === "midi") artifact = await hydrateMidiArtifact(input, artifact, MAX_MIDI_ARTIFACT_NOTES);
+  if (artifact.ref.kind === "score") {
+    const saved = await readScoreArtifact(input.storageDirectory, input.sessionId, artifact.ref.id, input.signal);
+    artifact = { ...artifact, score: { ...scoreArtifactSummary(saved.artifact), document: scoreDocumentView(saved.document) } };
+  }
   if (artifact.ref.kind === "device-parameters") {
     const saved = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, artifact.ref.id);
     artifact = { ...artifact, deviceParameters: { parameterCount: saved.parameters.length, target: saved.target, source: saved.source.kind, parameters: saved.parameters } };

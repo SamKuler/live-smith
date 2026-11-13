@@ -13,7 +13,7 @@ const importEngraver = () => import('opensheetmusicdisplay');
 let engraving: ReturnType<typeof importEngraver> | undefined;
 
 /** OSMD owns engraving; canonical note IDs own editing and selection. */
-export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
+export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
   unresolvedNotes(): readonly ScoreNote[];
 } {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
@@ -35,7 +35,7 @@ export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) =>
     const theme = getComputedStyle(element), root = getComputedStyle(document.documentElement);
     const accent = theme.getPropertyValue('--color-accent').trim() || root.getPropertyValue('--color-accent').trim();
     element.setAttribute('aria-label', t('Score'));
-    for (const binding of bindings) { binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id))); binding.element.setAttribute('aria-label', describe(binding.note)); }
+    if (onSelect) for (const binding of bindings) { binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id))); binding.element.setAttribute('aria-label', describe(binding.note)); }
     if (!accent) return;
     for (const [part, ids] of paintOwners) {
       if (![...ids].some(id => selected.has(id))) continue;
@@ -59,6 +59,7 @@ export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) =>
     return `${part.name || part.id} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
   }
   function setRoving(id?: string) {
+    if (!onSelect) return;
     focusId = bindings.some(binding => binding.note.id === id) ? id : bindings[0]?.note.id;
     element.tabIndex = bindings.length ? -1 : 0;
     for (const binding of bindings) binding.element.setAttribute('tabindex', binding.note.id === focusId ? '0' : '-1');
@@ -72,7 +73,8 @@ export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) =>
     for (const binding of bindings) { const members = byVex.get(binding.graphical.vfnote[0]) ?? []; members.push(binding.note.id); byVex.set(binding.graphical.vfnote[0], members); }
     for (const binding of bindings) {
       const { element: head, graphical, note } = binding;
-      head.dataset.noteId = note.id; head.setAttribute('role', 'button'); head.setAttribute('aria-label', describe(note));
+      head.dataset.noteId = note.id;
+      if (onSelect) { head.setAttribute('role', 'button'); head.setAttribute('aria-label', describe(note)); }
       targets.set(head, binding); addPaint(head, [note.id]);
       const members = byVex.get(graphical.vfnote[0])!;
       for (const part of [graphical.getStemSVG(), graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs(), ...graphical.getModifierSVGs()]) addPaint(part, members);
@@ -92,7 +94,7 @@ export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) =>
   }
   function select(binding: ScoreHeadBinding, event: MouseEvent | KeyboardEvent) {
     setRoving(binding.note.id);
-    onSelect({ noteId: binding.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
+    onSelect?.({ noteId: binding.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
   }
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
@@ -127,7 +129,7 @@ export function createScoreCanvas(onSelect: (selection: ScoreCanvasSelection) =>
     if (currentDrag?.element.hasPointerCapture?.(currentDrag.pointerId)) currentDrag.element.releasePointerCapture(currentDrag.pointerId);
   }
   const pointercancel = (event: PointerEvent) => { if (event.pointerId === drag?.pointerId) cancelDrag(); };
-  element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin);
+  if (onSelect) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
   if (options.onDragEnd) {
     element.dataset.draggableNotes = 'true';
     element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointerup', pointerup); element.addEventListener('pointercancel', pointercancel); element.addEventListener('lostpointercapture', pointercancel);
