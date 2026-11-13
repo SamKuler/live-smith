@@ -37,8 +37,9 @@ from global **Settings** (**Agent**, **Extensions**, **App**). Context contains 
 creative brief, bound Live object, context usage and the next message's
 attachments. **Skills** lets you choose workflow instructions for the Session.
 **Artifacts** provides a compact saved-work summary. Select a work to open its full detail page.
-Press **Esc** to close the Inspector from either the conversation or artifact
-workspace. Open help, menus, and dialogs handle **Esc** first.
+Click outside the Inspector or press **Esc** to close it from either the
+conversation or artifact workspace. Form drafts stay available when reopened.
+Open help, menus, and dialogs handle **Esc** first.
 
 ### Interface help
 

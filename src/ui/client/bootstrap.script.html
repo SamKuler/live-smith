@@ -25,6 +25,7 @@
         let retainedSessionControlFocus = null;
         let renderedContextSummary = null;
         let sessionsPaneCollapsed = false;
+        let panePointerGesture = null;
         let mainView = "chat";
         let chatSessionsPaneCollapsed = false;
         let compactArtifactLayout = window.innerWidth <= 640;
@@ -981,6 +982,7 @@
           const toggle = document.getElementById("sessionsToggleButton");
           if (!pane || !toggle) return;
           const focusWasInside = pane.contains(document.activeElement);
+          if (sessionsPaneCollapsed !== Boolean(collapsed)) panePointerGesture = null;
           sessionsPaneCollapsed = Boolean(collapsed);
           document.querySelector(".app").classList.toggle(
             "sessions-collapsed",
@@ -999,6 +1001,43 @@
 
         function isSessionOverlayOpen() {
           return mainView === "artifacts" && compactArtifactLayout && !sessionsPaneCollapsed;
+        }
+
+        function initializePaneOutsideDismissal() {
+          const inspector = document.getElementById("inspectorPane");
+          const sessions = document.getElementById("sessionsPane");
+          const currentPane = () => !inspector.hidden ? inspector : isSessionOverlayOpen() ? sessions : null;
+          const modalOpen = () => activeAppConfirmation || document.querySelector("dialog[open]");
+          const contains = (pane, target) => pane.contains(target) || inlineHelp.contains(pane, target) ||
+            document.getElementById(pane === inspector ? "settingsButton" : "sessionsToggleButton").contains(target);
+          const interactiveOutside = (target) => target instanceof Element && !target.closest("[inert]") &&
+            (document.querySelector(".app > header").contains(target) || sessions.contains(target));
+          document.addEventListener("pointerdown", (event) => {
+            if (event.button !== 0 || !event.isPrimary) return;
+            const pane = currentPane();
+            panePointerGesture = pane && !modalOpen()
+              ? { pane, pointerId: event.pointerId, inside: contains(pane, event.target) }
+              : null;
+            // Keep the isolated page inert until the completed click is consumed.
+            if (panePointerGesture && !panePointerGesture.inside && !interactiveOutside(event.target)) event.preventDefault();
+          }, true);
+          document.addEventListener("pointercancel", (event) => {
+            if (panePointerGesture?.pointerId === event.pointerId) panePointerGesture = null;
+          }, true);
+          window.addEventListener("blur", () => { panePointerGesture = null; });
+          document.addEventListener("click", (event) => {
+            if (event.button !== 0) return;
+            const gesture = panePointerGesture;
+            panePointerGesture = null;
+            const pane = currentPane();
+            if (!gesture || gesture.pane !== pane || gesture.inside || modalOpen() || contains(pane, event.target)) return;
+            if (!interactiveOutside(event.target)) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+            }
+            if (pane === inspector) setInspectorOpen(false);
+            else setSessionsPaneCollapsed(true);
+          }, true);
         }
 
         function toggleSessionsPane() {
@@ -1059,6 +1098,7 @@
         function setInspectorOpen(open) {
           if (open && mainView === "artifacts" && compactArtifactLayout && !sessionsPaneCollapsed) setSessionsPaneCollapsed(true);
           const inspector = document.getElementById("inspectorPane");
+          if (inspector.hidden === Boolean(open)) panePointerGesture = null;
           const focusWasInside = !open && inspector.contains(document.activeElement);
           const settingsButton = document.getElementById("settingsButton");
           if (focusWasInside) settingsButton.focus({ preventScroll: true });
@@ -2033,6 +2073,7 @@
 
         window.addEventListener("DOMContentLoaded", () => {
           initializeAppConfirmation();
+          initializePaneOutsideDismissal();
           storageManagement.initialize();
           creativeBriefEditor.initialize();
           initializeEditScopes();

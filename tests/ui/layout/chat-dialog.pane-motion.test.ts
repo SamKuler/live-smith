@@ -107,3 +107,24 @@ test("Inspector fields keep IME candidate Escape until composition ends", async 
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test("an outside click uses the Inspector exit motion and permits reopening before it finishes", async () => {
+  const { h, latest } = await motionHarness();
+  try {
+    h.click("#settingsButton");
+    latest("inspectorPane").onfinish?.();
+    const inspector = h.document.getElementById("inspectorPane")!;
+    inspector.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!.focus();
+    h.document.body.dispatchEvent(new h.window.PointerEvent("pointerdown", { bubbles: true, cancelable: true, button: 0, isPrimary: true, pointerId: 1 }));
+    h.document.body.dispatchEvent(new h.window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
+    const lateFinish = latest("inspectorPane").onfinish;
+    assert.equal(inspector.hidden, true);
+    assert.equal(inspector.hasAttribute("inert"), true);
+    assert.equal(h.document.activeElement?.id, "settingsButton");
+    h.click("#settingsButton");
+    lateFinish?.();
+    assert.equal(inspector.hidden, false);
+    assert.equal(inspector.hasAttribute("inert"), false);
+    assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});
