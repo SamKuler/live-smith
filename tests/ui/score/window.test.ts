@@ -387,3 +387,41 @@ test('canonical export cancellation releases the shared export lock', async () =
   await assert.rejects(createMusicXmlScoreFile(annotatedScore, 'musicxml', 'Source', controller.signal), { name: 'AbortError' });
   const file = await createMusicXmlScoreFile(annotatedScore, 'musicxml', 'Source'); assert.equal(new TextDecoder().decode(file.bytes), annotatedScore);
 });
+
+test('Link reviews existing edits, sends exact confirmation and turns off while input is pending', async t => {
+  const h = await harness(t);
+  const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
+  h.socket.receive({ state: h.state({ live: { status: 'offline', linked: false, canChoose: true, canLink: true, source } }) });
+  h.button('Linked editing').click(); const enable = await h.next('live_enable');
+  assert.deepEqual(enable.params, { draftId: 'first', expectedRevision: 0 });
+  h.reply(enable, h.state({ live: { status: 'review', linked: false, canChoose: true, canLink: true, source,
+    preview: { token: 'review-token', revision: 0, previews: [{ kind: 'midi-notes', actionIndex: 0, status: 'proposed', targetLabel: 'Phrase', range: { coordinate: 'clip-beats', start: -0.25, end: 4 },
+      before: { notes: [{ pitch: 60, startTime: -0.25, duration: 1 }], totalNoteCount: 1, omittedNoteCount: 0 },
+      after: { notes: [{ pitch: 62, startTime: -0.25, duration: 1 }], totalNoteCount: 1, omittedNoteCount: 0 } }] } } }));
+  await wait(() => !h.button('Sync current changes').closest<HTMLElement>('[hidden]'));
+  assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), 'false');
+  h.button('Sync current changes').click(); const confirm = await h.next('live_confirm');
+  assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'review-token' });
+  h.reply(confirm, h.state({ live: { status: 'pending', linked: true, canChoose: true, canLink: true, source } }));
+  await h.clickNote('melody'); h.field<HTMLSelectElement>('pitch').value = 'F';
+  h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const edit = await h.next('edit');
+  h.button('Linked editing').click(); const off = await h.next('live_off');
+  assert.deepEqual(off.params, { draftId: 'first' });
+  h.reply(off, h.state({ live: { status: 'offline', linked: false, canChoose: true, canLink: true, source } })); h.reply(edit);
+});
+
+test('Live picker distinguishes identical names by location and follows Chinese controls', async t => {
+  const h = await harness(t);
+  h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }) });
+  h.button('File').click(); h.button('Read Live Clip').click(); const list = await h.next('live_list');
+  h.reply(list, { ...h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }), liveClips: [
+    { token: 'first-choice', name: 'Phrase', location: { kind: 'arrangement', clipIndex: 0 } },
+    { token: 'second-choice', name: 'Phrase', location: { kind: 'take-lane', laneIndex: 0, laneName: 'Take 1', clipIndex: 0 } },
+  ] });
+  const picker = h.field<HTMLSelectElement>('live-clip'); await wait(() => picker.options.length === 2);
+  assert.notEqual(picker.options[0]!.textContent, picker.options[1]!.textContent);
+  assert.equal(h.button('Read Live Clip').textContent, '读取 Live Clip');
+  picker.value = 'second-choice'; h.button('Open Clip').click(); const chosen = await h.next('live_import');
+  assert.deepEqual(chosen.params, { token: 'second-choice' }); h.reply(chosen);
+});

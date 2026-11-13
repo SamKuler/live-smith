@@ -2511,7 +2511,7 @@ export async function createAgentRuntime(
     if (commandInput.kind === "open_score") {
       if (commandInput.sessionId !== activeSessionId) throw new UiMessageError(uiMessage("Choose a score from the active Session."));
       await attachmentSession(commandInput.sessionId);
-      await initializeScoreWindows(context).open(interaction, { sessionId: commandInput.sessionId, artifactId: commandInput.artifactId });
+      await initializeScoreWindows(context, { liveMutationQueue }).open(interaction, { sessionId: commandInput.sessionId, artifactId: commandInput.artifactId });
       return buildStateAfterCommandMutation(undefined, { signal });
     }
 

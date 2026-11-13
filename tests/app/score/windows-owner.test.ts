@@ -1,3 +1,5 @@
+import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
+import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -26,14 +28,14 @@ import { connectScoreWindow, waitForScore } from './support/window-fixture.js';
 type Client = Awaited<ReturnType<typeof connectScoreWindow>>;
 type NativeInput = Parameters<NativeChatHost['open']>[0];
 
-async function fixture(t: TestContext, options: { supported?: boolean; handshake?: boolean; pendingNativeStartup?: boolean } = {}) {
+async function fixture(t: TestContext, options: { supported?: boolean; handshake?: boolean; pendingNativeStartup?: boolean; live?: ReturnType<typeof scoreEditFixture> } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'score-windows-owner-')));
   const resources = ['__LIVE_SMITH_TOOL_I18N_SCRIPT__', '__LIVE_SMITH_TOOL_HOST_SCRIPT__', '__LIVE_SMITH_CHAT_STYLES__',
     '__LIVE_SMITH_SCORE_WINDOW_SCRIPT__', '__LIVE_SMITH_SCORE_STYLES__'];
   const descriptors = resources.map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   for (const key of resources) Object.defineProperty(globalThis, key, { configurable: true, value: '' });
-  const context = { environment: { storageDirectory: directory, tempDirectory: directory }, application: { song: { handle: { id: 1n } } } } as unknown as ExtensionContext<'1.0.0'>;
-  const interaction: LiveInteractionContext = { summary: 'Set selection', target: {}, scope: { kind: 'selection', identity: 'set', label: 'Set' },
+  const context = { ...options.live?.context, environment: { storageDirectory: directory, tempDirectory: directory }, application: options.live?.application ?? { song: { handle: { id: 1n } } } } as unknown as ExtensionContext<'1.0.0'>;
+  const interaction: LiveInteractionContext = { summary: 'Set selection', target: options.live ? { clip: options.live.clip, track: options.live.track } : {}, scope: { kind: 'selection', identity: 'set', label: 'Set' },
     presentation: { origin: 'arrangement-selection', objectKind: 'other', title: 'Set', details: [] } };
   const clients: Client[] = [], configurations: ScoreDocumentConfiguration[] = [], nativeInputs: NativeInput[] = [], browserUrls: string[] = [];
   const windows: { window: NativeChatWindow; physicalClose(): void; focuses: number }[] = [];
@@ -46,7 +48,7 @@ async function fixture(t: TestContext, options: { supported?: boolean; handshake
     const client = await connectScoreWindow(url, configuration.instanceId); clients.push(client);
     await client.call('state'); return client;
   }
-  const owner = initializeScoreWindows(context, { nativeHost: { supported: options.supported ?? true, async open(input) {
+  const owner = initializeScoreWindows(context, { liveMutationQueue: new LiveMutationQueue(), nativeHost: { supported: options.supported ?? true, async open(input) {
     nativeInputs.push(input);
     if (launchFailure) { const error = launchFailure; launchFailure = undefined; throw error; }
     if (options.pendingNativeStartup) await new Promise<never>((_resolve, reject) => {
@@ -247,4 +249,21 @@ test('owner close cancels pending native startup through its host signal', { tim
   assert.ok(input.signal); assert.equal(input.signal.aborted, true);
   assert.equal(h.windows.length, 0);
   await assert.rejects(fetch(input.url));
+});
+
+test('actual MidiClip invocation imports directly, focuses its modified draft and shares the activation writer', async t => {
+  const live = scoreEditFixture('take-lane', [{ pitch: 60, startTime: 0, duration: 1, probability: 0.5 }]);
+  const h = await fixture(t, { live });
+  await h.owner.open(h.interaction);
+  const client = h.clients[0]!, initial = await client.call('state');
+  assert.equal((await listScoreDrafts(h.directory, initial.sessionId)).length, 1);
+  assert.equal(initial.live?.source?.location.kind, 'take-lane'); assert.equal(initial.live?.linked, false);
+  await client.call('live_enable', selection(initial));
+  const noteId = inspectScoreDocument(initial.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const changed = await client.call('edit', { ...selection(initial), edits: [{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }] });
+  await waitForScore(() => live.writes() === 1);
+  await h.owner.open(h.interaction);
+  const reused = await client.call('state'); assert.equal(reused.draft.id, changed.draft.id);
+  assert.equal(reused.workspace.document.revision, changed.workspace.document.revision);
+  assert.equal((await listScoreDrafts(h.directory, initial.sessionId)).length, 1); assert.equal(h.windows[0]!.focuses, 1);
 });

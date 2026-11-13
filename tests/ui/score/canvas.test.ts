@@ -7,11 +7,13 @@ import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusic
 import { importScoreDocument } from '../../../src/score/document.js';
 import type { ScoreDocument, ScoreNote } from '../../../src/score/types.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
+import { createScoreEditor } from '../../../src/score/editor.js';
+import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-const bundle = (await build({ entryPoints: ['src/ui/client/score/canvas.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
+const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'score-engine', namespace: 'controlled-score' }));
     build.onLoad({ filter: /.*/, namespace: 'controlled-score' }, () => ({ contents: `
@@ -21,6 +23,20 @@ const bundle = (await build({ entryPoints: ['src/ui/client/score/canvas.ts'], bu
         constructor(...args) { super(...args); globalThis.scoreEngines.push(this); }
         async load(...args) { globalThis.scoreLoads++; globalThis.scoreLoadStarted?.(); await globalThis.scoreLoadGate; return super.load(...args); }
         render(...args) { globalThis.scoreRenders++; return super.render(...args); }
+        createOrRefreshRenderBackend(...args) {
+          super.createOrRefreshRenderBackend(...args);
+          const drawables = [...new Set(this.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(measure => [
+            ...measure.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes.flatMap(note => note.vfnote?.[0].getModifiers() ?? []))),
+            ...measure.vfTies,
+          ])))];
+          if (globalThis.scoreFailDraw && drawables.length) {
+            globalThis.scoreFailDraw = false;
+            drawables[0].draw = () => { throw new Error('Glyph draw failed'); };
+            const drawSheet = this.Drawer.drawSheet;
+            this.Drawer.drawSheet = function(sheet) { drawSheet.call(this, sheet); throw new Error('Glyph draw failed'); };
+          }
+          globalThis.scoreDrawState = { drawer: this.Drawer, drawSheet: this.Drawer.drawSheet, drawables: drawables.map(value => ({ value, draw: value.draw })) };
+        }
       }
     `, loader: 'js', resolveDir: resolve('.') }));
   } }],
@@ -42,7 +58,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -51,7 +67,8 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   dom.window.cancelAnimationFrame = id => { frames.delete(id); };
   dom.window.eval(`${bundle}\nglobalThis.ScoreCanvas = ScoreCanvas;`);
   const selections: ScoreCanvasSelection[] = [], fallbacks: ScoreNote[][] = [];
-  const canvas = globals.ScoreCanvas.createScoreCanvas(selection => selections.push({ ...selection }), { ...options,
+  let selectionHandler: ((selection: ScoreCanvasSelection) => void) | undefined;
+  const canvas = globals.ScoreCanvas.createScoreCanvas(selection => { selections.push({ ...selection }); selectionHandler?.(selection); }, { ...options,
     onFallback(notes) { fallbacks.push([...notes]); options.onFallback?.(notes); },
   });
   dom.window.document.body.append(canvas.element);
@@ -69,6 +86,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
     staff?.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes as VexFlowGraphicalNote[])) ?? []));
   t.after(() => { canvas.dispose(); dom.window.close(); assert.deepEqual(errors, []); });
   return { dom, canvas, selections, fallbacks, globals, started, head, click, key, pointer, notes,
+    routeSelection(handler: (selection: ScoreCanvasSelection) => void) { selectionHandler = handler; },
     resize(value: number) { width = value; resize(); },
     flushFrames() { const pending = [...frames.values()]; frames.clear(); for (const callback of pending) callback(1); },
     frames: () => frames.size,
@@ -153,22 +171,26 @@ test('written transposition and each segment of a tie retain separate canonical 
   const start = '<tie type="start"/><notations><tied type="start"/></notations>', stop = '<tie type="stop"/><notations><tied type="stop"/></notations>';
   const document = score(note('start', 'C', { extra: start }), '', attributes.replace('</attributes>', '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'));
   document.xml = document.xml.replace('</measure></part>', `</measure><measure number="2">${note('end', 'C', { extra: stop })}</measure></part>`);
-  await h.canvas.update(document, ['start']); h.click('start'); h.click('end');
+  await h.canvas.update(document, ['start', 'end']); h.click('start'); h.click('end');
   assert.deepEqual(h.selections.map(selection => selection.noteId), ['start', 'end']);
   const tie = h.notes().find(note => note.getTieSVGs().length > 0)!.getTieSVGs()[0]!;
   assert.ok([...tie.querySelectorAll<SVGElement>('path')].some(path => path.style.fill === 'rgb(255, 159, 26)'));
   await h.canvas.update(document, ['end']);
-  assert.ok([...tie.querySelectorAll<SVGElement>('path')].some(path => path.style.fill === 'rgb(255, 159, 26)'));
+  assert.ok([...tie.querySelectorAll<SVGElement>('path')].every(path => path.style.fill === ''));
+  assert.equal(h.head('start').getAttribute('aria-pressed'), 'false');
   await h.canvas.update(document, []);
   assert.ok([...tie.querySelectorAll<SVGElement>('path')].every(path => path.style.fill === ''));
   assert.equal(h.canvas.unresolvedNotes().length, 0);
 });
 
-test('a selected beam member highlights its shared beam without assigning a beam click to an arbitrary note', async t => {
+test('a shared beam highlights only with all its events selected and keeps note hit targets independent', async t => {
   const h = harness(t), document = score(note('first', 'C', { duration: 2, type: 'eighth' }) + note('second', 'D', { duration: 2, type: 'eighth' }));
   await h.canvas.update(document, ['second']);
   const beam = h.notes().flatMap(note => note.getBeamSVGs())[0]!; assert.ok(beam);
   const shapes = beam.matches('path') ? [beam] : [...beam.querySelectorAll<SVGElement>('path')];
+  assert.ok(shapes.every(shape => shape.style.fill !== 'rgb(255, 159, 26)'));
+  assert.equal(h.notes()[1]!.getStemSVG()!.style.stroke, 'rgb(255, 159, 26)');
+  await h.canvas.update(document, ['first', 'second']);
   assert.ok(shapes.some(shape => shape.style.fill === 'rgb(255, 159, 26)'));
   beam.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.equal(h.selections.length, 0);
   await h.canvas.update(document, []); assert.ok(shapes.every(shape => shape.style.fill !== 'rgb(255, 159, 26)'));
@@ -213,4 +235,110 @@ test('omitted voices share their explicit MusicXML default and ordinary rests re
   const h = harness(t), document: ScoreDocument = score('<note id="rest"><rest/><duration>4</duration><type>quarter</type></note>' + note('next', 'D', { voice: 'alpha' }));
   await h.canvas.update(document, []); h.click('rest'); h.click('next');
   assert.deepEqual(h.selections.map(selection => selection.noteId), ['rest', 'next']); assert.equal(h.canvas.unresolvedNotes().length, 0);
+});
+
+type Modifier = { getIndex(): number; getCategory(): string; getAttribute(name: string): string };
+function modifiers(note: VexFlowGraphicalNote): Modifier[] {
+  return (note.vfnote[0] as unknown as { getModifiers(): Modifier[] }).getModifiers();
+}
+function glyphShapes(h: ReturnType<typeof harness>, modifier: Modifier) {
+  const group = h.dom.window.document.getElementById(`vf-${modifier.getAttribute('id')}`)!;
+  assert.ok(group); return [...group.querySelectorAll<SVGElement>('path,text,circle')];
+}
+
+test('chord accidentals and dots follow their actual VexFlow head index while the stem follows either selected tone', async t => {
+  const h = harness(t);
+  const document = score((note('upper', 'G', { extra: '<accidental>sharp</accidental><dot/>', duration: 3, type: 'eighth' })
+    + note('lower', 'C', { chord: true, extra: '<accidental>sharp</accidental><dot/>', duration: 3, type: 'eighth' }))
+    .replaceAll('</step>', '</step><alter>1</alter>'));
+  await h.canvas.update(document, ['upper']);
+  const upper = h.notes().find(note => (note.getNoteheadSVGs()[note.vfnoteIndex] as unknown as Element) === h.head('upper'))!;
+  const lower = h.notes().find(note => (note.getNoteheadSVGs()[note.vfnoteIndex] as unknown as Element) === h.head('lower'))!;
+  const marks = modifiers(upper).filter(modifier => ['accidentals', 'dots'].includes(modifier.getCategory()));
+  assert.equal(marks.filter(modifier => modifier.getCategory() === 'accidentals').length, 2);
+  for (const mark of marks) {
+    const shapes = glyphShapes(h, mark); assert.ok(shapes.length);
+    assert.equal(shapes.some(shape => shape.style.fill === 'rgb(255, 159, 26)'), mark.getIndex() === upper.vfnoteIndex);
+  }
+  assert.equal(upper.getStemSVG()!.style.stroke, 'rgb(255, 159, 26)');
+  assert.equal(upper.getFlagSVG()!.style.fill, 'rgb(255, 159, 26)');
+  assert.equal(h.head('lower').style.fill, '');
+  await h.canvas.update(document, ['lower']);
+  for (const mark of marks) assert.equal(glyphShapes(h, mark).some(shape => shape.style.fill === 'rgb(255, 159, 26)'), mark.getIndex() === lower.vfnoteIndex);
+  await h.canvas.update(document, []);
+  for (const mark of marks) assert.ok(glyphShapes(h, mark).every(shape => !shape.style.fill));
+});
+
+test('two tied chord tones keep separate tie glyph ownership', async t => {
+  const h = harness(t);
+  const start = '<tie type="start"/><notations><tied type="start"/></notations>', stop = '<tie type="stop"/><notations><tied type="stop"/></notations>';
+  const document = score(note('c1', 'C', { extra: start }) + note('e1', 'E', { extra: start, chord: true })
+    + note('c2', 'C', { extra: stop }) + note('e2', 'E', { extra: stop, chord: true }));
+  await h.canvas.update(document, ['c1', 'c2']);
+  const c = h.notes().find(note => (note.getNoteheadSVGs()[note.vfnoteIndex] as unknown as Element) === h.head('c1'))!;
+  const ties = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(measure => (measure as unknown as {
+    vfTies: Array<Modifier & { first_indices: number[] }>;
+  }).vfTies));
+  assert.equal(ties.length, 2);
+  for (const tie of ties) assert.equal(glyphShapes(h, tie).some(shape => shape.style.fill === 'rgb(255, 159, 26)'), tie.first_indices.includes(c.vfnoteIndex));
+  assert.equal(h.head('e1').style.fill, ''); assert.equal(h.head('e2').style.fill, '');
+  await h.canvas.update(document, ['e1', 'e2']);
+  for (const tie of ties) assert.equal(glyphShapes(h, tie).some(shape => shape.style.fill === 'rgb(255, 159, 26)'), !tie.first_indices.includes(c.vfnoteIndex));
+});
+
+test('a failed modifier draw restores every instance method and the next render rebuilds clean ownership', async t => {
+  const h = harness(t), document = score(note('sharp', 'F', { extra: '<accidental>sharp</accidental>' }).replace('</step>', '</step><alter>1</alter>'));
+  h.globals.scoreFailDraw = true;
+  await assert.rejects(h.canvas.update(document, ['sharp']), /Glyph draw failed/);
+  const failed = h.globals.scoreDrawState!; assert.ok(failed.drawables.length);
+  for (const { value, draw } of failed.drawables) assert.equal(value.draw, draw);
+  assert.equal(failed.drawer.drawSheet, failed.drawSheet);
+  assert.equal(h.canvas.element.querySelector('svg'), null);
+  await h.canvas.update(document, ['sharp']);
+  assert.equal(h.head('sharp').style.fill, 'rgb(255, 159, 26)');
+  const mark = modifiers(h.notes()[0]!)[0]!;
+  assert.ok(glyphShapes(h, mark).some(shape => shape.style.fill === 'rgb(255, 159, 26)'));
+  const recovered = h.globals.scoreDrawState!;
+  for (const { value, draw } of recovered.drawables) assert.equal(value.draw, draw);
+  assert.equal(recovered.drawer.drawSheet, recovered.drawSheet);
+});
+
+test('the real workspace expands ties while slurs and triplets retain independent selection', async t => {
+  const h = harness(t);
+  const tieStart = '<tie type="start"/><notations><tied type="start"/></notations>', tieStop = '<tie type="stop"/><notations><tied type="stop"/></notations>';
+  const triplet = (type?: string) => `<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>${type ? `<notations><tuplet type="${type}"/><slur type="${type}"/></notations>` : ''}`;
+  const document = score(note('start', 'C', { duration: 3, extra: tieStart }) + note('end', 'C', { duration: 3, extra: tieStop })
+    + note('triplet1', 'D', { duration: 1, type: 'eighth', extra: triplet('start') })
+    + note('triplet2', 'E', { duration: 1, type: 'eighth', extra: triplet() })
+    + note('triplet3', 'F', { duration: 1, type: 'eighth', extra: triplet('stop') }), '', attributes.replace('<divisions>4</divisions>', '<divisions>3</divisions>'));
+  const editor = createScoreEditor(document), calls: unknown[][] = [];
+  const snapshot = () => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(select) { h.routeSelection(select); return h.canvas; }, actions: {
+    async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(edits, revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); t.after(() => workspace.dispose()); await workspace.whenIdle();
+  h.click('end'); await workspace.whenIdle();
+  assert.deepEqual([...workspace.selection()].sort(), ['end', 'start']);
+  assert.equal(workspace.element.querySelector('output')!.textContent, '1 selected');
+  assert.equal(h.head('start').style.fill, 'rgb(255, 159, 26)'); assert.equal(h.head('end').style.fill, 'rgb(255, 159, 26)');
+  const tieShapes = [...h.canvas.element.querySelectorAll<SVGElement>('.vf-score-tie path')]; assert.ok(tieShapes.length);
+  assert.ok(tieShapes.every(shape => shape.style.fill === 'rgb(255, 159, 26)'));
+  h.key('end', 'ArrowUp'); await workspace.whenIdle(); assert.equal(calls.at(-1)!.length, 1);
+  h.key('end', 'z', { ctrlKey: true }); await workspace.whenIdle();
+  assert.deepEqual([...workspace.selection()].sort(), ['end', 'start']);
+  assert.equal(workspace.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  h.click('triplet2'); await workspace.whenIdle();
+  assert.deepEqual([...workspace.selection()], ['triplet2']);
+  assert.equal(h.head('triplet1').style.fill, ''); assert.equal(h.head('triplet3').style.fill, '');
+  const slurs = h.notes().flatMap(note => note.getSlurSVGs()); assert.ok(slurs.length);
+  assert.ok(slurs.every(slur => [...slur.querySelectorAll<SVGElement>('path')].every(path => !path.style.fill)));
+});
+
+test('saved read-only previews retain ordinary engraving without interaction drawing adapters', async t => {
+  const h = harness(t), preview = h.globals.ScoreCanvas.createScoreCanvas();
+  h.dom.window.document.body.append(preview.element); t.after(() => preview.dispose());
+  await preview.update(score(note('note', 'C', { extra: '<accidental>sharp</accidental>' }).replace('</step>', '</step><alter>1</alter>')), []);
+  assert.ok(preview.element.querySelector('svg')); assert.equal(preview.element.querySelector('[role=button]'), null);
+  assert.equal(preview.element.querySelector('.vf-score-modifier'), null);
 });

@@ -91,6 +91,13 @@ function actionDiffRow(
     }) };
   }
   switch (action.type) {
+    case "edit_midi_clip_notes":
+      return { title: "MIDI Notes", row: m("Edit bound MIDI Clip · {inserted} inserted · {updated} updated · {deleted} deleted", {
+        inserted: action.changes.filter(change => change.type === "insert").length,
+        updated: action.changes.filter(change => change.type === "update").length,
+        deleted: action.changes.filter(change => change.type === "delete").length,
+      }) };
+
     case "create_midi_track":
       return { title: "Create", row: m('+ MIDI track "{name}"', {
         name: action.name ?? m("AI MIDI"),

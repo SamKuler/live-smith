@@ -94,7 +94,7 @@ function isAgentActionPreview(preview: unknown): preview is AgentActionPreview {
     return hasOnlyKeys(preview, ["kind", "actionIndex", "status", "targetLabel", "range", "before", "after"]) &&
       isRecord(range) && hasOnlyKeys(range, ["coordinate", "start", "end"]) &&
       range.coordinate === "clip-beats" && isFiniteNumber(range.start) && isFiniteNumber(range.end) &&
-      range.start >= 0 && range.end > range.start && isMidiPreviewSide(preview.before, { start: range.start, end: range.end }) && isMidiPreviewSide(preview.after, { start: range.start, end: range.end });
+      range.end > range.start && isMidiPreviewSide(preview.before, { start: range.start, end: range.end }) && isMidiPreviewSide(preview.after, { start: range.start, end: range.end });
   }
   if (preview.kind === "device-parameters") return hasOnlyKeys(preview, ["kind", "actionIndex", "status", "targetLabel", "parameters"]) &&
     Array.isArray(preview.parameters) && preview.parameters.length > 0 && preview.parameters.length <= MAX_DEVICE_PARAMETERS &&

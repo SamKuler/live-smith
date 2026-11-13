@@ -65,7 +65,7 @@ export function createActionPreview() {
         const side = selectedNotes();
         const format = new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumSignificantDigits: 8 }).format;
         for (const button of buttons) button.setAttribute("aria-pressed", String(button.dataset.side === selected));
-        pianoRoll.update({ notes: side.notes.map((note) => ({ ...note, description: noteText(note, format) })), durationBeats: preview.range.end, pitchRange });
+        pianoRoll.update({ notes: side.notes.map((note) => ({ ...note, description: noteText(note, format) })), durationBeats: preview.range.end - preview.range.start, range: preview.range, pitchRange });
         limits.hidden = side.omittedNoteCount === 0;
         limits.textContent = side.omittedNoteCount ? t("{omitted} notes omitted; showing {shown} of {total}.", {
           omitted: number(side.omittedNoteCount), shown: number(side.notes.length), total: number(side.totalNoteCount),

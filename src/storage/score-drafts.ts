@@ -216,7 +216,8 @@ export async function deleteScoreDraft(directory: string | undefined, sessionId:
     current();
     const removed = await removeStoredEntry(directory, key, current);
     const originalRemoved = await removeStoredEntry(directory, sourceKey, current);
-    return removed || originalRemoved;
+    const liveRemoved = await removeStoredEntry(directory, `${sessionRoot(sessionId)}/live/${id}.json`, current);
+    return removed || originalRemoved || liveRemoved;
   });
 }
 

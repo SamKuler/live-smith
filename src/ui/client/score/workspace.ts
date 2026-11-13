@@ -3,6 +3,7 @@ import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js
 import { parseMusicXml } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
+import { indexScoreTies } from '../../../score/ties.js';
 import { rational } from '../../../score/rhythm-time.js';
 import { firstWritablePosition, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 
@@ -76,6 +77,7 @@ export function createScoreWorkspace(options: {
   properties.append(modeField, ...pitchFields, ...tabFields, ...durationFields, apply, addChord, setDuration, insertRest, ...positionFields, split);
   element.append(toolbar, properties, canvas.element, error);
   let state = options.initial, indexed = indexMusicXml(parseMusicXml(state.document.xml)), index = indexed.view, selected = new Set<string>(), anchor: string | undefined;
+  let ties = indexScoreTies(indexed.notes.values());
   let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
@@ -101,7 +103,14 @@ export function createScoreWorkspace(options: {
       || new Fraction(left.at).compare(right.at) || left.staff - right.staff || left.voice.localeCompare(right.voice)
       || (left.midiPitch ?? -1) - (right.midiPitch ?? -1));
   }
-  function selectedNotes(): ScoreNote[] { return index.notes.filter(note => selected.has(note.id)); }
+  function expandSelection(ids: Iterable<string>): Set<string> {
+    const groups = new Set([...ids].flatMap(id => ties.groups.get(id) ? [ties.groups.get(id)!] : []));
+    return new Set([...groups].flatMap(group => group.map(note => note.view.id)));
+  }
+  function selectedNotes(): ScoreNote[] {
+    const groups = new Set([...selected].map(id => ties.groups.get(id)!));
+    return [...groups].map(group => (group.find(note => note.view.id === anchor) ?? group[0]!).view);
+  }
   function inputPosition(): ScorePosition | undefined {
     if (cursor) return cursor;
     const note = selectedNotes()[0] ?? index.notes[0];
@@ -150,7 +159,7 @@ export function createScoreWorkspace(options: {
     split.disabled = busy || readOnly || notes.length !== 1 || !!notes[0]?.grace;
     const nextDurationKey = JSON.stringify([state.document.revision, notes.map(note => note.id)]);
     if (!entering && !durationDirty && durationKey !== nextDurationKey) {
-      const value = selectionDuration(indexed, notes); noteValue.value = value?.value ?? ''; dots.value = String(value?.dots ?? 0); durationKey = nextDurationKey;
+      const value = selectionDuration(ties, notes); noteValue.value = value?.value ?? ''; dots.value = String(value?.dots ?? 0); durationKey = nextDurationKey;
     }
     setDuration.disabled = busy || readOnly || !notes.length || notes.some(note => note.grace) || !noteValue.value;
     for (const label of positionFields) label.hidden = !cursor;
@@ -210,7 +219,7 @@ export function createScoreWorkspace(options: {
           option.textContent = `${position + 1}. ${part.name} · ${t('Measure')} ${part.measures[note.measureIndex]!.number} · ${pitch}`;
           noteList.append(option);
         }
-        noteList.value = selected.size === 1 && unresolved.some(note => selected.has(note.id)) ? [...selected][0]! : '';
+        noteList.value = selectedNotes().length === 1 ? unresolved.find(note => selected.has(note.id))?.id ?? '' : '';
       }
       catch (reason) { if (!disposed) showError(reason); }
     });
@@ -220,7 +229,7 @@ export function createScoreWorkspace(options: {
   }
   function clearError() { error.hidden = true; error.textContent = ''; }
   function select(selection: ScoreCanvasSelection) {
-    if (busy || readOnly || disposed || !index.notes.some(note => note.id === selection.noteId)) return;
+    if (busy || readOnly || disposed || !indexed.notes.has(selection.noteId)) return;
     if (selection.range && anchor) {
       const ordered = orderedNotes().map(note => note.id), from = ordered.indexOf(anchor), to = ordered.indexOf(selection.noteId);
       if (!selection.additive) selected.clear();
@@ -228,10 +237,12 @@ export function createScoreWorkspace(options: {
       else selected.add(selection.noteId);
     } else {
       if (!selection.additive) selected.clear();
-      if (selection.additive && selected.has(selection.noteId)) selected.delete(selection.noteId); else selected.add(selection.noteId);
+      if (selection.additive && selected.has(selection.noteId)) for (const note of ties.groups.get(selection.noteId)!) selected.delete(note.view.id);
+      else selected.add(selection.noteId);
       anchor = selection.noteId;
     }
-    cursor = notePosition(indexed, index.notes.find(note => note.id === selection.noteId)!); positionDirty = false;
+    selected = expandSelection(selected);
+    cursor = notePosition(indexed, indexed.notes.get(selection.noteId)!.view); positionDirty = false;
     durationDirty = false; durationKey = '';
     render();
   }
@@ -241,7 +252,7 @@ export function createScoreWorkspace(options: {
     cursor = position?.cursor ? { ...position.cursor } : undefined; positionDirty = false;
     if (position) {
       const present = new Set(index.notes.map(note => note.id));
-      selected = new Set(position.selection.filter(id => present.has(id)));
+      selected = expandSelection(position.selection);
       anchor = position.anchor && present.has(position.anchor) ? position.anchor : undefined;
     } else if (entering) { entering = false; entryIntent++; inputs.length = 0; }
   }
@@ -286,12 +297,12 @@ export function createScoreWorkspace(options: {
       const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
     }
-    if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; }
+    if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); }
     state = next;
     if (!activeOperation) historyRevision = state.document.revision;
     const present = new Set(index.notes.map(note => note.id));
-    selected = new Set((next.edit?.selection ?? [...selected]).filter(id => present.has(id)));
-    if (next.edit) anchor = [...selected][0];
+    selected = expandSelection(next.edit?.selection ?? selected);
+    if (next.edit && (!anchor || !selected.has(anchor))) anchor = next.edit.selection.find(id => indexed.notes.has(id));
     if (next.edit?.cursor) { cursor = { ...next.edit.cursor }; positionDirty = false; }
     if (anchor && !present.has(anchor)) anchor = undefined;
     render();
@@ -380,18 +391,18 @@ export function createScoreWorkspace(options: {
   });
   entryToggle.addEventListener('click', () => toggleEntry());
   insertRest.addEventListener('click', () => enqueue(true));
-  setDuration.addEventListener('click', () => { const duration = chosenDuration(); if (duration) edit([{ type: 'set-duration', noteIds: [...selected], duration }], 'duration'); });
+  setDuration.addEventListener('click', () => { const duration = chosenDuration(); if (duration) edit([{ type: 'set-duration', noteIds: selectedNotes().map(note => note.id), duration }], 'duration'); });
   split.addEventListener('click', () => {
     const note = selectedNotes()[0], position = readPosition();
     if (!note || !position) { staff.reportValidity(); beat.reportValidity(); return; }
     try {
       if (position.partId !== note.partId || position.voice !== note.voice || position.staff !== note.staff) throw new Error('Choose a split point in the selected note.');
       const target = positionMeasure(indexed, position)!;
-      const offset = target.start.add(position.offset).sub(sustainStart(indexed, note));
+      const offset = target.start.add(position.offset).sub(sustainStart(ties, note));
       edit([{ type: 'split-event', noteId: note.id, offset: offset.toFraction() }]);
     } catch (reason) { showError(reason); }
   });
-  addChord.addEventListener('click', () => { if (selected.size === 1 && validInput()) edit([{ type: 'add-chord-note', noteId: [...selected][0]!, input: chosenInput() }], 'pitch'); });
+  addChord.addEventListener('click', () => { const notes = selectedNotes(); if (notes.length === 1 && validInput()) edit([{ type: 'add-chord-note', noteId: notes[0]!.id, input: chosenInput() }], 'pitch'); });
   remove.addEventListener('click', deleteSelection);
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));

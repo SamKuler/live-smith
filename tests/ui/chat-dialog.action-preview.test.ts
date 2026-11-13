@@ -540,3 +540,38 @@ test("recovery confirmation cannot carry a proposed action preview", async (t) =
   assert.deepEqual(jsonCalls(harness, "/confirm"), []);
   assert.deepEqual(harness.errors, []);
 });
+
+test('negative source notes share one before/after timeline through the real confirmation controls', async t => {
+  const harness = await pendingSend(t);
+  const preview = midiPreview();
+  preview.range = { coordinate: 'clip-beats', start: -16, end: 48 };
+  preview.before = { notes: [{ pitch: 48, startTime: -12, duration: 1 }, { pitch: 60, startTime: 28, duration: 2 }], totalNoteCount: 2, omittedNoteCount: 0 };
+  preview.after = { notes: [{ pitch: 50, startTime: -12, duration: 1 }, { pitch: 62, startTime: 28, duration: 2 }], totalNoteCount: 2, omittedNoteCount: 0 };
+  harness.emitServerEvent(confirmation(harness, { previews: [preview] }));
+  await harness.settle();
+  const svg = element(harness, '.action-preview svg');
+  const position = element<HTMLInputElement>(harness, '.action-preview .piano-roll-position');
+  assert.equal(position.min, '-16'); assert.equal(position.max, '32');
+  assert.ok(svg.querySelector('[data-pitch="50"]'));
+  const initialPosition = position.value;
+  const afterX = svg.querySelector('[data-pitch="50"]')!.getAttribute('x');
+  harness.click('.midi-preview-switch [data-side="before"]');
+  assert.equal(position.value, initialPosition);
+  assert.equal(svg.querySelector('[data-pitch="48"]')!.getAttribute('x'), afterX);
+  harness.click('.action-preview .piano-roll-full');
+  assert.equal(position.value, '-16'); assert.equal(position.hidden, true);
+  assert.deepEqual([...svg.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch'))), [48, 60]);
+  harness.click('.midi-preview-switch [data-side="after"]');
+  assert.equal(position.value, '-16'); assert.equal(position.hidden, true);
+  assert.deepEqual([...svg.querySelectorAll('.piano-roll-note')].map(note => Number(note.getAttribute('data-pitch'))), [50, 62]);
+  harness.click('.action-preview .piano-roll-zoom-in');
+  position.dispatchEvent(new harness.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+  assert.equal(position.value, '16'); assert.ok(svg.querySelector('[data-pitch="62"]'));
+  const endAxis = element(harness, '.action-preview .piano-roll-scale').textContent;
+  harness.click('.midi-preview-switch [data-side="before"]');
+  assert.equal(position.value, '16'); assert.ok(svg.querySelector('[data-pitch="60"]'));
+  assert.equal(element(harness, '.action-preview .piano-roll-scale').textContent, endAxis);
+  position.dispatchEvent(new harness.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  assert.equal(position.value, '-16'); assert.ok(svg.querySelector('[data-pitch="48"]'));
+  assert.deepEqual(harness.errors, []); assert.deepEqual(jsonCalls(harness, '/confirm'), []);
+});

@@ -1,3 +1,4 @@
+import { observeScoreClipEdit, type BoundScoreClipEdit } from "./score-edit.js";
 import {
   AudioTrack,
   AudioClip,
@@ -74,9 +75,10 @@ export async function captureLiveActionPreflightSnapshot(
   requestAudioSources?: ManagedSampleSources,
   _includePreview = false,
   midiClipStates: MidiClipPreflightStates = new Map(),
+  scoreEdit?: BoundScoreClipEdit,
 ): Promise<string> {
   return (await captureLiveActionPreflightObservation(
-    context, action, target, requestAudioSources, false, midiClipStates,
+    context, action, target, requestAudioSources, false, midiClipStates, scoreEdit,
   )).fingerprint;
 }
 
@@ -87,8 +89,9 @@ export async function captureLiveActionPreflightObservation(
   requestAudioSources?: ManagedSampleSources,
   includePreview = true,
   midiClipStates: MidiClipPreflightStates = new Map(),
+  scoreEdit?: BoundScoreClipEdit,
 ): Promise<LiveActionPreflightObservation> {
-  const observed = await observeActionPreflight(context, action, target, requestAudioSources, includePreview, midiClipStates);
+  const observed = await observeActionPreflight(context, action, target, requestAudioSources, includePreview, midiClipStates, scoreEdit);
   return typeof observed === "string" ? { fingerprint: observed } : observed;
 }
 
@@ -99,11 +102,28 @@ async function observeActionPreflight(
   requestAudioSources: ManagedSampleSources | undefined,
   includePreview: boolean,
   midiClipStates: MidiClipPreflightStates,
+  scoreEdit?: BoundScoreClipEdit,
 ): Promise<string | LiveActionPreflightObservation> {
   const song = context.application.song;
   const songIdentity = requireHandleIdentity(song, "Live Set");
 
   switch (action.type) {
+    case "edit_midi_clip_notes": {
+      const prepared = observeScoreClipEdit(context, action, scoreEdit);
+      const { snapshot, notes } = prepared;
+      const start = [...snapshot.notes, ...notes].reduce((min, note) => Math.min(min, note.startTime), 0);
+      const end = [...snapshot.notes, ...notes].reduce((max, note) => Math.max(max, note.startTime + note.duration), Math.max(1, snapshot.endMarker, snapshot.duration));
+      const side = (all: readonly NoteDescription[]): MidiActionPreview["before"] => {
+        const shown = all.slice(0, 256).map(midiNoteIdentity);
+        return { notes: shown, totalNoteCount: all.length, omittedNoteCount: all.length - shown.length };
+      };
+      return { fingerprint: prepared.fingerprint, ...(includePreview ? { preview: {
+        kind: "midi-notes" as const, actionIndex: 0, status: "proposed" as const,
+        targetLabel: `${snapshot.trackName} · ${snapshot.clipName}`,
+        range: { coordinate: "clip-beats" as const, start, end },
+        before: side(snapshot.notes), after: side(notes),
+      } } : {}) };
+    }
     case "create_midi_track": {
       return fingerprint(action.type, {
         song: songIdentity,

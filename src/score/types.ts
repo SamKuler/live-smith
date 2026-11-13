@@ -8,12 +8,33 @@ export interface MidiScoreBacking {
   parts: { partId: string; trackId: string; channel: number }[];
 }
 
+export interface ClipSourceNote {
+  pitch: number;
+  startTime: number;
+  duration: number;
+  velocity?: number;
+  muted?: boolean;
+  probability?: number;
+  velocityDeviation?: number;
+  releaseVelocity?: number;
+  selected?: boolean;
+}
+export interface ClipScoreSource extends ClipSourceNote { id: string }
+export interface ClipScoreBacking {
+  sources: ClipScoreSource[];
+  bindings: { noteId: string; sourceIds: string[] }[];
+  partId: string;
+  sourceOrigin: string;
+  endpointResiduals: { sourceId: string; startBeats: string; endBeats: string }[];
+}
+
 export interface ScoreDocument {
   format: 'musicxml';
   version: 1;
   revision: number;
   xml: string;
   midi?: MidiScoreBacking;
+  clipSource?: ClipScoreBacking;
 }
 export type ScoreDocumentView = Pick<ScoreDocument, 'format' | 'version' | 'revision' | 'xml'>;
 

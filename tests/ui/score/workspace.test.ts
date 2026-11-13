@@ -586,3 +586,87 @@ test('notes without an unambiguous engraved hit target remain selectable for edi
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'chord')!.midiPitch, 68);
   h.setUnresolved([]); h.view.update(h.snapshot()); await h.view.whenIdle(); assert.equal(list.hidden, true);
 });
+
+function tiedScore() {
+  return importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="start"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><tie type="start"/></note><note id="end"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><tie type="stop"/></note><note id="next"><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note></measure></part></score-partwise>`);
+}
+
+test('tie selection counts sustained notes, toggles complete chains and keeps the clicked segment cursor', async t => {
+  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
+  assert.deepEqual([...h.view.selection()].sort(), ['end', 'start']);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  assert.equal(h.control('Add chord tone').disabled, false); assert.equal(h.control('Split notation').disabled, false);
+  await h.clickNote('start', { ctrlKey: true }); assert.deepEqual([...h.view.selection()], []);
+  await h.clickNote('end'); await h.clickNote('next', { shiftKey: true });
+  assert.deepEqual([...h.view.selection()].sort(), ['end', 'next', 'start']);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+  await h.key('Escape'); assert.equal(h.view.selection().length, 0);
+  await h.key('a', { ctrlKey: true }); assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+  await h.key('ArrowUp'); assert.equal(h.calls.at(-1)!.edits.length, 2);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [61, 61, 63]);
+  await h.key('z', { ctrlKey: true }); assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+});
+
+test('a tied sustain supports chord creation, notation splitting, deletion and restored selection', async t => {
+  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
+  change(h, 'pitch', 'E'); h.control('Add chord tone').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits.length, 1);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.midiPitch === 64).length, 2);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
+  await h.key('z', { ctrlKey: true });
+  assert.deepEqual([...h.view.selection()].sort(), ['end', 'start']);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  change(h, 'cursor-beat', '5/2'); h.control('Split notation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
+  assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.midiPitch === 60).length, 3);
+  await h.key('Delete'); assert.equal(h.calls.at(-1)!.edits.length, 1);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.midiPitch === 60), false);
+});
+
+test('external revisions rebuild tie membership and preserve the selected written notes', async t => {
+  const original = tiedScore(), separate = { ...original, xml: original.xml.replaceAll(/<tie[^>]*\/>/gu, '') };
+  const h = harness(t, separate); await h.view.whenIdle(); await h.clickNote('end');
+  assert.deepEqual([...h.view.selection()], ['end']);
+  h.view.update({ document: { ...original, revision: 1 }, canUndo: false, canRedo: false }); await h.view.whenIdle();
+  assert.deepEqual([...h.view.selection()].sort(), ['end', 'start']);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
+  h.view.update({ document: { ...separate, revision: 2 }, canUndo: false, canRedo: false }); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+});
+
+test('ambiguous unison ties keep independent selection and domain rejection leaves the score usable', async t => {
+  const initial = tiedScore();
+  initial.xml = initial.xml.replace('<note id="end">', '<note id="duplicate"><chord/><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><tie type="start"/></note><note id="end">');
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end');
+  assert.deepEqual([...h.view.selection()], ['end']);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
+  await h.key('ArrowUp'); assert.equal(h.editor.snapshot().revision, 0);
+  assert.match(h.view.element.querySelector('[role=alert]')!.textContent!, /ambiguous/);
+  await h.clickNote('next'); await h.key('ArrowUp'); assert.equal(h.editor.snapshot().revision, 1);
+});
+
+test('a pitch receipt keeps the clicked cross-staff segment as the notation split anchor', async t => {
+  const initial = tiedScore();
+  initial.xml = initial.xml.replace('<clef>', '<staves>2</staves><clef>').replace('<tie type="stop"/>', '<staff>2</staff><tie type="stop"/>');
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.key('ArrowUp');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-staff]')!.value, '2');
+  change(h, 'cursor-beat', '5/2'); h.control('Split notation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
+  assert.equal((h.calls.at(-1)!.edits[0] as { noteId: string }).noteId, 'end');
+});
+
+test('keyboard transposition edits two neighboring tied chord tones in one batch through temporary unison', async t => {
+  const initial = tiedScore();
+  initial.xml = initial.xml.replace(/<note id="(start|end)">([\s\S]*?<\/note>)/gu, (_, id: string, body: string) =>
+    `<note id="${id}">${body}<note id="${id}-sharp"><chord/>${body.replace('<step>C</step>', '<step>C</step><alter>1</alter>')}`);
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.clickNote('end-sharp', { ctrlKey: true });
+  assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+  await h.key('ArrowUp'); assert.equal(h.calls.length, 1); assert.equal(h.calls[0]!.edits.length, 2);
+  const changed = inspectScoreDocument(h.editor.snapshot()).notes;
+  assert.deepEqual(changed.map(note => note.midiPitch), [61, 62, 61, 62, 62]);
+  await h.key('z', { ctrlKey: true }); assert.equal(h.editor.snapshot().xml, initial.xml);
+  assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
+});

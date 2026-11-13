@@ -1,0 +1,44 @@
+import Fraction from 'fraction.js';
+import { randomUUID } from 'node:crypto';
+import type { Document } from '@xmldom/xmldom';
+import { indexMusicXml } from './index.js';
+import { clipFractionNumber, clipRational } from './clip-time.js';
+import { snapshotClipBacking } from './clip-validation.js';
+import { createSourceScoreTransaction } from './source-sync.js';
+import { ScoreError, type ClipScoreBacking, type ClipScoreSource } from './types.js';
+
+interface SourceCell { current: ClipScoreSource | undefined; startResidual: Fraction; endResidual: Fraction }
+export function createClipScoreTransaction(backing: ClipScoreBacking, document: Document) {
+  const origin = clipRational(backing.sourceOrigin), residuals = new Map(backing.endpointResiduals.map(value => [value.sourceId, value]));
+  const sources: SourceCell[] = backing.sources.map(source => ({ current: { ...source },
+    startResidual: clipRational(residuals.get(source.id)!.startBeats), endResidual: clipRational(residuals.get(source.id)!.endBeats) }));
+  const byId = new Map(sources.map(source => [source.current!.id, source]));
+  const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => byId.get(id)!)]));
+  const transaction = createSourceScoreTransaction(bindings, {
+    create(note, inherit) {
+      if (note.partId !== backing.partId) throw new ScoreError('invalid-edit', 'The score part has no Clip source destination.');
+      const current: ClipScoreSource = inherit?.current ? { ...inherit.current } : {
+        id: '', pitch: note.midiPitch!, startTime: clipFractionNumber(new Fraction(note.at).add(origin)),
+        duration: clipFractionNumber(new Fraction(note.duration)), velocity: 80, releaseVelocity: 64,
+      };
+      current.id = `clip-note-${randomUUID()}`; current.pitch = note.midiPitch!; delete current.selected;
+      const source: SourceCell = { current, startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0) };
+      sources.push(source); return source;
+    },
+    setPitch(source, pitch) { source.current = { ...source.current!, pitch }; },
+    reshape(source, before, after) {
+      const start = new Fraction(after.start).add(origin).add(source.startResidual), end = new Fraction(after.end).add(origin).add(source.endResidual);
+      const startChanged = !before || !new Fraction(before.start).equals(after.start);
+      source.current = { ...source.current!, ...(startChanged ? { startTime: clipFractionNumber(start) } : {}), duration: clipFractionNumber(end.sub(start)) };
+    },
+    remove(source) { source.current = undefined; },
+  });
+  return {
+    apply: transaction.apply,
+    finish(): ClipScoreBacking {
+      return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
+        bindings: [...transaction.bindings()].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => source.current!.id) })),
+        endpointResiduals: sources.flatMap(source => source.current ? [{ sourceId: source.current.id, startBeats: source.startResidual.toFraction(), endBeats: source.endResidual.toFraction() }] : []) }, indexMusicXml(document));
+    },
+  };
+}

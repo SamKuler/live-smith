@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import { contextAt, type indexMusicXml } from '../../../score/index.js';
 import { durationBeats } from '../../../score/rhythm-time.js';
-import { tiedNotes } from '../../../score/ties.js';
+import { requireTiedNotes, type ScoreTieIndex } from '../../../score/ties.js';
 import { child, childText } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreNote, type ScorePosition, type WrittenDuration } from '../../../score/types.js';
 
@@ -44,16 +44,16 @@ export function firstWritablePosition(index: Index): ScorePosition | undefined {
   return undefined;
 }
 
-export function sustainStart(index: Index, note: ScoreNote): Fraction {
-  return tiedNotes(index.notes.get(note.id)!, index.notes.values()).reduce((start, entry) => start.compare(entry.view.at) > 0 ? new Fraction(entry.view.at) : start, new Fraction(note.at));
+export function sustainStart(index: ScoreTieIndex, note: ScoreNote): Fraction {
+  return requireTiedNotes(index, note.id).reduce((start, entry) => start.compare(entry.view.at) > 0 ? new Fraction(entry.view.at) : start, new Fraction(note.at));
 }
 
 /** Duration controls describe the complete uniquely connected sustain, in written units. */
-export function selectionDuration(index: Index, notes: readonly ScoreNote[]): WrittenDuration | undefined {
+export function selectionDuration(index: ScoreTieIndex, notes: readonly ScoreNote[]): WrittenDuration | undefined {
   try {
     const durations = notes.map(note => {
       if (note.grace) return undefined;
-      const chain = tiedNotes(index.notes.get(note.id)!, index.notes.values());
+      const chain = requireTiedNotes(index, note.id);
       const values = chain.map(entry => {
         const modification = child(entry.element, 'time-modification');
         return { beats: new Fraction(entry.view.duration), ratio: modification ? new Fraction(childText(modification, 'normal-notes')!).div(childText(modification, 'actual-notes')!) : new Fraction(1) };

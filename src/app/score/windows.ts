@@ -1,4 +1,6 @@
-import type { ExtensionContext } from '@ableton-extensions/sdk';
+import { captureWindowScoreClip } from './live-window.js';
+import type { LiveMutationQueue } from '../live-mutation-queue.js';
+import { MidiClip, MidiTrack, type ExtensionContext } from '@ableton-extensions/sdk';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { createLiveSetGuard } from '../../live/set-identity.js';
 import { createNativeChatHost, type NativeChatHost, type NativeChatWindow } from '../../runtime/native-chat-window.js';
@@ -15,7 +17,7 @@ import { createScoreWindowState } from './window-state.js';
 import { startScoreWindowBridge } from './window-bridge.js';
 
 type Api = ExtensionContext<'1.0.0'>;
-type Dependencies = { nativeHost?: NativeChatHost; openBrowser?(url: string): Promise<void> };
+type Dependencies = { liveMutationQueue?: LiveMutationQueue; nativeHost?: NativeChatHost; openBrowser?(url: string): Promise<void> };
 type Owner = ReturnType<typeof createScoreWindows>;
 const owners = new WeakMap<Api, Owner>();
 
@@ -52,24 +54,30 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
         guard(); assertOpening();
         let entry = windows.get(key);
         const reused = Boolean(entry);
+        const clip = !selected && interaction.target.clip instanceof MidiClip ? interaction.target.clip : undefined;
         if (entry?.window) {
+          if (clip) await entry.state.openClip(clip);
           if (selected) await entry.state.operate('open_artifact', { artifactId: selected.artifactId });
           guard(); assertOpening(); entry.window.focus?.(); return;
         }
         if (!entry) {
           let bridge: Entry['bridge'] | undefined;
+          const initialClip = clip ? await captureWindowScoreClip(context, clip) : undefined;
+          const track = interaction.target.track instanceof MidiTrack ? interaction.target.track : undefined;
           const state = await createScoreWindowState({ storageDirectory: directory, sessionId: session.id, projectKey,
             ...(selected ? { source: { kind: 'artifact', id: selected.artifactId } as const } : {}),
+            ...(initialClip ? { initialClip } : {}),
+            ...(dependencies.liveMutationQueue ? { live: { context, mutationQueue: dependencies.liveMutationQueue, interaction, ...(track ? { track } : {}) } } : {}),
             uiLanguage: settings.uiLanguage, changed: () => bridge?.publish() });
           try { assertOpening(); bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: settings.interfaceMode !== 'browser' && native.supported }); }
           catch (error) { await state.close(); throw error; }
           const ownedBridge = bridge;
           let closeWork: Promise<void> | undefined;
+          let reconciliation = Promise.resolve();
           const created: Entry = { state, bridge, close: () => closeWork ??= (async () => {
-            await ownedBridge.close(); created.window?.close(); await created.window?.closed;
+            await ownedBridge.close(); await reconciliation; created.window?.close(); await created.window?.closed;
           })().catch(error => { closeWork = undefined; throw error; }) };
           const unsubscribeSettings = subscribeGlobalSettingsChanges(directory, change => state.updateLanguage(change.uiLanguage));
-          let reconciliation = Promise.resolve();
           const unsubscribeSession = subscribeSessionStateInvalidations(directory, change => {
             if (change.sessionId !== session.id || change.target === 'tools') return;
             reconciliation = reconciliation.then(async () => {
@@ -77,8 +85,9 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
               else await state.operate('state', {});
             }).catch(() => { /* A later notification or explicit operation retries the authoritative read. */ });
           });
-          void ownedBridge.closed.then(() => {
+          void ownedBridge.closed.then(async () => {
             unsubscribeSettings(); unsubscribeSession();
+            await reconciliation;
             if (windows.get(key) === created) windows.delete(key);
             created.window?.close();
           });
@@ -86,6 +95,7 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
         }
         try {
           guard(); assertOpening();
+          if (clip && reused) await entry.state.openClip(clip);
           if (selected && reused) await entry.state.operate('open_artifact', { artifactId: selected.artifactId });
           guard(); assertOpening();
           if (settings.interfaceMode !== 'browser' && native.supported) {

@@ -7,8 +7,10 @@ import test from 'node:test';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { createScoreDocument } from '../../src/score/document.js';
 import { importMidiScore } from '../../src/score/midi.js';
+import { importClipScore } from '../../src/score/clip-source.js';
+import { createScoreEditor } from '../../src/score/editor.js';
 import { createSession, deleteSession } from '../../src/storage/sessions.js';
-import { createScoreDraft, deleteScoreDraft, readScoreOriginal } from '../../src/storage/score-drafts.js';
+import { createScoreDraft, deleteScoreDraft, readScoreDraft, readScoreOriginal, saveScoreDraft } from '../../src/storage/score-drafts.js';
 import { saveScoreArtifact, readScoreArtifact, publishScoreDraftVersion, readScoreArtifactOriginal, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
 import { cloneLibraryMaterial, deleteLibraryMaterial, inspectLibraryMaterial, libraryScoreOriginal, listLibraryMaterials, saveLibraryMaterial } from '../../src/storage/material-library.js';
 import { deleteStoredSessionArtifacts, reconcileSessionArtifactDeletions } from '../../src/storage/delete-artifacts.js';
@@ -30,6 +32,38 @@ async function setup(t: test.TestContext) {
 }
 const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const assertCurrent = () => {};
+
+test('Clip performance survives draft revisions, retained favorites and an independent Session copy', async t => {
+  const h = await setup(t);
+  const notes = [
+    { pitch: 60, startTime: -0.123456789012345, duration: 0.3, velocity: 72.25, muted: false,
+      probability: 0.37, velocityDeviation: -4.25, releaseVelocity: 63.5, selected: true },
+    { pitch: 67, startTime: 52.434004144743085, duration: 0.1 },
+  ];
+  const { document } = await importClipScore(notes, { title: 'Live phrase' });
+  await createScoreDraft(h.directory, h.session.id, { id: 'clip-draft', document });
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, 'clip-draft')).document, document);
+  const first = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, label: 'Live phrase' });
+  const favorite = await saveLibraryMaterial(h.directory, { sessionId: h.session.id, artifact: { kind: 'score', id: first.id }, signal: h.signal, assertCurrent });
+  const editor = createScoreEditor(document);
+  const noteId = document.clipSource!.bindings.find(binding => binding.sourceIds.includes(document.clipSource!.sources[0]!.id))!.noteId;
+  const changed = editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0).document;
+  await saveScoreDraft(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, document: changed });
+  const second = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 1, label: 'Live phrase' });
+  assert.equal(second.version.number, 2);
+  assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, first.id)).document, document);
+  assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, second.id)).document.clipSource!.sources.map(({ id: _id, ...note }) => note),
+    [{ ...notes[0], pitch: 62 }, notes[1]]);
+  await h.lifecycle.remove(h.session.id, h.signal, assertCurrent);
+  const retained = await inspectLibraryMaterial(h.directory, favorite.id, h.signal);
+  assert.ok('score' in retained);
+  assert.deepEqual(retained.score.document, document);
+  const copy = await cloneLibraryMaterial(h.directory, { id: favorite.id, sessionId: h.target.id, signal: h.signal, assertCurrent });
+  await deleteLibraryMaterial(h.directory, favorite.id, assertCurrent);
+  const reopened = (await readScoreArtifact(h.directory, h.target.id, copy.id)).document;
+  assert.deepEqual(reopened, document);
+  assert.deepEqual(reopened.clipSource!.sources.map(({ id: _id, ...note }) => note), notes);
+});
 
 test('score favorites retain complete documents and original ownership through source and copy deletion', async t => {
   const h = await setup(t), bytes = midiBytes({ tracks: [noteTrack({ pitch: 60 })] });

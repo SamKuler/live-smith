@@ -1,3 +1,4 @@
+import { bindScoreClipEdit, type BoundScoreClipEdit, type ScoreClipEditResolver } from "./score-edit.js";
 import {
   AudioClip,
   Device,
@@ -7,12 +8,12 @@ import {
   Simpler,
   type Chain,
   type Clip,
-  type ClipSlot,
+  ClipSlot,
   type CuePoint,
   type DeviceParameter,
   type ExtensionContext,
   type Scene,
-  type TakeLane,
+  TakeLane,
   type Track,
 } from "@ableton-extensions/sdk";
 
@@ -79,6 +80,7 @@ export interface AgentPlanBindings {
 
 /** Existing non-Track host objects resolved before a plan starts mutating Live. */
 export interface BoundActionObjects {
+  readonly scoreEdit?: BoundScoreClipEdit;
   readonly parameterValues?: readonly DeviceParameterValue[];
   readonly scene?: Scene<"1.0.0">;
   readonly cuePoint?: CuePoint<"1.0.0">;
@@ -101,13 +103,24 @@ export function bindAgentPlanTargets(
   plan: AgentPlan,
   target: LiveTarget = {},
   requestAudioSources?: ManagedSampleSources,
+  scoreEdits?: ScoreClipEditResolver,
 ): AgentPlanBindings {
   const tracks = new Map<string, Track<"1.0.0">>();
   for (const [ref, target] of Object.entries(plan.targets ?? {})) {
     tracks.set(ref, resolveTrackSelector(context, target, {}));
   }
   const actionTracks = new Map<number, Track<"1.0.0">>();
+  const scoreBindings = new Map<number, BoundScoreClipEdit>();
   plan.actions.forEach((action, index) => {
+    if (action.type === "edit_midi_clip_notes") {
+      const bound = bindScoreClipEdit(context, action, scoreEdits);
+      if ([...scoreBindings.values()].some(previous => previous.binding.clip.handle.id === bound.binding.clip.handle.id)) {
+        throw new Error("Use one complete score note edit per MIDI Clip in a plan.");
+      }
+      scoreBindings.set(index, bound);
+      actionTracks.set(index, bound.binding.track);
+      return;
+    }
     if (!hasTrackTarget(action)) return;
     if (action.trackRef) {
       const track = tracks.get(action.trackRef);
@@ -130,6 +143,7 @@ export function bindAgentPlanTargets(
     tracks,
     actionTracks,
     requestAudioSources,
+    scoreBindings,
   );
   validateMidiSegmentRanges(plan.actions, (_action, index) => {
     const clip = actionObjects.get(index)?.clip;
@@ -357,6 +371,7 @@ function bindActionObjects(
   tracks: ReadonlyMap<string, Track<"1.0.0">>,
   actionTracks: ReadonlyMap<number, Track<"1.0.0">>,
   requestAudioSources: ManagedSampleSources | undefined,
+  scoreBindings: ReadonlyMap<number, BoundScoreClipEdit>,
 ): ReadonlyMap<number, BoundActionObjects> {
   const result = new Map<number, BoundActionObjects>();
   plan.actions.forEach((action, index) => {
@@ -372,6 +387,15 @@ function bindActionObjects(
 
     const track = boundTrackFromMaps(action, index, tracks, actionTracks);
     switch (action.type) {
+      case "edit_midi_clip_notes": {
+        const scoreEdit = scoreBindings.get(index)!;
+        binding.scoreEdit = scoreEdit;
+        binding.clip = scoreEdit.binding.clip;
+        const parent = binding.clip.parent;
+        if (parent instanceof ClipSlot) binding.slot = parent;
+        if (parent instanceof TakeLane) binding.takeLane = parent;
+        break;
+      }
       case "rename_scene":
       case "duplicate_scene":
       case "delete_scene":

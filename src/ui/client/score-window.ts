@@ -1,3 +1,4 @@
+import { createActionPreview } from './action-preview.js';
 import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
@@ -56,6 +57,20 @@ const cancelNew = button('Cancel'), create = button('Create score'); create.type
 formActions.append(cancelNew, create);
 form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
 panel.append(fileActions, publishActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
+const liveActions = document.createElement('div'); liveActions.className = 'score-file-actions';
+const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); liveActions.append(chooseLive, rereadLive);
+const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
+const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
+const readLive = button('Open Clip'); readLive.hidden = true;
+const liveReview = document.createElement('div'); liveReview.className = 'score-live-review'; liveReview.hidden = true;
+const actionPreview = createActionPreview(), previewContent = document.createElement('div');
+const syncLive = button('Sync current changes'), keepOffline = button('Continue offline');
+const reviewActions = document.createElement('div'); reviewActions.className = 'score-file-actions'; reviewActions.append(syncLive, keepOffline);
+liveReview.append(previewContent, reviewActions); panel.append(liveActions, liveChoiceField, readLive, liveReview);
+const linkLive = button('Linked editing'); linkLive.setAttribute('aria-pressed', 'false');
+const liveState = document.createElement('span'); liveState.className = 'score-live-state'; liveState.setAttribute('role', 'status');
+const checkLive = button('Check Live result');
+let previewToken: string | undefined;
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
 const retry = button('Retry save'); retry.hidden = true; saveState.append(retry);
 type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | 'original';
@@ -63,7 +78,7 @@ const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
 const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }); exportMenu.element.hidden = false;
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
-controls.append(fileControl, exportMenu.element, cancelExport, saveState, published);
+controls.append(fileControl, exportMenu.element, cancelExport, saveState, published, linkLive, liveState, checkLive);
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -90,6 +105,22 @@ function updateControls() {
   const version = snapshot?.draft.published;
   published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
+  const live = snapshot?.live;
+  liveActions.hidden = !live?.canChoose && !live?.canLink;
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canLink;
+  linkLive.hidden = !live?.source; linkLive.disabled = !connected || !live?.canLink || closing || fileBusy;
+  linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
+  const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
+  liveState.hidden = !live?.source;
+  liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : '';
+  liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
+  checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !live?.canLink || closing;
+  liveReview.hidden = !live?.preview;
+  if (live?.preview && live.preview.token !== previewToken) {
+    previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
+    openPanel(); syncLive.focus();
+  }
+  if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); }
   if (workspace) {
     workspace.element.inert = fileBusy || closing;
     workspace.setReadOnly(!connected);
@@ -97,7 +128,7 @@ function updateControls() {
 }
 function translate() {
   for (const node of controls.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
-  workspace?.translate(); exportMenu.update(Boolean(exportController));
+  actionPreview.refreshLocale(previewContent); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
 function apply(next: ScoreWindowSnapshot) {
   if (snapshot && next.sequence <= snapshot.sequence) return;
@@ -140,7 +171,7 @@ async function mutate(method: string, params: unknown) {
 }
 function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  panel.hidden = true; form.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
+  panel.hidden = true; form.hidden = true; liveChoiceField.hidden = true; readLive.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
   fileButton.setAttribute('aria-expanded', 'false'); if (focus) fileButton.focus();
 }
 function openPanel() {
@@ -221,6 +252,34 @@ function requestClose(): Promise<void> {
   })();
   return closeTask;
 }
+
+chooseLive.addEventListener('click', () => {
+  chooseLive.disabled = true;
+  void request('live_list').then(result => {
+    liveChoices.replaceChildren(...(result.liveClips ?? []).map(choice => {
+      const option = document.createElement('option'); option.value = choice.token;
+      const place = choice.location.kind === 'arrangement' ? `${t('Arrangement')} ${choice.location.clipIndex + 1}`
+        : choice.location.kind === 'session' ? `${t('Session Slot')} ${choice.location.slotIndex + 1}`
+        : `${choice.location.laneName} · ${choice.location.clipIndex + 1}`;
+      option.textContent = `${choice.name} · ${place}`; return option;
+    }));
+    liveChoiceField.hidden = false; readLive.hidden = false; readLive.disabled = !liveChoices.options.length; liveChoices.focus();
+  }).catch(showError).finally(() => { chooseLive.disabled = false; });
+});
+readLive.addEventListener('click', () => { if (liveChoices.value) void fileOperation(() => request('live_import', { token: liveChoices.value }), true); });
+rereadLive.addEventListener('click', () => { if (snapshot) void fileOperation(() => request('live_reload', { draftId: snapshot!.draft.id }), true); });
+linkLive.addEventListener('click', () => {
+  if (!snapshot) return;
+  if (snapshot.live?.linked || snapshot.live?.preview) { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
+  void workspace?.whenIdle().then(() => request('live_enable', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision })).catch(showError);
+});
+syncLive.addEventListener('click', () => {
+  if (!snapshot?.live?.preview) return;
+  const { token, revision } = snapshot.live.preview;
+  void request('live_confirm', { draftId: snapshot.draft.id, expectedRevision: revision, token }).then(() => closePanel()).catch(showError);
+});
+keepOffline.addEventListener('click', () => { if (snapshot) void request('live_off', { draftId: snapshot.draft.id }).then(() => closePanel()).catch(showError); });
+checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });
 
 fileButton.addEventListener('click', () => { if (panel.hidden) openPanel(); else closePanel(); });
 newButton.addEventListener('click', () => {

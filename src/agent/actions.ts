@@ -69,6 +69,7 @@ const referencePattern = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 export function requiresExplicitConfirmation(plan: AgentPlan): boolean {
   return plan.actions.some(
     (action) =>
+      (action.type === "edit_midi_clip_notes" && action.changes.some(change => change.type !== "insert")) ||
       action.type === "delete_track" ||
       action.type === "delete_device" ||
       action.type === "delete_scene" ||
@@ -172,6 +173,8 @@ export function observationRequestForAction(
     : optionalTrackName;
 
   switch (action.type) {
+    case "edit_midi_clip_notes":
+      return { type: "inspect_track", ...optionalRoleTrack };
     case "create_midi_track":
     case "create_audio_track":
       return trackName
@@ -482,6 +485,8 @@ export function actionSystemPrompt(): string {
 
 export function summarizeAgentAction(action: AgentAction): string {
   switch (action.type) {
+    case "edit_midi_clip_notes":
+      return `Edit bound MIDI Clip: ${action.changes.filter(change => change.type === "insert").length} inserted, ${action.changes.filter(change => change.type === "update").length} updated, ${action.changes.filter(change => change.type === "delete").length} deleted notes.`;
     case "create_midi_track":
       return `Create MIDI track${action.name ? ` "${action.name}"` : ""}${action.ref ? ` as track ref "${action.ref}"` : ""}.`;
     case "create_audio_track":

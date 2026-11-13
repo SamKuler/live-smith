@@ -1,3 +1,4 @@
+import { executeScoreClipEdit, type ScoreClipEditOutcome } from "./score-edit.js";
 import {
   AudioClip,
   AudioTrack,
@@ -69,12 +70,14 @@ type Api = ExtensionContext<"1.0.0">;
 export interface AgentPlanExecutionOutcome {
   results: string[];
   mutationCount: number;
+  scoreEdits?: ScoreClipEditOutcome[];
 }
 
 interface NoMutationActionOutcome {
   result: string;
   mutated: false;
 }
+interface ScoreEditActionOutcome { result: string; mutated: boolean; scoreEdit: ScoreClipEditOutcome }
 
 export async function executeAgentPlan(
   context: Api,
@@ -103,6 +106,7 @@ export async function executeAgentPlanWithProgress(
 ): Promise<AgentPlanExecutionOutcome> {
   const bindings = initialBindings ?? bindAgentPlanTargets(context, plan, target);
   const results: string[] = [];
+  const scoreEdits: ScoreClipEditOutcome[] = [];
   let mutationCount = 0;
   const completedActionKeys: string[][] = [];
   const tracks = new Map(bindings.tracks);
@@ -152,6 +156,7 @@ export async function executeAgentPlanWithProgress(
         writtenParameterValues,
       );
       results.push(typeof result === "string" ? result : result.result);
+      if (typeof result !== "string" && "scoreEdit" in result) scoreEdits.push(result.scoreEdit);
       if (typeof result === "string" ? true : result.mutated) mutationCount += 1;
       completedActionKeys.push(currentActionKeys);
     } catch (error) {
@@ -214,7 +219,7 @@ export async function executeAgentPlanWithProgress(
     }
   }
 
-  return { results, mutationCount };
+  return { results, mutationCount, ...(scoreEdits.length ? { scoreEdits } : {}) };
 }
 
 export class AgentPlanExecutionError extends Error {
@@ -386,9 +391,13 @@ async function executeAction(
   assertActionCurrent?: () => void,
   parameterWrites?: ParameterWriteHooks,
   writtenParameterValues?: Map<string, number>,
-): Promise<string | NoMutationActionOutcome> {
+): Promise<string | NoMutationActionOutcome | ScoreEditActionOutcome> {
   const bound = actionObjects.get(actionIndex);
   switch (action.type) {
+    case "edit_midi_clip_notes": {
+      const scoreEdit = executeScoreClipEdit(context, action, bound?.scoreEdit, signal, assertActionCurrent);
+      return { result: `${scoreEdit.mutated ? "Edited" : "Kept"} MIDI Clip "${scoreEdit.snapshot.clipName}" on track "${scoreEdit.snapshot.trackName}" (${action.changes.length} note changes).`, mutated: scoreEdit.mutated, scoreEdit };
+    }
     case "create_midi_track": {
       const track = await context.application.song.createMidiTrack();
       if (action.ref) tracks.set(action.ref, track);

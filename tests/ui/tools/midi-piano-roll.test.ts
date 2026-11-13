@@ -95,3 +95,42 @@ test('fractional panning displays whole-beat ticks and bounds while retaining ex
   assert.equal(h.note(60).getAttribute('aria-label'), '音高 C3 (60) · 拍位置 6.125 · 时长 0.375');
   assert.deepEqual(data.notes, [{ pitch: 60, startTime: 5.125, duration: .375, velocity: 90 }]);
 });
+
+test('an explicit negative source range stays reachable through pan, Home, End, focus and full view', t => {
+  const data: MidiPianoRollData = { durationBeats: 48, range: { start: -8, end: 40 }, notes: [
+    { pitch: 60, startTime: -7.5, duration: .25 }, { pitch: 72, startTime: 24, duration: 1 },
+  ] };
+  const h = harness(t, data);
+  const position = h.view.element.querySelector<HTMLInputElement>('.piano-roll-position')!;
+  assert.ok(h.note(60), 'The negative source note is initially reachable');
+  assert.equal(position.min, '-8'); assert.equal(position.max, '24'); assert.equal(position.value, '-8');
+  const key = (key: string) => position.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+  key('End'); assert.equal(position.value, '24'); assert.ok(h.note(72)); assert.equal(h.note(60), null);
+  key('Home'); assert.equal(position.value, '-8'); assert.ok(h.note(60));
+  key('ArrowRight'); assert.equal(position.value, '-4');
+  key('ArrowLeft'); assert.equal(position.value, '-8');
+  const figure = h.view.element.querySelector('figure')!;
+  figure.dispatchEvent(new h.dom.window.WheelEvent('wheel', { deltaX: 640, bubbles: true, cancelable: true }));
+  assert.equal(position.value, '8');
+  figure.dispatchEvent(new h.dom.window.WheelEvent('wheel', { deltaX: -1280, bubbles: true, cancelable: true }));
+  assert.equal(position.value, '-8'); assert.ok(h.note(60));
+  position.value = '-6.75'; position.dispatchEvent(new h.dom.window.Event('input'));
+  assert.equal(position.value, '-6.75'); assert.equal(h.note(60), null);
+  h.view.element.querySelector<HTMLButtonElement>('.piano-roll-full')!.click();
+  assert.equal(position.hidden, true); assert.equal(position.value, '-8');
+  assert.ok(h.note(60)); assert.ok(h.note(72));
+  h.view.element.querySelector<HTMLButtonElement>('.piano-roll-focus')!.click();
+  assert.equal(position.hidden, false); assert.equal(position.value, '-8'); assert.ok(h.note(60));
+  assert.deepEqual(data.range, { start: -8, end: 40 });
+});
+
+test('a fractional explicit source range fits its entire domain without expanding through zero', t => {
+  const h = harness(t, { durationBeats: .125, range: { start: -.25, end: -.125 },
+    notes: [{ pitch: 60, startTime: -.25, duration: .125 }] });
+  const position = h.view.element.querySelector<HTMLInputElement>('.piano-roll-position')!;
+  assert.ok(h.note(60)); assert.equal(position.hidden, true); assert.equal(position.value, '-0.25');
+  assert.equal(h.view.element.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.disabled, true);
+  h.view.element.querySelector<HTMLButtonElement>('.piano-roll-full')!.click();
+  assert.equal(position.min, '-0.25'); assert.equal(position.max, '-0.25');
+  assert.equal(h.view.element.querySelector('.piano-roll-span')!.textContent, '0.125 beats');
+});

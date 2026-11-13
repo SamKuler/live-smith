@@ -1,9 +1,11 @@
+import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { applyScoreEdit } from './operations.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scoreDocumentView } from './document.js';
+import { assertUnambiguousTie, indexScoreTies } from './ties.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult } from './types.js';
@@ -39,26 +41,43 @@ export function createScoreEditor(initial: ScoreDocument) {
       if (!edits.length) return { document: snapshot(), selection: [] };
       const next = parseMusicXml(score.xml);
       const midiTransaction = score.midi ? createMidiScoreTransaction(score.midi, next) : undefined;
+      const clipTransaction = score.clipSource ? createClipScoreTransaction(score.clipSource, next) : undefined;
+      const sourceTransaction = midiTransaction ?? clipTransaction;
       const removedNoteIds = new Set<string>();
+      let pitchIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of edits) {
         if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-        if (midiTransaction) effect = midiTransaction.apply(next, edit);
-        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') effect = applyRhythmEdit(next, edit);
-        else {
-          const result = applyScoreEdit(next, edit);
+        if (sourceTransaction) effect = sourceTransaction.apply(next, edit);
+        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') {
+          pitchIdentity = undefined;
+          effect = applyRhythmEdit(next, edit);
+        } else {
+          let peers: readonly string[] | undefined;
+          if (edit.type === 'set-pitch' || edit.type === 'set-tab') {
+            if (!pitchIdentity) {
+              const ties = indexScoreTies(indexMusicXml(next).notes.values());
+              const identities = new Map([...new Set(ties.groups.values())].map(group => [group, group.map(note => note.view.id)]));
+              pitchIdentity = { groups: new Map([...ties.groups].map(([id, group]) => [id, identities.get(group)!])), ambiguous: ties.ambiguous };
+            }
+            // Pitch gestures retain their segment identities through temporary unisons.
+            assertUnambiguousTie(pitchIdentity, edit.noteId);
+            peers = pitchIdentity.groups.get(edit.noteId);
+          } else if (edit.type === 'add-chord-note' || edit.type === 'delete-note') pitchIdentity = undefined;
+          const result = applyScoreEdit(next, edit, peers);
           effect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : next.getElementById(edit.noteId) ? [edit.noteId] : [] };
         }
         for (const id of effect.removedNoteIds) removedNoteIds.add(id);
       }
       indexMusicXml(next);
       const midi = midiTransaction?.finish();
+      const clipSource = clipTransaction?.finish();
       const xml = serializeMusicXml(next);
       // Replacing a source note can change its performance while retaining identical notation.
-      if (xml !== score.xml || (midi?.performance !== score.midi?.performance && JSON.stringify(midi) !== JSON.stringify(score.midi))) {
+      if (xml !== score.xml || (midi?.performance !== score.midi?.performance && JSON.stringify(midi) !== JSON.stringify(score.midi)) || JSON.stringify(clipSource) !== JSON.stringify(score.clipSource)) {
         const revision = nextRevision();
         history.push(score); future.length = 0;
-        score = { ...score, xml, ...(midi ? { midi } : {}), revision };
+        score = { ...score, xml, ...(midi ? { midi } : {}), ...(clipSource ? { clipSource } : {}), revision };
       }
       return { document: snapshot(), selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}) };
     },

@@ -1,3 +1,4 @@
+import { sourceSpans } from './source-spans.js';
 import Fraction from 'fraction.js';
 import type { indexMusicXml } from './index.js';
 import { performanceNotes } from './midi-performance.js';
@@ -15,20 +16,12 @@ export function endpointResiduals(backing: MidiScoreBacking, index: ReturnType<t
       supplied.set(value.sourceId, value);
     }
   }
-  const bySource = new Map<string, ReturnType<typeof indexMusicXml>['view']['notes']>();
-  for (const binding of backing.bindings) for (const sourceId of binding.sourceIds) {
-    const notes = bySource.get(sourceId) ?? []; notes.push(index.notes.get(binding.noteId)!.view); bySource.set(sourceId, notes);
-  }
+  const spans = sourceSpans(backing.bindings, index);
   const notes = performanceNotes(backing.performance);
   const result = notes.map(source => {
-    const segments = (bySource.get(source.id) ?? []).sort((a, b) => new Fraction(a.at).compare(b.at));
-    const first = segments[0], last = segments.at(-1);
-    if (!first || !last) throw new ScoreError('invalid-edit', 'A MIDI source needs its complete score segments.');
-    for (let i = 1; i < segments.length; i++) {
-      const previous = segments[i - 1]!, next = segments[i]!;
-      if (next.partId !== first.partId || next.voice !== first.voice || !new Fraction(previous.at).add(previous.duration).equals(next.at)) throw new ScoreError('invalid-edit', 'A MIDI source must form one continuous score event.');
-    }
-    const start = new Fraction(first.at).mul(ppq), end = new Fraction(last.at).add(last.duration).mul(ppq);
+    const span = spans.get(source.id);
+    if (!span) throw new ScoreError('invalid-edit', 'A MIDI source needs its complete score segments.');
+    const start = new Fraction(span.start).mul(ppq), end = new Fraction(span.end).mul(ppq);
     const saved = supplied.get(source.id);
     if (backing.endpointResiduals !== undefined && !saved) throw new ScoreError('invalid-edit', 'MIDI endpoint residuals must cover every source exactly once.');
     const startTicks = saved ? rational(saved.startTicks) : new Fraction(source.startTick).sub(start);

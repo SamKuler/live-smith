@@ -69,25 +69,25 @@ async function fixture(t: TestContext, language: UiLanguage = 'en') {
 test('saved language registers the standalone MIDI track score command', async t => {
   const h = await fixture(t, 'zh-CN');
   await h.initialize();
-  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score']]);
+  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score'], ['MidiClip', '乐谱编辑器', 'live-smith.open-score']]);
   assert.deepEqual(h.errors, []);
 });
 
-test('language changes await SDK unregister and retain a single menu', async t => {
+test('language changes await SDK unregister and retain one menu per object type', async t => {
   const h = await fixture(t);
   await h.initialize();
   const release = h.delayUnregister();
   await h.change('zh-CN');
-  assert.equal(h.registrations.length, 1);
+  assert.equal(h.registrations.length, 2);
   assert.equal([...h.active][0]?.[1], 'Score editor');
   release();
   await setImmediate();
-  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score']]);
+  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score'], ['MidiClip', '乐谱编辑器', 'live-smith.open-score']]);
   await h.change('en');
   await h.change('system');
   assert.equal([...h.active][0]?.[1], 'Score editor');
-  assert.equal(h.registrations.length, 3);
-  assert.equal(h.maximumActive(), 1);
+  assert.equal(h.registrations.length, 6);
+  assert.equal(h.maximumActive(), 2);
   assert.deepEqual(h.errors, []);
 });
 
@@ -96,10 +96,10 @@ test('a newer settings broadcast wins against the pending initial settings read'
   const ready = h.initialize();
   h.broadcast({ ...h.initial, uiLanguage: 'zh-CN', uiLanguageRevision: '2' });
   await ready;
-  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score']]);
+  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score'], ['MidiClip', '乐谱编辑器', 'live-smith.open-score']]);
   h.broadcast(h.initial);
   await setImmediate();
-  assert.equal(h.registrations.length, 1);
+  assert.equal(h.registrations.length, 2);
   assert.deepEqual(h.errors, []);
 });
 
@@ -113,7 +113,7 @@ test('language broadcasts during pending registration replace only after its SDK
   release();
   await ready;
   await setImmediate();
-  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score']]);
-  assert.equal(h.maximumActive(), 1);
+  assert.deepEqual([...h.active], [['MidiTrack', '乐谱编辑器', 'live-smith.open-score'], ['MidiClip', '乐谱编辑器', 'live-smith.open-score']]);
+  assert.equal(h.maximumActive(), 2);
   assert.deepEqual(h.errors, []);
 });

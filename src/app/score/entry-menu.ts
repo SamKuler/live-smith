@@ -27,7 +27,11 @@ export function initializeScoreEntryMenu(context: Api, reportError: (error: unkn
         registeredTitle = undefined;
       }
       const title = desiredTitle!;
-      unregister = await context.ui.registerContextMenuAction('MidiTrack', title, 'live-smith.open-score');
+      const removeTrack = await context.ui.registerContextMenuAction('MidiTrack', title, 'live-smith.open-score');
+      let removeClip: (() => Promise<void>) | undefined;
+      try { removeClip = await context.ui.registerContextMenuAction('MidiClip', title, 'live-smith.open-score'); }
+      catch (error) { await removeTrack(); throw error; }
+      unregister = async () => { await removeClip!(); await removeTrack(); };
       registeredTitle = title;
     }).catch(reportError);
   };

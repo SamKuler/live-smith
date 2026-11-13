@@ -1,3 +1,6 @@
+import { exportClipMidi } from './clip-midi-export.js';
+import { snapshotScoreDocument } from './snapshot.js';
+import { midiTickGrid } from './midi-tick-grid.js';
 import Fraction from 'fraction.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import { writeMidi, type MidiEvent } from 'midi-file';
@@ -9,7 +12,7 @@ import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from '
 import { parseMusicXml, child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 import { writeMidiPerformance } from './midi-performance.js';
-import { durationBeats, roundTick } from './rhythm-time.js';
+import { durationBeats } from './rhythm-time.js';
 import { playbackMeasures } from './midi-export-repeat.js';
 import { applyGraceTiming, type PlayedNote } from './midi-export-grace.js';
 import { validatePlaybackMaps } from './midi-export-maps.js';
@@ -196,6 +199,7 @@ function mergeTies(notes: PlayedNote[]): PlayedNote[] {
 export async function exportScoreMidi(document: ScoreDocument, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
   const { signal } = options;
   throwIfAborted(signal);
+  if (document.clipSource) return exportClipMidi(snapshotScoreDocument(document).clipSource!, signal);
   if (document.midi) return writeMidiPerformance(document.midi.performance, options);
   await yieldToHost(signal);
   const xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
@@ -350,16 +354,7 @@ export async function exportScoreMidi(document: ScoreDocument, options: { signal
     timed.push({ at: note.start, part: note.part, order: 2, event: { type: 'noteOn', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.velocity } },
       { at: note.end, part: note.part, order: 1, event: { type: 'noteOff', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.release } });
   }
-  let ppqn = new Fraction(480).lcm(new Fraction(cursor.d)), quantized = ppqn.compare(32767) > 0;
-  if (quantized) ppqn = new Fraction(32760);
-  for (const value of timed) {
-    if (value.at.compare(0) < 0 || value.at.compare(100000) > 0) fail('MIDI event timing is outside the supported 0–100000 quarter-note range.');
-    if (!quantized) {
-      ppqn = ppqn.lcm(new Fraction(value.at.d));
-      if (ppqn.compare(32767) > 0) { ppqn = new Fraction(32760); quantized = true; }
-    }
-  }
-  const division = ppqn.valueOf(), tick = (at: Fraction) => roundTick(at.mul(division));
+  const { division, tick } = midiTickGrid(timed.map(value => value.at), cursor);
   for (const note of notes) if (tick(note.end) <= tick(note.start)) fail('The MIDI tick grid collapses a positive note duration.');
   const tracks = new Map<string, { at: Fraction; tick: number; event: MidiEvent; order: number }[]>([['', []]]);
   for (const value of timed) {

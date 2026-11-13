@@ -10,7 +10,7 @@
 
 #scoreWindow { height: 100%; min-width: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); transition: none; }
 #scoreStartup { padding: var(--spacing-4); color: var(--color-muted); }
-.score-file-controls { display: flex; align-items: center; gap: var(--spacing-2); }
+.score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 .score-file-panel {
   position: fixed;
   top: 0;
@@ -30,3 +30,7 @@
 .score-save-state { display: inline-flex; align-items: center; min-height: var(--spacing-control); }
 .score-publication-state { color: var(--color-muted); font-size: var(--text-label); white-space: nowrap; }
 .score-file-panel > .score-reload { margin-top: var(--spacing-3); }
+.score-live-state { max-width: 16rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-muted); font-size: var(--text-label); }
+.score-file-panel:has(.score-live-review:not([hidden])) { width: min(520px, calc(100vw - 32px)); }
+.score-live-review .action-preview { margin: 0 0 var(--spacing-2); }
+.score-file-controls button[aria-pressed="true"] { border-color: var(--color-accent); color: var(--color-accent); }

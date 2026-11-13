@@ -12,6 +12,8 @@
 `editor.ts` 拥有单调修订和完整撤销历史。音高、弦品、歌词、奏法、休止符输入、和弦加音
 及删除经过同一批次入口；失败保留原文档。持续音的编辑覆盖其延音片段，和弦首音移除时
 保留声部游标跨度、符杠与连音组的编辑层。新音符使用独立身份，删除后的选择不能命中新音符。
+纯 MusicXML 的批量音高与弦品修改在非结构操作区间内固定持续音的片段身份，逐条读取
+当前音高与调弦；结构编辑后重新解析关系。临时同音保持原逻辑目标，原有歧义仍触发整批回滚。
 
 `rhythm-edit.ts` 处理设置时值、定点输入和记谱分段。`rhythm-time.ts`、`rhythm-xml.ts`
 分别负责精确时间与局部 XML 流改写，消费索引中的小节跨度、拍组、流游标与生效谱表数。
@@ -28,7 +30,23 @@
 `midi-endpoints.ts` 为每个来源音符保存精确 tick 残差，时间编辑与重新打开后继续使用
 同一端点精度。单纯记谱分段保持原 MIDI 事件字节。
 
-`midi-export.ts` 为没有 MIDI backing 的标准文档生成演奏投影，使用共享索引、Fraction
+`clip-source.ts` 直接接纳 Clip 音符记录，按每个 occurrence 分配来源身份。`clipSource`
+保存完整可选属性、固定 `sourceOrigin` 和节拍端点残差，与 SMF 的 `midi` backing 互斥。
+原始浮点值直接保留；实际时间修改使用 Fraction 和独立的 Decimal 精度上下文转换，
+规范有理数字符串限制为 128 字符。新导入的负起点按默认拍号向前扩展整小节，
+固定原点保留源节拍相位；删除音符保持原点不变。显示投影使用数值平移，
+来源端点与持久残差继续采用精确有理数，已有文档沿用保存的原点。
+`source-sync.ts` 共用记谱片段与来源的映射、命令分派；两个后端分别处理记录更新与
+SMF 事件配对。`source-spans.ts` 校验完整持续音的连续性、延音编号与首尾闭合，
+重复同音通过来源身份保持独立。
+
+`clip-midi-export.ts` 从 Clip 演奏记录生成单通道 SMF，文件零点对应 `sourceOrigin`。
+`midi-tick-grid.ts` 为两种演奏投影共用 PPQN 选择：可表达时采用精确整数网格，
+否则以 32760 PPQN 舍入，拒绝时值坍缩和同音配对改变。静音音符省略，概率、力度偏差
+与选择状态保留在源文档中；导出包含其余全部音符，概率为零也沿用这一转换规则。
+缺省导出力度为 100、释放力度为 64，合法七位范围内的小数按整数编码。
+
+`midi-export.ts` 为纯 MusicXML 文档生成演奏投影，使用共享索引、Fraction
 及 midi-file 序列化。`midi-export-repeat.ts` 展开受支持的反复路径，`midi-export-grace.ts`
 处理倚音借时；`midi-export-state.ts` 按反复遍次解析乐器和控制器时间线，恢复跳回目的地
 状态并校验共享通道。`midi-export-maps.ts` 按时间与遍次归约速度和拍号，实际事件处理
@@ -36,7 +54,7 @@
 当前 MIDI 容量的文档会明确失败，完整乐谱仍由 MusicXML 保存。
 
 `snapshotScoreDocument` 是持久数据与编辑器初始化共用的校验入口。有音高的记谱片段精确
-对应一个源 MIDI 音符，休止符保留空来源。MIDI backing 由宿主持有，`documentView()`
+对应一个演奏源音符，休止符保留空来源。完整演奏来源由宿主持有，`documentView()`
 只提供 MusicXML、格式版本与修订号。原生 MusicXML 文档使用自身记谱身份和延音关系。
 
 `src/ui/client/score/workspace.ts` 组合编辑控件与谱面画布，接受宿主提供的版本化操作接口。
@@ -44,6 +62,11 @@
 无法唯一命中的音符仍可从选择列表编辑。`canvas.ts` 复用 OSMD 排版，保留原视口和焦点，
 选择变化只更新高亮。字符串声部仅在排版副本中规范化，原文档保持原值。
 组件共用主题 token、i18n、Shift 范围选择与修饰键多选；谱面、源 MIDI 与撤销状态由宿主统一确认。
+工作区按当前 XML 的 `indexScoreTies` 选择完整持续音，并按持续音计算数量和编辑目标；
+点击的记谱段单独保留输入游标与分段锚点。`engraving-ownership.ts` 通过当前 OSMD 2.3
+实例的绘制入口，将 VexFlow modifier 的音头索引及 tie 端点映射到各自 SVG 组。
+临时绘制包装在 `finally` 恢复，只读画布沿用普通排版路径。单音符干与符尾跟随音头，
+跨事件的共享符梁按完整选区高亮；和弦各音的升降号、附点与延音线保持独立归属。
 弦品控件消费索引中的有效调弦与谱号，休止符输入使用同一 `set-tab` 命令。和弦输入的
 `ScoreNoteInput` 明确区分书写音高与弦品；自动指法为完整持续音选择共同可用的琴弦，
 各延音片段依自己的调弦计算品位。声部间实际重叠的占弦参与校验，已有指法保持原值。
@@ -58,7 +81,7 @@
 分配并释放画布；SVG 与 MusicXML 继续保存原始文字。
 
 `storage/score-drafts.ts` 按 Session 保存可编辑草稿。每个预留草稿 ID 对应一个私有 JSONL
-文件，由 SQLite 管理内容引用。首行保存目录摘要，正文保存完整 XML 与 MIDI backing；目录读取限制在 8 KiB。
+文件，由 SQLite 管理内容引用。首行保存目录摘要，正文保存完整 XML 与可选演奏来源；目录读取限制在 8 KiB。
 导入原件使用独立内容引用并保留原始字节。原件读取只依赖摘要和摘要中的完整性信息，
 草稿正文损坏时仍可恢复原件。保存按修订号比较后写入，允许合并连续编辑和精确重试，
 同一修订的不同内容会拒绝覆盖。文件发布在最终 SQLite 变更前再次检查操作归属。
@@ -92,7 +115,7 @@ Session 的空间统计、删除、遗留内容清理与空会话复用共同识
 ### 独立乐谱窗口
 
 `app/score/windows.ts` 按存储目录、Live Set 和 Session 复用工作区；MIDI 轨道菜单通过
-`live-smith.open-score` 直接打开。macOS 复用原生程序的 `score` 文档角色和 `/score`
+`live-smith.open-score` 打开独立文档，MidiClip 菜单直接捕获精确 Clip。macOS 复用原生程序的 `score` 文档角色和 `/score`
 固定入口，系统浏览器承载相同界面。`entry-menu.ts` 订阅已保存的语言设置，串行注销并
 替换 SDK 菜单；系统语言模式沿用宿主侧的默认界面语言。
 
@@ -119,6 +142,32 @@ MIDI 导出等待已接纳的编辑队列，核对草稿身份和修订后取得
 谱面快捷键由画布接收，菜单和输入控件保留各自的键盘语义。原生文件选择、文档标题和
 保存对话框只接受受信任顶层文档。文件编辑使用草稿存储边界，Live 写入继续由独立的
 目标观察、权限和变更队列负责。
+
+`app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、最新待提交
+候选与当前 Live 操作。轨道列表只读取明确 Track 下的 Arrangement、Session Slot 和
+Take Lane 元数据，选择后通过 `captureScoreClip` 读取完整来源。重复打开已有来源保留
+修改稿；明确重新读取建立新草稿。运行期 binding 按草稿保留，同来源新稿各自持有绑定；
+明确再次捕获优先恢复当前选中且来源身份相符的草稿，关闭重开后同样遵循这一规则。
+`window-bridge.ts` 的可信入口调用 `trustedOperate`，
+普通 `operate` 保持本地编辑并撤销先前 Link。可信请求捕获接纳时的连接代际，grant 与
+最终写入复核该代际及实际连接；旧连接已接纳的本地保存和已开始的 setter 回执继续完成。
+grant 绑定当前窗口、草稿和运行期对象，
+关闭、断线、切稿、Session 失效或已观察到的 Set 切换会将其撤销。
+
+本地队列先保存已接受修订并返回 selection/cursor，再异步提交 Live 候选。Live 操作按
+Session mutation fence → activation LiveMutationQueue 顺序运行。尚未开始的旧候选可被
+新修订替换；已开始的操作独立完成读回和回执，再处理最新保存稿。`createToolScope`
+订阅范围变化，canonical preflight 在队列内重新观察，executor 在同步 setter 边界复查
+精确 binding、source revision、grant、Set 和当前范围。只有音乐 source diff 产生 Live
+写入；本地保存、发布与导出继续使用草稿生命周期。
+
+`storage/score-live.ts` 在 Score Session 根目录的 `live/<draft>.json` 保存已确认完整
+baseline、固定 pending candidate 和紧凑回执。大正文使用既有 file-backed SQLite 引用，
+草稿摘要保持有界。写前依次确认 pending 与精确 operationId 的 `apply_requested` 记录；
+结果先在单条 Live 正文中推进 baseline、释放 pending 并记录回执，再写对应 `apply_result`。
+存储串行边界覆盖各次记录修改；跨记录提交由持久身份协调。未知结果保留未解决 Apply，
+聊天和 MCP 共用既有恢复阻挡。显式重新检查只读取新鲜且明确选择的 binding，比较固定候选
+或原 baseline，并补齐同一 operationId 的结果；存档名称、索引和身份用于比较。
 
 ## 交互式 MIDI 工具
 

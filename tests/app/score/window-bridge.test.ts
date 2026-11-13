@@ -1,3 +1,7 @@
+import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
+import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
+import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
+import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
@@ -241,8 +245,8 @@ test('a delayed state result from a disconnected client preserves its idle clean
   const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>(), completed = Promise.withResolvers<void>();
   const storage = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; });
   await held.promise;
-  const operate = h.state.operate;
-  const hook = t.mock.method(h.state, 'operate', (method: string, params: unknown) => {
+  const operate = h.state.trustedOperate;
+  const hook = t.mock.method(h.state, 'trustedOperate', (method: string, params: unknown) => {
     const result = operate(method, params);
     if (method === 'state') { entered.resolve(); return result.finally(() => completed.resolve()); }
     return result;
@@ -259,4 +263,61 @@ test('a delayed state result from a disconnected client preserves its idle clean
     await waitForScore(() => closed, 'Late disconnected state reply cancelled the idle cleanup deadline');
     await assert.rejects(fetch(h.bridge.url));
   } finally { release.resolve(); await storage; hook.mock.restore(); t.mock.timers.reset(); }
+});
+
+for (const replacement of ['disconnect', 'takeover'] as const) test(`queued old-connection enable and local edit lose Live authority after ${replacement}`, async t => {
+  const source = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1 }]);
+  const h = await scoreWindowFixture(t, { initialClip: await captureWindowScoreClip(source.context, source.clip),
+    live: { context: source.context, mutationQueue: new LiveMutationQueue(), interaction: { target: {} } as never, track: source.track } });
+  const old = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); const initial = await old.call('state'); await h.bridge.ready;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const held = withStorageTransaction(h.directory, async () => { entered.resolve(); await release.promise; }); await entered.promise;
+  const earlierRead = h.state.operate('state', {});
+  const admitted = Promise.withResolvers<void>(), operate = h.state.trustedOperate;
+  const hook = t.mock.method(h.state, 'trustedOperate', (method: string, params: unknown, assertConnection?: () => void) => {
+    const work = operate(method, params, assertConnection); if (method === 'edit') admitted.resolve(); return work;
+  });
+  const enabling = old.call('live_enable', selected(initial)).catch(() => undefined);
+  const localEdit = old.call('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial), 'D') }).catch(() => undefined);
+  let next: Awaited<ReturnType<typeof connectScoreWindow>> | undefined;
+  try {
+    await admitted.promise;
+    if (replacement === 'disconnect') { const disconnected = once(old.socket, 'close'); old.socket.terminate(); await disconnected; }
+    next = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+    const nextRead = next.call('state');
+    release.resolve(); await held; await earlierRead; await enabling; await localEdit;
+    const retained = await nextRead;
+    assert.equal(retained.live?.linked, false);
+    assert.equal(retained.saveState, 'saved'); assert.equal(retained.workspace.document.revision, 1);
+    assert.equal(inspectScoreDocument(retained.workspace.document).notes.find(note => note.kind === 'pitched')!.midiPitch, 62);
+    await next.call('edit', { ...selected(retained), edits: pitchEdit(firstNote(retained), 'E') });
+    await h.bridge.close(); assert.equal(source.writes(), 0);
+  } finally { release.resolve(); await held; await earlierRead.catch(() => {}); hook.mock.restore(); next?.socket.terminate(); old.socket.terminate(); }
+});
+
+test('connection retirement after the setter starts preserves its exact durable result', async t => {
+  const source = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1 }]);
+  const h = await scoreWindowFixture(t, { initialClip: await captureWindowScoreClip(source.context, source.clip),
+    live: { context: source.context, mutationQueue: new LiveMutationQueue(), interaction: { target: {} } as never, track: source.track } });
+  const old = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); const initial = await old.call('state'); await h.bridge.ready;
+  await old.call('live_enable', selected(initial));
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let held: Promise<void> | undefined;
+  source.setWrite(notes => {
+    source.clipData.notes = notes;
+    held = withStorageTransaction(h.directory, async () => { entered.resolve(); await release.promise; });
+    old.socket.terminate();
+  });
+  let next: Awaited<ReturnType<typeof connectScoreWindow>> | undefined;
+  try {
+    await old.call('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial), 'D') });
+    await entered.promise; await waitForScore(() => !h.state.snapshot().live?.linked);
+    next = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); const refreshed = next.call('state');
+    release.resolve(); await held; await refreshed;
+    await h.bridge.close();
+    const saved = await readScoreLiveRecord(h.directory, h.session.id, initial.draft.id);
+    assert.equal(saved!.pending, undefined); assert.equal(saved!.receipts.length, 1);
+    assert.equal(saved!.receipts[0]!.status, 'applied'); assert.equal(saved!.receipts[0]!.eventRecorded, true);
+    assert.equal(source.writes(), 1); assert.equal(source.clipData.notes[0]!.pitch, 62);
+  } finally { release.resolve(); await held; next?.socket.terminate(); old.socket.terminate(); }
 });

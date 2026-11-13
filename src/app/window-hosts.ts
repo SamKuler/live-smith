@@ -38,7 +38,7 @@ export function createWindowHostController(context: Api, dependencies: WindowDep
   const tools = initializeInteractiveWindows(context, { nativeHost, openBrowser, revise: async (sessionId, toolArtifactId) => {
     await owner.openSession(sessionId, toolArtifactId);
   } });
-  const scores = initializeScoreWindows(context, { nativeHost, openBrowser });
+  const scores = initializeScoreWindows(context, { nativeHost, openBrowser, ...(dependencies.liveMutationQueue ? { liveMutationQueue: dependencies.liveMutationQueue } : {}) });
   const owner = {
     openScore: (interaction: LiveInteractionContext) => scores.open(interaction),
     async openSession(sessionId: string, toolArtifactId?: string): Promise<void> {

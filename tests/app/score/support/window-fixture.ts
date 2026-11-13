@@ -15,7 +15,7 @@ import type { renderScoreDocument } from '../../../../src/ui/score-document.js';
 import type { ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
 
 let shell: Promise<Uint8Array> | undefined;
-async function scoreDocumentFixture(directory: string) {
+export async function scoreDocumentFixture(directory: string) {
   shell ??= (async () => {
     const [client, chat, window, i18n, host] = await Promise.all([
       buildClientScript('src/ui/client/score-window.ts', false),
@@ -34,13 +34,13 @@ async function scoreDocumentFixture(directory: string) {
   return (createRequire(import.meta.url)(file) as { renderScoreDocument: typeof renderScoreDocument }).renderScoreDocument;
 }
 
-export async function scoreWindowFixture(t: Pick<TestContext, 'after'>) {
+export async function scoreWindowFixture(t: Pick<TestContext, 'after'>, initial: Pick<Parameters<typeof createScoreWindowState>[0], 'live' | 'initialClip'> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'score-window-'));
   const render = await scoreDocumentFixture(directory);
   const session = await createSession(directory, { title: 'Score fixture', projectKey: 'score-fixture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   let bridge: Awaited<ReturnType<typeof startScoreWindowBridge>> | undefined;
   let assertCurrent = () => {};
-  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'score-fixture', uiLanguage: 'en' as const,
+  const options = { ...initial, storageDirectory: directory, sessionId: session.id, projectKey: 'score-fixture', uiLanguage: 'en' as const,
     changed: () => bridge?.publish(), assertCurrent: () => assertCurrent() };
   const state = await createScoreWindowState(options);
   bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: false, render });

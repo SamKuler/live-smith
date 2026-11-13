@@ -1,5 +1,16 @@
 /** Action confirmation copy only. Authored names, enum values and numeric positions stay exact. */
 export const actionMessages = {
+  "The source Clip is no longer linked. Open it again to continue editing.": "源片段的联动已失效。请重新打开片段后继续编辑。",
+  "The linked score revision changed. Refresh the score before applying this edit.": "联动乐谱的修订已变化。请刷新乐谱后再应用此编辑。",
+  "The note changes do not match the current score edit. Refresh the score and try again.": "音符变更与当前乐谱编辑不一致。请刷新乐谱后重试。",
+  "The source Clip notes changed in Live. Reconcile the draft with Live before applying it.": "源片段的音符已在 Live 中变化。请先协调草稿与 Live 的内容，再应用编辑。",
+  "The source Clip timing changed in Live. Refresh its linked score before applying it.": "源片段的时间设置已在 Live 中变化。请先刷新联动乐谱，再应用编辑。",
+  "Identical source notes have different selection states. Clear their selection in Live and refresh the linked score before editing them.": "相同源音符的选择状态存在差异。请在 Live 中清除这些音符的选择，并刷新联动乐谱后再编辑。",
+  "Live could not confirm the note write. Check the Clip before applying another edit.": "Live 未能确认音符写入结果。请检查片段后再应用其他编辑。",
+  "Live returned different notes or timing after the write. Check the Clip before applying another edit.": "Live 在写入后返回了不同的音符或时间设置。请检查片段后再应用其他编辑。",
+  "The Clip could not be read after the write. Check Live before applying another edit.": "写入后读取片段失败。请检查 Live 后再应用其他编辑。",
+  "MIDI Notes": "MIDI 音符",
+  "Edit bound MIDI Clip · {inserted} inserted · {updated} updated · {deleted} deleted": "编辑已绑定的 MIDI 片段 · 新增 {inserted} · 修改 {updated} · 删除 {deleted}",
   "Session audio attachment {attachmentId}": "会话音频附件 {attachmentId}",
   "processed audio asset {assetRef}": "已处理的音频资源 {assetRef}",
   "Create": "创建",

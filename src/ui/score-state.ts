@@ -17,12 +17,14 @@ export interface ScoreWindowSnapshot {
   workspace: ScoreWorkspaceState;
   saveState: 'saved' | 'unsaved';
   uiLanguage: UiLanguage;
+  live?: ScoreLiveView;
 }
 
 /** Selection belongs to its command reply; background snapshots do not move a view's caret. */
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: Pick<ScoreEditResult, 'selection' | 'cursor'>;
   favoriteId?: string;
+  liveClips?: ScoreLiveClipChoice[];
 }
 
 export interface NewScoreOptions {
@@ -33,3 +35,19 @@ export interface NewScoreOptions {
 }
 
 export interface ScoreDocumentConfiguration { token: string; instanceId: string; sessionId: string; native: boolean }
+
+export interface ScoreLiveClipChoice {
+  token: string;
+  name: string;
+  location: { kind: 'arrangement'; clipIndex: number } | { kind: 'session'; slotIndex: number } |
+    { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
+}
+export interface ScoreLiveView {
+  status: 'offline' | 'review' | 'pending' | 'synced' | 'conflict' | 'unconfirmed';
+  linked: boolean;
+  canChoose: boolean;
+  canLink?: boolean;
+  source?: { clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
+  error?: import('../i18n/ui-message.js').UiMessage;
+  preview?: { token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
+}

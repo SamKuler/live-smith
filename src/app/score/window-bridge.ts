@@ -107,17 +107,21 @@ export async function startScoreWindowBridge(options: {
     if (closing || url?.pathname !== '/channel') { stream.destroy(); return; }
     if (admitted) clearTimeout(deadline);
     sockets.handleUpgrade(request, stream, head, client => {
-      socket?.terminate(); socket = client;
+      options.state.revokeLive(); socket?.terminate(); socket = client;
       client.on('error', () => { client.terminate(); });
-      client.on('close', () => { if (socket === client) { socket = undefined; if (!closing && admitted) armDeadline(15_000); } });
+      client.on('close', () => { if (socket === client) { options.state.revokeLive(); socket = undefined; if (!closing && admitted) armDeadline(15_000); } });
       const inFlight = new Set<string>();
+      const assertConnection = () => {
+        if (socket !== client || client.readyState !== 1 || closing) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
+      };
       client.on('message', bytes => {
+        if (socket !== client || client.readyState !== 1 || closing) return;
         const request = parseWindowRpcRequest(bytes, instanceId, inFlight);
         if (!request) { client.close(1008); return; }
         const { id } = request; inFlight.add(id);
         track((async () => {
           try {
-            const result = await options.state.operate(request.method, request.params);
+            const result = await options.state.trustedOperate(request.method, request.params, assertConnection);
             if (client.readyState === 1) client.send(JSON.stringify({ id, result }));
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {

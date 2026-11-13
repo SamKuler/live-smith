@@ -12,6 +12,8 @@ export interface PianoRollNote {
 export interface MidiPianoRollData {
   notes: readonly PianoRollNote[];
   durationBeats: number;
+  /** Explicit source beat domain; omitted callers retain 0..durationBeats. */
+  range?: { start: number; end: number };
   notationTiming?: MidiNotationTiming;
   sourceTrackIndex?: number;
   /** Fix comparison views to the same pitch domain while their visible notes change. */
@@ -153,7 +155,7 @@ function createMidiTimeline(input: {
   const zoomIn = makeButton("piano-roll-zoom-in", () => zoom(span / 2)); zoomIn.textContent = "+";
   const width = document.createElement("output"); width.className = "piano-roll-span";
   const focus = makeButton("piano-roll-focus", () => { focusNotes(); render(); });
-  const full = makeButton("piano-roll-full", () => { start = 0; span = total(); render(); });
+  const full = makeButton("piano-roll-full", () => { start = domainStart(); span = total(); render(); });
   controls.append(zoomOut, width, zoomIn, focus, full);
   const figure = document.createElement("figure"); figure.className = "piano-roll-chart";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -166,14 +168,16 @@ function createMidiTimeline(input: {
   let data: MidiPianoRollData | undefined;
   let start = 0;
   let span = 1;
-  const total = () => Math.max(1, data?.durationBeats ?? 1);
-  const clamp = () => { span = Math.max(.25, Math.min(total(), span)); start = Math.max(0, Math.min(total() - span, start)); };
+  const domainStart = () => data?.range?.start ?? 0;
+  const domainEnd = () => data?.range?.end ?? Math.max(1, data?.durationBeats ?? 1);
+  const total = () => domainEnd() - domainStart();
+  const clamp = () => { span = Math.min(total(), Math.max(.25, span)); start = Math.max(domainStart(), Math.min(domainEnd() - span, start)); };
   const number = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 }).format(value);
   const beatNumber = (value: number) => new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 0 }).format(value);
   function focusNotes() {
     span = Math.min(total(), 16);
     const first = data?.notes.reduce((value, note) => Math.min(value, note.startTime), Infinity) ?? Infinity;
-    start = Number.isFinite(first) ? Math.floor(Math.max(0, first - span / 8) * 4) / 4 : 0;
+    start = Number.isFinite(first) ? Math.floor((first - span / 8) * 4) / 4 : domainStart();
     clamp();
   }
   function render() {
@@ -181,7 +185,7 @@ function createMidiTimeline(input: {
     clamp();
     svg.setAttribute("aria-label", input.label());
     const bounds = { start: beatNumber(start + 1), end: beatNumber(start + span + 1) };
-    position.max = String(total() - span); position.value = String(start); position.hidden = span >= total();
+    position.min = String(domainStart()); position.max = String(domainEnd() - span); position.value = String(start); position.hidden = span >= total();
     position.style.setProperty("--piano-roll-thumb-width", `${span / total() * 100}%`);
     position.setAttribute("aria-label", t("Scroll MIDI timeline")); position.setAttribute("aria-valuetext", t("Beats {start}–{end}", bounds));
     width.textContent = t("{beats} beats", { beats: number(span) });
@@ -193,14 +197,14 @@ function createMidiTimeline(input: {
     input.render(svg, data, { startBeat: start, beats: span }, t);
   }
   function zoom(nextSpan: number) {
-    span = Math.max(.25, Math.min(total(), nextSpan)); render();
+    span = nextSpan; render();
   }
   function pan(nextStart: number) { start = nextStart; render(); }
   position.addEventListener("input", () => pan(Number(position.value)));
   position.addEventListener("keydown", (event) => {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    pan(event.key === "Home" ? 0 : event.key === "End" ? total() - span : start + (event.key === "ArrowLeft" ? -1 : 1) * span / 4);
+    pan(event.key === "Home" ? domainStart() : event.key === "End" ? domainEnd() - span : start + (event.key === "ArrowLeft" ? -1 : 1) * span / 4);
   });
   figure.addEventListener("wheel", (event) => {
     if (event.ctrlKey || event.metaKey || span >= total()) return;

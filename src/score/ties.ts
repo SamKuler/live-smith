@@ -10,29 +10,74 @@ function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | und
   return mark ? mark.getAttribute('number') ?? '1' : sound ? '1' : undefined;
 }
 
+/** Check closed tie boundaries within an ordered, continuous source event. */
+export function assertCompleteSourceTies(notes: readonly IndexedScoreNote[]): void {
+  let previousStart: string | undefined;
+  for (const [index, note] of notes.entries()) {
+    const stop = tieNumber(note, 'stop'), start = tieNumber(note, 'start');
+    if (stop !== previousStart || (index > 0 && stop === undefined) || (index === notes.length - 1 && start !== undefined)) {
+      throw new ScoreError('invalid-edit', 'A source must form one continuous score event.');
+    }
+    previousStart = start;
+  }
+}
+
+export interface ScoreTieIndex {
+  /** Ambiguous components keep each written note independent for selection. */
+  groups: ReadonlyMap<string, readonly IndexedScoreNote[]>;
+  ambiguous: ReadonlySet<string>;
+}
+
+/** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
+export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex {
+  const entries = [...notes], boundaries = new Map<string, { starts: IndexedScoreNote[]; stops: IndexedScoreNote[] }>();
+  const adjacent = new Map(entries.map(note => [note, new Set<IndexedScoreNote>()]));
+  const ambiguous = new Set<string>();
+  for (const note of entries) {
+    if (note.view.kind !== 'pitched') continue;
+    for (const type of ['start', 'stop'] as const) {
+      const number = tieNumber(note, type);
+      if (number === undefined) continue;
+      const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
+      const key = JSON.stringify([note.view.partId, note.view.voice, note.view.midiPitch, time, number]);
+      const boundary = boundaries.get(key) ?? { starts: [], stops: [] };
+      boundary[type === 'start' ? 'starts' : 'stops'].push(note); boundaries.set(key, boundary);
+    }
+  }
+  for (const { starts, stops } of boundaries.values()) {
+    if (!starts.length || !stops.length) continue;
+    const members = [...starts, ...stops], first = members[0]!;
+    for (const note of members) {
+      adjacent.get(first)!.add(note); adjacent.get(note)!.add(first);
+      if (starts.length > 1 || stops.length > 1) ambiguous.add(note.view.id);
+    }
+  }
+  const groups = new Map<string, readonly IndexedScoreNote[]>(), visited = new Set<IndexedScoreNote>();
+  for (const entry of entries) {
+    if (visited.has(entry)) continue;
+    const group = [entry]; visited.add(entry);
+    for (let position = 0; position < group.length; position++) for (const next of adjacent.get(group[position]!)!) {
+      if (!visited.has(next)) { visited.add(next); group.push(next); }
+    }
+    const uncertain = group.some(note => ambiguous.has(note.view.id));
+    for (const note of group) {
+      if (uncertain) ambiguous.add(note.view.id);
+      groups.set(note.view.id, uncertain ? [note] : group);
+    }
+  }
+  return { groups, ambiguous };
+}
+
+export function assertUnambiguousTie(index: Pick<ScoreTieIndex, 'ambiguous'>, noteId: string): void {
+  if (index.ambiguous.has(noteId)) throw new ScoreError('invalid-edit', 'This unison tie is ambiguous. Separate the voices before changing its pitch.');
+}
+
+export function requireTiedNotes(index: ScoreTieIndex, noteId: string): readonly IndexedScoreNote[] {
+  assertUnambiguousTie(index, noteId);
+  return index.groups.get(noteId)!;
+}
+
 /** A pitch gesture edits one sustained note, including its written tie segments. */
 export function tiedNotes(selected: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): IndexedScoreNote[] {
-  const starts = new Map<string, IndexedScoreNote[]>(), stops = new Map<string, IndexedScoreNote[]>();
-  const key = (note: IndexedScoreNote, time: string, number: string) => JSON.stringify([note.view.partId, note.view.voice, note.view.midiPitch, time, number]);
-  const end = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration).toFraction();
-  for (const note of notes) {
-    if (note.view.kind !== 'pitched') continue;
-    const from = tieNumber(note, 'start'), to = tieNumber(note, 'stop');
-    for (const [map, number, time] of [[starts, from, end(note)], [stops, to, note.view.at]] as const) {
-      if (number === undefined) continue;
-      const identity = key(note, time, number), group = map.get(identity) ?? [];
-      group.push(note); map.set(identity, group);
-    }
-  }
-  const found = new Map([[selected.view.id, selected]]), queue = [selected];
-  for (let index = 0; index < queue.length; index++) {
-    const note = queue[index]!, from = tieNumber(note, 'start'), to = tieNumber(note, 'stop');
-    const edges = [from === undefined ? [] : stops.get(key(note, end(note), from)) ?? [],
-      to === undefined ? [] : starts.get(key(note, note.view.at, to)) ?? []];
-    for (const matches of edges) {
-      if (matches.length > 1) throw new ScoreError('invalid-edit', 'This unison tie is ambiguous. Separate the voices before changing its pitch.');
-      for (const other of matches) if (!found.has(other.view.id)) { found.set(other.view.id, other); queue.push(other); }
-    }
-  }
-  return [...found.values()];
+  return [...requireTiedNotes(indexScoreTies(notes), selected.view.id)];
 }

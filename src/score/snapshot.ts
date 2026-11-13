@@ -1,3 +1,4 @@
+import { snapshotClipBacking } from './clip-validation.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { indexMusicXml } from './index.js';
@@ -19,6 +20,8 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   }
   const parsed = parseMusicXml(input.xml), index = indexMusicXml(parsed);
   const result: ScoreDocument = { format: 'musicxml', version: 1, revision: input.revision as number, xml: serializeMusicXml(parsed) };
+  if (input.midi !== undefined && input.clipSource !== undefined) invalid('MIDI and Clip sources are mutually exclusive.');
+  if (input.clipSource !== undefined) result.clipSource = snapshotClipBacking(input.clipSource, index);
   if (input.midi === undefined) return result;
   const midi = object(input.midi);
   validateMidiPerformanceState(midi.performance);

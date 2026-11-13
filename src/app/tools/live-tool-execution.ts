@@ -1,3 +1,5 @@
+import { isModelAgentAction } from "../../agent/action-schema.js";
+import type { BoundScoreClipEdit, ScoreClipEditResolver } from "../../live/score-edit.js";
 import type { ExtensionContext } from "@ableton-extensions/sdk";
 import { type UiMessage } from "../../i18n/ui-message.js";
 
@@ -57,6 +59,7 @@ export function createLiveMutationExecution(input: {
   signal: AbortSignal; assertLiveSetCurrent(): void;
   readEditScopes(): Promise<EditScope[]>; currentEditScopes(): EditScope[];
   requestAudioSources: Map<string, ManagedSampleSource>;
+  scoreEdits?: ScoreClipEditResolver;
   hasPendingSteering?(): boolean; onProgress(message: UiMessage): Promise<void> | void;
 }): Pick<AgentToolExecutionOptions<AgentPlanBindings>, "preflightActions" | "prepareActionPlan" | "executeActions"> {
   const { context, interaction, storageDirectory, sessionId, signal, assertLiveSetCurrent, readEditScopes,
@@ -73,9 +76,11 @@ export function createLiveMutationExecution(input: {
             },
           },
           requestAudioSources,
+          input.scoreEdits,
         ),
       prepareActionPlan: async (toolCall) => {
         const plan = await materializeMidiArtifactActionPlan({ argumentsJson: toolCall.arguments, storageDirectory, sessionId, signal });
+        if (!plan.actions.every(isModelAgentAction)) throw new Error("This action requires a host-owned score edit operation.");
         const attachmentIds = plan.actions.flatMap(action => "source" in action && action.source.kind === "session_audio_attachment" ? [action.source.attachmentId] : []);
         await addSessionAudioSampleSources({ context, storageDirectory, sessionId, signal }, requestAudioSources, attachmentIds);
         return plan;
@@ -201,12 +206,14 @@ export async function preflightAgentPlan(
     requestAudioSources?: RequestAudioSampleSources,
     includePreview?: boolean,
     midiClipStates?: MidiClipPreflightStates,
+    scoreEdit?: BoundScoreClipEdit,
   ) => string | LiveActionPreflightObservation | Promise<string | LiveActionPreflightObservation> = captureLiveActionPreflightObservation,
   authorization?: {
     refresh(): Promise<unknown>;
     assert(plan: AgentPlan, bindings: AgentPlanBindings): void;
   },
   requestAudioSources?: RequestAudioSampleSources,
+  scoreEdits?: ScoreClipEditResolver,
 ): Promise<AgentActionPreflightGuard<AgentPlanBindings>> {
   await authorization?.refresh();
   const initialBindings = bindAgentPlanTargets(
@@ -214,6 +221,7 @@ export async function preflightAgentPlan(
     plan,
     interaction.target,
     requestAudioSources,
+    scoreEdits,
   );
   const initialSnapshots = await captureAgentPlanPreflightSnapshots(
     context,
@@ -235,6 +243,7 @@ export async function preflightAgentPlan(
       plan,
       interaction.target,
       requestAudioSources,
+      scoreEdits,
     );
     assertSameExistingPlanTargets(initialBindings, currentBindings);
     const currentSnapshots = await captureAgentPlanPreflightSnapshots(
@@ -356,6 +365,7 @@ async function captureAgentPlanPreflightSnapshots(
     requestAudioSources?: RequestAudioSampleSources,
     includePreview?: boolean,
     midiClipStates?: MidiClipPreflightStates,
+    scoreEdit?: BoundScoreClipEdit,
   ) => string | LiveActionPreflightObservation | Promise<string | LiveActionPreflightObservation>,
   bindings: AgentPlanBindings,
   requestAudioSources?: RequestAudioSampleSources,
@@ -373,7 +383,8 @@ async function captureAgentPlanPreflightSnapshots(
     const actionTarget = boundTrack
       ? { ...interaction.target, track: boundTrack }
       : interaction.target;
-    await observer(
+    // The score preflight reads the exact bound Clip, including hidden source notes.
+    if (action.type !== "edit_midi_clip_notes") await observer(
       context,
       observationRequestForAction(action),
       actionTarget,
@@ -386,6 +397,7 @@ async function captureAgentPlanPreflightSnapshots(
       requestAudioSources,
       includePreview,
       midiClipStates,
+      bindings.actionObjects.get(actionIndex)?.scoreEdit,
     );
     snapshots.push(typeof captured === "string" ? { fingerprint: captured } : captured);
     throwIfAborted(signal);

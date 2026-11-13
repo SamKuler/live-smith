@@ -1,0 +1,329 @@
+import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
+import { StatementSync, DatabaseSync } from 'node:sqlite';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { Song } from '@ableton-extensions/sdk';
+import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
+import { createScoreWindowState } from '../../../src/app/score/window-state.js';
+import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
+import { sessionMutationFence } from '../../../src/app/session/session-fences.js';
+import { sessionMutationFenceKey } from '../../../src/app/session/session-mutation-fence.js';
+import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
+import { createSession, updateSession } from '../../../src/storage/sessions.js';
+import { listScoreDrafts, readScoreDraft } from '../../../src/storage/score-drafts.js';
+import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
+import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
+import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
+import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
+import { waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
+import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
+
+async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement') {
+  const f = scoreEditFixture(kind, [{ pitch: 60, startTime: -0.25, duration: 1.125, velocity: 87.5, muted: true, probability: 0.5, velocityDeviation: -3.5, releaseVelocity: 17.5, selected: true }]);
+  const directory = await mkdtemp(join(tmpdir(), 'score-live-'));
+  const session = await createSession(directory, { title: 'Score', projectKey: 'score', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const queue = new LiveMutationQueue();
+  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'score',
+    live: { context: f.context, mutationQueue: queue, interaction: { target: {} } as never, track: f.track },
+    initialClip: await captureWindowScoreClip(f.context, f.clip) };
+  const state = await createScoreWindowState(options);
+  t.after(async () => { await state.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
+  const input = () => ({ draftId: state.snapshot().draft.id, expectedRevision: state.snapshot().workspace.document.revision });
+  const edit = (step: 'C' | 'D' | 'E', trusted = true) => state[trusted ? 'trustedOperate' : 'operate']('edit', { ...input(), edits: [{ type: 'set-pitch', noteId: inspectScoreDocument(state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }] });
+  const liveRecord = () => readScoreLiveRecord(directory, session.id, state.snapshot().draft.id);
+  return { ...f, directory, session, queue, options, state, input, edit, liveRecord,
+    enable: () => state.trustedOperate('live_enable', input()),
+    synced: () => waitForScore(() => state.snapshot().live?.status === 'synced', JSON.stringify(state.snapshot().live)),
+    settled: () => waitForScore(() => ['conflict', 'unconfirmed'].includes(state.snapshot().live!.status), JSON.stringify(state.snapshot().live)),
+  };
+}
+for (const kind of ['arrangement', 'session', 'take-lane'] as const) test(`${kind} direct capture has one complete draft and links only after explicit enable`, async t => {
+  const h = await fixture(t, kind);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);
+  assert.equal(h.state.snapshot().live?.linked, false);
+  const saved = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
+  assert.deepEqual(saved.document.clipSource!.sources.map(({ id: _id, ...note }) => note), h.clipData.notes);
+  await h.edit('D'); assert.equal(h.writes(), 0);
+  await h.enable(); assert.equal(h.state.snapshot().live?.status, 'review'); assert.equal(h.writes(), 0);
+  await h.state.trustedOperate('live_confirm', { ...h.input(), token: h.state.snapshot().live!.preview!.token });
+  await h.synced(); assert.equal(h.writes(), 1); assert.deepEqual(h.clipData.notes, [{ ...h.notes[0], pitch: 62 }]);
+});
+
+test('linked edits, undo, redo and notation-only commits share source diff with exact properties', async t => {
+  const h = await fixture(t); const original = { ...h.clipData.notes[0]! };
+  await h.enable(); await h.edit('D'); await h.synced();
+  assert.deepEqual(h.clipData.notes, [{ ...original, pitch: 62 }]);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' }); await h.synced(); assert.equal(h.clipData.notes[0]!.pitch, 60);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced(); assert.equal(h.clipData.notes[0]!.pitch, 62);
+  const id = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-lyric', noteId: id, verse: '1', text: 'phrase' }] }); await h.synced(); assert.equal(h.writes(), 3);
+});
+
+test('local confirmations continue while shared Live queue is held and supersede an unstarted candidate', async t => {
+  const h = await fixture(t); await h.enable();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  const first = await h.edit('D'); assert.equal(first.saveState, 'saved'); assert.ok(first.edit?.selection.length); assert.equal(h.writes(), 0);
+  const second = await h.edit('E'); assert.equal(second.saveState, 'saved'); assert.ok(second.workspace.document.revision > first.workspace.document.revision);
+  release(); await held; await h.synced(); assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 64);
+});
+
+test('model-held Session fence can query and edit local state without inheriting a UI grant', async t => {
+  const h = await fixture(t); await h.enable();
+  await sessionMutationFence.run(sessionMutationFenceKey(h.directory, h.session.id), async () => {
+    await h.edit('D');
+    const state = await h.state.operate('state', {}); assert.equal(state.saveState, 'saved');
+    await h.edit('E', false);
+  });
+  await h.state.close(); assert.equal(h.writes(), 0); assert.equal(h.state.snapshot().live?.linked, false);
+});
+
+test('Link off cancels queued writes immediately and retains the locally accepted draft', async t => {
+  const h = await fixture(t); await h.enable();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release)); await h.edit('D');
+  await h.state.trustedOperate('live_off', { draftId: h.input().draftId });
+  assert.equal(h.state.snapshot().live?.linked, false); assert.equal(h.state.snapshot().saveState, 'saved');
+  release(); await held; await h.state.close(); assert.equal(h.writes(), 0);
+});
+
+for (const drift of ['scope', 'notes', 'geometry', 'set'] as const) test(`${drift} changed while queued preserves local edit and prevents setter`, async t => {
+  const h = await fixture(t); await h.enable();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release)); await h.edit('D');
+  // Wait until the coordinator has installed its synchronous scope subscription.
+  await new Promise(resolve => setTimeout(resolve, 30));
+  if (drift === 'scope') await updateSession(h.directory, h.session.id, { editScopes: [] });
+  if (drift === 'scope') publishSessionEditScopesChange(h.directory, { sessionId: h.session.id, editScopes: [], updatedAt: new Date().toISOString() });
+  if (drift === 'notes') h.clipData.notes[0]!.velocity = 33;
+  if (drift === 'geometry') h.clipData.loopEnd += 1;
+  if (drift === 'set') h.application.song = h.object(Song.prototype, { ...h.songData, handle: { id: 99n } });
+  release(); await held; await h.settled(); assert.equal(h.writes(), 0); assert.equal(h.state.snapshot().saveState, 'saved');
+  await h.edit('E'); assert.equal(h.state.snapshot().saveState, 'saved');
+});
+
+test('setter throw leaves fixed intent, blocks Session writes and recheck confirms without another setter', async t => {
+  const h = await fixture(t); await h.enable();
+  h.setWrite(notes => { h.clipData.notes = notes; throw new Error('lost setter reply'); });
+  await h.edit('D'); await h.settled(); assert.equal(h.state.snapshot().live?.status, 'unconfirmed');
+  const pending = (await h.liveRecord())!.pending!; assert.equal(pending.sources[0]!.pitch, 62);
+  assert.deepEqual(pending.observed?.notes, h.clipData.notes);
+  assert.ok(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)));
+  await h.edit('E'); assert.deepEqual((await h.liveRecord())!.pending, pending);
+  await h.state.trustedOperate('live_recheck', { draftId: h.input().draftId });
+  assert.equal(h.writes(), 1); assert.equal((await h.liveRecord())!.pending, undefined);
+  assert.equal(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)), undefined);
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.midiPitch, 64);
+});
+
+test('confirmed result persistence failure recovers from the fixed candidate after reopening', async t => {
+  const h = await fixture(t); await h.enable();
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.includes('/live/') && JSON.parse(write.bytes.toString()).receipts.length) throw new Error('disk failed after setter');
+  } });
+  await h.edit('D'); await h.settled(); restore(); assert.equal(h.writes(), 1);
+  await h.state.close();
+  const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => reopened.close());
+  assert.equal(reopened.snapshot().draft.id, h.input().draftId); assert.equal(reopened.snapshot().live?.linked, false);
+  await reopened.trustedOperate('live_recheck', { draftId: reopened.snapshot().draft.id });
+  assert.equal(h.writes(), 1); assert.equal(reopened.snapshot().live?.status, 'offline');
+});
+
+test('unrelated unresolved Session Apply is retained and blocks score writes', async t => {
+  const h = await fixture(t); await h.enable();
+  await appendSessionEvent(h.directory, h.session.id, { kind: 'apply_requested', content: 'Other request', applyOperation: { id: 'other-operation', status: 'proposed' } });
+  await h.edit('D'); await h.settled(); assert.equal(h.writes(), 0);
+  assert.ok(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)));
+});
+
+for (const phase of ['intent', 'local-save'] as const) test(`${phase} persistence failure never reaches Live and preserves editable state`, async t => {
+  const h = await fixture(t); await h.enable();
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (phase === 'local-save' ? write.key.includes('/drafts/') : write.key.includes('/live/') && JSON.parse(write.bytes.toString()).pending) throw new Error('storage unavailable');
+  } });
+  if (phase === 'local-save') {
+    await assert.rejects(h.edit('D')); assert.equal(h.state.snapshot().saveState, 'unsaved');
+  } else { await h.edit('D'); await h.settled(); assert.equal(h.state.snapshot().saveState, 'saved'); }
+  restore(); await h.state.operate('save', h.input()); assert.equal(h.writes(), 0);
+  assert.equal(h.state.snapshot().saveState, 'saved');
+});
+
+test('lost result acknowledgement rechecks the committed receipt without duplicating its setter', async t => {
+  const h = await fixture(t); await h.enable(); let failed = false;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    if (!failed && writes.some(write => write.key.includes('/live/') && JSON.parse(write.bytes.toString()).receipts.length)) { failed = true; throw new Error('lost commit receipt'); }
+  } });
+  await h.edit('D'); await h.settled(); restore(); assert.equal(h.writes(), 1);
+  const saved = await h.liveRecord(); assert.equal(saved!.pending, undefined); assert.equal(saved!.receipts[0]!.eventRecorded, false);
+  await h.state.trustedOperate('live_recheck', { draftId: h.input().draftId });
+  assert.equal(h.writes(), 1); assert.equal((await h.liveRecord())!.receipts[0]!.eventRecorded, true);
+});
+
+test('unknown readback keeps pending when current music differs and recheck never writes', async t => {
+  const h = await fixture(t); await h.enable();
+  h.setWrite(notes => { h.clipData.notes = notes.map(note => ({ ...note, pitch: 65 })); });
+  await h.edit('D'); await h.settled();
+  await assert.rejects(h.state.trustedOperate('live_recheck', { draftId: h.input().draftId }));
+  assert.equal(h.writes(), 1); assert.ok((await h.liveRecord())!.pending);
+});
+
+test('explicit reread preserves the edited draft and creates a fresh offline capture', async t => {
+  const h = await fixture(t); const originalId = h.input().draftId;
+  await h.edit('D'); await h.state.openClip(h.clip); assert.equal(h.input().draftId, originalId);
+  await h.state.trustedOperate('live_reload', { draftId: originalId });
+  assert.notEqual(h.input().draftId, originalId); assert.equal(h.state.snapshot().live?.linked, false);
+  assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, originalId)).document.clipSource!.sources[0]!.pitch, 62);
+});
+
+test('metadata listing does not read note arrays and selection captures the exact chosen same-name Clip', async t => {
+  const h = await fixture(t);
+  const secondData = { ...h.clipData, handle: { id: 55n }, notes: [{ pitch: 72, startTime: 0, duration: 1 }] };
+  const second = h.object(Object.getPrototypeOf(h.clip), secondData) as typeof h.clip; h.trackData.arrangementClips.push(second);
+  let reads = 0; Object.defineProperty(second, 'notes', { configurable: true, get() { reads++; return secondData.notes; } });
+  const listed = await h.state.trustedOperate('live_list', {}); assert.equal(reads, 0); assert.equal(listed.liveClips!.length, 2);
+  assert.equal(listed.liveClips![0]!.name, listed.liveClips![1]!.name);
+  await h.state.trustedOperate('live_import', { token: listed.liveClips![1]!.token });
+  assert.ok(reads > 0); assert.equal((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document.clipSource!.sources[0]!.pitch, 72);
+});
+
+test('new draft revokes a queued grant and a late result cannot change its selection', async t => {
+  const h = await fixture(t); await h.enable();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release)); await h.edit('D');
+  const created = await h.state.trustedOperate('create', { title: 'Offline', kind: 'piano', measures: 2, meter: { beats: 4, beatType: 4 } });
+  release(); await held; await h.state.close(); assert.equal(h.writes(), 0);
+  assert.equal(h.state.snapshot().draft.id, created.draft.id); assert.equal(h.state.snapshot().live?.source, undefined);
+});
+
+for (const phase of ['apply_requested', 'apply_result'] as const) test(`${phase} event failure preserves exact recovery and never replays the setter`, async t => {
+  const h = await fixture(t); await h.enable();
+  const run = StatementSync.prototype.run;
+  const hook = t.mock.method(StatementSync.prototype, 'run', function(this: StatementSync, ...args: unknown[]) {
+    if (this.sourceSQL.startsWith('INSERT INTO session_event_records') && args[2] === phase) throw new Error('event storage failed');
+    return Reflect.apply(run, this, args);
+  });
+  await h.edit('D'); await h.settled(); hook.mock.restore();
+  assert.equal(h.writes(), phase === 'apply_requested' ? 0 : 1);
+  const saved = (await h.liveRecord())!;
+  if (phase === 'apply_result') {
+    assert.equal(saved.pending, undefined); assert.equal(saved.receipts[0]!.eventRecorded, false);
+    assert.ok(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)));
+    await h.state.trustedOperate('live_recheck', { draftId: h.input().draftId }); assert.equal(h.writes(), 1);
+  } else assert.equal(saved.pending, undefined);
+  assert.equal(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)), undefined);
+});
+
+test('lost apply-request commit acknowledgement is cancelled by exact operation identity with zero setters', async t => {
+  const h = await fixture(t); await h.enable(); let requestCommit = false, failed = false;
+  const run = StatementSync.prototype.run, exec = DatabaseSync.prototype.exec;
+  const insert = t.mock.method(StatementSync.prototype, 'run', function(this: StatementSync, ...args: unknown[]) {
+    if (this.sourceSQL.startsWith('INSERT INTO session_event_records') && args[2] === 'apply_requested') requestCommit = true;
+    return Reflect.apply(run, this, args);
+  });
+  const commit = t.mock.method(DatabaseSync.prototype, 'exec', function(this: DatabaseSync, sql: string) {
+    const result = exec.call(this, sql);
+    if (sql === 'COMMIT' && requestCommit && !failed) { failed = true; throw new Error('request commit acknowledgement lost'); }
+    return result;
+  });
+  await h.edit('D'); await h.settled(); insert.mock.restore(); commit.mock.restore();
+  assert.equal(h.writes(), 0); assert.equal((await h.liveRecord())!.pending, undefined);
+  assert.equal(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)), undefined);
+});
+
+test('two score Sessions share the activation queue and the later stale baseline cannot overwrite the first Clip edit', async t => {
+  const h = await fixture(t); const otherSession = await createSession(h.directory, { title: 'Other', projectKey: 'score', scope: { kind: 'selection', identity: 'other', label: 'Other' } });
+  const other = await createScoreWindowState({ ...h.options, sessionId: otherSession.id }); t.after(() => other.close());
+  await h.enable(); await other.trustedOperate('live_enable', { draftId: other.snapshot().draft.id, expectedRevision: 0 });
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release)); await h.edit('D');
+  const noteId = inspectScoreDocument(other.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  await other.trustedOperate('edit', { draftId: other.snapshot().draft.id, expectedRevision: 0, edits: [{ type: 'set-pitch', noteId, pitch: { step: 'E', octave: 4 } }] });
+  release(); await held;
+  await waitForScore(() => [h.state, other].every(state => ['synced', 'conflict'].includes(state.snapshot().live!.status)));
+  assert.equal(h.writes(), 1); assert.deepEqual(new Set([h.state, other].map(state => state.snapshot().live!.status)), new Set(['synced', 'conflict']));
+  assert.ok([h.state, other].every(state => state.snapshot().saveState === 'saved'));
+});
+
+test('authenticated bridge disconnect revokes Link while retaining a saved draft for reconnect', async t => {
+  const h = await fixture(t);
+  const bridge = await startScoreWindowBridge({ state: h.state, sessionId: h.session.id, native: false, render: await scoreDocumentFixture(h.directory) });
+  t.after(() => bridge.close());
+  const html = await (await fetch(bridge.url)).text();
+  const configuration = JSON.parse(html.match(/window\.__LIVE_SMITH_SCORE__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  const channel = await connectScoreWindow(bridge.url, configuration.instanceId); await channel.call('state'); await bridge.ready;
+  await channel.call('live_enable', h.input()); assert.equal(h.state.snapshot().live?.linked, true);
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try {
+    const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+    const changed = await channel.call('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }] });
+    assert.equal(changed.saveState, 'saved'); channel.socket.terminate();
+    await waitForScore(() => !h.state.snapshot().live?.linked);
+    const refreshed = await connectScoreWindow(bridge.url, configuration.instanceId); const restored = await refreshed.call('state');
+    assert.equal(restored.draft.id, changed.draft.id); assert.equal(restored.live?.linked, false); assert.equal(restored.workspace.document.revision, changed.workspace.document.revision);
+  } finally { release(); await held; }
+  await bridge.close(); assert.equal(h.writes(), 0);
+});
+
+test('an observed Set switch retires the old window binding even when the previous Song returns', async t => {
+  const h = await fixture(t); await h.enable();
+  h.application.song = h.object(Song.prototype, { ...h.songData, handle: { id: 98n } });
+  await h.state.operate('state', {});
+  h.application.song = h.song;
+  await assert.rejects(h.enable()); assert.equal(h.state.snapshot().live?.linked, false);
+  await h.edit('D'); assert.equal(h.state.snapshot().saveState, 'saved'); assert.equal(h.writes(), 0);
+});
+
+test('duration, deletion and completed note input write each accepted source revision once', async t => {
+  const h = await fixture(t); await h.enable();
+  const saved = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
+  const noteIds = saved.document.clipSource!.bindings.filter(binding => binding.sourceIds.length).map(binding => binding.noteId);
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-duration', noteIds, duration: { value: 'half', dots: 0 } }] });
+  await h.synced(); assert.equal(h.writes(), 1);
+  const changed = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
+  assert.equal(h.clipData.notes[0]!.duration, changed.document.clipSource!.sources[0]!.duration);
+  const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-note', noteId }] }); await h.synced();
+  assert.equal(h.writes(), 2); assert.equal(h.clipData.notes.length, 0);
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'insert-event', position: { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 },
+    duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'G', octave: 4 } }] } }] }); await h.synced();
+  assert.equal(h.writes(), 3); assert.equal(h.clipData.notes[0]!.pitch, 67); assert.equal(h.clipData.notes[0]!.selected, false);
+});
+
+test('trusted Retry save submits the previously unsaved edit through the same Link grant', async t => {
+  const h = await fixture(t); await h.enable();
+  const restore = interceptStoredWrites(t, { beforeWrite(write) { if (write.key.includes('/drafts/')) throw new Error('save failed'); } });
+  await assert.rejects(h.edit('D')); restore(); assert.equal(h.writes(), 0);
+  await h.state.trustedOperate('save', h.input()); await h.synced(); assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 62);
+});
+
+for (const reopen of [false, true]) test(`pending original draft keeps its recovery target after reread${reopen ? ' and reopen' : ''}`, async t => {
+  const h = await fixture(t); await h.enable();
+  h.setWrite(notes => { h.clipData.notes = notes; throw new Error('lost setter acknowledgement'); });
+  await h.edit('D'); await h.settled();
+  const originalId = h.input().draftId, pendingId = (await h.liveRecord())!.pending!.operationId;
+  await h.state.trustedOperate('live_reload', { draftId: originalId });
+  const newerId = h.input().draftId; assert.notEqual(newerId, originalId);
+  let state = h.state;
+  try {
+    if (reopen) {
+      await h.state.close();
+      state = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) });
+    }
+    await state.operate('open', { draftId: originalId });
+    if (!reopen) assert.equal(state.snapshot().live?.canLink, true);
+    await state.openClip(h.clip);
+    assert.equal(state.snapshot().draft.id, originalId);
+    assert.equal(state.snapshot().live?.canLink, true); assert.equal(state.snapshot().live?.linked, false);
+    await state.trustedOperate('live_recheck', { draftId: originalId });
+    const resolved = await readScoreLiveRecord(h.directory, h.session.id, originalId);
+    assert.equal(resolved!.pending, undefined); assert.equal(resolved!.receipts[0]!.operationId, pendingId);
+    assert.equal(h.writes(), 1); assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
+    assert.equal((await readScoreDraft(h.directory, h.session.id, newerId)).document.revision, 0);
+  } finally { if (state !== h.state) await state.close(); }
+});

@@ -41,6 +41,10 @@ export function requiredEditScopesForAction(
   bindings: AgentPlanBindings,
 ): EditScope[] {
   switch (action.type) {
+    case "edit_midi_clip_notes":
+      requireActionTrack(action, actionIndex, bindings);
+      if (!bindings.actionObjects.get(actionIndex)?.scoreEdit) throw unidentifiedTarget("score Clip");
+      return ["midi"];
     case "create_midi_clip":
     case "replace_midi_clip_segment":
     case "transpose_midi_notes":

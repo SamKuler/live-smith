@@ -73,12 +73,24 @@ type ParsedAction<Type extends string, Fields extends ActionFields> = {
 
 interface ActionDescriptor<Type extends string, Fields extends ActionFields> {
   type: Type;
+  visibility: "model" | "host";
   schema: JsonSchema;
   example: ParsedAction<Type, Fields>;
   parse(record: Record<string, unknown>): ParsedAction<Type, Fields>;
 }
 
+export type ScoreNoteChange =
+  | { type: "insert"; sourceId: string }
+  | { type: "update"; sourceId: string; pitch?: number; startTime?: number; duration?: number }
+  | { type: "delete"; sourceId: string };
+
 const actionDescriptors = {
+  edit_midi_clip_notes: defineAction(
+    "edit_midi_clip_notes",
+    { bindingId: requiredString(), expectedSourceRevision: requiredIntegerInRange(0, Number.MAX_SAFE_INTEGER), changes: requiredScoreNoteChanges() },
+    { type: "edit_midi_clip_notes", bindingId: "bound-clip", expectedSourceRevision: 0, changes: [{ type: "update", sourceId: "clip-note-1", pitch: 62 }] },
+    "host",
+  ),
   create_midi_track: defineAction(
     "create_midi_track",
     { name: optionalString(), ref: optionalRef() },
@@ -713,12 +725,16 @@ export function parseAgentAction(action: unknown): AgentAction {
   }
 }
 
+export function isModelAgentAction(action: AgentAction): boolean {
+  return actionDescriptors[action.type].visibility === "model";
+}
+
 export function agentActionJsonSchemas(): JsonSchema[] {
-  return Object.values(actionDescriptors).map((descriptor) => descriptor.schema);
+  return Object.values(actionDescriptors).filter((descriptor) => descriptor.visibility === "model").map((descriptor) => descriptor.schema);
 }
 
 export function agentActionPromptExamples(): string[] {
-  return Object.values(actionDescriptors).map(
+  return Object.values(actionDescriptors).filter((descriptor) => descriptor.visibility === "model").map(
     (descriptor) => `- ${descriptor.type}: ${JSON.stringify(descriptor.example)}`,
   );
 }
@@ -734,6 +750,7 @@ function defineAction<Type extends string, Fields extends ActionFields>(
   type: Type,
   fields: Fields,
   example: ParsedAction<Type, Fields>,
+  visibility: "model" | "host" = "model",
 ): ActionDescriptor<Type, Fields> {
   const fieldCodec = defineFieldCodec(fields);
   const schema: JsonSchema = {
@@ -748,6 +765,7 @@ function defineAction<Type extends string, Fields extends ActionFields>(
 
   const descriptor: ActionDescriptor<Type, Fields> = {
     type,
+    visibility,
     schema,
     example,
     parse(record) {
@@ -1421,4 +1439,24 @@ function integerInRange(
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** This payload describes host-derived score edits; insert records stay in the host context. */
+function requiredScoreNoteChanges(): ActionField<ScoreNoteChange[], true> {
+  const insert = defineAction("insert", { sourceId: requiredString() }, { type: "insert", sourceId: "note-1" });
+  const remove = defineAction("delete", { sourceId: requiredString() }, { type: "delete", sourceId: "note-1" });
+  const update = defineAction("update", { sourceId: requiredString(), pitch: optionalIntegerInRange(0, 127), startTime: optionalNumber(), duration: optionalPositiveNumber() }, { type: "update", sourceId: "note-1", pitch: 60 });
+  update.schema.anyOf = ["pitch", "startTime", "duration"].map(key => ({ required: [key] }));
+  return requiredField({ type: "array", items: { oneOf: [insert.schema, remove.schema, update.schema] } }, (value) => {
+    if (!Array.isArray(value)) throw new Error("Score note changes must be an array.");
+    const ids = new Set<string>();
+    return value.map((entry): ScoreNoteChange => {
+      if (!isRecord(entry)) throw new Error("Invalid score note change.");
+      const change = entry.type === "insert" ? insert.parse(entry) : entry.type === "delete" ? remove.parse(entry) : entry.type === "update" ? update.parse(entry) : undefined;
+      if (!change || change.type === "update" && change.pitch === undefined && change.startTime === undefined && change.duration === undefined) throw new Error("Invalid or empty score note change.");
+      if (ids.has(change.sourceId)) throw new Error("Score note changes must have unique source IDs.");
+      ids.add(change.sourceId);
+      return change;
+    });
+  });
 }

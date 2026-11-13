@@ -5,6 +5,7 @@ import { assignNotationVoices } from './voices.js';
 export { StaffScoreError, type StaffScoreEvent, type StaffScorePitch } from './rhythm.js';
 
 export type StaffScoreGrid = 'auto' | '1/16' | '1/32' | 'triplet';
+export const DEFAULT_SCORE_METER = Object.freeze({ numerator: 4, denominator: 4, length: 4 });
 export interface StaffScoreMeasure {
   number: number;
   startBeat: number;
@@ -43,7 +44,7 @@ function meters(data: ScoreProjectionInput): Meter[] {
   const source = all.filter(event => event.sourceTrackIndex === track || event.sourceTrackIndex === 0)
     .slice().sort((a, b) => a.tick - b.tick
       || Number(a.sourceTrackIndex === track) - Number(b.sourceTrackIndex === track));
-  const values: Meter[] = [{ start: 0, numerator: 4, denominator: 4, length: 4, number: 1 }];
+  const values: Meter[] = [{ start: 0, ...DEFAULT_SCORE_METER, number: 1 }];
   for (const [index, event] of source.entries()) {
     if (source[index + 1]?.tick === event.tick) continue;
     if (event.numerator < 1 || event.denominatorPower > 5) {
