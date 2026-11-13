@@ -1,9 +1,12 @@
+import { writtenPitchLabel } from './labels.js';
+import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
+import { annotationLabel } from './annotation-properties.js';
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import type { ScoreDocument, ScoreNote } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
-import { selectionEngraver, type EngravingGlyph } from './engraving-ownership.js';
-import type { ScoreCanvas, ScoreCanvasSelection } from './workspace.js';
+import { selectionEngraver, type EngravingGlyph, type TempoGlyph } from './engraving-ownership.js';
+import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration } from './workspace.js';
 
 export interface ScoreCanvasOptions {
   onFallback?(notes: readonly ScoreNote[]): void;
@@ -16,6 +19,7 @@ let engraving: ReturnType<typeof importEngraver> | undefined;
 /** OSMD owns engraving; canonical note IDs own editing and selection. */
 export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
   unresolvedNotes(): readonly ScoreNote[];
+  annotationBindings(): AnnotationBindings;
 } {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
   const element = document.createElement('div'); element.className = 'score-canvas-scroll'; element.tabIndex = 0;
@@ -25,8 +29,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let current: ScoreDocument | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
-  const targets = new Map<Element, ScoreHeadBinding>();
-  const glyphs: EngravingGlyph[] = [];
+  const glyphs: EngravingGlyph[] = [], tempos: TempoGlyph[] = [];
+  let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
+  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph };
+  let focusTargets: FocusTarget[] = [];
+  const focusByElement = new Map<Element, FocusTarget>();
   const paintOwners = new Map<Element, { ids: Set<string>; all: boolean }>(), painted = new Map<Element, string | null>();
   let drag: { noteId: string; pointerId: number; startX: number; startY: number; element: SVGElement } | undefined;
   let suppressClick = false;
@@ -38,37 +45,47 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const accent = theme.getPropertyValue('--color-accent').trim() || root.getPropertyValue('--color-accent').trim();
     element.setAttribute('aria-label', t('Score'));
     if (onSelect) for (const binding of bindings) { binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id))); binding.element.setAttribute('aria-label', describe(binding.note)); }
+    const selectedAnnotations = new Set(decoration.annotationId ? [decoration.annotationId] : []);
+    const direction = source?.index.directions.find(value => value.id === decoration.annotationId);
+    if (direction) for (const annotation of source!.index.annotations) if (direction.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => direction.childIds.includes(endpoint.id))) selectedAnnotations.add(annotation.id);
+    for (const glyph of annotationBindings.glyphs) { glyph.element.setAttribute('aria-pressed', String(glyph.ids.some(id => selectedAnnotations.has(id)))); glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.annotations.find(value => value.id === id)).filter(value => value !== undefined).map(target => annotationLabel(target, source!.index)).join(' / ')); }
     if (!accent) return;
+    const paintIds = new Set([...selected, ...(decoration.endpointNoteIds ?? [])]);
     for (const [part, { ids, all }] of paintOwners) {
-      if (!(all ? [...ids].every(id => selected.has(id)) : [...ids].some(id => selected.has(id)))) continue;
-      const shapes = part.matches('path,text,circle,ellipse,line,rect,polygon,polyline') ? [part] : [...part.querySelectorAll('path,text,circle,ellipse,line,rect,polygon,polyline')];
+      if (!(all ? [...ids].every(id => paintIds.has(id)) : [...ids].some(id => paintIds.has(id)))) continue;
+      paintElement(part, accent);
+    }
+    for (const glyph of annotationBindings.glyphs) if (glyph.ids.some(id => selectedAnnotations.has(id))) paintElement(glyph.element, accent);
+  }
+  function paintElement(part: Element, accent: string) {
+    const shapes = part.matches('path,text,circle,ellipse,line,rect,polygon,polyline') ? [part] : [...part.querySelectorAll('path,text,circle,ellipse,line,rect,polygon,polyline')];
       for (const shape of shapes) {
         if (!painted.has(shape)) painted.set(shape, shape.getAttribute('style'));
         const style = (shape as SVGElement).style;
         if (shape.getAttribute('fill') !== 'none') style.setProperty('fill', accent);
         if (shape.getAttribute('stroke') && shape.getAttribute('stroke') !== 'none' || shape.tagName.toLowerCase() === 'line') style.setProperty('stroke', accent);
       }
-    }
   }
   function addPaint(part: Element | null | undefined, ids: readonly string[], all = false) {
     if (!part || !ids.length) return;
     const owners = paintOwners.get(part) ?? { ids: new Set<string>(), all }; for (const id of ids) owners.ids.add(id); paintOwners.set(part, owners);
   }
   function describe(note: ScoreNote) {
-    const pitch = note.pitch ? `${note.pitch.step}${note.pitch.alter ? ` (${note.pitch.alter > 0 ? '+' : ''}${note.pitch.alter})` : ''}${note.pitch.octave}` : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
+    const pitch = note.pitch ? writtenPitchLabel(note.pitch) : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
     const part = source!.index.parts.find(part => part.id === note.partId)!;
     const measure = part.measures[note.measureIndex]!, beat = new Fraction(note.at).sub(measure.at).add(1).toFraction();
     return `${part.name || part.id} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
   }
   function setRoving(id?: string) {
     if (!onSelect) return;
-    focusId = bindings.some(binding => binding.note.id === id) ? id : bindings[0]?.note.id;
-    element.tabIndex = bindings.length ? -1 : 0;
-    for (const binding of bindings) binding.element.setAttribute('tabindex', binding.note.id === focusId ? '0' : '-1');
+    const annotationPrefix = id?.startsWith('annotation:') ? id.slice(0, id.lastIndexOf(':') + 1) : undefined;
+    focusId = focusTargets.some(target => target.key === id) ? id : focusTargets.find(target => annotationPrefix && target.key.startsWith(annotationPrefix))?.key ?? focusTargets[0]?.key;
+    element.tabIndex = focusTargets.length ? -1 : 0;
+    for (const target of focusTargets) target.element.setAttribute('tabindex', target.key === focusId ? '0' : '-1');
   }
-  function installBindings(pitchClass: typeof import('opensheetmusicdisplay').Pitch) {
-    restorePaint(); targets.clear(); paintOwners.clear(); cancelDrag();
-    const result = bindScoreHeads(renderer!, source!, canvas, pitchClass); bindings = result.bindings; unresolved = result.unresolved;
+  function installBindings(library: typeof import('opensheetmusicdisplay')) {
+    restorePaint(); paintOwners.clear(); cancelDrag();
+    const result = bindScoreHeads(renderer!, source!, canvas, library.Pitch); bindings = result.bindings; unresolved = result.unresolved;
     const order = new Map(source!.index.notes.map((note, index) => [note.id, index])); bindings.sort((left, right) => order.get(left.note.id)! - order.get(right.note.id)!);
     const byVex = new Map<VexFlowGraphicalNote['vfnote'][0], string[]>();
     const byHead = new Map<VexFlowGraphicalNote['vfnote'][0], Map<number, string>>();
@@ -82,7 +99,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const { element: head, graphical, note } = binding;
       head.dataset.noteId = note.id;
       if (onSelect) { head.setAttribute('role', 'button'); head.setAttribute('aria-label', describe(note)); }
-      targets.set(head, binding); addPaint(head, [note.id]);
+      addPaint(head, [note.id]);
       const members = byVex.get(graphical.vfnote[0])!;
       for (const part of [graphical.getStemSVG(), graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
       const beam = (graphical.vfnote[0] as BeamNote).beam;
@@ -93,35 +110,51 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const ids = glyph.heads.map(head => byHead.get(head.note)?.get(head.index));
       if (ids.every((id): id is string => id !== undefined)) addPaint(glyph.element, ids, glyph.kind === 'tie');
     }
+    focusByElement.clear();
+    annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, tempos, canvas, library) : { glyphs: [], unrendered: [], unresolved: [] };
+    focusTargets = bindings.map(binding => ({ key: `note:${binding.note.id}`, element: binding.element, note: binding }));
+    const segments = new Map<string, number>();
+    for (const glyph of annotationBindings.glyphs) {
+      glyph.element.dataset.annotationIds = JSON.stringify(glyph.ids);
+      if (glyph.ids.length === 1) glyph.element.dataset.annotationId = glyph.ids[0]!;
+      glyph.element.setAttribute('role', 'button');
+      glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.annotations.find(value => value.id === id)).filter(value => value !== undefined).map(target => annotationLabel(target, source!.index)).join(' / '));
+      const key = JSON.stringify(glyph.ids), segment = segments.get(key) ?? 0; segments.set(key, segment + 1);
+      focusTargets.push({ key: `annotation:${key}:${segment}`, element: glyph.element, annotation: glyph });
+    }
+    for (const target of focusTargets) focusByElement.set(target.element, target);
     for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
-    setRoving(focusId ?? [...selected][0]); paint(); options.onFallback?.(unresolved);
+    setRoving(focusId ?? (selected.size ? `note:${[...selected][0]}` : undefined)); paint(); options.onFallback?.(unresolved);
   }
-  function matching(target: EventTarget | null): ScoreHeadBinding | undefined {
+  function matching(target: EventTarget | null): FocusTarget | undefined {
     if (!(target instanceof Element) || !canvas.contains(target)) return;
-    for (let part: Element | null = target; part && part !== canvas; part = part.parentElement) { const binding = targets.get(part); if (binding) return binding; }
+    for (let part: Element | null = target; part && part !== canvas; part = part.parentElement) {
+      const found = focusByElement.get(part); if (found) return found;
+    }
     return undefined;
   }
-  function select(binding: ScoreHeadBinding, event: MouseEvent | KeyboardEvent) {
-    setRoving(binding.note.id);
-    onSelect?.({ noteId: binding.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
+  function select(target: FocusTarget, event: MouseEvent | KeyboardEvent) {
+    setRoving(target.key);
+    if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
+    else if (target.note) onSelect?.({ noteId: target.note.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
   }
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
-    const binding = matching(event.target); if (binding) select(binding, event);
+    const target = matching(event.target); if (target) select(target, event);
   };
   const keydown = (event: KeyboardEvent) => {
-    const binding = matching(event.target); if (!binding || event.isComposing) return;
-    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(binding, event); }
+    const target = matching(event.target); if (!target || event.isComposing) return;
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(target, event); }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-      event.preventDefault(); const index = bindings.indexOf(binding);
-      const next = event.key === 'Home' ? bindings[0] : event.key === 'End' ? bindings.at(-1)
-        : bindings[Math.max(0, Math.min(bindings.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)))];
-      if (next) { setRoving(next.note.id); next.element.focus({ preventScroll: true }); }
+      event.preventDefault(); const index = focusTargets.indexOf(target);
+      const next = event.key === 'Home' ? focusTargets[0] : event.key === 'End' ? focusTargets.at(-1)
+        : focusTargets[Math.max(0, Math.min(focusTargets.length - 1, index + (event.key === 'ArrowRight' ? 1 : -1)))];
+      if (next) { setRoving(next.key); next.element.focus({ preventScroll: true }); }
     }
   };
-  const focusin = (event: FocusEvent) => { const binding = matching(event.target); if (binding) setRoving(binding.note.id); };
+  const focusin = (event: FocusEvent) => { const target = matching(event.target); if (target) setRoving(target.key); };
   const pointerdown = (event: PointerEvent) => {
-    const binding = matching(event.target); if (!binding || event.button !== 0 || drag) return;
+    const binding = matching(event.target)?.note; if (!binding || event.button !== 0 || drag) return;
     suppressClick = false;
     drag = { noteId: binding.note.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, element: binding.element };
     binding.element.setPointerCapture?.(event.pointerId);
@@ -151,8 +184,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const color = (name: string) => theme.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
       const key = JSON.stringify([element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
       const reload = current.xml !== loadedXml;
-      if (!reload && key === layoutKey) { paint(); return; }
-      const savedFocus = matching(document.activeElement)?.note.id, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
+      if (!reload && key === layoutKey) { paint(); reveal(); return; }
+      const savedFocus = matching(document.activeElement)?.key, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
       canvas.style.minHeight = `${canvas.getBoundingClientRect().height}px`; element.setAttribute('aria-busy', 'true');
       try {
         const library = await (engraving ??= importEngraver());
@@ -161,7 +194,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: true,
           drawPartAbbreviations: true, drawMeasureNumbers: true, pageFormat: 'Endless', defaultColorMusic: color('--color-text'),
           colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily } as const;
-        if (!renderer) { renderer = new (onSelect ? selectionEngraver(library.OpenSheetMusicDisplay, glyphs) : library.OpenSheetMusicDisplay)(canvas, settings); renderer.setLogLevel('error'); } else renderer.setOptions(settings);
+        if (!renderer) { renderer = new (onSelect ? selectionEngraver(library.OpenSheetMusicDisplay, glyphs, tempos) : library.OpenSheetMusicDisplay)(canvas, settings); renderer.setLogLevel('error'); } else renderer.setOptions(settings);
         const engine = renderer;
         engine.EngravingRules.PageBackgroundColor = color('--color-canvas'); engine.EngravingRules.StaffLineColor = color('--color-border-hover');
         engine.EngravingRules.RenderMultipleRestMeasures = false; engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
@@ -174,13 +207,13 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           if (ticket !== generation) return;
           loadedXml = current.xml;
         }
-        restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library.Pitch);
+        restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library);
         if (savedFocus && (document.activeElement === document.body || element.contains(document.activeElement))) {
-          setRoving(savedFocus); (bindings.find(binding => binding.note.id === focusId)?.element ?? element).focus({ preventScroll: true });
+          setRoving(savedFocus); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
         }
-        element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left;
+        element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left; reveal();
       } catch (error) {
-        loadedXml = undefined; layoutKey = ''; bindings = []; glyphs.length = 0; targets.clear(); restorePaint(); paintOwners.clear();
+        loadedXml = undefined; layoutKey = ''; bindings = []; glyphs.length = 0; tempos.length = 0; focusByElement.clear(); focusTargets = []; annotationBindings = { glyphs: [], unrendered: source?.index.annotations.map(value => value.id) ?? [], unresolved: [] }; restorePaint(); paintOwners.clear();
         if (!disposed && ticket === generation) { renderer?.clear(); canvas.replaceChildren(); unresolved = source?.index.notes ?? []; options.onFallback?.(unresolved); element.tabIndex = 0; }
         throw error;
       } finally {
@@ -189,6 +222,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     });
     work = job.catch(() => {}); return job;
   }
+  function reveal() { if (!decoration.revealAnnotation) return; const glyph = annotationBindings.glyphs.find(value => value.ids.includes(decoration.revealAnnotation!)); glyph?.element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
   const observer = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(() => {
     if (!element.clientWidth || element.clientWidth === previousWidth || disposed || resizeFrame !== undefined) return;
     resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; void enqueue().catch(() => {}); });
@@ -196,12 +230,13 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   observer?.observe(element);
   return {
     element,
-    update(document, ids) {
+    update(document, ids, nextDecoration = {}) {
       if (disposed) return Promise.resolve();
       if (current?.xml !== document.xml) generation++;
-      current = document; selected = new Set(ids); return enqueue();
+      current = document; selected = new Set(ids); decoration = nextDecoration; return enqueue();
     },
     unresolvedNotes: () => unresolved,
+    annotationBindings: () => annotationBindings,
     dispose() {
       disposed = true; generation++; observer?.disconnect();
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
@@ -209,7 +244,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       restorePaint(); renderer?.dispose(); renderer?.clear(); renderer = undefined;
       element.removeEventListener('click', click); element.removeEventListener('keydown', keydown); element.removeEventListener('focusin', focusin);
       element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointerup', pointerup); element.removeEventListener('pointercancel', pointercancel); element.removeEventListener('lostpointercapture', pointercancel);
-      targets.clear(); paintOwners.clear(); glyphs.length = 0; bindings = []; unresolved = []; drag = undefined; current = undefined; source = undefined; canvas.replaceChildren(); canvas.style.minHeight = '';
+      paintOwners.clear(); focusByElement.clear(); annotationBindings = { glyphs: [], unrendered: [], unresolved: [] }; focusTargets = []; tempos.length = 0; glyphs.length = 0; bindings = []; unresolved = []; drag = undefined; current = undefined; source = undefined; canvas.replaceChildren(); canvas.style.minHeight = '';
     },
   };
 }

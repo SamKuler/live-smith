@@ -1,7 +1,8 @@
+import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, childText } from './xml.js';
-import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
+import { ScoreError, SCORE_ARTICULATIONS, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
 
@@ -104,7 +105,7 @@ function applyStaffAttributes(
   }
 }
 
-export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote>; measures: IndexedScoreMeasure[] } {
+export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote>; measures: IndexedScoreMeasure[]; annotations: AnnotationIndex } {
   const root = document.documentElement!;
   const partList = child(root, 'part-list');
   if (!partList) throw new ScoreError('invalid-musicxml', 'MusicXML requires a part list.');
@@ -112,7 +113,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
   const declared = new Map(declarations.map(part => [part.getAttribute('id'), childText(part, 'part-name') ?? '']));
   if (declared.size !== declarations.length || declared.has(null) || declared.has('')) throw new ScoreError('invalid-musicxml', 'MusicXML part IDs must be unique and nonempty.');
   const work = child(root, 'work');
-  const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [] };
+  const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [], annotations: [], directions: [] };
   const indexed = new Map<string, IndexedScoreNote>(), measures: IndexedScoreMeasure[] = [];
   for (const part of childElements(root, 'part')) {
     const id = part.getAttribute('id');
@@ -181,7 +182,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
           return [...values][0];
         };
         const stringValue = tabValue('string'), fretValue = tabValue('fret');
-        const note: ScoreNote = { id: entry.getAttribute('id')!, partId: id, measureIndex,
+        const note: ScoreNote = { articulations: SCORE_ARTICULATIONS.filter(name => notationChildren(entry, 'articulations').some(container => child(container, name))), id: entry.getAttribute('id')!, partId: id, measureIndex,
           voice: childText(entry, 'voice') ?? '1', staff, kind: rest ? 'rest' : pitch ? 'pitched' : 'unpitched',
           at: start.add(onset).toFraction(), duration: duration.toFraction(), chord, grace,
           ...(pitch ? { pitch } : {}),
@@ -219,5 +220,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
     }
   }
   if (!view.parts.length || view.parts.length !== declared.size) throw new ScoreError('invalid-musicxml', 'MusicXML must contain all declared parts.');
-  return { view, notes: indexed, measures };
+  const annotations = indexAnnotations(document, measures, indexed);
+  view.annotations = annotations.annotations.map(entry => entry.view); view.directions = annotations.directions.map(entry => entry.view);
+  return { view, notes: indexed, measures, annotations };
 }

@@ -11,7 +11,7 @@ function timeFields(element: Element, units: Fraction): TimeField[] {
   function walk(node: Element) {
     if (node.namespaceURI !== element.namespaceURI) return;
     const name = node.localName!, parent = node.parentNode?.localName;
-    if (name === 'duration' && ['note', 'backup', 'forward', 'figured-bass'].includes(parent ?? '') || name === 'offset' && ['direction', 'harmony', 'sound'].includes(parent ?? '')) {
+    if (name === 'duration' && ['note', 'backup', 'forward', 'figured-bass'].includes(parent ?? '') || name === 'offset' && ['direction', 'harmony', 'sound', 'listening'].includes(parent ?? '')) {
       fields.push({ value: new Fraction(node.textContent ?? '0').div(units), write: value => { node.textContent = value; } });
     }
     const attributes = name === 'note' ? ['attack', 'release'] : name === 'grace' ? ['make-time']

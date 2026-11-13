@@ -27,18 +27,18 @@ const saveSchema = {
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  properties: { artifactRef: { type: 'string' }, section: { enum: ['summary', 'parts', 'notes', 'xml'] },
+  properties: { artifactRef: { type: 'string' }, section: { enum: ['summary', 'parts', 'notes', 'annotations', 'directions', 'xml'] },
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
 
 export const scoreArtifactTools = [{ type: 'function', function: {
   name: 'save_score_artifact',
-  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. Read note IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
+  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. Read note, annotation and direction IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, parts, notes or xml. Summary has counts, version, documentRevision and original-file metadata. Parts and notes use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, parts, notes, annotations, directions or xml. Summary has counts, version, documentRevision and original-file metadata. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -140,8 +140,29 @@ function inspectPage(artifact: ScoreArtifact, document: ScoreDocument, args: Rec
     return { ...scoreArtifactView(artifact), section, offset, limit, total, paginationUnit: 'unicode-code-points', xml,
       ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
   }
-  if (limit > 256) throw new ScoreError('invalid-edit', 'Parts and notes pages accept a limit of at most 256 items.');
+  if (limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
   const index = inspectScoreDocument(document);
+  if (section === 'annotations' || section === 'directions') {
+    const values = index[section], total = values.length;
+    if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
+    const entries: unknown[] = [];
+    let consumed = 0, remaining = 16384 - 2;
+    for (const value of values.slice(offset, offset + limit)) {
+      let length = entries.length ? 1 : 0;
+      for (const _character of JSON.stringify(value)) { if (++length > remaining) break; }
+      if (length > remaining && entries.length) break;
+      if (length > remaining) {
+        entries.push({ itemOffset: offset + consumed, contentOmitted: true,
+          reason: 'This item exceeds the inspection page budget. Read its complete content through XML pages.',
+          read: { artifactRef: artifact.id, documentRevision: document.revision, section: 'xml', offset: 0, limit: 16384 } });
+        consumed++; break;
+      }
+      entries.push(value); remaining -= length; consumed++;
+    }
+    return { ...scoreArtifactView(artifact), section, offset, limit, total, paginationUnit: 'items',
+      timing: { unit: 'quarter-note-beats', encoding: 'fraction', at: 'score-start', offset: 'measure-start', measureIndex: 'zero-based' },
+      [section]: entries, ...(offset + consumed < total ? { nextOffset: offset + consumed } : {}) };
+  }
   const total = section === 'parts' ? index.parts.length : index.notes.length;
   if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
   const entries = section === 'parts' ? index.parts.slice(offset, offset + limit).map(part => ({ partId: part.id, name: part.name,

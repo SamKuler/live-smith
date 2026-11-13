@@ -9,7 +9,7 @@ export interface ScoreEngravingSource {
   xml: string;
   voices: Map<string, Map<number, string>>;
 }
-export interface ScoreHeadBinding { note: ScoreNote; graphical: VexFlowGraphicalNote; element: SVGElement }
+export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; graphical: VexFlowGraphicalNote; element: SVGElement }
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
@@ -83,7 +83,7 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
     const members = graphical.parentVoiceEntry.notes.filter(member => (member as VexFlowGraphicalNote).vfnote?.[0] === graphical.vfnote[0]);
     const head = heads[graphical.vfnoteIndex];
     if (!head || heads.length !== members.length || !container.contains(head)) continue;
-    candidates.push({ note: notes[0]!, graphical, element: head as unknown as SVGElement });
+    candidates.push({ sourceNote: note, note: notes[0]!, graphical, element: head as unknown as SVGElement });
   }
   const owners = new Map<Element, ScoreHeadBinding[]>();
   for (const candidate of candidates) { const entries = owners.get(candidate.element) ?? []; entries.push(candidate); owners.set(candidate.element, entries); }

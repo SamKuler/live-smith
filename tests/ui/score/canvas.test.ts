@@ -141,7 +141,7 @@ test('render-only voice normalization preserves exact string identity, part, sta
     + '<backup><duration>4</duration></backup>' + note('otherStaff', 'C', { voice: 'alpha', staff: 2 }), note('otherPart', 'C', { voice: 'alpha' }));
   const original = document.xml; await h.canvas.update(document, []);
   for (const id of ['alpha', 'numeric', 'otherStaff', 'otherPart']) h.click(id);
-  assert.deepEqual(h.selections.map(selection => selection.noteId), ['alpha', 'numeric', 'otherStaff', 'otherPart']);
+  assert.deepEqual(h.selections.map(selection => 'noteId' in selection ? selection.noteId : undefined), ['alpha', 'numeric', 'otherStaff', 'otherPart']);
   assert.equal(h.canvas.unresolvedNotes().length, 0); assert.equal(document.xml, original);
   assert.ok(h.globals.scoreEngines[0]!.Sheet.Instruments.flatMap(part => part.Voices).every(voice => Number.isInteger(voice.VoiceId)));
   assert.ok(h.head('alpha').getAttribute('aria-label')?.includes('alpha'));
@@ -163,7 +163,7 @@ test('ambiguous chord and grace members, trailing grace, hidden notes and mixed 
 test('TAB, tuplets and exact relative measure positions bind the annotated canonical document', async t => {
   const h = harness(t), document = importScoreDocument(annotatedScore); await h.canvas.update(document, []);
   for (const id of ['melody', 'chord', 'bass', 'next']) h.click(id);
-  assert.deepEqual(h.selections.map(selection => selection.noteId), ['melody', 'chord', 'bass', 'next']);
+  assert.deepEqual(h.selections.map(selection => 'noteId' in selection ? selection.noteId : undefined), ['melody', 'chord', 'bass', 'next']);
   assert.deepEqual(Array.from(h.canvas.unresolvedNotes(), note => note.id), ['rest']);
   assert.equal(h.head('melody').tagName.toLowerCase(), 'text');
 });
@@ -174,7 +174,7 @@ test('written transposition and each segment of a tie retain separate canonical 
   const document = score(note('start', 'C', { extra: start }), '', attributes.replace('</attributes>', '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'));
   document.xml = document.xml.replace('</measure></part>', `</measure><measure number="2">${note('end', 'C', { extra: stop })}</measure></part>`);
   await h.canvas.update(document, ['start', 'end']); h.click('start'); h.click('end');
-  assert.deepEqual(h.selections.map(selection => selection.noteId), ['start', 'end']);
+  assert.deepEqual(h.selections.map(selection => 'noteId' in selection ? selection.noteId : undefined), ['start', 'end']);
   const tie = h.notes().find(note => note.getTieSVGs().length > 0)!.getTieSVGs()[0]!;
   assert.ok([...tie.querySelectorAll<SVGElement>('path')].some(path => path.style.fill === 'rgb(255, 159, 26)'));
   await h.canvas.update(document, ['end']);
@@ -236,7 +236,7 @@ test('drag geometry is opt-in and reports the starting canonical identity withou
 test('omitted voices share their explicit MusicXML default and ordinary rests remain selectable', async t => {
   const h = harness(t), document: ScoreDocument = score('<note id="rest"><rest/><duration>4</duration><type>quarter</type></note>' + note('next', 'D', { voice: 'alpha' }));
   await h.canvas.update(document, []); h.click('rest'); h.click('next');
-  assert.deepEqual(h.selections.map(selection => selection.noteId), ['rest', 'next']); assert.equal(h.canvas.unresolvedNotes().length, 0);
+  assert.deepEqual(h.selections.map(selection => 'noteId' in selection ? selection.noteId : undefined), ['rest', 'next']); assert.equal(h.canvas.unresolvedNotes().length, 0);
 });
 
 type Modifier = { getIndex(): number; getCategory(): string; getAttribute(name: string): string };
@@ -316,7 +316,7 @@ test('the real workspace expands ties while slurs and triplets retain independen
   const editor = createScoreEditor(document), calls: unknown[][] = [];
   const snapshot = () => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(select) { h.routeSelection(select); return h.canvas; }, actions: {
-    async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(edits, revision); return { ...snapshot(), edit }; },
+    async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
     async history(direction, revision) { editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
@@ -343,4 +343,72 @@ test('saved read-only previews retain ordinary engraving without interaction dra
   await preview.update(score(note('note', 'C', { extra: '<accidental>sharp</accidental>' }).replace('</step>', '</step><alter>1</alter>')), []);
   assert.ok(preview.element.querySelector('svg')); assert.equal(preview.element.querySelector('[role=button]'), null);
   assert.equal(preview.element.querySelector('.vf-score-modifier'), null);
+});
+
+test('real annotation glyphs retain canonical candidates for merged words, numeric tempo, lyrics and chord symbols', async t => {
+  const h = harness(t);
+  const document = score('<direction><direction-type><words id="a-words">dolce</words><words id="b-words">cantabile</words></direction-type></direction>'
+    + '<direction><direction-type><metronome id="tempo"><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>'
+    + '<harmony id="harmony"><root><root-step>C</root-step></root><kind>major</kind></harmony>'
+    + note('n1', 'C', { extra: '<lyric id="lyric1" number="1"><text>花</text></lyric><lyric id="lyric2" number="2"><text>la</text></lyric>' })
+    + note('n2', 'D'), '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+  await h.canvas.update(document, []);
+  const glyph = (id: string) => h.canvas.annotationBindings().glyphs.find(value => value.ids.includes(id))!;
+  for (const id of ['tempo', 'harmony', 'lyric1', 'lyric2']) { assert.ok(glyph(id), id); glyph(id).element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), [id]); }
+  assert.deepEqual(Array.from(glyph('a-words').ids), ['a-words', 'b-words']);
+  glyph('a-words').element.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['a-words', 'b-words']);
+  const engine = h.globals.scoreEngines[0]!, calculator = engine.GraphicSheet.GetCalculator as unknown as { createMetronomeMark: unknown }; const method = calculator.createMetronomeMark;
+  h.resize(800); h.flushFrames(); await h.canvas.update(document, [], { annotationId: 'tempo' });
+  assert.equal(calculator.createMetronomeMark, method);
+  assert.equal(glyph('tempo').element.getAttribute('aria-pressed'), 'true'); assert.equal(h.head('n1').getAttribute('aria-pressed'), 'false');
+});
+
+test('cross-system slur and wedge glyphs select a complete span without painting endpoint notes', async t => {
+  const h = harness(t); h.dom.window.document.documentElement.style.setProperty('--color-accent', '#abcdef');
+  const document = score('<direction><direction-type><wedge id="w-start" type="crescendo" number="1"/></direction-type></direction>'
+    + note('start', 'C', { duration: 16, type: 'whole', extra: '<notations><slur id="s-start" type="start" number="1"/></notations>' })
+    + '</measure><measure number="2"><print new-system="yes"/>' + note('end', 'D', { duration: 16, type: 'whole', extra: '<notations><slur id="s-end" type="stop" number="1"/></notations>' })
+    + '<direction><direction-type><wedge id="w-end" type="stop" number="1"/></direction-type></direction>', '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+  await h.canvas.update(document, []);
+  const slurs = h.canvas.annotationBindings().glyphs.filter(value => value.ids.includes('s-start'));
+  assert.ok(slurs.length > 1);
+  await h.canvas.update(document, [], { annotationId: 's-start' });
+  for (const glyph of slurs) { assert.equal(glyph.element.getAttribute('aria-pressed'), 'true'); glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['s-start']); }
+  assert.equal(h.head('start').getAttribute('aria-pressed'), 'false'); assert.ok(!h.head('start').querySelector('[style*="#abcdef"]'));
+  const wedges = h.canvas.annotationBindings().glyphs.filter(value => value.ids.includes('w-start')); assert.ok(wedges.length >= 4);
+  await h.canvas.update(document, [], { annotationId: 'w-start' }); assert.ok(wedges.every(value => value.element.getAttribute('aria-pressed') === 'true'));
+});
+
+test('identical numeric tempi at different beats keep source timing and hidden or unpaired annotations stay in the list', async t => {
+  const h = harness(t);
+  const tempo = (id: string) => `<direction><direction-type><metronome id="${id}"><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>`;
+  const document = score(tempo('early') + note('first', 'C', { extra: '<notations><slur id="orphan" type="stop" number="1"/></notations>' }) + tempo('late') + note('second', 'D'));
+  await h.canvas.update(document, []);
+  const bindings = h.canvas.annotationBindings();
+  for (const id of ['early', 'late']) { const glyph = bindings.glyphs.find(value => value.ids.includes(id)); if (glyph) assert.deepEqual(Array.from(glyph.ids), [id]); else assert.ok(bindings.unrendered.includes(id)); }
+  assert.ok(bindings.unresolved.includes('orphan')); assert.ok(bindings.unrendered.includes('orphan'));
+});
+
+test('lossy wedge end timing keeps both XML-ordered spans as candidates even when it equals another true endpoint', async t => {
+  const h = harness(t);
+  const start = (id: string) => `<direction><direction-type><wedge id="${id}" type="crescendo" number="1"/></direction-type><staff>1</staff></direction>`;
+  const stop = (id: string) => `<direction><direction-type><wedge id="${id}" type="stop" number="1"/></direction-type><staff>1</staff></direction>`;
+  const document = score(start('short') + note('short-note', 'C', { duration: 16, type: 'whole' }) + stop('short-stop') + '<backup><duration>16</duration></backup>'
+    + start('long') + note('long-note', 'E', { duration: 16, type: 'whole', voice: '2' }) + '</measure><measure number="2"><print new-system="yes"/>'
+    + note('tail-note', 'F', { duration: 16, type: 'whole', voice: '2' }) + stop('long-stop'), '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+  await h.canvas.update(document, []);
+  const spans = h.canvas.annotationBindings().glyphs.filter(value => value.ids.includes('long'));
+  assert.ok(spans.length > 0);
+  for (const glyph of spans) { assert.deepEqual(Array.from(glyph.ids), ['short', 'long']); glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['short', 'long']); }
+});
+
+test('failed metronome creation restores its instance hook and a following render rebuilds annotation ownership', async t => {
+  const h = harness(t), document = score('<direction><direction-type><metronome id="tempo"><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>' + note('first'));
+  await h.canvas.update(document, []);
+  const calculator = h.globals.scoreEngines[0]!.GraphicSheet.GetCalculator as unknown as { createMetronomeMark(...args: unknown[]): unknown };
+  const original = calculator.createMetronomeMark; const failure = () => { throw new Error('Metronome layout failed'); }; calculator.createMetronomeMark = failure;
+  h.resize(700); await assert.rejects(h.canvas.update(document, []), /Metronome layout failed/); assert.equal(calculator.createMetronomeMark, failure);
+  assert.equal(h.canvas.annotationBindings().glyphs.length, 0); calculator.createMetronomeMark = original;
+  await h.canvas.update(document, []); assert.ok(h.canvas.annotationBindings().glyphs.some(value => value.ids.includes('tempo')));
 });

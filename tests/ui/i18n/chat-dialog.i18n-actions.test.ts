@@ -132,6 +132,7 @@ test("composed confirmation localizes nested refs, sample locators and lane scop
   await language(harness, "zh-CN", "1");
   const rendered = rows(harness);
   assert.match(rendered[0]!, /返回轨道 0 "Delete"/);
+  assert.match(rendered[0]!, /\[末尾\]/);
   assert.match(rendered[1]!, /主轨道 "Song".*发送 0 = 0\.25/);
   assert.match(rendered[2]!, /设备 2 → 链\/设备 0\/1/);
   assert.match(rendered[3]!, /Source 上槽位 0 的会话片段 "Song"/);

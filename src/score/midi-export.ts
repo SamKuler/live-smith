@@ -1,3 +1,4 @@
+import { performancePosition } from './annotation-time.js';
 import { exportClipMidi } from './clip-midi-export.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { midiTickGrid } from './midi-tick-grid.js';
@@ -75,10 +76,6 @@ function meterEvent(time: Element): MidiEvent | undefined {
   if ((bottom & (bottom - 1)) !== 0) fail('MIDI time signatures require a power-of-two denominator.');
   return { type: 'timeSignature', deltaTime: 0, numerator: integer(numerator, 1, 255, 'meter numerator'), denominator: bottom, metronome: 24, thirtyseconds: 8 };
 }
-function soundPosition(element: Element, fallback: Fraction, divisions: Fraction, parentOffset?: Element): Fraction {
-  const offset = child(element, 'offset') ?? parentOffset;
-  return offset && offset.getAttribute('sound') !== 'no' ? fallback.add(new Fraction(offset.textContent!).div(divisions)) : fallback;
-}
 async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal): Promise<SourceEvent[]> {
   const result: SourceEvent[] = [];
   let work = 0;
@@ -100,8 +97,8 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
       if (element.localName !== 'sound' && element.localName !== 'direction') continue;
       const direction = element.localName === 'direction' ? element : undefined;
       const sound = direction ? child(direction, 'sound') : element;
-      const at = sound ? soundPosition(sound, base, entry.divisions, direction ? child(direction, 'offset') : undefined)
-        : soundPosition(element, base, entry.divisions);
+      const at = sound ? performancePosition(sound, base, entry.divisions, direction)
+        : performancePosition(element, base, entry.divisions, direction);
       const staff = direction && childText(direction, 'staff') !== undefined ? Number(childText(direction, 'staff')) : undefined;
       const pass = passes(sound?.getAttribute('time-only') ?? null);
       const defaults = instruments.get(measure.partId)!;

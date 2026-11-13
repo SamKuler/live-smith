@@ -8,12 +8,31 @@
 时间上的最终状态，XML 中的声部排列顺序保持原样。
 `files.ts` 接纳 UTF-8、带 BOM 的 UTF-16，以及按首个 rootfile 读取的 MXL；压缩内容仅在
 内存中展开，并由 adm-zip 检查完整性与解压大小。
+工作文档统一使用 MusicXML 4.0，标准 partwise DOCTYPE 同步到该版本；内部子集、
+自定义声明、注释与处理指令保留。导入原件独立保存原始字节。
 
 `editor.ts` 拥有单调修订和完整撤销历史。音高、弦品、歌词、奏法、休止符输入、和弦加音
 及删除经过同一批次入口；失败保留原文档。持续音的编辑覆盖其延音片段，和弦首音移除时
 保留声部游标跨度、符杠与连音组的编辑层。新音符使用独立身份，删除后的选择不能命中新音符。
 纯 MusicXML 的批量音高与弦品修改在非结构操作区间内固定持续音的片段身份，逐条读取
 当前音高与调弦；结构编辑后重新解析关系。临时同音保持原逻辑目标，原有歧义仍触发整批回滚。
+
+`annotation-index.ts` 从同一 XML 派生歌词、文字、力度、速度、和弦、连奏线与渐强渐弱的
+检查结果，并保留方向容器和具体端点的归属。接纳时补齐持久 ID，定义与 IDREF 分别计数；
+有歧义的标注保持可检查，变更需要唯一目标。读取索引可在浏览器运行，UUID 分配与
+DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-spans.ts` 执行。
+
+标注编辑与音符编辑共用 `SCORE_EDITS_SCHEMA`、修订检查和原子事务。歌词按实际文本段
+编辑，叶对象与整个 direction 分别拥有修改和删除命令；未修改的格式、注释及扩展保留。
+连奏线与渐强渐弱按 part、类型、number 和 XML 顺序解析，允许跨谱表及反向 XML 端点。
+明确配对和未解析端点删除用于修复有歧义的跨度。音符结构变化继续协调具体端点元素。
+纯标注批次保留 MIDI/Clip 演奏来源，来源事务在实际音符操作时创建。
+
+`annotation-time.ts` 统一记谱位置与播放、监听位置。direction offset 默认只影响记谱，
+显式 `sound="yes"` 才影响关联播放与监听；子 sound/listening 的 offset 各自优先。
+同小节移动保留已有 sound/listening 时点，精度变化同步换算相关字段。原生 XML 的数字速度
+沿用 metronome 推导，显式 sound tempo 优先；新建速度标记使用明确的播放偏移。
+携带播放或监听信息的方向跨小节迁移须保持反复遍次归属，当前位置命令接纳同小节变更。
 
 `rhythm-edit.ts` 处理设置时值、定点输入和记谱分段。`rhythm-time.ts`、`rhythm-xml.ts`
 分别负责精确时间与局部 XML 流改写，消费索引中的小节跨度、拍组、流游标与生效谱表数。
@@ -74,6 +93,13 @@ SMF 事件配对。`source-spans.ts` 校验完整持续音的连续性、延音�
 只随对应命令回执发送；普通状态发布保留视图选择。界面维护与本地确认操作对应的游标历史，
 撤销重做恢复输入位置；新文档或无法对应的外部修订清除该视图历史。
 
+`annotation-binding.ts` 使用 OSMD 的源对象与已唯一绑定的音符建立标注图形归属。
+合并文字和存在信息损失的跨度保留完整候选；未绘制内容由同一文档索引提供选择入口。
+数字速度的绘制捕获局限于当前实例，并随排版完成恢复。`annotation-properties.ts`
+在同一属性区提供字段编辑和端点预览，音符与标注选择互斥。字段提交只携带实际变化，
+修订推进后保留可恢复输入并要求重新读取目标。取消、只读和重新载入会清除端点预览；
+locale 与保存状态更新保持当前字段。独立窗口与工具嵌入组件共用这些选择和提交语义。
+
 记谱预览与编辑器共用 `notation/export.ts` 的 MusicXML、SVG 和 PDF 导出。
 编辑器使用完整的标准文档保留标题、作者与标注。`notation/pdf-text.ts` 根据 jsPDF 的
 标准字体编码表保留可搜索文字；其余完整 SVG 文字段由浏览器的字体回退和排版转为
@@ -98,6 +124,9 @@ Session 的空间统计、删除、遗留内容清理与空会话复用共同识
 命令发起。自动保存遇到待核对的发布时，先协调该身份再按原 compare-and-swap 修订写入，
 其他窗口的正文修订继续触发冲突。`openScoreArtifactDraft` 只复用对应精确版本且未修改的
 草稿，其他编辑稿保持独立。
+旧正文先按保存时的字节与哈希校验，再接纳为当前规范文档。工作副本复用与未变化发布
+比较两份已接纳文档；不可变产物的旧字节、哈希和原件保留。pendingPublication 校验
+JSONL 中实际保存的正文，新建发布预留则使用当前规范正文，保持格式升级后的恢复能力。
 
 素材库的 score 条目分别保留正文和原件引用。收藏、跨 Session 复制、删除及存储统计
 沿用共同的引用与发布边界；复制到另一 Session 后建立新作品 v1。原件读取独立于正文
@@ -111,6 +140,9 @@ Session 的空间统计、删除、遗留内容清理与空会话复用共同识
 接口对声部、音符和 XML 分页；XML 偏移以 Unicode 码点计数。写入结果未知时返回预留
 产物 ID，并终止当前执行链，供后续检查。所有操作只改变 Session 乐谱内容，Live 写入
 继续由中央授权、作用域检查与 mutation queue 处理。
+标注和方向检查同样按精确版本分页，并以完整条目控制回复大小。超大单项明确返回
+内容省略状态和该版本的 XML 分页入口，完整内容仍可读取。`ScoreEditFeedback` 仅携带
+音符选择、游标或标注选择；标注选择存在时音符选择为空，反馈只交给对应命令的发起视图。
 
 ### 独立乐谱窗口
 
@@ -2679,6 +2711,9 @@ user/model content, SDK names, Skill bodies and raw provider/SDK output remain
 data. Locale refresh updates presentation without replacing drafts. Confirmation
 copy binds interpolation values when the decision opens and can translate those
 same values again while preserving its pending decision.
+
+各功能词典合并为同一源文案目录，共用词条保持同一语义和译值。乐谱等领域的枚举值
+与显示文案分别定义；歌词延长线、音节等专业含义使用明确的源文案，提交保留原枚举值。
 
 内置 Live 工具说明由界面目录本地化，外部 MCP 工具提供的说明沿用原文。原生宿主
 通过受限的主框架桥接接收固定菜单项的本地化标签，窗口标题保持 Live Smith。

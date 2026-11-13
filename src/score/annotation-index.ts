@@ -1,0 +1,251 @@
+import Fraction from 'fraction.js';
+import type { Document, Element } from '@xmldom/xmldom';
+import type { IndexedScoreMeasure, IndexedScoreNote } from './index.js';
+import { child, childElements, childText, definesXmlId } from './xml.js';
+import { notationPosition, performancePosition } from './annotation-time.js';
+import { uiMessage } from '../i18n/ui-message.js';
+import { NOTE_VALUES } from './types.js';
+import { DYNAMIC_SYMBOLS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
+export interface IndexedAnnotation {
+  element: Element;
+  view: ScoreAnnotation;
+  order: number;
+  direction?: Element;
+  note?: IndexedScoreNote;
+}
+export interface IndexedDirection {
+  element: Element;
+  view: ScoreDirection;
+  measure: IndexedScoreMeasure;
+  before: Fraction;
+  divisions: Fraction;
+}
+export interface AnnotationIndex {
+  annotations: IndexedAnnotation[];
+  directions: IndexedDirection[];
+  endpoints: IndexedAnnotation[];
+  ambiguousIds: Set<string>;
+}
+export const diagnostic = (code: string, message: string): AnnotationDiagnostic => ({ code, message: uiMessage(message) });
+/** Text content belongs to the standard leaf; foreign child payload remains independently retained. */
+export function annotationText(element: Element): string {
+  let value = '';
+  for (let node = element.firstChild; node; node = node.nextSibling) if (node.nodeType === 3 || node.nodeType === 4) value += node.nodeValue ?? '';
+  return value;
+}
+export function placement(element: Element): Placement | null { const value = element.getAttribute('placement'); return value === 'above' || value === 'below' ? value : null; }
+export function harmonyGroups(element: Element): Element[][] {
+  const groups: Element[][] = [];
+  for (const entry of childElements(element)) {
+    if (entry.namespaceURI !== element.namespaceURI)
+      continue;
+    if (['root', 'numeral', 'function'].includes(entry.localName!))
+      groups.push([entry]);
+    else if (groups.length && ['kind', 'inversion', 'bass', 'degree'].includes(entry.localName!))
+      groups.at(-1)!.push(entry);
+  }
+  return groups;
+}
+function pitchClass(element: Element | undefined, prefix: string): PitchClass | null {
+  const step = element && childText(element, `${prefix}-step`);
+  return step ? { step: step as PitchClass['step'], alter: Number(childText(element!, `${prefix}-alter`) ?? 0) } : null;
+}
+export function readHarmony(element: Element): HarmonyChordView[] {
+  return harmonyGroups(element).map((entries, index) => {
+    const get = (name: string) => entries.find(entry => entry.localName === name);
+    return { index, root: pitchClass(get('root'), 'root'), numeral: get('numeral')?.textContent ?? null, function: get('function')?.textContent ?? null,
+      kind: get('kind')?.textContent ?? '', text: get('kind')?.getAttribute('text') ?? null,
+      inversion: get('inversion') ? Number(get('inversion')!.textContent) : null, bass: pitchClass(get('bass'), 'bass'),
+      degrees: entries.filter(entry => entry.localName === 'degree').map(entry => ({ value: Number(childText(entry, 'degree-value')), alter: Number(childText(entry, 'degree-alter')), type: childText(entry, 'degree-type') as 'add' | 'alter' | 'subtract' })) };
+  });
+}
+export function readLyric(element: Element) {
+  const runs: Extract<PointAnnotation, {
+    kind: 'lyric';
+  }>['runs'] = [], syllabics: Extract<PointAnnotation, {
+    kind: 'lyric';
+  }>['syllabics'] = [], elisions: {
+    index: number;
+    text: string;
+  }[] = [];
+  let syllable = 0;
+  const ensure = () => { if (!syllabics.some(value => value.syllableIndex === syllable))
+    syllabics.push({ syllableIndex: syllable, value: null }); };
+  for (const entry of childElements(element)) {
+    if (entry.namespaceURI !== element.namespaceURI)
+      continue;
+    if (entry.localName === 'elision') {
+      elisions.push({ index: elisions.length, text: annotationText(entry) });
+      syllable++;
+    }
+    if (entry.localName === 'syllabic') {
+      ensure();
+      syllabics.at(-1)!.value = entry.textContent as Syllabic;
+    }
+    if (entry.localName === 'text') {
+      ensure();
+      runs.push({ index: runs.length, text: annotationText(entry), syllableIndex: syllable });
+    }
+  }
+  const extend = child(element, 'extend');
+  return { verse: element.getAttribute('number') ?? '1', name: element.getAttribute('name'),
+    contentKind: (runs.length ? 'text' : child(element, 'humming') ? 'humming' : child(element, 'laughing') ? 'laughing' : 'extend') as 'text' | 'extend' | 'humming' | 'laughing',
+    runs, syllabics, elisions, extend: extend ? (extend.getAttribute('type') ?? 'untyped') as 'untyped' | 'start' | 'continue' | 'stop' : null };
+}
+export function readTempo(element: Element): Extract<PointAnnotation, {
+  kind: 'tempo';
+}>['value'] {
+  const fields = childElements(element).filter(value => value.namespaceURI === element.namespaceURI);
+  const unit = childText(element, 'beat-unit'), perMinute = childText(element, 'per-minute'), dots = childElements(element, 'beat-unit-dot').length;
+  if (!unit || !NOTE_VALUES.includes(unit as typeof NOTE_VALUES[number]) || !perMinute || !/^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(perMinute.trim()) || !Number.isFinite(Number(perMinute)) || Number(perMinute) <= 0 || dots > 3 ||
+    fields.some(value => !['beat-unit', 'beat-unit-dot', 'per-minute'].includes(value.localName!)) || childElements(element, 'beat-unit').length !== 1 || childElements(element, 'per-minute').length !== 1)
+    return null;
+  return { beat: { value: unit as typeof NOTE_VALUES[number], dots }, perMinute };
+}
+export function indexAnnotations(document: Document, measures: IndexedScoreMeasure[], notes: Map<string, IndexedScoreNote>): AnnotationIndex {
+  const annotations: IndexedAnnotation[] = [], directions: IndexedDirection[] = [], endpoints: IndexedAnnotation[] = [];
+  const ids = new Map<string, number>(), order = new Map<Element, number>();
+  let sequence = 0;
+  const pending = [document.documentElement!];
+  while (pending.length) {
+    const node = pending.pop()!;
+    order.set(node, sequence++);
+    const id = node.getAttribute('id');
+    if (id && definesXmlId(node))
+      ids.set(id, (ids.get(id) ?? 0) + 1);
+    pending.push(...childElements(node).reverse());
+  }
+  const ambiguousIds = new Set([...ids].filter(([, count]) => count > 1).map(([id]) => id));
+  function base(element: Element, position: DirectionPosition, measure: IndexedScoreMeasure, place = placement(element)): AnnotationBase {
+    const diagnostics: AnnotationDiagnostic[] = [];
+    if (ambiguousIds.has(element.getAttribute('id')!))
+      diagnostics.push(diagnostic('duplicate-id', 'This annotation ID belongs to more than one XML element.'));
+    if (element.hasAttribute('default-x'))
+      diagnostics.push(diagnostic('fixed-position', 'This annotation has a fixed engraving position.'));
+    return { id: element.getAttribute('id')!, position, at: measure.start.add(position.offset).toFraction(), placement: place, editableFields: [], diagnostics };
+  }
+  function add(element: Element, position: DirectionPosition, measure: IndexedScoreMeasure, direction?: Element, note?: IndexedScoreNote) {
+    const common = base(element, position, measure, direction ? placement(direction) : placement(element));
+    const name = element.localName!;
+    let view: ScoreAnnotation;
+    if (name === 'words')
+      view = { ...common, kind: 'words', directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
+    else if (name === 'dynamics')
+      view = { ...common, kind: 'dynamics', owner: direction ? { kind: 'direction', directionId: direction.getAttribute('id')! } : { kind: 'note', noteId: note!.view.id }, marks: childElements(element).flatMap<DynamicMark>(mark => mark.namespaceURI !== element.namespaceURI ? [] : mark.localName === 'other-dynamics' ? [{ text: annotationText(mark) }] : DYNAMIC_SYMBOLS.includes(mark.localName as typeof DYNAMIC_SYMBOLS[number]) ? [{ symbol: mark.localName as typeof DYNAMIC_SYMBOLS[number] }] : []), editableFields: ['marks'] };
+    else if (name === 'metronome') {
+      const value = readTempo(element);
+      view = { ...common, kind: 'tempo', directionId: direction!.getAttribute('id')!, value, editableFields: value ? ['beat', 'perMinute'] : [] };
+      if (!value)
+        view.diagnostics.push(diagnostic('complex-tempo', 'This metronome relationship requires a dedicated metric-modulation edit.'));
+    }
+    else if (name === 'harmony') {
+      const chords = readHarmony(element);
+      view = { ...common, kind: 'harmony', chords, editableFields: chords.some(chord => chord.root) ? ['root', 'kindValue', 'bass', 'degrees', 'position'] : ['position'] };
+      if (chords.some(chord => !chord.root))
+        view.diagnostics.push(diagnostic('functional-harmony', 'Functional harmony groups retain their original notation.'));
+    }
+    else if (name === 'lyric') {
+      const lyric = readLyric(element);
+      view = { ...common, kind: 'lyric', noteId: note!.view.id, ...lyric, editableFields: ['verse', ...(lyric.runs.length ? ['runs', 'syllabics', 'extend'] : lyric.extend ? ['extend'] : [])] };
+    }
+    else if (name === 'slur' || name === 'wedge') {
+      view = { ...common, kind: 'endpoint', spanKind: name, type: element.getAttribute('type') ?? '', number: Number(element.getAttribute('number') ?? 1),
+        ...(direction ? { directionId: direction.getAttribute('id')! } : { noteId: note!.view.id }), xmlOrder: order.get(element)! };
+    }
+    else
+      return;
+    if (view.diagnostics.some(value => value.code === 'duplicate-id')) view.editableFields = [];
+    const entry: IndexedAnnotation = { element, view, order: order.get(element)!, ...(direction ? { direction } : {}), ...(note ? { note } : {}) };
+    if (view.kind === 'endpoint')
+      endpoints.push(entry);
+    else
+      annotations.push(entry);
+  }
+  for (const measure of measures) {
+    for (const anchor of measure.entries) {
+      if (anchor.node.nodeType !== 1)
+        continue;
+      const element = anchor.node as Element;
+      if (element.namespaceURI !== measure.element.namespaceURI)
+        continue;
+      const position: DirectionPosition = { partId: measure.partId, measureIndex: measure.measureIndex, offset: notationPosition(element, anchor.before, anchor.divisions).toFraction(), staff: childText(element, 'staff') === undefined ? null : Number(childText(element, 'staff')), voice: childText(element, 'voice') ?? null };
+      if (element.localName === 'direction') {
+        const sound = child(element, 'sound'), listening = child(element, 'listening');
+        const common = base(element, position, measure);
+        const leaves = childElements(element, 'direction-type').flatMap(type => childElements(type));
+        const supported = ['words', 'dynamics', 'metronome', 'wedge'];
+        directions.push({ element, measure, before: anchor.before, divisions: anchor.divisions, view: { id: common.id, position, at: common.at, placement: common.placement, childIds: leaves.filter(leaf => leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!)).map(leaf => leaf.getAttribute('id')!), otherTypes: leaves.filter(leaf => leaf.namespaceURI !== element.namespaceURI || !supported.includes(leaf.localName!)).map(leaf => leaf.tagName), hasSound: !!sound, hasListening: !!listening, sound: sound ? { at: performancePosition(sound, measure.start.add(anchor.before), anchor.divisions, element).toFraction(), tempo: sound.getAttribute('tempo'), dynamics: sound.getAttribute('dynamics') } : null, listening: listening ? { at: performancePosition(listening, measure.start.add(anchor.before), anchor.divisions, element).toFraction() } : null, diagnostics: common.diagnostics } });
+        for (const leaf of leaves)
+          if (leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!))
+            add(leaf, position, measure, element);
+      }
+      else if (element.localName === 'harmony')
+        add(element, position, measure);
+      else if (element.localName === 'note') {
+        const note = notes.get(element.getAttribute('id')!)!;
+        const notePosition: DirectionPosition = { partId: measure.partId, measureIndex: measure.measureIndex, offset: new Fraction(note.view.at).sub(measure.start).toFraction(), staff: note.view.staff, voice: note.view.voice };
+        for (const lyric of childElements(element, 'lyric'))
+          add(lyric, notePosition, measure, undefined, note);
+        for (const container of childElements(element, 'notations'))
+          for (const mark of childElements(container))
+            if (mark.namespaceURI === element.namespaceURI && ['slur', 'dynamics'].includes(mark.localName!))
+              add(mark, notePosition, measure, undefined, note);
+      }
+    }
+  }
+  const groups = new Map<string, IndexedAnnotation[]>();
+  for (const endpoint of endpoints) {
+    const view = endpoint.view as AnnotationEndpoint, key = JSON.stringify([view.position.partId, view.spanKind, view.number]);
+    const group = groups.get(key) ?? [];
+    group.push(endpoint);
+    groups.set(key, group);
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.order - b.order);
+    let pending: IndexedAnnotation[] = [];
+    const unresolved = (items: IndexedAnnotation[]) => { for (const entry of items)
+      entry.view.diagnostics.push(diagnostic('unresolved-span', 'Inspect the endpoints and explicitly resolve this span.')); };
+    for (const entry of group) {
+      const endpoint = entry.view as AnnotationEndpoint;
+      if (endpoint.type === 'continue') {
+        pending.push(entry);
+        continue;
+      }
+      const boundary = pending.find(value => (value.view as AnnotationEndpoint).type !== 'continue');
+      if (!boundary) {
+        if (pending.length) {
+          unresolved(pending);
+          pending = [];
+        }
+        pending.push(entry);
+        continue;
+      }
+      pending.push(entry);
+      const a = boundary.view as AnnotationEndpoint, b = endpoint;
+      const isStart = (value: AnnotationEndpoint) => value.spanKind === 'slur' ? value.type === 'start' : ['crescendo', 'diminuendo'].includes(value.type);
+      const start = isStart(a) ? boundary : isStart(b) ? entry : undefined, end = a.type === 'stop' ? boundary : b.type === 'stop' ? entry : undefined;
+      if (start && end && start !== end && pending.every(value => !value.view.diagnostics.some(d => d.code === 'duplicate-id'))) {
+        const sv = start.view as AnnotationEndpoint, ev = end.view as AnnotationEndpoint;
+        const compare = new Fraction(sv.at).compare(ev.at);
+        const valid = Number.isInteger(sv.number) && sv.number >= 1 && sv.number <= 16 && (sv.spanKind === 'slur' ? compare <= 0 : compare < 0) && pending.every(value => new Fraction(value.view.at).compare(sv.at) >= 0 && new Fraction(value.view.at).compare(ev.at) <= 0);
+        if (valid) {
+          const continues = pending.filter(value => (value.view as AnnotationEndpoint).type === 'continue');
+          for (const value of pending)
+            (value.view as AnnotationEndpoint).spanId = sv.id;
+          const view: SpanAnnotation = { id: sv.id, position: sv.position, at: sv.at, placement: sv.placement, diagnostics: sv.diagnostics, kind: sv.spanKind, number: sv.number, startEndpointId: sv.id, endEndpointId: ev.id, continueEndpointIds: continues.map(value => value.view.id), start: sv.noteId ? { noteId: sv.noteId } : sv.position, end: ev.noteId ? { noteId: ev.noteId } : ev.position, endpoints: pending.map(value => value.view as AnnotationEndpoint), editableFields: sv.spanKind === 'slur' ? ['startNoteId', 'endNoteId', 'placement'] : ['start', 'end', 'shape', 'placement', 'niente'], ...(sv.spanKind === 'wedge' ? { shape: sv.type as 'crescendo' | 'diminuendo', niente: (sv.type === 'crescendo' ? start : end).element.getAttribute('niente') === 'yes' } : {}) };
+          annotations.push({ ...start, view });
+        }
+        else
+          unresolved(pending);
+      }
+      else
+        unresolved(pending);
+      pending = [];
+    }
+    if (pending.length)
+      unresolved(pending);
+  }
+  annotations.push(...endpoints.filter(entry => !(entry.view as AnnotationEndpoint).spanId));
+  annotations.sort((a, b) => a.order - b.order);
+  return { annotations, directions, endpoints, ambiguousIds };
+}

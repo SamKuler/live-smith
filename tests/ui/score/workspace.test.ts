@@ -6,7 +6,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreEditor } from '../../../src/score/editor.js';
 import type { ScoreDocument, ScoreEdit } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
+import type { createScoreWorkspace, ScoreCanvasDecoration } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 
@@ -16,6 +16,7 @@ function harness(t: test.TestContext, initial = importScoreDocument(annotatedSco
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  let decoration: ScoreCanvasDecoration = {};
   let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
@@ -24,17 +25,18 @@ function harness(t: test.TestContext, initial = importScoreDocument(annotatedSco
       calls.push({ edits, revision }); await gate;
       try {
         if (failure) throw new Error('Rejected');
-        const result = editor.apply(edits, revision);
+        const result = editor.apply(JSON.parse(JSON.stringify(edits)), revision);
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         if (failureAfterCommit) throw new Error('Reply lost');
-        return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } };
+        return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}) } };
       } catch (reason) { throw new dom.window.Error((reason as Error).message); }
     },
     async history(direction, revision) { editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
   }, canvas(onSelect) {
     const element = dom.window.document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true';
     let xml = '';
-    return { element, async update(document: ScoreDocument, selected: readonly string[]) {
+    return { element, async update(document: ScoreDocument, selected: readonly string[], nextDecoration: ScoreCanvasDecoration = {}) {
+      decoration = JSON.parse(JSON.stringify(nextDecoration));
       if (xml !== document.xml) {
         xml = document.xml; element.replaceChildren();
         for (const note of inspectScoreDocument(document).notes) {
@@ -51,11 +53,11 @@ function harness(t: test.TestContext, initial = importScoreDocument(annotatedSco
     const note = view.element.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!;
     note.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, ...flags })); await view.whenIdle();
   };
-  const control = (label: string) => view.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
+  const control = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? view.element.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : view.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, snapshot, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, snapshot, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -780,4 +782,259 @@ test('Edit retains visible focus and blocks reentry while its command is busy', 
   } finally { gate.resolve(); await h.view.whenIdle(); }
   assert.equal(trigger.disabled, false); assert.equal(trigger.getAttribute('aria-disabled'), 'false');
   assert.equal(h.dom.window.document.activeElement, elsewhere);
+});
+
+test('annotation context creates words through canonical feedback and restores note selection with Undo', async t => {
+  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  await h.clickNote(note.id); h.control('Add annotation…').click();
+  change(h, 'annotation-text', '柔和地'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const words = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'words' && value.text === '柔和地')!;
+  assert.ok(words); assert.equal(h.view.selection().length, 0);
+  change(h, 'annotation-text', 'cantabile'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === words.id)?.kind, 'words');
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-text]')!.value, '柔和地');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.ok(h.view.selection().includes(note.id));
+  h.control('Redo').click(); await h.view.whenIdle(); assert.equal(h.view.selection().length, 0);
+});
+
+test('annotation drafts survive locale pushes and IME while external revisions require fresh fields', async t => {
+  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click();
+  const input = change(h, 'annotation-text', '未完成');
+  input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+  h.view.update(h.snapshot()); h.view.translate(); assert.equal(input.value, '未完成'); assert.equal(h.calls.length, 0);
+  const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0); h.view.update(h.snapshot());
+  h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  h.control('Reload annotation fields').click(); change(h, 'annotation-text', '新字段'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.calls[0]!.revision, 1);
+});
+
+async function chooseAnnotation(h: ReturnType<typeof harness>, id: string) {
+  h.control('Select annotation…').click();
+  const index = inspectScoreDocument(h.editor.snapshot());
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+  picker.value = String([...index.annotations, ...index.directions].findIndex(value => value.id === id));
+  picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+}
+function annotationCategory(h: ReturnType<typeof harness>, category: string) {
+  const select = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-type]')!;
+  select.value = category; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+}
+
+test('annotation types create dynamics tempo harmony lyric and articulations through one context form', async t => {
+  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  for (const kind of ['dynamics', 'tempo', 'harmony', 'lyric', 'articulation']) {
+    await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, kind);
+    if (kind === 'lyric') { change(h, 'annotation-verse', '2'); change(h, 'annotation-text', '花'); }
+    if (kind === 'articulation') h.view.element.querySelector<HTMLInputElement>('[name=annotation-accent]')!.click();
+    h.control('Apply annotation').click(); await h.view.whenIdle();
+    assert.equal(h.view.element.querySelector('.score-error')!.textContent, '', kind);
+  }
+  const index = inspectScoreDocument(h.editor.snapshot());
+  assert.ok(index.annotations.some(value => value.kind === 'tempo' && value.value?.perMinute === '120'));
+  assert.ok(index.annotations.some(value => value.kind === 'harmony' && value.chords[0]?.root?.step === 'C'));
+  assert.ok(index.annotations.some(value => value.kind === 'lyric' && value.verse === '2' && value.runs[0]?.text === '花'));
+  assert.ok(index.notes.find(value => value.id === note.id)?.articulations.includes('accent'));
+  assert.ok(h.view.selection().includes(note.id));
+});
+
+test('slur endpoint picking uses clicked tie segments and commits once, then deletes and undoes the complete span', async t => {
+  const h = harness(t); await h.view.whenIdle(); const originalIds = new Set(inspectScoreDocument(h.editor.snapshot()).annotations.map(value => value.id)); const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(value => value.kind === 'pitched');
+  await h.clickNote(notes[0]!.id); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
+  h.control('Pick end').click(); await h.clickNote(notes.at(-1)!.id); assert.equal(h.calls.length, 0);
+  h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  const span = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'slur' && !originalIds.has(value.id))!;
+  assert.ok(span); assert.equal(h.view.selection().length, 0);
+  h.control('Delete annotation').click(); await h.view.whenIdle(); assert.ok(!inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.id === span.id));
+  h.control('Undo').click(); await h.view.whenIdle(); assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.id === span.id));
+  assert.equal(h.view.selection().length, 0);
+});
+
+test('precise wedge positions commit through the domain and type switch or Escape cancels pending endpoints', async t => {
+  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, 'wedge');
+  change(h, 'annotation-end-beat', '3'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const wedge = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'wedge'); assert.ok(wedge);
+  await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, 'slur'); h.control('Pick end').click();
+  annotationCategory(h, 'words'); await h.clickNote(note.id); assert.equal(h.view.element.querySelector('[name=annotation-type]'), null);
+  assert.equal(h.calls.length, 1);
+  h.control('Add annotation…').click(); annotationCategory(h, 'slur'); h.control('Pick end').click(); await h.key('Escape');
+  assert.equal(h.view.element.querySelector('[name=annotation-type]'), null); assert.equal(h.calls.length, 1);
+});
+
+test('canonical marking groups move and delete all owned leaves while a leaf deletion preserves siblings', async t => {
+  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'dolce'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const words = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'words' && value.text === 'dolce')!;
+  assert.ok('directionId' in words); const directionId = words.directionId;
+  await chooseAnnotation(h, directionId); change(h, 'annotation-position-beat', '2'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).directions.find(value => value.id === directionId)!.position.offset, '1');
+  h.control('Delete marking group').click(); await h.view.whenIdle(); assert.ok(!inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.id === words.id));
+  h.control('Undo').click(); await h.view.whenIdle(); assert.ok(inspectScoreDocument(h.editor.snapshot()).directions.some(value => value.id === directionId));
+});
+
+test('annotation cancellation restores selection, failures preserve fields, and read-only cancels an unfinished span', async t => {
+  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  h.control('Add annotation…').click(); change(h, 'annotation-text', 'draft'); h.control('Cancel annotation').click(); await h.view.whenIdle(); assert.ok(h.view.selection().includes(note.id));
+  h.control('Add annotation…').click(); change(h, 'annotation-text', 'retry'); h.reject(); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-text]')!.value, 'retry'); assert.equal(h.editor.snapshot().revision, 0);
+  annotationCategory(h, 'slur'); h.control('Pick end').click(); h.view.setReadOnly(true); await h.view.whenIdle(); assert.equal(h.view.element.querySelector('[name=annotation-type]'), null);
+});
+
+test('editing one lyric field preserves imported runs and unchanged Apply emits no command', async t => {
+  const original = annotatedScore.replace('<lyric number="1"><syllabic>single</syllabic><text>été</text></lyric>', '<lyric id="complex-lyric" number="1"><syllabic>single</syllabic><text font-style="italic">青</text><elision> </elision><syllabic>single</syllabic><text font-weight="bold">山</text><extend type="start"/></lyric>');
+  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'complex-lyric');
+  h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  change(h, 'annotation-verse', '2'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'update-annotation', annotationId: 'complex-lyric', change: { kind: 'lyric', verse: '2' } }]);
+  const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === 'complex-lyric'); assert.ok(lyric?.kind === 'lyric'); assert.deepEqual(lyric.runs.map(value => value.text), ['青', '山']);
+  const xml = new h.dom.window.DOMParser().parseFromString(h.editor.snapshot().xml, 'application/xml');
+  assert.equal(xml.querySelector('lyric text')!.getAttribute('font-style'), 'italic'); assert.equal(xml.querySelectorAll('lyric text')[1]!.getAttribute('font-weight'), 'bold');
+  change(h, 'annotation-run-1', '水'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.equal((inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === 'complex-lyric') as { runs: { text: string }[] }).runs[1]!.text, '水');
+});
+
+test('newer annotation fields survive an admitted edit and require reloading against the new revision', async t => {
+  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'first');
+  const gate = Promise.withResolvers<void>(); h.setGate(gate.promise); h.control('Apply annotation').click();
+  change(h, 'annotation-text', 'second'); gate.resolve(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-text]')!.value, 'second');
+  assert.equal(h.control('Apply annotation').disabled, true); assert.equal(h.control('Reload annotation fields').hidden, false);
+});
+
+test('unpaired endpoints resolve by explicit endpoint IDs and remain independently deletable', async t => {
+  const original = annotatedScore.replace('<slur type="start" number="1"/>', '<slur id="unpaired-start" type="start" number="1"/>').replace('<slur type="stop" number="1"/>', '<slur id="unpaired-stop" type="stop" number="2"/>');
+  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'unpaired-start');
+  change(h, 'annotation-end-endpoint', 'unpaired-stop'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'slur' && value.id === 'unpaired-start'));
+  h.control('Undo').click(); await h.view.whenIdle(); await chooseAnnotation(h, 'unpaired-stop'); h.control('Delete endpoint').click(); await h.view.whenIdle();
+  assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'endpoint' && value.id === 'unpaired-start'));
+  assert.ok(!inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.id === 'unpaired-stop'));
+});
+
+test('lyric articulation and slur creation use the actual clicked segment of a tied sustain', async t => {
+  const h = harness(t, tiedScore()); await h.view.whenIdle();
+  for (const kind of ['lyric', 'articulation', 'slur']) {
+    await h.clickNote('end'); h.control('Add annotation…').click(); annotationCategory(h, kind);
+    if (kind === 'lyric') change(h, 'annotation-text', '延');
+    if (kind === 'articulation') h.view.element.querySelector<HTMLInputElement>('[name=annotation-accent]')!.click();
+    if (kind === 'slur') { h.control('Pick end').click(); await h.clickNote('next'); }
+    h.control('Apply annotation').click(); await h.view.whenIdle();
+  }
+  assert.equal((h.calls[0]!.edits[0] as { noteId: string }).noteId, 'end');
+  assert.equal((h.calls[1]!.edits[0] as { noteId: string }).noteId, 'end');
+  assert.equal((h.calls[2]!.edits[0] as { annotation: { startNoteId: string } }).annotation.startNoteId, 'end');
+  const index = inspectScoreDocument(h.editor.snapshot()); assert.ok(!index.notes.find(value => value.id === 'start')!.articulations.includes('accent'));
+});
+
+test('adding a lyric chooses a free verse and imported note dynamics and harmony groups stay independently editable', async t => {
+  const original = annotatedScore.replace('<articulations>', '<dynamics id="note-dynamic"><p/><other-dynamics font-style="italic">subito</other-dynamics></dynamics><articulations>')
+    .replace('<direction placement="above">', '<harmony id="stacked-harmony"><root><root-step>C</root-step></root><kind>major</kind><root><root-step>G</root-step></root><kind text="custom">dominant</kind><degree><degree-value>9</degree-value><degree-alter>1</degree-alter><degree-type>add</degree-type></degree></harmony><direction placement="above">');
+  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-verse]')!.value, '2'); change(h, 'annotation-text', '山'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'lyric' && value.verse === '1' && value.runs[0]?.text === 'été'));
+  await chooseAnnotation(h, 'note-dynamic'); change(h, 'annotation-dynamic-0', 'f'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const dynamic = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === 'note-dynamic'); assert.ok(dynamic?.kind === 'dynamics' && dynamic.owner.kind === 'note'); assert.deepEqual(dynamic.marks, [{ symbol: 'f' }, { text: 'subito' }]);
+  await chooseAnnotation(h, 'stacked-harmony'); const chord = change(h, 'annotation-chord', '1'); chord.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); change(h, 'annotation-root', 'A'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.at(-1)!.edits)), [{ type: 'update-annotation', annotationId: 'stacked-harmony', change: { kind: 'harmony', chordIndex: 1, root: { step: 'A', alter: 0 } } }]);
+  const harmony = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === 'stacked-harmony'); assert.ok(harmony?.kind === 'harmony'); assert.equal(harmony.chords[0]!.root!.step, 'C'); assert.equal(harmony.chords[1]!.text, 'custom'); assert.equal(harmony.chords[1]!.degrees[0]!.alter, 1);
+});
+
+test('annotation labels translate without resetting fields and an external body update retires a candidate list', async t => {
+  const h = harness(t); await h.view.whenIdle(); const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'lyric')!;
+  await chooseAnnotation(h, lyric.id); const text = change(h, 'annotation-run-0', '保留'); text.focus(); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  assert.equal(text.value, '保留'); assert.equal(h.dom.window.document.activeElement, text); assert.match(h.view.element.querySelector('.score-annotation-properties output[aria-label]')!.textContent!, /歌词/);
+  h.control('Select annotation…').click(); assert.ok(h.view.element.querySelector('[name=annotation-selection]'));
+  h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('[name=annotation-selection]'), null);
+});
+
+test('lyric Apply and continue skips tied continuation, edits the existing verse and preserves ordinary Tab and Undo', async t => {
+  const document = tiedScore(); const editor = createScoreEditor(document);
+  editor.apply([{ type: 'set-lyric', noteId: 'next', verse: '1', text: '旧词' }], 0);
+  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote('start'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
+  const text = change(h, 'annotation-text', '青'); const tab = new h.dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }); text.dispatchEvent(tab);
+  assert.equal(tab.defaultPrevented, false); assert.equal(h.calls.length, 0);
+  h.control('Apply and continue').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-verse]')!.value, '1');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-run-0]')!.value, '旧词');
+  assert.equal(h.control('Apply and continue').disabled, true);
+  change(h, 'annotation-run-0', '山'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const lyrics = inspectScoreDocument(h.editor.snapshot()).annotations.filter(value => value.kind === 'lyric');
+  assert.deepEqual(lyrics.map(value => [value.noteId, value.verse, value.runs[0]?.text]), [['start', '1', '青'], ['next', '1', '山']]);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-run-0]')!.value, '山');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-run-0]')!.value, '旧词');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).annotations.filter(value => value.kind === 'lyric').length, 1);
+});
+
+for (const formal of ['notes', 'annotation'] as const) test(`read-only cancels endpoint decorations and preserves formal ${formal} selection`, async t => {
+  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
+  const span = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'slur')!;
+  if (formal === 'notes') { h.control('Add annotation…').click(); annotationCategory(h, 'slur'); }
+  else await chooseAnnotation(h, span.id);
+  h.control('Pick end').click(); await h.clickNote('next'); assert.ok(h.decoration().endpointNoteIds!.includes('next'));
+  const selection = [...h.view.selection()]; h.view.setReadOnly(true); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('.score-annotation-properties'), null);
+  assert.deepEqual(h.decoration().endpointNoteIds ?? [], []);
+  assert.deepEqual([...h.view.selection()], selection);
+  assert.equal(h.decoration().annotationId, formal === 'annotation' ? span.id : undefined);
+});
+
+test('tempo and harmony labels follow locale while canonical values and imported names stay unchanged', async t => {
+  const h = harness(t); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  h.control('Add annotation…').click(); annotationCategory(h, 'tempo');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-position-part]')!.selectedOptions[0]!.textContent, 'Guitar');
+  const beat = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-beat-unit]')!;
+  assert.equal(beat.selectedOptions[0]!.textContent, '四分音符'); change(h, 'annotation-beat-unit', 'half');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const tempo = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'tempo')!; assert.ok(tempo.kind === 'tempo'); assert.equal(tempo.value!.beat.value, 'half');
+  const heading = h.view.element.querySelector<HTMLOutputElement>('.score-annotation-properties output[aria-label]')!;
+  assert.equal(heading.textContent, '速度'); assert.match(heading.getAttribute('aria-label')!, /二分音符 = 120.*Guitar/);
+  assert.equal(h.control('Apply annotation').textContent, '应用'); assert.equal(h.control('Cancel annotation').textContent, '取消');
+  assert.equal(h.control('Apply annotation').disabled, true); change(h, 'annotation-per-minute', '104'); assert.equal(h.control('Apply annotation').disabled, false);
+  change(h, 'annotation-per-minute', '120'); assert.equal(h.control('Apply annotation').disabled, true);
+  h.dom.window.document.documentElement.lang = 'en'; h.view.translate(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-beat-unit]')!.selectedOptions[0]!.textContent, 'Half'); assert.match(heading.getAttribute('aria-label')!, /Half = 120.*Guitar/);
+  h.control('Add annotation…').click(); annotationCategory(h, 'harmony'); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  change(h, 'annotation-kind', 'minor'); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-kind]')!.selectedOptions[0]!.textContent, '小三和弦');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const harmony = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'harmony')!; assert.ok(harmony.kind === 'harmony'); assert.equal(harmony.chords[0]!.kind, 'minor');
+  assert.match(h.view.element.querySelector('.score-annotation-properties output[aria-label]')!.getAttribute('aria-label')!, /小三和弦.*Guitar/);
+  h.control('Select annotation…').click(); const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+  assert.ok([...picker.options].some(option => /小三和弦.*Guitar/.test(option.textContent!)));
+});
+
+test('slur endpoint summaries show the indexed instrument and complete written pitch as the picked note changes', async t => {
+  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
+  const outputs = () => [...h.view.element.querySelectorAll<HTMLOutputElement>('.score-position-fields output')].map(value => value.textContent!);
+  assert.ok(outputs().some(value => /Guitar.*E4/.test(value))); h.control('Pick end').click(); await h.clickNote('next');
+  assert.ok(outputs().some(value => /Guitar.*F \(\+1\)4/.test(value)));
+  assert.equal(h.calls.length, 0); h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  assert.equal(h.control('Apply annotation').disabled, true);
+});
+
+test('an untouched marking group keeps automatic placement and enables Apply only for its changed position', async t => {
+  const h = harness(t, importScoreDocument(annotatedScore.replace('<direction placement="above">', '<direction>'))); await h.view.whenIdle();
+  const group = inspectScoreDocument(h.editor.snapshot()).directions[0]!; await chooseAnnotation(h, group.id);
+  assert.equal(h.control('Apply annotation').disabled, true); change(h, 'annotation-position-beat', '2'); assert.equal(h.control('Apply annotation').disabled, false);
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'update-direction'); assert.equal(Object.hasOwn(edit, 'placement'), false);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).directions.find(value => value.id === group.id)!.placement, null);
+});
+
+test('lyric extension and syllabic choices retain their musical meanings and canonical values across locale changes', async t => {
+  const h = harness(t); await h.view.whenIdle();
+  const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'lyric')!;
+  await chooseAnnotation(h, lyric.id); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  for (const [value, label] of [['start', '起始'], ['continue', '延续'], ['stop', '终止']] as const) {
+    const control = change(h, 'annotation-extend', value) as HTMLSelectElement;
+    assert.equal(control.selectedOptions[0]!.textContent, label); h.control('Apply annotation').click(); await h.view.whenIdle();
+    const current = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === lyric.id)!;
+    assert.ok(current.kind === 'lyric'); assert.equal(current.extend, value); assert.equal(current.runs[0]!.text, 'été');
+  }
+  const syllable = change(h, 'annotation-syllable-0', 'end') as HTMLSelectElement; assert.equal(syllable.selectedOptions[0]!.textContent, '末音节');
+  h.control('Apply annotation').click(); await h.view.whenIdle();
+  const current = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === lyric.id)!; assert.ok(current.kind === 'lyric'); assert.equal(current.syllabics[0]!.value, 'end');
+  h.dom.window.document.documentElement.lang = 'en'; h.view.translate();
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-extend]')!.selectedOptions[0]!.textContent, 'End extension');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-syllable-0]')!.selectedOptions[0]!.textContent, 'Final syllable');
 });

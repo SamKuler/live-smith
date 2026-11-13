@@ -1,4 +1,4 @@
-import { DOMParser, XMLSerializer, type Document, type Element, type Node } from '@xmldom/xmldom';
+import { DOMImplementation, DOMParser, XMLSerializer, type Document, type Element, type Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
 
 export const MAX_SCORE_XML_CHARACTERS = 32 * 1024 * 1024;
@@ -27,6 +27,12 @@ export function setChildText(parent: Element, name: string, value: string): void
   ensureElement(parent, name).textContent = value;
 }
 
+const idReferences = new Set(['part', 'instrument', 'midi-device', 'midi-instrument', 'play', 'instrument-change', 'instrument-link']);
+export function definesXmlId(element: Element): boolean {
+  return !!element.namespaceURI || !idReferences.has(element.localName!);
+}
+export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
+
 export function parseMusicXml(source: string): Document {
   if (typeof source !== 'string' || !source.trim() || source.length > MAX_SCORE_XML_CHARACTERS) {
     throw new ScoreError('invalid-musicxml', 'MusicXML is empty or exceeds the document size limit.');
@@ -39,7 +45,16 @@ export function parseMusicXml(source: string): Document {
   if (!root || root.localName !== 'score-partwise' || root.namespaceURI) {
     throw new ScoreError('unsupported-musicxml', 'Open a partwise MusicXML score.');
   }
-  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [];
+  root.setAttribute('version', '4.0');
+  const doctype = document.doctype;
+  const standardDoctype = doctype && (
+    /^["']?-\/\/Recordare\/\/DTD MusicXML [0-9.]+ Partwise\/\/EN["']?$/u.test(doctype.publicId) ||
+    /^["']?https?:\/\/(?:www\.)?(?:musicxml\.org|musicxml\.com|recordare\.com)\/(?:[^"']*\/)?partwise\.dtd["']?$/u.test(doctype.systemId)
+  );
+  if (doctype && doctype.name === 'score-partwise' && standardDoctype) {
+    document.replaceChild(new DOMImplementation().createDocumentType('score-partwise', '"-//Recordare//DTD MusicXML 4.0 Partwise//EN"', '"http://www.musicxml.org/dtds/partwise.dtd"', doctype.internalSubset), doctype);
+  }
+  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [], annotations: Element[] = [];
   const pending: Array<{ node: Element; depth: number }> = [{ node: root, depth: 0 }];
   let count = 0;
   while (pending.length) {
@@ -47,8 +62,9 @@ export function parseMusicXml(source: string): Document {
     if (++count > 1_000_000 || depth > 128) throw new ScoreError('invalid-musicxml', 'MusicXML exceeds the document structure limit.');
     const id = node.getAttribute('id');
     if (id) {
-      ids.add(id); uses.set(id, (uses.get(id) ?? 0) + 1);
+      ids.add(id); if (definesXmlId(node)) uses.set(id, (uses.get(id) ?? 0) + 1);
     }
+    if (ANNOTATION_ELEMENTS.has(node.localName!) && node.namespaceURI === root.namespaceURI) annotations.push(node);
     if (node.localName === 'note' && node.namespaceURI === root.namespaceURI) notes.push(node);
     const children = childElements(node);
     for (let index = children.length - 1; index >= 0; index--) pending.push({ node: children[index]!, depth: depth + 1 });
@@ -62,6 +78,11 @@ export function parseMusicXml(source: string): Document {
     }
     while (ids.has(`ls-note-${serial}`)) serial++;
     const id = `ls-note-${serial++}`; ids.add(id); note.setAttribute('id', id);
+  }
+  serial = 1;
+  for (const element of annotations) if (!element.getAttribute('id')) {
+    while (ids.has(`ls-annotation-${serial}`)) serial++;
+    const id = `ls-annotation-${serial++}`; ids.add(id); element.setAttribute('id', id);
   }
   return document;
 }

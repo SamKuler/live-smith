@@ -151,16 +151,14 @@ test('edits find semantic marks across all notation containers', () => {
   assert.equal(note.getElementsByTagName('slur').length, 2);
 });
 
-test('replacing lyric branches preserves formatting and valid syllable structure', () => {
+test('complex lyric branches require explicit IDs and retain their structure on rejected simple edits', () => {
   for (const previous of ['<humming/>', '<laughing/>', '<syllabic>single</syllabic><text font-style="italic" xml:lang="fr">a</text><elision> </elision><syllabic>single</syllabic><text>b</text>']) {
-    const editor = createScoreEditor(importScoreDocument(annotatedScore.replace('<syllabic>single</syllabic><text>été</text>', previous)));
-    editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'new' }], 0);
-    const lyric = element(editor.snapshot().xml, 'melody').getElementsByTagName('lyric')[0]!;
-    assert.equal(lyric.getElementsByTagName('text').length, 1);
-    assert.equal(lyric.getElementsByTagName('text')[0]!.textContent, 'new');
-    assert.equal(lyric.getElementsByTagName('humming').length + lyric.getElementsByTagName('laughing').length + lyric.getElementsByTagName('elision').length, 0);
-    assert.ok(lyric.getElementsByTagName('syllabic').length <= 1);
-    if (previous.includes('italic')) assert.equal(lyric.getElementsByTagName('text')[0]!.getAttribute('xml:lang'), 'fr');
+    const initial = importScoreDocument(annotatedScore.replace('<syllabic>single</syllabic><text>été</text>', previous));
+    const editor = createScoreEditor(initial);
+    assert.throws(() => editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'new' }], 0), /individual text runs/);
+    assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
+    editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: '' }], 0);
+    assert.equal(element(editor.snapshot().xml, 'melody').getElementsByTagName('lyric').length, 0);
   }
 });
 

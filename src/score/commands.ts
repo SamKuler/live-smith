@@ -1,3 +1,5 @@
+import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
+import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, type ScoreEdit } from './types.js';
@@ -17,7 +19,7 @@ const duration: Schema = { type: 'object', additionalProperties: false, required
 const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
-const fields: Record<ScoreEdit['type'], Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
   'set-duration': { noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, duration },
   'split-event': { noteId, offset: rational },
   'insert-event': { position, duration, content: { oneOf: [
@@ -35,10 +37,10 @@ const fields: Record<ScoreEdit['type'], Record<string, Schema>> = {
 /** One schema is consumed by trusted-window admission and model tool declarations. */
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
-  items: { oneOf: Object.entries(fields).map(([type, properties]) => ({
-    type: 'object', additionalProperties: false, required: ['type', ...Object.keys(properties)],
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties)],
     properties: { type: { const: type }, ...properties },
-  })) },
+  }))] },
 };
 const validator = new Validator(SCORE_EDITS_SCHEMA);
 

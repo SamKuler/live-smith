@@ -4,7 +4,7 @@ import { indexMusicXml } from './index.js';
 import { applyScoreEdit } from './operations.js';
 import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import type { SourceSpan } from './source-spans.js';
-import { ScoreError, type ScoreEdit, type ScoreNote } from './types.js';
+import { ScoreError, type ScoreSourceEdit, type ScoreNote } from './types.js';
 
 /** Shared segment ownership; each source backend owns timing, identity allocation and final validation. */
 export function createSourceScoreTransaction<Source>(bindings: Map<string, Source[]>, operations: {
@@ -33,7 +33,7 @@ export function createSourceScoreTransaction<Source>(bindings: Map<string, Sourc
   }
   return {
     bindings: () => bindings,
-    apply(document: Document, edit: ScoreEdit): RhythmEffect {
+    apply(document: Document, edit: ScoreSourceEdit): RhythmEffect {
       if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') {
         const effect = applyRhythmEdit(document, edit, peersFor), after = indexMusicXml(document);
         for (const sustain of effect.sustains) {

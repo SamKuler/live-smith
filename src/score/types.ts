@@ -1,3 +1,4 @@
+import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -50,6 +51,7 @@ export interface ScoreNote {
   kind: 'pitched' | 'rest' | 'unpitched';
   at: string;
   duration: string;
+  articulations: ScoreArticulation[];
   chord: boolean;
   grace: boolean;
   pitch?: WrittenPitch;
@@ -63,7 +65,7 @@ export interface ScoreMeasure {
   meter: ScoreMeter | null;
 }
 export interface ScorePart { id: string; name: string; measures: ScoreMeasure[] }
-export interface ScoreIndex { title: string; parts: ScorePart[]; notes: ScoreNote[] }
+export interface ScoreIndex { title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
 export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
 export type ScoreNoteInput =
@@ -73,7 +75,7 @@ export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter
 export type NoteValue = typeof NOTE_VALUES[number];
 export interface WrittenDuration { value: NoteValue; dots: number }
 export interface ScorePosition { partId: string; measureIndex: number; offset: string; voice: string; staff: number }
-export type ScoreEdit =
+export type ScoreEdit = AnnotationEdit
   | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
   | { type: 'insert-event'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
@@ -84,7 +86,10 @@ export type ScoreEdit =
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }
   | { type: 'set-articulation'; noteId: string; articulation: ScoreArticulation; enabled: boolean };
 
-export interface ScoreEditResult { document: ScoreDocument; selection: string[]; cursor?: ScorePosition }
+export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string }
+export interface ScoreEditResult extends ScoreEditFeedback { document: ScoreDocument }
+export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

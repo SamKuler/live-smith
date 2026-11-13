@@ -1,5 +1,5 @@
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
-import type { ScoreEdit, ScoreEditResult } from '../score/types.js';
+import type { ScoreEdit, ScoreEditFeedback } from '../score/types.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 
 export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
@@ -11,7 +11,7 @@ export interface ToolScoreState {
   editorId: string; sequence: number; draftId: string; workspace: ScoreWorkspaceState;
   saveState: 'saved' | 'unsaved'; published?: ToolScorePublication;
 }
-export type ToolScoreUpdate = ToolScoreState & { edit?: Pick<ScoreEditResult, 'selection' | 'cursor'> };
+export type ToolScoreUpdate = ToolScoreState & { edit?: ScoreEditFeedback };
 export interface ToolScoreDraftSummary {
   draftId: string; title: string; revision: number; updatedAt: string;
   source: ToolMidiScoreSource; toolArtifactId: string; copyNumber: number;

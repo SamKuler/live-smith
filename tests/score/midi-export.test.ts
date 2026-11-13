@@ -274,3 +274,14 @@ test('map conflict indexing services cancellation inside the map-validation stag
   await assert.rejects(validatePlaybackMaps([{...event,pass:Array.from({length:400001},(_,index)=>index+1)}]),/processing budget/u);
   await assert.rejects(validatePlaybackMaps([event,{...event,event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:1000000}}]),/conflicting simultaneous/u);
 });
+
+test('direction offsets affect playback only with sound=yes and child sound offsets own their time', async () => {
+  for (const [offset, nested, expected] of [
+    ['<offset>6</offset>', '', 0], ['<offset sound="no">6</offset>', '', 0], ['<offset sound="yes">6</offset>', '', 0.5],
+    ['<offset sound="yes">6</offset>', '<offset>3</offset>', 0.25], ['<offset sound="no">6</offset>', '<offset sound="no">3</offset>', 0.25],
+  ] as const) {
+    const document=score(measure(attributes+`<direction><direction-type><words>Tempo</words></direction-type>${offset}<sound tempo="60">${nested}</sound></direction>`+note('C',48)));
+    const events=decode(await exportScoreMidi(document)).events.filter(event=>event.type==='setTempo'&&event.microsecondsPerBeat===1000000);
+    assert.deepEqual(events.map(event=>event.q),[expected]);
+  }
+});

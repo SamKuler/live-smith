@@ -82,7 +82,7 @@ async function harness(t: test.TestContext, trackPositioning = false) {
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
   const reply = (request: Request, result: ScoreWindowCommandResult = state()) => socket.receive({ id: request.id, result });
-  const button = (label: string) => dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
+  const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? dom.window.document.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => dom.window.document.querySelector<T>(`[name="${name}"]`)!;
   const note = async (id: string) => { await wait(() => Boolean(dom.window.document.querySelector(`[data-note-id="${id}"]`))); return dom.window.document.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!; };
   const clickNote = async (id: string) => {
@@ -436,4 +436,25 @@ test('Live picker distinguishes identical names by location and follows Chinese 
   assert.equal(h.button('Read Live Clip').textContent, '读取 Live Clip');
   picker.value = 'second-choice'; h.button('Open Clip').click(); const chosen = await h.next('live_import');
   assert.deepEqual(chosen.params, { token: 'second-choice' }); h.reply(chosen);
+});
+
+for (const newerDocument of [false, true]) test(`annotation feedback keeps its exact revision after a ${newerDocument ? 'document' : 'locale'} publication`, async t => {
+  const h = await harness(t); await h.clickNote('melody');
+  h.button('Add annotation…').click(); h.field<HTMLInputElement>('annotation-text').value = 'cantabile'; h.field('annotation-text').dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); h.button('Apply annotation').click();
+  const request = await h.next('edit'); const applied = h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  const result = h.state();
+  if (newerDocument) h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 1);
+  h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
+  h.reply(request, { ...result, edit: { selection: applied.selection, annotationSelection: applied.annotationSelection! } });
+  await wait(() => !h.button('Undo').disabled);
+  const selected = [...h.dom.window.document.querySelectorAll<SVGElement>('[data-annotation-ids][aria-pressed=true]')].some(glyph => (JSON.parse(glyph.dataset.annotationIds!) as string[]).includes(applied.annotationSelection!));
+  assert.equal(selected, !newerDocument);
+  if (newerDocument) { assert.equal((await h.note('melody')).getAttribute('aria-pressed'), 'true'); assert.equal(h.field<HTMLInputElement>('annotation-text').value, 'cantabile'); assert.equal(h.button('Apply annotation').disabled, true); }
+});
+
+test('an explicit reload cancels annotation endpoints even when the saved revision is unchanged', async t => {
+  const h = await harness(t); await h.clickNote('melody'); h.button('Add annotation…').click();
+  const category = h.field<HTMLSelectElement>('annotation-type'); category.value = 'slur'; category.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); h.button('Pick end').click();
+  h.button('Reload saved score').click(); const request = await h.next('reload'); h.reply(request);
+  await wait(() => !h.button('File').disabled); assert.equal(h.dom.window.document.querySelector('[name=annotation-type]'), null);
 });

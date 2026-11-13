@@ -317,7 +317,8 @@ async function readDraftRecord(directory: string, sessionId: string, id: string)
   const summary = parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
   const document = snapshotScoreDocument(parseJson(bytes.subarray(split + 1)));
   if (summary.revision !== document.revision || summary.title !== summarize(sessionId, id, document).title) throw new ScoreDraftStorageError();
-  if (summary.pendingPublication && summary.pendingPublication.sha256 !== serializeScoreDocument(document).sha256) throw new ScoreDraftStorageError();
+  // A publication reservation identifies the stored body before XML admission normalizes it.
+  if (summary.pendingPublication && summary.pendingPublication.sha256 !== hash(bytes.subarray(split + 1))) throw new ScoreDraftStorageError();
   return { summary, document };
 }
 async function readDraftSummary(directory: string, sessionId: string, id: string): Promise<ScoreDraftSummary> {

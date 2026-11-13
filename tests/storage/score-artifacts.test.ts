@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -209,4 +210,49 @@ test('model score provenance accepts the existing bounded model identifier contr
   const source = { kind: 'model', profileId: 'profile', model } as const;
   const artifact = await saveScoreArtifact(h.directory, h.sessionId, { document, label: 'Model score', source });
   assert.deepEqual((await readScoreArtifact(h.directory, h.sessionId, artifact.id)).artifact.source, source);
+});
+
+async function legacyAnnotationArtifact(t:test.TestContext){
+  const h=await setup(t),base=emptyScore(),document={...base,xml:base.xml.replace('version="4.0"','version="3.0"').replace('</attributes>','</attributes><direction><direction-type><words>old annotation</words></direction-type></direction>')};
+  const original=Buffer.from(document.xml),saved=await saveScoreArtifact(h.directory,h.sessionId,{id:'legacy',document,label:'Legacy',source:editorSource,original:{name:'legacy.musicxml',mediaType:'application/vnd.recordare.musicxml+xml',bytes:original}});
+  const bytes=Buffer.from(JSON.stringify(document)),sha256=createHash('sha256').update(bytes).digest('hex'),artifact={...saved,sha256,byteLength:bytes.length};
+  const root=`live-smith-score-artifacts/${h.sessionId}`;
+  await writeStoredBytes(h.directory,`${root}/documents/legacy.json`,bytes,{storage:'file'});
+  await writeStoredBytes(h.directory,`${root}/versions/legacy.json`,Buffer.from(JSON.stringify(artifact)));
+  return {...h,document,bytes,artifact,original,root};
+}
+
+test('legacy canonical artifact bytes reuse the same draft and unchanged publication after annotation admission',async t=>{
+  const h=await legacyAnnotationArtifact(t),first=await openScoreArtifactDraft(h.directory,h.sessionId,h.artifact.id),second=await openScoreArtifactDraft(h.directory,h.sessionId,h.artifact.id);
+  assert.equal(second.summary.id,first.summary.id);
+  const published=await publishScoreDraftVersion(h.directory,h.sessionId,first.summary.id,{expectedRevision:0,label:'Legacy'});assert.equal(published.id,h.artifact.id);
+  assert.deepEqual(await readStoredBytes(h.directory,`${h.root}/documents/legacy.json`),h.bytes);assert.equal((await readScoreArtifact(h.directory,h.sessionId,'legacy')).artifact.sha256,h.artifact.sha256);
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory,h.sessionId,'legacy'))!.bytes,h.original);
+});
+
+test('legacy pending-publication hash verifies its stored body and reconciles the unchanged reserved owner',async t=>{
+  const h=await legacyAnnotationArtifact(t),draft=await openScoreArtifactDraft(h.directory,h.sessionId,'legacy');
+  const key=`live-smith-score-drafts/${h.sessionId}/drafts/${draft.summary.id}.jsonl`;
+  const summary={...draft.summary,pendingPublication:{id:'legacy',label:h.artifact.label,createdAt:h.artifact.createdAt,documentRevision:0,sha256:h.artifact.sha256}};
+  delete summary.lastPublished;
+  const header=Buffer.from(JSON.stringify(summary)+'\n');
+  const altered=Buffer.from(h.bytes.toString().replace('old annotation','changed annotation'));
+  await writeStoredBytes(h.directory,key,Buffer.concat([header,altered]),{storage:'file'});
+  await assert.rejects(reconcileScoreDraftPublication(h.directory,h.sessionId,draft.summary.id),/Saved score draft/);
+  await writeStoredBytes(h.directory,key,Buffer.concat([header,h.bytes]),{storage:'file'});
+  const reconciled=await reconcileScoreDraftPublication(h.directory,h.sessionId,draft.summary.id);assert.equal(reconciled.status,'published');assert.equal(reconciled.artifact!.id,'legacy');
+  const published=await publishScoreDraftVersion(h.directory,h.sessionId,draft.summary.id,{expectedRevision:0,label:'Legacy'});assert.equal(published.id,'legacy');
+  assert.deepEqual(await readStoredBytes(h.directory,`${h.root}/documents/legacy.json`),h.bytes);
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory,h.sessionId,'legacy'))!.bytes,h.original);
+});
+
+test('legacy unpublished reservation clears against verified old body without changing retained original or artifact bytes',async t=>{
+  const h=await legacyAnnotationArtifact(t),draft=await openScoreArtifactDraft(h.directory,h.sessionId,'legacy');
+  const key=`live-smith-score-drafts/${h.sessionId}/drafts/${draft.summary.id}.jsonl`;
+  const summary={...draft.summary,pendingPublication:{id:'old-reserved',label:'Legacy',createdAt:h.artifact.createdAt,documentRevision:0,sha256:h.artifact.sha256,base:{id:'legacy',version:h.artifact.version}}};
+  await writeStoredBytes(h.directory,key,Buffer.concat([Buffer.from(JSON.stringify(summary)+'\n'),h.bytes]),{storage:'file'});
+  const reconciled=await reconcileScoreDraftPublication(h.directory,h.sessionId,draft.summary.id);assert.equal(reconciled.status,'not-published');assert.equal(reconciled.summary.pendingPublication,undefined);
+  const published=await publishScoreDraftVersion(h.directory,h.sessionId,draft.summary.id,{expectedRevision:0,label:'Legacy'});assert.equal(published.id,'legacy');
+  assert.deepEqual(await readStoredBytes(h.directory,`${h.root}/documents/legacy.json`),h.bytes);assert.equal((await readScoreArtifact(h.directory,h.sessionId,'legacy')).artifact.sha256,h.artifact.sha256);
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory,h.sessionId,'legacy'))!.bytes,h.original);
 });

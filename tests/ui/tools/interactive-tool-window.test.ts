@@ -678,8 +678,8 @@ test('shared save notifications refresh SDK history and preserve a valid selecte
   assert.deepEqual(errors, []);
 });
 
-test('Stop quietly retires its pending Run while current algorithm failures remain visible', async t => {
-  const { fixture, dom, button, errors } = await setup(t);
+for (const chinese of [false, true]) test(`Stop quietly retires its pending Run while current algorithm failures remain visible (${chinese ? 'zh-CN' : 'en'})`, async t => {
+  const { fixture, dom, button, errors } = await setup(t, chinese);
   const started = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<import('../../../src/runtime/tool-algorithm-contract.js').ToolAlgorithmJson>();
   t.mock.method(fixture.options.runner, 'run', ({ signal }: Parameters<typeof fixture.options.runner.run>[0]) => {
@@ -687,10 +687,10 @@ test('Stop quietly retires its pending Run while current algorithm failures rema
     started.resolve(); return finish.promise;
   }, { times: 1 });
   button('run').click(); await started.promise;
-  await waitForCondition(() => button('run').textContent === 'Stop');
+  await waitForCondition(() => button('run').textContent === (chinese ? '停止' : 'Stop'));
   button('run').click();
   await waitForCondition(() => fixture.state.snapshot().status === 'idle');
-  await waitForCondition(() => button('run').textContent === 'Run');
+  await waitForCondition(() => button('run').textContent === (chinese ? '运行' : 'Run'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(dom.window.document.getElementById('error')!.textContent, '');
   button('run').click(); await waitForCondition(() => !button('save').disabled);
@@ -877,4 +877,40 @@ test('SDK and trusted parent reject oversized Unicode score edits with the same 
   proxy.postMessage({ jsonrpc: '2.0', id: 999999, method: 'tool/scoreEdit', params: { editorId: opened.editorId, draftId: opened.draftId, expectedRevision: 0, edits } });
   assert.match((await reply).error.message, /1 MiB/);
   assert.equal(editor.getState().workspace.document.revision, 0); editor.dispose();
+});
+
+test('two real SDK score views retain independent annotation selection and publish only their current revision', async t => {
+  const { fixture, dom, errors } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  await Promise.all([first.ready(), second.ready()]);
+  t.after(() => { first.dispose(); second.dispose(); });
+  await waitForCondition(() => Boolean(first.element.querySelector('[data-note-id]')) && Boolean(second.element.querySelector('[data-note-id]')));
+  const other = second.element.querySelector<SVGElement>('[data-note-id]')!; const otherId = other.dataset.noteId!;
+  other.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const viewport = second.element.querySelector<HTMLElement>('.score-canvas-scroll')!; viewport.scrollTop = 42; viewport.scrollLeft = 17;
+  const published = await first.saveVersion(0); assert.equal(published.documentRevision, 0);
+  const status = () => first.element.querySelector<HTMLOutputElement>('.score-file-controls > output')!.textContent!;
+  assert.match(status(), new RegExp(`v${published.version.number}`));
+  const button = (label: string) => label === 'Apply annotation' ? first.element.querySelector<HTMLButtonElement>('[data-score-action=apply-annotation]')! : first.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  button('Add annotation…').click();
+  const text = first.element.querySelector<HTMLInputElement>('[name=annotation-text]')!; text.value = 'cantabile'; text.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 1 && second.getState().workspace.document.revision === 1 && Boolean(first.element.querySelector('[data-annotation-id][aria-pressed=true]')));
+  const selected = first.element.querySelector<SVGElement>('[data-annotation-id][aria-pressed=true]')!.dataset.annotationId!;
+  assert.equal(first.element.querySelector('[data-note-id][aria-pressed=true]'), null);
+  assert.equal(second.element.querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
+  assert.equal(second.element.querySelector('[data-annotation-id][aria-pressed=true]'), null);
+  assert.equal(viewport.scrollTop, 42); assert.equal(viewport.scrollLeft, 17); assert.equal(status(), '');
+  const next = await first.saveVersion(1); assert.equal(next.documentRevision, 1); assert.notEqual(next.artifactRef, published.artifactRef); assert.match(status(), new RegExp(`v${next.version.number}`));
+  const changed = first.element.querySelector<HTMLInputElement>('[name=annotation-text]')!; changed.value = 'dolce'; changed.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 2 && second.getState().workspace.document.revision === 2 && !button('Add annotation…').disabled);
+  assert.equal(first.element.querySelector(`[data-annotation-id="${selected}"]`)!.getAttribute('aria-pressed'), 'true');
+  assert.equal(second.element.querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
+  button('Add annotation…').click();
+  const category = first.element.querySelector<HTMLSelectElement>('[name=annotation-type]')!; category.value = 'slur'; category.dispatchEvent(new ui.window.Event('change', { bubbles: true })); button('Pick end').click();
+  await first.reload(); assert.equal(first.element.querySelector('[name=annotation-type]'), null);
+  assert.deepEqual(errors, []);
 });

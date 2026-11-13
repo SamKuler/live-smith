@@ -103,3 +103,9 @@ test('a structure boundary requires current unambiguous identity and rolls back 
   }, pitch('sharp1', 'D')], 0), /ambiguous/);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
 });
+
+test('annotation insertion preserves sustained pitch identity through a temporary unison',()=>{
+  const editor=createScoreEditor(tiedChord());
+  editor.apply([pitch('c1','C',1),{type:'insert-annotation',annotation:{kind:'words',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:1,voice:null},placement:'above',text:'retain identity'}},pitch('sharp1','D')],0);
+  assert.deepEqual(pitches(editor),[['c1',61],['sharp1',62],['c2',61],['sharp2',62]]);
+});

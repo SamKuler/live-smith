@@ -235,3 +235,35 @@ test('the shared native runtime lists and executes score tools with the host-sel
   assert.equal(read.artifact.version.derivedFromId, source); assert.deepEqual(read.artifact.source, h.input.actor);
   assert.deepEqual(live.writes, []); assert.equal(live.song.tempo, 120);
 });
+
+test('model annotation inspection supplies persistent IDs consumed by immutable revision saves',async t=>{
+  const h=await setup(t),saved=await h.save(),id=saved.artifacts![0]!.id;
+  const inspected=JSON.parse((await h.inspect(id,'annotations')).content),directions=JSON.parse((await h.inspect(id,'directions')).content);
+  const lyric=inspected.annotations.find((value:{kind:string})=>value.kind==='lyric');assert.ok(lyric.id);assert.equal(directions.directions[0].sound.tempo,'92');
+  const result=await h.save({revisionOf:id,expectedRevision:inspected.documentRevision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'秋天'}]}}]});
+  assert.equal(result.failed,undefined,result.content);const next=result.artifacts![0]!.id;
+  const read=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,next);assert.equal(read.document.revision,inspected.documentRevision+1);
+  const updated=JSON.parse((await h.inspect(next,'annotations')).content).annotations.find((value:{id:string})=>value.id===lyric.id);assert.equal(updated.runs[0].text,'秋天');
+  assert.equal(JSON.parse((await h.inspect(id,'annotations')).content).annotations.find((value:{id:string})=>value.id===lyric.id).runs[0].text,'été');
+  const failed=await h.save({revisionOf:next,expectedRevision:read.document.revision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'bad'}],actor:'injected'}}]});assert.equal(failed.failed,true);assert.equal((await listScoreArtifacts(h.input.storageDirectory,h.input.sessionId)).artifacts.length,2);
+});
+
+test('annotation pages retain complete item boundaries and explicitly omit oversized values with XML recovery',async t=>{
+  const h=await setup(t),text='歌🎵'.repeat(3500),large='大'.repeat(18000);
+  const xml=annotatedScore.replace('<words font-style="italic">let ring</words>',`<words id="one">${text}</words><words id="two">${text}</words><words id="large">${large}</words>`);
+  const saved=await h.save({label:'Long lyrics',xml}),id=saved.artifacts![0]!.id;
+  let offset=0;const entries:any[]=[];const pages:any[]=[];
+  do{const page=JSON.parse((await h.inspect(id,'annotations',{offset,limit:256})).content);pages.push(page);entries.push(...page.annotations);if(page.nextOffset===undefined)break;assert.ok(page.nextOffset>offset);offset=page.nextOffset;}while(true);
+  assert.equal(entries.find(value=>value.id==='one').text,text);assert.equal(entries.find(value=>value.id==='two').text,text);const omitted=entries.find(value=>value.contentOmitted);assert.ok(omitted);assert.equal(omitted.read.section,'xml');assert.ok(pages.length>1);
+  let reconstructed='',xmlOffset=0;
+  do{const page=JSON.parse((await h.inspect(id,'xml',{offset:xmlOffset,limit:16384})).content);reconstructed+=page.xml;if(page.nextOffset===undefined)break;xmlOffset=page.nextOffset;}while(true);
+  assert.equal(reconstructed,(await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,id)).document.xml);assert.ok(reconstructed.includes(large));
+});
+
+test('model annotation revisions retain original file bytes and every source backing field',async t=>{
+  const h=await setup(t),bytes=midiBytes({tracks:[noteTrack({pitch:60})]}),{document}=await importMidiScore(bytes,{title:'Original'});
+  const source=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{document,label:'Original',source:{kind:'editor'},original:{name:'original.mid',mediaType:'audio/midi',bytes}});
+  const saved=await h.save({revisionOf:source.id,expectedRevision:document.revision,edits:[{type:'insert-annotation',annotation:{kind:'words',position:{partId:document.midi!.parts[0]!.partId,measureIndex:0,offset:'1/3',staff:1,voice:null},placement:'above',text:'retain'}}]});
+  assert.equal(saved.failed,undefined,saved.content);const id=saved.artifacts![0]!.id,read=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,id);
+  assert.deepEqual(read.document.midi,document.midi);assert.deepEqual(read.artifact.original,source.original);assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory,h.input.sessionId,id))!.bytes,Buffer.from(bytes));
+});

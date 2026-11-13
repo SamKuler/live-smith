@@ -36,7 +36,7 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   installNotationDom(dom.window);
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); for (const socket of sockets) socket.terminate(); assert.deepEqual(errors, []); });
   const doc = dom.window.document;
-  const button = (label: string) => doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
+  const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? doc.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
   const file = new dom.window.File([annotatedScore], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });
@@ -57,6 +57,16 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   button('Undo').click();
   await waitForScore(() => h.state.snapshot().workspace.document.revision === 2 && h.state.snapshot().saveState === 'saved' && !button('Redo').disabled);
   assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, draftId)).document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
+  button('File').click(); button('Save version').click();
+  await waitForScore(() => h.state.snapshot().draft.published?.documentRevision === 2 && !button('File').disabled);
+  [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!.click(); button('Add annotation…').click(); field<HTMLInputElement>('annotation-text').value = '轻柔地'; field('annotation-text').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  button('Apply annotation').click();
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 3 && h.state.snapshot().saveState === 'saved' && !button('Undo').disabled);
+  const annotation = inspectScoreDocument(h.state.snapshot().workspace.document).annotations.find(value => value.kind === 'words' && value.text === '轻柔地')!;
+  assert.ok(annotation); await waitForScore(() => [...doc.querySelectorAll<SVGElement>('[data-annotation-ids][aria-pressed=true]')].some(glyph => (JSON.parse(glyph.dataset.annotationIds!) as string[]).includes(annotation.id)));
+  assert.equal(doc.querySelector<HTMLElement>('.score-publication-state')!.hidden, true);
+  button('File').click(); button('Save version').click(); await waitForScore(() => h.state.snapshot().draft.published?.documentRevision === 3 && !button('File').disabled);
+  assert.equal(doc.querySelector<HTMLElement>('.score-publication-state')!.hidden, false);
   button('File').click(); button('New score').click(); field<HTMLInputElement>('title').value = 'Second score';
   doc.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
   await waitForScore(() => h.state.snapshot().draft.title === 'Second score' && !button('File').disabled);
@@ -65,6 +75,7 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   drafts.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
   await waitForScore(() => h.state.snapshot().draft.id === draftId && !button('File').disabled);
   assert.equal(doc.title, 'Theme & variation 🎵 — Live Smith');
+  assert.ok(inspectScoreDocument(h.state.snapshot().workspace.document).annotations.some(value => value.id === annotation.id));
   assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
-  assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 2);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 3);
 });

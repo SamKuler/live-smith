@@ -1,7 +1,7 @@
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
-import { SCORE_ARTICULATIONS, ScoreError, type ScoreEdit, type WrittenPitch } from './types.js';
+import { ScoreError, type ScoreSourceEdit, type WrittenPitch } from './types.js';
 import { tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
@@ -72,7 +72,7 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
 }
 
 export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[] }
-export function applyScoreEdit(document: Document, edit: Exclude<ScoreEdit, { type: 'set-duration' | 'insert-event' | 'split-event' }>, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
+export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit, { type: 'set-duration' | 'insert-event' | 'split-event' }>, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -138,41 +138,6 @@ export function applyScoreEdit(document: Document, edit: Exclude<ScoreEdit, { ty
         if (!Number.isSafeInteger(fret) || fret < 0) throw new ScoreError('invalid-edit', 'Choose another string for this pitch.');
         setPitch(peer.element, peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(midi - peer.transpose));
         setTab(peer.element, edit.string, fret);
-      }
-      return;
-    }
-    case 'set-lyric': {
-      if (!edit.verse.trim()) throw new ScoreError('invalid-edit', 'Choose a lyric verse.');
-      let lyric = childElements(note, 'lyric').find(value => (value.getAttribute('number') ?? '1') === edit.verse);
-      if (!edit.text) { if (lyric) note.removeChild(lyric); return; }
-      if (!lyric) { lyric = appendOrderedNoteChild(note, 'lyric'); lyric.setAttribute('number', edit.verse); }
-      const content = childElements(lyric).filter(value => value.namespaceURI === lyric.namespaceURI);
-      const previous = content.filter(value => value.localName === 'text' || value.localName === 'elision').map(value => value.textContent ?? '').join('');
-      if (previous === edit.text) return;
-      const words = child(lyric, 'text') ?? appendElement(lyric, 'text');
-      const leadingSyllabic = content[0]?.localName === 'syllabic' ? content[0] : undefined;
-      for (const value of content) {
-        if (value !== words && value !== leadingSyllabic && ['text', 'elision', 'syllabic', 'humming', 'laughing'].includes(value.localName!)) lyric.removeChild(value);
-      }
-      words.textContent = edit.text;
-      const following = content.find(value => ['extend', 'end-line', 'end-paragraph', 'footnote', 'level'].includes(value.localName!));
-      if (following) lyric.insertBefore(words, following);
-      return;
-    }
-    case 'set-articulation': {
-      if (!SCORE_ARTICULATIONS.includes(edit.articulation)) throw new ScoreError('invalid-edit', 'Choose a supported articulation.');
-      const containers = notationChildren(note, 'articulations');
-      if (edit.enabled) {
-        if (!containers.some(value => child(value, edit.articulation))) {
-          ensureElement(containers[0] ?? appendElement(orderedNoteChild(note, 'notations'), 'articulations'), edit.articulation);
-        }
-      } else {
-        for (const articulations of containers) {
-          for (const value of childElements(articulations, edit.articulation)) articulations.removeChild(value);
-          const notations = articulations.parentNode!;
-          if (!childElements(articulations).length) notations.removeChild(articulations);
-          if (!childElements(notations).length) note.removeChild(notations);
-        }
       }
       return;
     }

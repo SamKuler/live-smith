@@ -559,3 +559,19 @@ test("audio formats requiring conversion fail explicitly without decoding or cha
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
+
+test('a plain text attachment retains its file name while its format label follows the shared locale', async () => {
+  const state = stateFixture(); state.settings.uiLanguage = 'en';
+  const h = await createDialogHarness(state);
+  try {
+    dropOn(h, '#timeline', [new h.window.File(['Continue / Stop / end'], 'Text.md', { type: 'text/plain' })]);
+    await h.settleAttachmentOperation();
+    const chip = () => h.document.querySelector<HTMLElement>('#pendingAttachments .attachment-chip-label')!;
+    assert.match(chip().textContent!, /Text\.md · Text/); assert.equal(chip().title, 'Text.md');
+    h.click('#appTab'); h.select('#uiLanguage', 'zh-CN'); await h.settle();
+    assert.match(chip().textContent!, /Text\.md · 文本/); assert.equal(chip().title, 'Text.md');
+    h.select('#uiLanguage', 'en'); await h.settle(); assert.match(chip().textContent!, /Text\.md · Text/);
+    h.click('#agentTab'); h.input('#prompt', 'Summarize the text'); h.click('#sendButton'); await h.settle();
+    assert.equal(h.calls.some(call => call.path === '/send'), true); assert.deepEqual(h.errors, []);
+  } finally { h.close(); }
+});

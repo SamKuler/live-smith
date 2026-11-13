@@ -1,3 +1,6 @@
+import { parseScoreEdits } from './commands.js';
+import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
+import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
 import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
@@ -40,13 +43,22 @@ export function createScoreEditor(initial: ScoreDocument) {
       current(expectedRevision);
       if (!edits.length) return { document: snapshot(), selection: [] };
       const next = parseMusicXml(score.xml);
-      const midiTransaction = score.midi ? createMidiScoreTransaction(score.midi, next) : undefined;
-      const clipTransaction = score.clipSource ? createClipScoreTransaction(score.clipSource, next) : undefined;
-      const sourceTransaction = midiTransaction ?? clipTransaction;
+      let midiTransaction: ReturnType<typeof createMidiScoreTransaction> | undefined;
+      let clipTransaction: ReturnType<typeof createClipScoreTransaction> | undefined;
+      let annotationSelection: string | undefined;
       const removedNoteIds = new Set<string>();
       let pitchIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
-      for (const edit of edits) {
+      for (const edit of parseScoreEdits(edits)) {
+        annotationSelection = undefined;
+        if (isAnnotationEdit(edit)) {
+          const feedback = applyAnnotationEdit(next, edit); annotationSelection = feedback.annotationSelection;
+          effect = { removedNoteIds: [], sustains: [], selection: feedback.selection }; continue;
+        }
+        if (score.midi && !midiTransaction) midiTransaction = createMidiScoreTransaction(score.midi, next);
+        if (score.clipSource && !clipTransaction) clipTransaction = createClipScoreTransaction(score.clipSource, next);
+        const sourceTransaction = midiTransaction ?? clipTransaction;
+        const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
         if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
         if (sourceTransaction) effect = sourceTransaction.apply(next, edit);
         else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') {
@@ -67,11 +79,12 @@ export function createScoreEditor(initial: ScoreDocument) {
           const result = applyScoreEdit(next, edit, peers);
           effect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : next.getElementById(edit.noteId) ? [edit.noteId] : [] };
         }
+        if (slurs.length) reconcileRemovedSlurs(next, slurs);
         for (const id of effect.removedNoteIds) removedNoteIds.add(id);
       }
       indexMusicXml(next);
-      const midi = midiTransaction?.finish();
-      const clipSource = clipTransaction?.finish();
+      const midi = midiTransaction?.finish() ?? score.midi;
+      const clipSource = clipTransaction?.finish() ?? score.clipSource;
       const xml = serializeMusicXml(next);
       // Replacing a source note can change its performance while retaining identical notation.
       if (xml !== score.xml || (midi?.performance !== score.midi?.performance && JSON.stringify(midi) !== JSON.stringify(score.midi)) || JSON.stringify(clipSource) !== JSON.stringify(score.clipSource)) {
@@ -79,7 +92,7 @@ export function createScoreEditor(initial: ScoreDocument) {
         history.push(score); future.length = 0;
         score = { ...score, xml, ...(midi ? { midi } : {}), ...(clipSource ? { clipSource } : {}), revision };
       }
-      return { document: snapshot(), selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}) };
+      return { document: snapshot(), selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) };
     },
     undo: (expectedRevision: number) => restore(history, future, expectedRevision),
     redo: (expectedRevision: number) => restore(future, history, expectedRevision),

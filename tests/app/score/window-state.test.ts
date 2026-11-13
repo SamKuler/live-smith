@@ -305,3 +305,10 @@ for (const outcome of ['success', 'unknown', 'rejected'] as const) test(`Library
   assert.equal(committed.total, outcome === 'rejected' ? 0 : 1);
   if (outcome !== 'rejected') assert.deepEqual(await observed[0], [favoriteId ?? committed.entries[0]!.id]);
 });
+
+test('annotation command feedback forwards one persistent selection while background state remains selection-free', async t=>{
+  const h=await harness(t),result=await h.state.operate('edit',{...h.input(),edits:[{type:'insert-annotation',annotation:{kind:'words',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:1,voice:null},placement:'above',text:'dolce'}}]});
+  const annotation=inspectScoreDocument(result.workspace.document).annotations.find(value=>value.kind==='words')!;
+  assert.deepEqual(result.edit,{selection:[],annotationSelection:annotation.id});assert.equal('edit' in h.state.snapshot(),false);
+  const saved=await readScoreDraft(h.directory,h.session.id,result.draft.id);assert.equal(inspectScoreDocument(saved.document).annotations[0]!.id,annotation.id);
+});

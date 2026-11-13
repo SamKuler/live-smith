@@ -1,3 +1,4 @@
+import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
@@ -14,9 +15,34 @@ export interface EngravingGlyph {
   kind: 'modifier' | 'tie';
 }
 
+export interface TempoGlyph { element: Element; expression: InstantaneousTempoExpression }
+interface TempoModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
+
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
-export function selectionEngraver(Engine: typeof OpenSheetMusicDisplay, glyphs: EngravingGlyph[]): typeof OpenSheetMusicDisplay {
+export function selectionEngraver(Engine: typeof OpenSheetMusicDisplay, glyphs: EngravingGlyph[], tempos: TempoGlyph[] = []): typeof OpenSheetMusicDisplay {
   return class extends Engine {
+    override render() {
+      const calculator = this.GraphicSheet.GetCalculator as unknown as { createMetronomeMark(expression: InstantaneousTempoExpression): void };
+      const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
+      tempos.length = 0;
+      calculator.createMetronomeMark = function(expression) {
+        const index = expression.ParentMultiTempoExpression.SourceMeasureParent.measureListIndex;
+        const modifiers = () => (engine.GraphicSheet.MeasureList[index] ?? []).flatMap(measure => (measure as VexFlowMeasure).getVFStave().getModifiers() as unknown as TempoModifier[]);
+        const before = new Set(modifiers());
+        create.call(this, expression);
+        for (const modifier of modifiers().filter(value => !before.has(value) && value.getCategory() === 'stavetempo')) {
+          const draw = modifier.draw;
+          modifier.draw = function(stave, ...args) {
+            const context = stave.getContext(), group = context.openGroup('score-tempo');
+            try { const result = draw.call(this, stave, ...args); if (group instanceof Element) tempos.push({ element: group, expression }); return result; }
+            finally { context.closeGroup(); }
+          };
+          restore.push(() => { modifier.draw = draw; });
+        }
+      };
+      try { super.render(); } catch (error) { tempos.length = 0; throw error; }
+      finally { calculator.createMetronomeMark = create; for (const reset of restore) reset(); }
+    }
     protected override createOrRefreshRenderBackend(pageWidth?: number) {
       super.createOrRefreshRenderBackend(pageWidth);
       const drawer = this.Drawer, drawSheet = drawer.drawSheet;

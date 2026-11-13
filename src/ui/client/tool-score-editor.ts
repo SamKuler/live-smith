@@ -35,7 +35,7 @@ export function createToolScoreEditor(options: {
     fileMenu.button.disabled = !state; fileMenu.setBusy(busy);
     save.hidden = state?.saveState !== 'unsaved'; save.disabled = publish.disabled = reload.disabled = busy || !state;
     cancel.hidden = !exporting; menu.update(Boolean(exporting));
-    status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
+    status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published?.documentRevision === state?.workspace.document.revision && state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
   }
   function apply(next: ToolScoreState) {
     if (disposed || state && next.sequence <= state.sequence) return;
@@ -86,7 +86,7 @@ export function createToolScoreEditor(options: {
       if (!disposed && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...state.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }),
-    reload: () => command('scoreReload', {}),
+    reload: () => { workspace?.cancelAnnotationDraft(); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const next = await command('scoreSaveVersion', { expectedRevision }); if (!next.published) throw new Error('The score version could not be saved.'); return clone(next.published); },
     export: exportFile,
     dispose() { if (disposed) return; disposed = true; exporting?.abort(); unsubscribe?.(); if (state) options.release(state.editorId);

@@ -272,8 +272,10 @@ export async function publishScoreDraftVersion(directory: string | undefined, se
     if (last) {
       await validateBase(directory, sessionId, last);
       const existing = await metadata(directory, sessionId, last.id);
-      if (existing && last.documentRevision === snapshot.document.revision && last.sha256 === snapshot.sha256) {
-        await readRetainedScoreMaterial(directory, keys(sessionId, last.id), existing, options.signal); guard(options)(); return existing;
+      if (existing && last.documentRevision === snapshot.document.revision) {
+        const retained = await readRetainedScoreMaterial(directory, keys(sessionId, last.id), existing, options.signal);
+        // Compare admitted documents while immutable bytes retain their original content identity.
+        if (isDeepStrictEqual(retained.document, snapshot.document)) { guard(options)(); return existing; }
       }
     }
     const pending: ScoreDraftPendingPublication = { id: createStorageId('score'), label: options.label, createdAt: new Date().toISOString(),
@@ -307,7 +309,7 @@ export async function openScoreArtifactDraft(directory: string | undefined, sess
       if (candidate.lastPublished?.id !== artifactId || candidate.revision !== candidate.lastPublished.documentRevision ||
           candidate.lastPublished.sha256 !== artifact.sha256 || candidate.pendingPublication) continue;
       const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, candidate.id, options);
-      if (serializeScoreDocument(draft.document).sha256 === artifact.sha256 && isDeepStrictEqual(draft.summary.original, artifact.original)) return draft;
+      if (isDeepStrictEqual(draft.document, document) && isDeepStrictEqual(draft.summary.original, artifact.original)) return draft;
     }
     const original = await readScoreArtifactOriginal(directory, sessionId, artifactId, options.signal);
     const saved = await createScoreDraftInTransaction(transaction, directory, sessionId, { ...options, id: createStorageId('score-draft'), document,

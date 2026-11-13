@@ -1,0 +1,255 @@
+import type { UiMessageDescriptor } from '../i18n/ui-message.js';
+import type { WrittenDuration, WrittenPitch } from './types.js';
+export type Placement = 'above' | 'below';
+export type Syllabic = 'single' | 'begin' | 'middle' | 'end';
+export interface DirectionPosition {
+  partId: string;
+  measureIndex: number;
+  offset: string;
+  staff: number | null;
+  voice: string | null;
+}
+export type HarmonyPosition = Omit<DirectionPosition, 'voice'>;
+export interface PitchClass {
+  step: WrittenPitch['step'];
+  alter: number;
+}
+export const DYNAMIC_SYMBOLS = ['p', 'pp', 'ppp', 'pppp', 'ppppp', 'pppppp', 'f', 'ff', 'fff', 'ffff', 'fffff', 'ffffff', 'mp', 'mf', 'sf', 'sfp', 'sfpp', 'fp', 'rf', 'rfz', 'sfz', 'sffz', 'fz', 'n', 'pf', 'sfzp'] as const;
+export type DynamicMark = {
+  symbol: typeof DYNAMIC_SYMBOLS[number];
+} | {
+  text: string;
+};
+export const HARMONY_KINDS = ['major', 'minor', 'augmented', 'diminished', 'dominant', 'major-seventh', 'minor-seventh', 'diminished-seventh', 'augmented-seventh', 'half-diminished', 'major-minor', 'major-sixth', 'minor-sixth', 'dominant-ninth', 'major-ninth', 'minor-ninth', 'dominant-11th', 'major-11th', 'minor-11th', 'dominant-13th', 'major-13th', 'minor-13th', 'suspended-second', 'suspended-fourth', 'Neapolitan', 'Italian', 'French', 'German', 'pedal', 'power', 'Tristan', 'other', 'none'] as const;
+export type HarmonyKind = typeof HARMONY_KINDS[number];
+export interface HarmonyDegree {
+  value: number;
+  alter: number;
+  type: 'add' | 'alter' | 'subtract';
+}
+export interface HarmonyChordView {
+  index: number;
+  root: PitchClass | null;
+  numeral: string | null;
+  function: string | null;
+  kind: string;
+  text: string | null;
+  inversion: number | null;
+  bass: PitchClass | null;
+  degrees: HarmonyDegree[];
+}
+export interface AnnotationDiagnostic {
+  code: string;
+  message: UiMessageDescriptor;
+}
+export interface AnnotationBase {
+  id: string;
+  position: DirectionPosition;
+  at: string;
+  placement: Placement | null;
+  editableFields: string[];
+  diagnostics: AnnotationDiagnostic[];
+}
+export type AnnotationOwner = {
+  kind: 'direction';
+  directionId: string;
+} | {
+  kind: 'note';
+  noteId: string;
+};
+export type PointAnnotation = AnnotationBase & ({
+  kind: 'words';
+  directionId: string;
+  text: string;
+} | {
+  kind: 'dynamics';
+  owner: AnnotationOwner;
+  marks: DynamicMark[];
+} | {
+  kind: 'tempo';
+  directionId: string;
+  value: {
+    beat: WrittenDuration;
+    perMinute: string;
+  } | null;
+} | {
+  kind: 'harmony';
+  chords: HarmonyChordView[];
+} | {
+  kind: 'lyric';
+  noteId: string;
+  verse: string;
+  name: string | null;
+  contentKind: 'text' | 'extend' | 'humming' | 'laughing';
+  runs: {
+    index: number;
+    text: string;
+    syllableIndex: number;
+  }[];
+  syllabics: {
+    syllableIndex: number;
+    value: Syllabic | null;
+  }[];
+  elisions: {
+    index: number;
+    text: string;
+  }[];
+  extend: null | 'untyped' | 'start' | 'continue' | 'stop';
+});
+export interface AnnotationEndpoint extends AnnotationBase {
+  kind: 'endpoint';
+  spanKind: 'slur' | 'wedge';
+  type: string;
+  number: number;
+  noteId?: string;
+  directionId?: string;
+  xmlOrder: number;
+  spanId?: string;
+}
+export interface SpanAnnotation extends AnnotationBase {
+  kind: 'slur' | 'wedge';
+  number: number;
+  startEndpointId: string;
+  endEndpointId: string;
+  continueEndpointIds: string[];
+  start: {
+    noteId: string;
+  } | DirectionPosition;
+  end: {
+    noteId: string;
+  } | DirectionPosition;
+  endpoints: AnnotationEndpoint[];
+  shape?: 'crescendo' | 'diminuendo';
+  niente?: boolean;
+}
+export type ScoreAnnotation = PointAnnotation | SpanAnnotation | AnnotationEndpoint;
+export interface ScoreDirection {
+  id: string;
+  position: DirectionPosition;
+  at: string;
+  placement: Placement | null;
+  childIds: string[];
+  otherTypes: string[];
+  hasSound: boolean;
+  hasListening: boolean;
+  sound: {
+    at: string;
+    tempo: string | null;
+    dynamics: string | null;
+  } | null;
+  listening: {
+    at: string;
+  } | null;
+  diagnostics: AnnotationDiagnostic[];
+}
+export type AnnotationInsert = {
+  kind: 'words';
+  position: DirectionPosition;
+  placement: Placement;
+  text: string;
+} | {
+  kind: 'dynamics';
+  position: DirectionPosition;
+  placement: Placement;
+  marks: DynamicMark[];
+} | {
+  kind: 'tempo';
+  position: DirectionPosition;
+  placement: Placement;
+  beat: WrittenDuration;
+  perMinute: string;
+} | {
+  kind: 'harmony';
+  position: HarmonyPosition;
+  placement: Placement;
+  root: PitchClass;
+  kindValue: HarmonyKind;
+  bass: PitchClass | null;
+  degrees: HarmonyDegree[];
+} | {
+  kind: 'slur';
+  startNoteId: string;
+  endNoteId: string;
+  placement: Placement | null;
+} | {
+  kind: 'wedge';
+  start: DirectionPosition;
+  end: DirectionPosition;
+  shape: 'crescendo' | 'diminuendo';
+  placement: Placement;
+  niente: boolean;
+};
+export type AnnotationChange = {
+  kind: 'words';
+  text: string;
+} | {
+  kind: 'dynamics';
+  marks: DynamicMark[];
+} | {
+  kind: 'tempo';
+  beat?: WrittenDuration;
+  perMinute?: string;
+} | {
+  kind: 'harmony';
+  chordIndex: number;
+  root?: PitchClass;
+  kindValue?: HarmonyKind;
+  bass?: PitchClass | null;
+  degrees?: HarmonyDegree[];
+} | {
+  kind: 'slur';
+  startNoteId?: string;
+  endNoteId?: string;
+  placement?: Placement | null;
+} | {
+  kind: 'wedge';
+  start?: DirectionPosition;
+  end?: DirectionPosition;
+  shape?: 'crescendo' | 'diminuendo';
+  placement?: Placement;
+  niente?: boolean;
+} | {
+  kind: 'lyric';
+  verse?: string;
+  runs?: {
+    index: number;
+    text: string;
+  }[];
+  syllabics?: {
+    syllableIndex: number;
+    value: Syllabic | null;
+  }[];
+  extend?: null | 'untyped' | 'start' | 'continue' | 'stop';
+};
+export type AnnotationEdit = {
+  type: 'insert-annotation';
+  annotation: AnnotationInsert;
+} | {
+  type: 'update-annotation';
+  annotationId: string;
+  change: AnnotationChange;
+} | {
+  type: 'delete-annotation';
+  annotationId: string;
+} | {
+  type: 'update-direction';
+  directionId: string;
+  position?: DirectionPosition;
+  placement?: Placement | null;
+} | {
+  type: 'move-harmony';
+  harmonyId: string;
+  position: HarmonyPosition;
+} | {
+  type: 'delete-direction';
+  directionId: string;
+} | {
+  type: 'resolve-annotation-span';
+  kind: 'slur' | 'wedge';
+  startEndpointId: string;
+  endEndpointId: string;
+  continueEndpointIds: string[];
+} | {
+  type: 'delete-annotation-endpoint';
+  endpointId: string;
+};
