@@ -75,7 +75,16 @@ export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter
 export type NoteValue = typeof NOTE_VALUES[number];
 export interface WrittenDuration { value: NoteValue; dots: number }
 export interface ScorePosition { partId: string; measureIndex: number; offset: string; voice: string; staff: number }
+export interface ScoreEventLane { partId: string; voice: string; staff: number }
+export interface ScoreEventLaneMapping { from: ScoreEventLane; to: ScoreEventLane & { instrumentId?: string } }
+export interface ScoreEventTransform {
+  type: 'transform-events'; mode: 'move' | 'copy'; noteIds: string[]; anchorNoteId: string;
+  target: { partId: string; measureIndex: number; offset: string };
+  lanes?: ScoreEventLaneMapping[];
+  pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
+}
 export type ScoreEdit = AnnotationEdit
+  | ScoreEventTransform
   | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
   | { type: 'insert-event'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }

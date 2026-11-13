@@ -28,8 +28,9 @@ export function setChildText(parent: Element, name: string, value: string): void
 }
 
 const idReferences = new Set(['part', 'instrument', 'midi-device', 'midi-instrument', 'play', 'instrument-change', 'instrument-link']);
+export function definesStandardXmlId(element: Element): boolean { return !element.namespaceURI && !idReferences.has(element.localName!); }
 export function definesXmlId(element: Element): boolean {
-  return !!element.namespaceURI || !idReferences.has(element.localName!);
+  return !!element.namespaceURI || definesStandardXmlId(element);
 }
 export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
 

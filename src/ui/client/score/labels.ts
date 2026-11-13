@@ -1,5 +1,24 @@
 import type { HarmonyKind } from '../../../score/annotation-types.js';
-import type { NoteValue, WrittenPitch } from '../../../score/types.js';
+import type { NoteValue, ScorePart, WrittenPitch } from '../../../score/types.js';
+
+function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
+  const source = kind === 'part' ? 'Part {number}' : 'Instrument {number}';
+  return window.LiveSmithI18n?.t(source, { number: String(index + 1) }) ?? source.replace('{number}', String(index + 1));
+}
+
+/** A collision gives the complete visible choice set unique order prefixes. */
+export function disambiguateScoreLabels(labels: readonly string[]): readonly string[] {
+  return new Set(labels).size === labels.length ? labels : labels.map((label, index) => `${index + 1} · ${label}`);
+}
+
+export function scoreNameLabels(kind: 'part' | 'instrument', names: readonly (string | undefined)[]): string[] {
+  return names.map((name, index) => name?.trim() ? name : unnamedScoreLabel(kind, index));
+}
+
+/** Display labels follow document order; identity stays in each option value. */
+export function scorePartLabel(parts: readonly ScorePart[], partId: string): string {
+  return disambiguateScoreLabels(scoreNameLabels('part', parts.map(part => part.name)))[parts.findIndex(part => part.id === partId)]!;
+}
 
 /** Canonical values remain command data; these keys share the score's display vocabulary. */
 export function noteValueLabel(value: NoteValue): string {

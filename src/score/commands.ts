@@ -20,6 +20,14 @@ const position: Schema = { type: 'object', additionalProperties: false, required
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
 const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'transform-events': {
+    mode: { enum: ['move', 'copy'] }, noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, anchorNoteId: noteId,
+    target: { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset'], properties: { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational } },
+    lanes: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, items: { type: 'object', additionalProperties: false, required: ['from', 'to'], properties: Object.fromEntries(['from', 'to'].map(side => [side, {
+      type: 'object', additionalProperties: false, required: ['partId', 'voice', 'staff'], properties: { partId: noteId, voice: noteId, staff: { type: 'integer', minimum: 1 }, ...(side === 'to' ? { instrumentId: noteId } : {}) },
+    }])) } },
+    pitch: { type: 'object', additionalProperties: false, required: ['basis', 'chromatic', 'diatonic'], properties: { basis: { enum: ['sounding', 'written'] }, chromatic: { type: 'number' }, diatonic: { type: 'integer' } } },
+  },
   'set-duration': { noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, duration },
   'split-event': { noteId, offset: rational },
   'insert-event': { position, duration, content: { oneOf: [
@@ -38,7 +46,7 @@ const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties)],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => type !== 'transform-events' || !['lanes', 'pitch'].includes(name))],
     properties: { type: { const: type }, ...properties },
   }))] },
 };

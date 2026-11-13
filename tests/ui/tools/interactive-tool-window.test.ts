@@ -1,3 +1,4 @@
+import { inspectScoreDocument } from '../../../src/score/document.js';
 import { saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { midiBytes, event, noteTrack } from "../../attachments/support/midi-test-helpers.js";
@@ -913,4 +914,34 @@ test('two real SDK score views retain independent annotation selection and publi
   const category = first.element.querySelector<HTMLSelectElement>('[name=annotation-type]')!; category.value = 'slur'; category.dispatchEvent(new ui.window.Event('change', { bubbles: true })); button('Pick end').click();
   await first.reload(); assert.equal(first.element.querySelector('[name=annotation-type]'), null);
   assert.deepEqual(errors, []);
+});
+
+test('the mounted SDK score menu copies into a new measure and keeps its sibling view selection through undo', async t => {
+  const { fixture, dom, errors } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  await Promise.all([first.ready(), second.ready()]);
+  await waitForCondition(() => first.element.querySelectorAll('[data-note-id]').length >= 3 && second.element.querySelectorAll('[data-note-id]').length >= 3);
+  const heads = [...first.element.querySelectorAll<SVGElement>('[data-note-id]')], originalId = heads[0]!.dataset.noteId!, siblingId = heads[1]!.dataset.noteId!;
+  heads[0]!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  second.element.querySelector(`[data-note-id="${siblingId}"]`)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const initial = inspectScoreDocument(first.getState().workspace.document), part = initial.parts.find(part => part.id === initial.notes.find(note => note.id === originalId)!.partId)!;
+  const menu = [...first.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!; menu.click();
+  const copy = first.element.querySelector<HTMLButtonElement>('[data-label="Copy to…"]')!; assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
+  first.element.querySelector<HTMLInputElement>('[name=transform-measure]')!.value = String(part.measures.length + 1);
+  first.element.querySelector<HTMLInputElement>('[name=transform-beat]')!.value = '1';
+  first.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 1 && !first.element.querySelector('.score-transform-properties'));
+  await waitForCondition(() => Boolean(first.element.querySelector('[data-note-id][aria-pressed=true]')));
+  const selected = first.element.querySelector<SVGElement>('[data-note-id][aria-pressed=true]')!.dataset.noteId!;
+  assert.notEqual(selected, originalId); assert.ok(inspectScoreDocument(first.getState().workspace.document).notes.some(note => note.id === originalId));
+  await waitForCondition(() => second.element.querySelector(`[data-note-id="${siblingId}"]`)?.getAttribute('aria-pressed') === 'true');
+  const undo = first.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!; await waitForCondition(() => !undo.disabled); undo.click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 2 && !first.element.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.disabled);
+  await waitForCondition(() => first.element.querySelector(`[data-note-id="${originalId}"]`)?.getAttribute('aria-pressed') === 'true');
+  first.dispose(); second.dispose(); assert.deepEqual(errors, []);
 });

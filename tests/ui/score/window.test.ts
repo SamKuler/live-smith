@@ -458,3 +458,21 @@ test('an explicit reload cancels annotation endpoints even when the saved revisi
   h.button('Reload saved score').click(); const request = await h.next('reload'); h.reply(request);
   await wait(() => !h.button('File').disabled); assert.equal(h.dom.window.document.querySelector('[name=annotation-type]'), null);
 });
+
+test('the trusted score menu copies through one RPC, waits for its receipt and undoes its exact new selection', async t => {
+  const h = await harness(t); await h.clickNote('bass');
+  const editMenu = [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!;
+  editMenu.click(); const copy = h.button('Copy to…'); assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
+  h.field<HTMLInputElement>('transform-measure').value = '2'; h.field<HTMLInputElement>('transform-beat').value = '1';
+  const apply = h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!; apply.click();
+  const request = await h.next('edit'), edits = request.params.edits as Parameters<typeof h.editor.apply>[0];
+  assert.equal(edits.length, 1); assert.equal(edits[0]!.type, 'transform-events'); assert.equal(request.params.expectedRevision, 0);
+  const result = h.editor.apply(edits, 0), broadcast = h.state(); h.socket.receive({ state: broadcast });
+  assert.equal(h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.disabled, true);
+  h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
+  await wait(() => !h.button('Undo').disabled && !h.dom.window.document.querySelector('.score-transform-properties'));
+  await wait(() => h.dom.window.document.querySelector(`[data-note-id="${result.selection[0]}"]`)?.getAttribute('aria-pressed') === 'true');
+  assert.notEqual(result.selection[0], 'bass'); assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === 'bass'));
+  h.button('Undo').click(); const undo = await h.next('history'); h.editor.undo(1); h.reply(undo);
+  await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');
+});

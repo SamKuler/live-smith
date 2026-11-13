@@ -1,4 +1,5 @@
-import { writtenPitchLabel } from './labels.js';
+import { createTransformGeometry } from './transform-geometry.js';
+import { scorePartLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
 import Fraction from 'fraction.js';
@@ -6,11 +7,10 @@ import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusic
 import type { ScoreDocument, ScoreNote } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import { selectionEngraver, type EngravingGlyph, type TempoGlyph } from './engraving-ownership.js';
-import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration } from './workspace.js';
+import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
 
-export interface ScoreCanvasOptions {
+export interface ScoreCanvasOptions extends ScoreCanvasInteractions {
   onFallback?(notes: readonly ScoreNote[]): void;
-  onDragEnd?(event: { noteId: string; deltaX: number; deltaY: number }): void;
 }
 type BeamNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: { getNotes(): VexFlowGraphicalNote['vfnote'][0][] } };
 const importEngraver = () => import('opensheetmusicdisplay');
@@ -35,7 +35,10 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let focusTargets: FocusTarget[] = [];
   const focusByElement = new Map<Element, FocusTarget>();
   const paintOwners = new Map<Element, { ids: Set<string>; all: boolean }>(), painted = new Map<Element, string | null>();
-  let drag: { noteId: string; pointerId: number; startX: number; startY: number; element: SVGElement } | undefined;
+  let geometry: ReturnType<typeof createTransformGeometry> | undefined;
+  let drag: { binding: ScoreHeadBinding; ticket: ScoreTransformTicket; pointerId: number; startX: number; startY: number; grabX: number; grabY: number; element: SVGElement; active: boolean; layout: number; drop?: ScoreTransformDrop | undefined; lastX: number; lastY: number; selectedBefore: Set<string> } | undefined;
+  let dragFrame: number | undefined, layoutGeneration = 0, layoutReady = false;
+  const dragStatus = document.createElement('output'); dragStatus.className = 'score-transform-status'; dragStatus.hidden = true; dragStatus.setAttribute('aria-live', 'polite'); element.append(dragStatus);
   let suppressClick = false;
 
   function restorePaint() { for (const [shape, style] of painted) { if (style === null) shape.removeAttribute('style'); else shape.setAttribute('style', style); } painted.clear(); }
@@ -74,7 +77,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const pitch = note.pitch ? writtenPitchLabel(note.pitch) : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
     const part = source!.index.parts.find(part => part.id === note.partId)!;
     const measure = part.measures[note.measureIndex]!, beat = new Fraction(note.at).sub(measure.at).add(1).toFraction();
-    return `${part.name || part.id} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
+    return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
   }
   function setRoving(id?: string) {
     if (!onSelect) return;
@@ -124,6 +127,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     }
     for (const target of focusTargets) focusByElement.set(target.element, target);
     for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
+    geometry = options.transform ? createTransformGeometry(renderer!, source!, bindings, library) : undefined;
     setRoving(focusId ?? (selected.size ? `note:${[...selected][0]}` : undefined)); paint(); options.onFallback?.(unresolved);
   }
   function matching(target: EventTarget | null): FocusTarget | undefined {
@@ -154,27 +158,60 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   };
   const focusin = (event: FocusEvent) => { const target = matching(event.target); if (target) setRoving(target.key); };
   const pointerdown = (event: PointerEvent) => {
-    const binding = matching(event.target)?.note; if (!binding || event.button !== 0 || drag) return;
     suppressClick = false;
-    drag = { noteId: binding.note.id, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, element: binding.element };
+    const binding = matching(event.target)?.note;
+    if (!binding || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || drag || !options.transform || !geometry || !layoutReady || loadedXml !== current?.xml || element.getAttribute('aria-busy') === 'true') return;
+    suppressClick = false;
+    const ticket = options.transform.begin(binding.note.id, event.altKey ? 'copy' : 'move'); if (!ticket) return;
+    const rect = binding.element.getBoundingClientRect();
+    drag = { binding, ticket, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, grabX: event.clientX - rect.x - rect.width / 2, grabY: event.clientY - rect.y - rect.height / 2, element: binding.element, active: false, layout: layoutGeneration, lastX: event.clientX, lastY: event.clientY, selectedBefore: selected };
     binding.element.setPointerCapture?.(event.pointerId);
   };
+  function previewDrag() {
+    if (!drag || !geometry || drag.layout !== layoutGeneration) return;
+    const current = drag;
+    if (!current.active && Math.hypot(current.lastX - current.startX, current.lastY - current.startY) < 4) return;
+    if (!current.active) { selected = new Set(current.ticket.noteIds); paint(); }
+    current.active = true; suppressClick = true;
+    const drop = geometry.drop(current.ticket, current.binding, current.lastX - current.grabX, current.lastY - current.grabY, Math.abs(current.lastY - current.startY) >= 4);
+    const preview = drop ? options.transform?.preview(current.ticket, drop) : undefined;
+    current.drop = preview ? drop : undefined;
+    dragStatus.hidden = false;
+    if (!preview) { geometry.clear(); dragStatus.textContent = t('Choose a score position, or use Move… for exact destination lanes.'); return; }
+    geometry.paint(preview);
+    const target = preview.target, part = source!.index.parts.find(value => value.id === target.partId)!;
+    const anchor = preview.notes.find(note => note.sourceNoteId === current.ticket.anchorNoteId);
+    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : anchor?.pitch ? writtenPitchLabel(anchor.pitch) : ''}`;
+  }
+  const pointermove = (event: PointerEvent) => {
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    drag.lastX = event.clientX; drag.lastY = event.clientY;
+    if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 4) event.preventDefault();
+    if (dragFrame === undefined) dragFrame = window.requestAnimationFrame(() => { dragFrame = undefined; previewDrag(); });
+  };
+  function finishDrag(notify: boolean) {
+    const previous = drag; drag = undefined;
+    if (dragFrame !== undefined) { window.cancelAnimationFrame(dragFrame); dragFrame = undefined; }
+    if (previous?.active) { selected = previous.selectedBefore; paint(); }
+    geometry?.clear(); dragStatus.hidden = true; dragStatus.textContent = '';
+    if (previous?.element.hasPointerCapture?.(previous.pointerId)) previous.element.releasePointerCapture(previous.pointerId);
+    if (notify && previous) options.transform?.cancel(previous.ticket);
+    return previous;
+  }
   const pointerup = (event: PointerEvent) => {
     if (!drag || event.pointerId !== drag.pointerId) return;
-    const currentDrag = drag; drag = undefined;
-    if (currentDrag.element.hasPointerCapture?.(event.pointerId)) currentDrag.element.releasePointerCapture(event.pointerId);
-    const deltaX = event.clientX - currentDrag.startX, deltaY = event.clientY - currentDrag.startY;
-    if (Math.hypot(deltaX, deltaY) >= 4) { suppressClick = true; options.onDragEnd?.({ noteId: currentDrag.noteId, deltaX, deltaY }); }
+    drag.lastX = event.clientX; drag.lastY = event.clientY; previewDrag();
+    const current = finishDrag(false); if (!current) return;
+    if (current.active && current.drop && current.layout === layoutGeneration) options.transform?.commit(current.ticket, current.drop);
+    else options.transform?.cancel(current.ticket);
   };
-  function cancelDrag() {
-    const currentDrag = drag; drag = undefined; suppressClick = false;
-    if (currentDrag?.element.hasPointerCapture?.(currentDrag.pointerId)) currentDrag.element.releasePointerCapture(currentDrag.pointerId);
-  }
+  function cancelDrag() { finishDrag(true); }
   const pointercancel = (event: PointerEvent) => { if (event.pointerId === drag?.pointerId) cancelDrag(); };
+  const escapeDrag = (event: KeyboardEvent) => { if (event.key === 'Escape' && drag && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancelDrag(); } };
   if (onSelect) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
-  if (options.onDragEnd) {
+  if (options.transform) {
     element.dataset.draggableNotes = 'true';
-    element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointerup', pointerup); element.addEventListener('pointercancel', pointercancel); element.addEventListener('lostpointercapture', pointercancel);
+    element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointermove', pointermove); element.addEventListener('pointerup', pointerup); element.addEventListener('pointercancel', pointercancel); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
   }
   function enqueue(): Promise<void> {
     const ticket = generation;
@@ -184,7 +221,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const color = (name: string) => theme.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
       const key = JSON.stringify([element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
       const reload = current.xml !== loadedXml;
-      if (!reload && key === layoutKey) { paint(); reveal(); return; }
+      if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); return; }
+      cancelDrag(); layoutGeneration++; layoutReady = false;
       const savedFocus = matching(document.activeElement)?.key, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
       canvas.style.minHeight = `${canvas.getBoundingClientRect().height}px`; element.setAttribute('aria-busy', 'true');
       try {
@@ -207,7 +245,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           if (ticket !== generation) return;
           loadedXml = current.xml;
         }
-        restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library);
+        restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         if (savedFocus && (document.activeElement === document.body || element.contains(document.activeElement))) {
           setRoving(savedFocus); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
         }
@@ -225,6 +263,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   function reveal() { if (!decoration.revealAnnotation) return; const glyph = annotationBindings.glyphs.find(value => value.ids.includes(decoration.revealAnnotation!)); glyph?.element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
   const observer = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(() => {
     if (!element.clientWidth || element.clientWidth === previousWidth || disposed || resizeFrame !== undefined) return;
+    cancelDrag(); layoutGeneration++; layoutReady = false;
     resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; void enqueue().catch(() => {}); });
   }) : undefined;
   observer?.observe(element);
@@ -232,9 +271,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     element,
     update(document, ids, nextDecoration = {}) {
       if (disposed) return Promise.resolve();
-      if (current?.xml !== document.xml) generation++;
-      current = document; selected = new Set(ids); decoration = nextDecoration; return enqueue();
+      if (current?.xml !== document.xml || current.revision !== document.revision) { cancelDrag(); generation++; layoutGeneration++; layoutReady = false; }
+      current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
+    cancelInteraction: cancelDrag,
+    focusNote(id) { setRoving(id ? `note:${id}` : undefined); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true }); },
     unresolvedNotes: () => unresolved,
     annotationBindings: () => annotationBindings,
     dispose() {
@@ -243,7 +284,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       cancelDrag();
       restorePaint(); renderer?.dispose(); renderer?.clear(); renderer = undefined;
       element.removeEventListener('click', click); element.removeEventListener('keydown', keydown); element.removeEventListener('focusin', focusin);
-      element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointerup', pointerup); element.removeEventListener('pointercancel', pointercancel); element.removeEventListener('lostpointercapture', pointercancel);
+      element.removeEventListener('pointermove', pointermove); element.removeEventListener('keydown', escapeDrag, true); element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointerup', pointerup); element.removeEventListener('pointercancel', pointercancel); element.removeEventListener('lostpointercapture', pointercancel);
       paintOwners.clear(); focusByElement.clear(); annotationBindings = { glyphs: [], unrendered: [], unresolved: [] }; focusTargets = []; tempos.length = 0; glyphs.length = 0; bindings = []; unresolved = []; drag = undefined; current = undefined; source = undefined; canvas.replaceChildren(); canvas.style.minHeight = '';
     },
   };

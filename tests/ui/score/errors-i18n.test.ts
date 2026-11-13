@@ -82,6 +82,13 @@ test('score editing and import failures retain their meaning in both UI language
   assert.deepEqual(editor.snapshot(), document);
 });
 
+test('event transform diagnostics retain their selected-anchor meaning through the localized error formatter', t => {
+  const check = localization(t), score = createScoreDocument({ title: 'Anchors', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  const notes = inspectScoreDocument(score).notes, editor = createScoreEditor(score);
+  const error = thrown(() => editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [notes[0]!.id], anchorNoteId: notes[1]!.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0));
+  check(error, 'Choose an anchor inside the selected events.', '请选择选区内的定位音符。'); assert.deepEqual(editor.snapshot(), score);
+});
+
 test('window save, conflict and closed-window errors reach the existing localized formatter', async t => {
   const check = localization(t), directory = await mkdtemp(join(tmpdir(), 'score-errors-i18n-'));
   const states: Array<Awaited<ReturnType<typeof createScoreWindowState>>> = [];
@@ -109,4 +116,11 @@ test('window save, conflict and closed-window errors reach the existing localize
   await assert.rejects(first.operate('state', {}), error => {
     check(error, 'This score window has closed. Reopen it to continue.', '乐谱窗口已关闭，请重新打开后继续。'); return true;
   });
+});
+
+test('transform pitch rejection gives an actionable localized reason and preserves the source without internal identifiers', t => {
+  const score = blank(), editor = createScoreEditor(score), id = inspectScoreDocument(score).notes[0]!.id;
+  const error = thrown(() => editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [id], anchorNoteId: id, target: { partId: 'P1', measureIndex: 1, offset: '0' }, pitch: { basis: 'sounding', chromatic: 2, diatonic: 1 } }], 0));
+  localization(t)(error, 'Select pitched notes before applying a pitch interval.', '请先选择有音高的音符，再应用音程。');
+  assert.deepEqual(editor.snapshot(), score); assert.equal(editor.canUndo, false);
 });

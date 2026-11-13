@@ -37,7 +37,7 @@ export type MidiPerformanceEdit =
   | { type: 'update-note'; id: string; pitch?: number; startTick?: number; endTick?: number;
       velocity?: number; channel?: number; trackId?: string }
   | { type: 'insert-note'; trackId: string; pitch: number; startTick: number; endTick: number;
-      velocity: number; channel: number; releaseVelocity?: number }
+      velocity: number; channel: number; releaseVelocity?: number; noteOffEncoding?: 'note-off' | 'note-on-zero' }
   | { type: 'delete-note'; id: string };
 
 export class MidiPerformanceError extends UiMessageError {
@@ -213,7 +213,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
         id = `inserted-${next.nextNoteId++}`;
       } while (eventIndex.has(`${id}-on`) || eventIndex.has(`${id}-off`));
       const on: MidiPerformanceEvent = { id: `${id}-on`, tick: startTick, kind: 'channel', status: 0x90 | channel, data: [pitch, velocity] };
-      const off: MidiPerformanceEvent = { id: `${id}-off`, tick: endTick, kind: 'channel', status: 0x80 | channel, data: [pitch, release] };
+      const off: MidiPerformanceEvent = { id: `${id}-off`, tick: endTick, kind: 'channel', status: (edit.noteOffEncoding === 'note-on-zero' ? 0x90 : 0x80) | channel, data: [pitch, edit.noteOffEncoding === 'note-on-zero' ? 0 : release] };
       track.events.push(on, off); relocated.add(on.id); relocated.add(off.id);
       insertedNoteIds.push(on.id);
       pairs.set(on.id, { note: { id: on.id, onEventId: on.id, offEventId: off.id, trackId: track.id,

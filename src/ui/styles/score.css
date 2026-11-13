@@ -150,3 +150,12 @@
 .score-canvas [data-annotation-ids]:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 3px; }
 .score-note-properties select[name='annotation-selection'] { width: min(40em, 100%); max-width: 100%; }
 .score-annotation-properties button[aria-pressed='true'] { color: var(--color-text); background: var(--color-surface-hover); border-color: var(--color-focus); }
+.score-transform-properties { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); width: 100%; min-width: 0; }
+.score-transform-properties output { color: var(--color-muted); font-size: var(--text-label); overflow-wrap: anywhere; }
+.score-transform-properties select, .score-note-properties select[name='score-snap'] { width: auto; max-width: 100%; }
+.score-transform-properties .score-position-fields > .score-property-group { flex-basis: 100%; }
+.score-transform-properties .score-property-group { max-width: 100%; }
+.score-transform-preview { pointer-events: none; fill: var(--color-accent); fill-opacity: .45; stroke: var(--color-accent); }
+.score-transform-grid { pointer-events: none; stroke: var(--color-accent); stroke-opacity: .2; stroke-width: 1; }
+.score-transform-grid .score-transform-target { stroke-opacity: .9; stroke-width: 2; }
+.score-transform-status { position: sticky; bottom: 0; display: block; width: fit-content; max-width: 100%; padding: var(--spacing-2); background: var(--color-canvas); color: var(--color-text); font-size: var(--text-label); overflow-wrap: anywhere; }

@@ -1038,3 +1038,187 @@ test('lyric extension and syllabic choices retain their musical meanings and can
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-extend]')!.selectedOptions[0]!.textContent, 'End extension');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-syllable-0]')!.selectedOptions[0]!.textContent, 'Final syllable');
 });
+
+function transformScore() {
+  return importScoreDocument('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="melody"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note><note id="answer"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note><note><rest/><duration>2</duration><voice>1</voice><type>half</type></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
+}
+
+test('transform properties move a multi-selection once, retain the clicked anchor and restore view history', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('answer', { ctrlKey: true });
+  const before = h.view.selection();
+  h.control('Move…').click();
+  const form = h.view.element.querySelector<HTMLElement>('.score-transform-properties')!;
+  assert.ok(form); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3');
+  form.querySelector<HTMLButtonElement>('[data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.calls[0]!.edits.length, 1); assert.equal(h.calls[0]!.edits[0]!.type, 'transform-events');
+  const command = h.calls[0]!.edits[0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.equal(command.anchorNoteId, 'answer'); assert.deepEqual(JSON.parse(JSON.stringify(command.target)), { partId: 'P1', measureIndex: 1, offset: '2' });
+  assert.equal(h.editor.snapshot().revision, 1);
+  assert.equal(h.view.element.querySelector('.score-transform-properties'), null);
+  const after = h.view.selection(); h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.view.selection(), before);
+  h.control('Redo').click(); await h.view.whenIdle(); assert.deepEqual(h.view.selection(), after);
+});
+
+test('copy properties preserve the source and select the new occurrence; an unchanged move writes nothing', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody');
+  h.control('Move…').click(); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  h.control('Copy to…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3');
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 1);
+  assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === 'melody'));
+  assert.ok(h.view.selection().length); assert.ok(h.view.selection().every(id => id !== 'melody'));
+});
+
+test('transform fields survive locale and save broadcasts, fail with a correctable draft and expire on XML replacement', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
+  change(h, 'transform-beat', '2/3'); h.view.update(h.snapshot()); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=transform-beat]')!.value, '2/3');
+  change(h, 'transform-beat', '1'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 0); assert.ok(h.view.element.querySelector('.score-transform-properties'));
+  assert.equal(h.view.element.querySelector<HTMLElement>('.score-error')!.hidden, false);
+  h.view.update({ ...h.snapshot(), document: { ...h.editor.snapshot(), xml: h.editor.snapshot().xml.replace('<step>C</step>', '<step>D</step>') } }); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('.score-transform-properties'), null);
+});
+
+test('exact transform pitch fields consume a sounding interval and preserve the draft while its RPC is pending', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const basis = change(h, 'transform-pitch-basis', 'sounding'); basis.dispatchEvent(new h.dom.window.Event('change'));
+  change(h, 'transform-chromatic', '2'); change(h, 'transform-diatonic', '1');
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+  assert.equal(h.calls.length, 1); assert.ok(h.view.element.querySelector<HTMLInputElement>('[name=transform-chromatic]')!.disabled);
+  release(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.midiPitch, 62);
+});
+
+test('multi-lane properties submit exact voice mappings, preserve fractional targets and restore selection on cancel', async t => {
+  const initial = importScoreDocument(transformScore().xml.replace('</measure><measure number="2">', '<backup><duration>4</duration></backup><note id="lower"><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>lower</voice><type>quarter</type></note></measure><measure number="2">'));
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true });
+  const selected = h.view.selection(); h.control('Move…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3/2');
+  change(h, 'transform-voice-0', 'upper'); change(h, 'transform-voice-1', 'bottom');
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1, h.view.element.querySelector('.score-error')!.textContent!);
+  const command = JSON.parse(JSON.stringify(h.calls[0]!.edits[0])) as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.equal(command.target.offset, '1/2'); assert.deepEqual(command.lanes!.map(value => [value.from.voice, value.to.voice]), [['1', 'upper'], ['lower', 'bottom']]);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.view.selection(), selected);
+  h.control('Copy to…').click(); change(h, 'transform-beat', '7/5'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Cancel]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(h.view.selection(), selected); assert.equal(h.calls.length, 1);
+});
+
+test('a destination instrument is chosen by its real ID and duplicate part names remain distinguishable', async t => {
+  const xml = transformScore().xml.replace('</part-list>', '<score-part id="P2"><part-name>Piano</part-name><score-instrument id="target-keys"><instrument-name>Keys</instrument-name></score-instrument><score-instrument id="target-winds"><instrument-name>Winds</instrument-name></score-instrument></score-part></part-list>').replace('</score-partwise>', '<part id="P2"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const part = change(h, 'transform-part-0', 'P2') as HTMLSelectElement; part.dispatchEvent(new h.dom.window.Event('change'));
+  assert.notEqual(part.options[0]!.textContent, part.options[1]!.textContent);
+  const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!; assert.equal(instrument.closest<HTMLLabelElement>('label')!.hidden, false);
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, 0);
+  assert.ok(h.view.element.querySelector('.score-transform-properties')); assert.equal(h.view.element.querySelector<HTMLElement>('.score-error')!.hidden, false);
+  instrument.value = 'target-winds'; h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.partId, 'P2');
+  const doc = new h.dom.window.DOMParser().parseFromString(h.editor.snapshot().xml, 'application/xml');
+  assert.equal(doc.querySelector('[id=melody] > instrument')!.getAttribute('id'), 'target-winds');
+});
+
+test('transform fields preserve native editing and IME, enter submits once and read-only retires the target', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const measure = change(h, 'transform-measure', '2');
+  for (const flags of [{ key: 'Enter', isComposing: true }, { key: 'z', ctrlKey: true }, { key: 'a', ctrlKey: true }]) measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...flags }));
+  assert.equal(h.calls.length, 0);
+  measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  h.control('Copy to…').click(); h.view.setReadOnly(true); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('.score-transform-properties'), null); assert.equal(h.control('Copy to…').disabled, true); assert.equal(h.calls.length, 1);
+});
+
+test('choosing a transform exits note input, and choosing annotation properties retires the transform draft', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Note input').click(); await h.view.whenIdle();
+  assert.equal(h.control('Move…').disabled, false); h.control('Move…').click(); assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  assert.ok(h.view.element.querySelector('.score-transform-properties'));
+  h.control('Add annotation…').click(); await h.view.whenIdle(); assert.equal(h.view.element.querySelector('.score-transform-properties'), null); assert.ok(h.view.element.querySelector('.score-annotation-properties'));
+  assert.equal(h.calls.length, 0);
+});
+
+test('unnamed transform destinations use localized ordinal labels while part and instrument values keep their identities', async t => {
+  const xml = transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name/>').replace('</part-list>', '<score-part id="internal-part-two"><part-name/><score-instrument id="internal-keys"><instrument-name/></score-instrument><score-instrument id="internal-winds"><instrument-name/></score-instrument></score-part></part-list>').replace('</measure><measure number="2">', '<backup><duration>4</duration></backup><note id="lower"><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>lower</voice><type>quarter</type></note></measure><measure number="2">').replace('</score-partwise>', '<part id="internal-part-two"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest measure="yes"/><duration>4</duration></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>');
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true }); h.control('Copy to…').click();
+  const part = h.view.element.querySelector<HTMLSelectElement>('[name=transform-part-0]')!;
+  assert.deepEqual([...part.options].map(option => option.textContent), ['Part 1', 'Part 2']);
+  assert.match(h.view.element.querySelector('.score-transform-properties .score-position-fields output')!.textContent!, /^Part 1 · Voice 1/);
+  part.value = 'internal-part-two'; part.dispatchEvent(new h.dom.window.Event('change'));
+  const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!;
+  assert.deepEqual([...instrument.options].slice(1).map(option => option.textContent), ['Instrument 1', 'Instrument 2']);
+  instrument.value = 'internal-winds'; change(h, 'transform-measure', '2'); change(h, 'transform-voice-0', 'upper');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); await h.view.whenIdle();
+  assert.deepEqual([...part.options].map(option => option.textContent), ['分部 1', '分部 2']); assert.equal(part.value, 'internal-part-two');
+  assert.deepEqual([...instrument.options].slice(1).map(option => option.textContent), ['乐器 1', '乐器 2']); assert.equal(instrument.value, 'internal-winds');
+  assert.match(h.view.element.querySelector('.score-transform-properties .score-position-fields output')!.textContent!, /^分部 1 · 声部 1/);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=transform-voice-0]')!.value, 'upper');
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1);
+  const edit = h.calls[0]!.edits[0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.equal(edit.lanes![0]!.to.partId, 'internal-part-two'); assert.equal(edit.lanes![0]!.to.instrumentId, 'internal-winds');
+});
+
+test('transform properties count logical sustained notes across measure boundaries and retain that count across locale changes', async t => {
+  const xml = '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest/><duration>3</duration></note><note id="start"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/></note></measure><measure number="2"><note id="end"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/></note><note id="next"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note><note><rest/><duration>2</duration></note></measure></part></score-partwise>';
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('end'); h.control('Move…').click();
+  const counter = () => h.view.element.querySelector('.score-transform-properties .score-selection-count')!;
+  assert.equal(counter().textContent, '1 selected'); assert.equal(h.view.selection().length, 2);
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Cancel]')!.click(); await h.clickNote('next', { ctrlKey: true }); h.control('Copy to…').click();
+  assert.equal(counter().textContent, '2 selected'); assert.equal(h.view.selection().length, 3);
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); assert.equal(counter().textContent, '已选 2 项');
+  assert.equal(h.calls.length, 0);
+});
+
+test('final destination labels disambiguate authored names and localized fallbacks as a complete set', async t => {
+  const instruments = ['Instrument 2', '', '乐器 2', '1 · Instrument 2'];
+  const targets = ['internal-part-two', 'internal-part-three', 'internal-part-four'];
+  const names = ['', '分部 2', '1 · Part 2'];
+  const declarations = targets.map((id, i) => `<score-part id="${id}"><part-name>${names[i]}</part-name>${i === 0 ? instruments.map((name, n) => `<score-instrument id="internal-instrument-${n + 1}"><instrument-name>${name}</instrument-name></score-instrument>`).join('') : ''}</score-part>`).join('');
+  const parts = targets.map(id => `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest measure="yes"/><duration>4</duration></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part>`).join('');
+  const xml = transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name>Part 2</part-name>').replace('</part-list>', declarations + '</part-list>').replace('</score-partwise>', parts + '</score-partwise>');
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
+  const part = h.view.element.querySelector<HTMLSelectElement>('[name=transform-part-0]')!;
+  const labels = (select: HTMLSelectElement) => [...select.options].map(option => option.textContent);
+  assert.deepEqual(labels(part), ['1 · Part 2', '2 · Part 2', '3 · 分部 2', '4 · 1 · Part 2']);
+  part.value = [...part.options].find(option => option.textContent === '2 · Part 2')!.value; part.dispatchEvent(new h.dom.window.Event('change'));
+  const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!;
+  assert.deepEqual(labels(instrument).slice(1), ['2 · Instrument 2', '3 · Instrument 2', '4 · 乐器 2', '5 · 1 · Instrument 2']);
+  instrument.value = [...instrument.options].find(option => option.textContent === '3 · Instrument 2')!.value;
+  change(h, 'transform-measure', '2'); change(h, 'transform-voice-0', 'upper');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); await h.view.whenIdle();
+  assert.deepEqual(labels(part), ['1 · Part 2', '2 · 分部 2', '3 · 分部 2', '4 · 1 · Part 2']);
+  assert.deepEqual(labels(instrument).slice(1), ['2 · Instrument 2', '3 · 乐器 2', '4 · 乐器 2', '5 · 1 · Instrument 2']);
+  assert.equal(part.selectedOptions[0]!.textContent, '2 · 分部 2'); assert.equal(part.value, 'internal-part-two');
+  assert.equal(instrument.selectedOptions[0]!.textContent, '3 · 乐器 2'); assert.equal(instrument.value, 'internal-instrument-2');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=transform-measure]')!.value, '2'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=transform-voice-0]')!.value, 'upper');
+  h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1);
+  const command = h.calls[0]!.edits[0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.equal(command.target.partId, 'internal-part-two'); assert.equal(command.lanes![0]!.to.instrumentId, 'internal-instrument-2');
+  const result = inspectScoreDocument(h.editor.snapshot()); assert.deepEqual(result.parts.map(value => value.name), ['Part 2', ...names]);
+  assert.equal(result.notes.find(note => note.id === h.view.selection()[0])!.partId, 'internal-part-two');
+});
+
+for (const locale of ['en', 'zh-CN'] as const) test(`the complete Instrument choices distinguish retained references from identically named instruments in ${locale}`, async t => {
+  const declared = '<score-instrument id="original-instrument"><instrument-name>Original</instrument-name></score-instrument><score-instrument id="english-instrument"><instrument-name>Keep instrument references</instrument-name></score-instrument><score-instrument id="chinese-instrument"><instrument-name>保留乐器归属</instrument-name></score-instrument>';
+  const initial = importScoreDocument(transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name>Piano</part-name>' + declared).replace('</note>', '<instrument id="original-instrument"/></note>'));
+  for (const choice of ['retain', 'declared'] as const) {
+    const h = harness(t, initial); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = locale; h.view.translate(); await h.clickNote('melody'); h.control('Copy to…').click();
+    const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!;
+    const expected = locale === 'en' ? ['1 · Keep instrument references', '2 · Original', '3 · Keep instrument references', '4 · 保留乐器归属'] : ['1 · 保留乐器归属', '2 · Original', '3 · Keep instrument references', '4 · 保留乐器归属'];
+    assert.deepEqual([...instrument.options].map(option => option.textContent), expected);
+    const selectedLabel = expected[choice === 'retain' ? 0 : locale === 'en' ? 2 : 3]!;
+    instrument.value = [...instrument.options].find(option => option.textContent === selectedLabel)!.value;
+    const selectedValue = choice === 'retain' ? '' : locale === 'en' ? 'english-instrument' : 'chinese-instrument'; assert.equal(instrument.value, selectedValue);
+    change(h, 'transform-measure', '2');
+    h.dom.window.document.documentElement.lang = locale === 'en' ? 'zh-CN' : 'en'; h.view.translate(); assert.equal(instrument.value, selectedValue);
+    h.dom.window.document.documentElement.lang = locale; h.view.translate(); assert.equal(instrument.selectedOptions[0]!.textContent, selectedLabel);
+    h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, 1);
+    const command = h.calls[0]!.edits[0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+    assert.equal(command.lanes?.[0]?.to.instrumentId, choice === 'retain' ? undefined : selectedValue);
+    const document = new h.dom.window.DOMParser().parseFromString(h.editor.snapshot().xml, 'application/xml'), copied = h.view.selection()[0]!;
+    assert.equal(document.getElementById(copied)!.querySelector('instrument')!.getAttribute('id'), choice === 'retain' ? 'original-instrument' : selectedValue);
+    assert.equal(document.getElementById('melody')!.querySelector('instrument')!.getAttribute('id'), 'original-instrument');
+    assert.deepEqual([...document.querySelectorAll('score-instrument > instrument-name')].map(node => node.textContent), ['Original', 'Keep instrument references', '保留乐器归属']);
+  }
+});

@@ -1,3 +1,4 @@
+import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
@@ -79,8 +80,8 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   const key = (id: string, key: string, flags: KeyboardEventInit = {}) => {
     const event = new dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...flags }); head(id).dispatchEvent(event); return event;
   };
-  const pointer = (id: string, type: string, x: number, y: number) => {
-    const event = new dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 7 }); head(id).dispatchEvent(event);
+  const pointer = (id: string, type: string, x: number, y: number, flags: MouseEventInit = {}) => {
+    const event = new dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y, ...flags }); Object.defineProperty(event, 'pointerId', { value: 7 }); head(id).dispatchEvent(event);
   };
   const notes = () => globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(staff =>
     staff?.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes as VexFlowGraphicalNote[])) ?? []));
@@ -221,16 +222,36 @@ test('resize bursts schedule one frame, replace DOM once and preserve focused no
   assert.equal(h.head('lower').getAttribute('aria-pressed'), 'true');
 });
 
-test('drag geometry is opt-in and reports the starting canonical identity without selecting on release', async t => {
-  const drags: Array<{ noteId: string; deltaX: number; deltaY: number }> = [];
-  const h = harness(t, { onDragEnd: event => drags.push({ ...event }) }); await h.canvas.update(chord(), []);
-  h.pointer('lower', 'pointerdown', 20, 50); h.pointer('upper', 'pointerup', 22, 15); h.click('lower');
-  assert.deepEqual(drags, [{ noteId: 'lower', deltaX: 2, deltaY: -35 }]); assert.equal(h.selections.length, 0);
-  h.pointer('lower', 'pointerdown', 20, 50); h.pointer('lower', 'pointerup', 20, 50); h.click('lower');
-  assert.deepEqual(h.selections, [{ noteId: 'lower', additive: false, range: false }]);
-  const plain = harness(t); await plain.canvas.update(chord(), []);
-  plain.pointer('lower', 'pointerdown', 20, 50); plain.pointer('upper', 'pointerup', 22, 15); plain.click('lower');
-  assert.equal(plain.selections.length, 1); assert.equal(plain.canvas.element.hasAttribute('data-draggable-notes'), false);
+test('dragging freezes the bound identity, previews without writes and commits one semantic target on release', async t => {
+  const committed: unknown[] = [], cancelled: unknown[] = [], previews: unknown[] = [];
+  const initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>', note('other', 'E'));
+  const doc = { ...initial, xml: initial.xml.replace('<part-name>First</part-name>', '<part-name/>').replace('<part-name>Second</part-name>', '<part-name>Part 1</part-name>') };
+  const ticket = { revision: 0, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move' as const, snap: '1' };
+  const h = harness(t, { transform: {
+    begin(id, mode) { assert.equal(id, 'start'); assert.equal(mode, 'move'); return ticket; },
+    preview(current, drop) { assert.equal(current, ticket); previews.push(drop); return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' } }], preserve: true }; },
+    commit(current, drop) { committed.push({ current, drop }); }, cancel(current) { cancelled.push(current); },
+  } });
+  Object.defineProperty(h.dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), h.dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
+  await h.canvas.update(doc, ['start']);
+  const svg = h.canvas.element.querySelector('svg')!;
+  Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+  Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  const gn = h.notes().find(note => !note.sourceNote.isRest())!, m = gn.parentVoiceEntry.parentStaffEntry.parentMeasure;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(h.head('start'), 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const destination = (m.PositionAndShape.AbsolutePosition.x + m.PositionAndShape.BorderRight - m.endInstructionsWidth - 1) * 10;
+  h.pointer('start', 'pointerdown', x, y);
+  for (const dx of [5, 10, 20]) { h.pointer('start', 'pointermove', x + dx, y); h.flushFrames(); }
+  assert.equal(committed.length, 0); assert.ok(previews.length); assert.ok(h.canvas.element.querySelector('.score-transform-preview'));
+  assert.match(h.canvas.element.querySelector('.score-transform-status')!.textContent!, / · 1 · Part 1 · /);
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.pointer('start', 'pointermove', x + 25, y); h.flushFrames();
+  assert.match(h.canvas.element.querySelector('.score-transform-status')!.textContent!, /分部 1/);
+  h.pointer('start', 'pointerup', destination, y); assert.equal(committed.length, 1); assert.equal(cancelled.length, 0);
+  h.click('start'); assert.equal(h.selections.length, 0); assert.equal(h.canvas.element.querySelector('.score-transform-preview'), null);
+  h.pointer('start', 'pointerdown', x, y); h.pointer('start', 'pointerup', x, y); h.click('start'); assert.equal(h.selections.length, 1);
+  const plain = harness(t); await plain.canvas.update(doc, []); assert.equal(plain.canvas.element.hasAttribute('data-draggable-notes'), false);
 });
 
 test('omitted voices share their explicit MusicXML default and ordinary rests remain selectable', async t => {
@@ -411,4 +432,107 @@ test('failed metronome creation restores its instance hook and a following rende
   h.resize(700); await assert.rejects(h.canvas.update(document, []), /Metronome layout failed/); assert.equal(calculator.createMetronomeMark, failure);
   assert.equal(h.canvas.annotationBindings().glyphs.length, 0); calculator.createMetronomeMark = original;
   await h.canvas.update(document, []); assert.ok(h.canvas.annotationBindings().glyphs.some(value => value.ids.includes('tempo')));
+});
+
+for (const ending of ['Escape', 'pointercancel', 'lostpointercapture', 'permission', 'revision', 'xml', 'resize', 'dispose'] as const) test(`active transform ${ending} clears the preview and commits nothing`, async t => {
+  let cancelled = 0, committed = 0;
+  const doc = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>');
+  const h = harness(t, { transform: {
+    begin() { return { revision: doc.revision, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move', snap: '1' }; },
+    preview(_ticket, drop) { return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' } }], preserve: true }; },
+    commit() { committed++; }, cancel() { cancelled++; },
+  } });
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); await h.canvas.update(doc, ['start']);
+  const svg = h.canvas.element.querySelector('svg')!;
+  Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+  Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  const gn = h.notes().find(note => !note.sourceNote.isRest())!, x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  const head = h.head('start'); Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  let captured = false;
+  head.setPointerCapture = () => { captured = true; }; head.hasPointerCapture = () => captured;
+  head.releasePointerCapture = () => { captured = false; h.pointer('start', 'lostpointercapture', x, y); };
+  h.pointer('start', 'pointerdown', x, y); h.pointer('start', 'pointermove', x + 20, y); h.flushFrames(); assert.ok(h.canvas.element.querySelector('.score-transform-preview'));
+  if (ending === 'Escape') h.key('start', 'Escape');
+  else if (ending === 'permission') h.canvas.cancelInteraction!();
+  else if (ending === 'revision') await h.canvas.update({ ...doc, revision: 1 }, []);
+  else if (ending === 'xml') await h.canvas.update({ ...doc, xml: doc.xml.replace('<step>C</step>', '<step>D</step>') }, []);
+  else if (ending === 'resize') h.resize(700);
+  else if (ending === 'dispose') h.canvas.dispose();
+  else h.pointer('start', ending, x + 20, y);
+  assert.equal(cancelled, 1); assert.equal(committed, 0); assert.equal(captured, false); assert.equal(h.canvas.element.querySelector('.score-transform-preview'), null); assert.equal(h.frames(), ending === 'resize' ? 1 : 0);
+  head.dispatchEvent(new h.dom.window.MouseEvent('pointerup', { bubbles: true })); assert.equal(committed, 0);
+});
+
+test('a pending XML load rejects gestures on the still-visible old head before renderer busy is set', async t => {
+  let began = 0;
+  const h = harness(t, { transform: { begin() { began++; return undefined; }, preview() { return undefined; }, commit() {}, cancel() {} } });
+  const doc = chord(); await h.canvas.update(doc, []);
+  let release!: () => void; h.globals.scoreLoadGate = new Promise<void>(resolve => { release = resolve; });
+  const next = h.canvas.update({ ...doc, revision: 1, xml: doc.xml.replace('<step>C</step>', '<step>D</step>') }, []);
+  h.pointer('lower', 'pointerdown', 20, 50); assert.equal(began, 0);
+  await new Promise(resolve => setTimeout(resolve, 0)); h.pointer('lower', 'pointerdown', 20, 50); assert.equal(began, 0);
+  release(); await next;
+  h.pointer('lower', 'pointerdown', 20, 50); assert.equal(began, 1);
+});
+
+for (const mode of ['move', 'copy'] as const) test(`the real workspace consumes the OSMD ${mode} gesture as one domain command and one history entry`, async t => {
+  const h = harness(t), initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>');
+  const doc = importScoreDocument(initial.xml.replace('</measure></part>', '</measure><measure number="2"><note><rest measure="yes"/><duration>16</duration><voice>1</voice></note></measure></part>'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const head = workspace.element.querySelector<SVGElement>('[data-note-id=start]')!;
+  head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  const snap = workspace.element.querySelector<HTMLSelectElement>('[name=score-snap]')!; snap.value = '1/2'; snap.dispatchEvent(new h.dom.window.Event('change'));
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => !note.sourceNote.isRest())!, x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[1]![0]!;
+  const left = target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth, right = target.PositionAndShape.AbsolutePosition.x + target.PositionAndShape.BorderRight - target.endInstructionsWidth;
+  const destination = (left + (right - left) / 4) * 10;
+  const pointer = (type: string, clientX: number, flags: MouseEventInit = {}) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y, ...flags }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  let captured = false; head.setPointerCapture = () => { captured = true; }; head.hasPointerCapture = () => captured;
+  head.releasePointerCapture = () => { captured = false; pointer('lostpointercapture', destination); };
+  pointer('pointerdown', x, { altKey: mode === 'copy' }); pointer('pointermove', destination - 3); h.flushFrames(); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(calls.length, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle(); assert.equal(calls.length, 1); assert.equal(captured, false);
+  const command = JSON.parse(JSON.stringify(calls[0]![0])); assert.equal(command.type, 'transform-events'); assert.equal(command.mode, mode); assert.equal(command.pitch, undefined); assert.deepEqual(command.target, { partId: 'P1', measureIndex: 1, offset: '1' });
+  const selected = [...workspace.selection()]; assert.ok(selected.length); assert.equal(selected[0] === 'start', mode === 'move');
+  assert.equal(editor.snapshot().revision, 1);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click(); await workspace.whenIdle(); assert.equal(editor.snapshot().xml, doc.xml); assert.deepEqual([...workspace.selection()], ['start']);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.click(); await workspace.whenIdle(); assert.deepEqual([...workspace.selection()], selected);
+});
+
+for (const clef of ['G', 'F', 'C', 'octave', 'TAB', '8va'] as const) test(`production drag geometry uses the effective ${clef} clef or preserves pitch safely`, async t => {
+  const sign = clef === 'F' ? 'F' : clef === 'C' ? 'C' : clef === 'TAB' ? 'TAB' : 'G';
+  const line = sign === 'F' ? 4 : sign === 'C' ? 3 : sign === 'TAB' ? 5 : 2;
+  const customAttributes = `<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>${sign}</sign><line>${line}</line>${clef === 'octave' ? '<clef-octave-change>1</clef-octave-change>' : ''}</clef></attributes>`;
+  const content = `${clef === '8va' ? '<direction><direction-type><octave-shift type="down" size="8"/></direction-type></direction>' : ''}${note('start', 'C', { octave: clef === 'octave' || clef === '8va' ? 5 : 4, ...(clef === 'TAB' ? { extra: '<notations><technical><string>2</string><fret>1</fret></technical></notations>' } : {}) })}<note><rest/><duration>12</duration><voice>1</voice></note>`;
+  const doc = score(content, '', customAttributes), drops: import('../../../src/ui/client/score/workspace.js').ScoreTransformDrop[] = [];
+  const h = harness(t, { transform: {
+    begin() { return { revision: 0, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move', snap: '1' }; },
+    preview(_ticket, drop) { drops.push(drop); return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' }, ...(drop.writtenPitch ? { pitch: drop.writtenPitch } : {}) }], preserve: drop.pitchIntent === 'preserve' }; },
+    commit() {}, cancel() {},
+  } });
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); await h.canvas.update(doc, []);
+  const svg = h.canvas.element.querySelector('svg')!;
+  Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+  Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  const gn = h.notes().find(note => !note.sourceNote.isRest())!, x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(h.head('start'), 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  h.pointer('start', 'pointerdown', x, y); h.pointer('start', 'pointermove', x + 10, y - 5); h.flushFrames();
+  assert.ok(drops.length);
+  if (clef === 'TAB' || clef === '8va') { assert.equal(drops.at(-1)!.pitchIntent, 'preserve'); assert.equal(drops.at(-1)!.writtenPitch, undefined); }
+  else { assert.equal(drops.at(-1)!.writtenPitch!.step, 'D'); assert.equal(drops.at(-1)!.writtenPitch!.octave, clef === 'octave' ? 5 : 4); }
+  h.pointer('start', 'pointercancel', x + 10, y - 5);
 });

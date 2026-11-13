@@ -60,8 +60,9 @@ export function createScoreEditor(initial: ScoreDocument) {
         const sourceTransaction = midiTransaction ?? clipTransaction;
         const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
         if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
+        if (edit.type === 'transform-events') pitchIdentity = undefined;
         if (sourceTransaction) effect = sourceTransaction.apply(next, edit);
-        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') {
+        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
           pitchIdentity = undefined;
           effect = applyRhythmEdit(next, edit);
         } else {

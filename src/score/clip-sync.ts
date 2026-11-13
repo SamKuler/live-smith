@@ -25,7 +25,10 @@ export function createClipScoreTransaction(backing: ClipScoreBacking, document: 
       const source: SourceCell = { current, startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0) };
       sources.push(source); return source;
     },
-    setPitch(source, pitch) { source.current = { ...source.current!, pitch }; },
+    setTarget(source, { partId, pitch }) {
+      if (partId !== backing.partId) throw new ScoreError('invalid-edit', 'The score part has no Clip source destination.');
+      source.current = { ...source.current!, pitch };
+    },
     reshape(source, before, after) {
       const start = new Fraction(after.start).add(origin).add(source.startResidual), end = new Fraction(after.end).add(origin).add(source.endResidual);
       const startChanged = !before || !new Fraction(before.start).equals(after.start);

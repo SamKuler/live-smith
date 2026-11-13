@@ -1,7 +1,16 @@
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
-import { childElements } from './xml.js';
+import { child, childElements, childText } from './xml.js';
 import { ScoreError } from './types.js';
+
+function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
+  const explicit = childElements(note.element, 'instrument').map(element => element.getAttribute('id')!);
+  if (explicit.length) return [...new Set(explicit)].sort();
+  const partList = child(note.element.ownerDocument!.documentElement!, 'part-list');
+  const part = partList && childElements(partList, 'score-part').find(part => part.getAttribute('id') === note.view.partId);
+  const declared = part ? childElements(part, 'score-instrument').map(element => element.getAttribute('id')!) : [];
+  return declared.length <= 1 ? declared : { unspecified: note.view.id };
+}
 
 function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | undefined {
   const sound = childElements(note.element, 'tie').some(tie => tie.getAttribute('type') === type);
@@ -34,12 +43,14 @@ export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex
   const adjacent = new Map(entries.map(note => [note, new Set<IndexedScoreNote>()]));
   const ambiguous = new Set<string>();
   for (const note of entries) {
-    if (note.view.kind !== 'pitched') continue;
+    if (note.view.kind === 'rest') continue;
     for (const type of ['start', 'stop'] as const) {
       const number = tieNumber(note, type);
       if (number === undefined) continue;
       const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
-      const key = JSON.stringify([note.view.partId, note.view.voice, note.view.midiPitch, time, number]);
+      const unpitched = child(note.element, 'unpitched');
+      const pitch = unpitched ? [childText(unpitched, 'display-step'), childText(unpitched, 'display-octave'), percussionInstruments(note)] : note.view.midiPitch;
+      const key = JSON.stringify([note.view.partId, note.view.voice, note.view.kind, pitch, time, number]);
       const boundary = boundaries.get(key) ?? { starts: [], stops: [] };
       boundary[type === 'start' ? 'starts' : 'stops'].push(note); boundaries.set(key, boundary);
     }

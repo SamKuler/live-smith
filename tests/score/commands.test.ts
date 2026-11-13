@@ -37,3 +37,12 @@ test('chord input admits exactly one complete pitched or TAB source', () => {
   ]) assert.throws(() => parseScoreEdits([{ type: 'add-chord-note', noteId: 'root', input }]), /valid score edit/);
   assert.throws(() => parseScoreEdits([{ type: 'add-chord-note', noteId: 'root', pitch: { step: 'E', octave: 4 } }]), /valid score edit/);
 });
+
+test('event transform admission owns optional lane and pitch values while preserving the shared authority boundary', () => {
+  const minimal = { type: 'transform-events', mode: 'copy', noteIds: ['a'], anchorNoteId: 'a', target: { partId: 'P1', measureIndex: 0, offset: '1/2' } };
+  assert.deepEqual(parseScoreEdits([minimal]), [minimal]);
+  const input = { ...minimal, lanes: [{ from: { partId: 'P1', voice: 'v', staff: 1 }, to: { partId: 'P2', voice: 'w', staff: 2, instrumentId: 'I2' } }], pitch: { basis: 'sounding', chromatic: 0.5, diatonic: 0 } };
+  const accepted = parseScoreEdits([input]); input.lanes[0]!.to.voice = 'changed';
+  assert.equal(accepted[0]!.type === 'transform-events' && accepted[0].lanes![0]!.to.voice, 'w');
+  for (const request of [{ ...minimal, mode: 'replace' }, { ...minimal, replaceNoteIds: ['b'] }, { ...minimal, grant: 'old' }, { ...minimal, noteIds: ['a', 'a'] }, { ...minimal, pitch: { basis: 'sounding', chromatic: 1 } }]) assert.throws(() => parseScoreEdits([request]));
+});

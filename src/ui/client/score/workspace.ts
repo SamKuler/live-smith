@@ -1,3 +1,5 @@
+import { createTransformProperties, createScoreSnap } from './transform-properties.js';
+import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
 import { noteValueLabel } from './labels.js';
 import { createAnnotationProperties, annotationLabel, type AnnotationCategory, type AnnotationTarget } from './annotation-properties.js';
 import { createScoreActionMenu } from './action-menu.js';
@@ -5,7 +7,7 @@ import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import Fraction from 'fraction.js';
 import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js';
 import { parseMusicXml } from '../../../score/xml.js';
-import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
+import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
 import { rational } from '../../../score/rhythm-time.js';
@@ -13,11 +15,24 @@ import { firstWritablePosition, notePosition, positionBeatType, positionContext,
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] };
 export interface ScoreCanvasDecoration { annotationId?: string; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export interface ScoreTransformTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string; mode: 'move' | 'copy'; snap: string }
+export interface ScoreTransformDrop { partId: string; measureIndex: number; offset: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' }
+export interface ScoreTransformPreview { target: ScorePosition; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
+export interface ScoreCanvasInteractions {
+  transform?: {
+    begin(noteId: string, mode: 'move' | 'copy'): ScoreTransformTicket | undefined;
+    preview(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): ScoreTransformPreview | undefined;
+    commit(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): void;
+    cancel(ticket: ScoreTransformTicket): void;
+  };
+}
 export interface ScoreCanvas {
   element: HTMLElement;
   update(document: ScoreDocument, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
+  cancelInteraction?(): void;
+  focusNote?(noteId?: string): void;
   dispose(): void;
 }
 export interface ScoreWorkspaceActions {
@@ -30,7 +45,7 @@ export type ScoreWorkspaceUpdate = ScoreWorkspaceState & { edit?: ScoreEditFeedb
 export function createScoreWorkspace(options: {
   initial: ScoreWorkspaceState;
   actions: ScoreWorkspaceActions;
-  canvas(onSelect: (selection: ScoreCanvasSelection) => void): ScoreCanvas;
+  canvas(onSelect: (selection: ScoreCanvasSelection) => void, options?: ScoreCanvasInteractions): ScoreCanvas;
   toolbar?: HTMLElement;
 }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
@@ -74,10 +89,11 @@ export function createScoreWorkspace(options: {
   const positionFields = [field('Part', part), field('Measure', measure), beatField, field('Voice', voice), field('Staff', staff)];
   const durationFields = [field('Length', noteValue), field('Dots', dots)];
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
-  const canvas = options.canvas(select);
+  const canvas = options.canvas(select, { transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag } });
   toolbar.append(heading);
   if (options.toolbar) toolbar.append(options.toolbar);
-  const editMenu = createScoreActionMenu('Edit', [addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const move = button('Move…'), copy = button('Copy to…');
+  const editMenu = createScoreActionMenu('Edit', [move, copy, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -111,6 +127,12 @@ export function createScoreWorkspace(options: {
   let draining: Promise<void> | undefined, inserting = false;
   let entryIntent = 0;
   type ViewPosition = { cursor: ScorePosition | undefined; selection: { kind: 'notes'; ids: string[]; anchor?: string | undefined } | { kind: 'annotation'; id: string } };
+  let snapValue = '1';
+  const snap = createScoreSnap(snapValue, value => { snapValue = value; }); positionContent.append(snap.element);
+  let transformDraft: { ticket: ScoreTransformTicket; prior: ViewPosition; form: ReturnType<typeof createTransformProperties> } | undefined;
+  let dragTicket: ScoreTransformTicket | undefined;
+  let dragPrior: ViewPosition | undefined;
+  let transformSubmitting = false;
   type ViewEdit = { before: ViewPosition; after: ViewPosition };
   const cursorHistory: ViewEdit[] = [], cursorFuture: ViewEdit[] = [];
   let historyRevision = state.document.revision, historyPending: Promise<void> | undefined;
@@ -152,7 +174,7 @@ export function createScoreWorkspace(options: {
     undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    const annotationsActive = !!annotationForm || !annotationPicker.hidden;
+    const annotationsActive = !!annotationForm || !annotationPicker.hidden || !!transformDraft;
     properties.hidden = !annotationsActive && !entering && !notes.length;
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -198,8 +220,10 @@ export function createScoreWorkspace(options: {
       const value = selectionDuration(ties, notes); noteValue.value = value?.value ?? ''; dots.value = String(value?.dots ?? 0); durationKey = nextDurationKey;
     }
     apply.disabled ||= !entering && !pitchChanged(notes) && !durationChanged(notes);
+    if (transformDraft) { addChord.disabled = true; split.disabled = true; remove.disabled = true; }
     addAnnotation.disabled = busy || readOnly || !inputPosition(); chooseAnnotation.disabled = busy || !annotationTargets().length;
-    editMenu.button.disabled = !busy && ![addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
+    editMenu.button.disabled = !busy && ![move, copy, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
@@ -211,6 +235,8 @@ export function createScoreWorkspace(options: {
     if (cursor && staff.max === '0') { staff.disabled = true; if (entering) { apply.disabled = true; insertRest.disabled = true; } }
     if (annotationsActive) for (const node of notePropertyNodes) { node.hidden = true; for (const control of [node, ...node.querySelectorAll('input,select,button')]) if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLButtonElement) control.disabled = true; }
     else { selectedLabel.hidden = false; pitchGroup.hidden = false; durationGroup.hidden = false; apply.hidden = false; }
+    snap.select.value = snapValue;
+    transformDraft?.form.setBusy(busy || readOnly || !!historyPending);
     annotationForm?.setBusy(busy || readOnly || !!historyPending);
     element.setAttribute('aria-busy', String(busy));
   }
@@ -267,6 +293,72 @@ export function createScoreWorkspace(options: {
       catch (reason) { if (!disposed) showError(reason); }
     });
   }
+  function frozenTransform(mode: 'move' | 'copy', anchor = selectedAnchor()): ScoreTransformTicket | undefined {
+    if (!anchor || !indexed.notes.has(anchor)) return;
+    const ids = selectedIds().has(anchor) ? [...selectedIds()] : [...expandSelection([anchor])];
+    return { revision: state.document.revision, xml: state.document.xml, noteIds: ids, anchorNoteId: anchor, mode, snap: snapValue };
+  }
+  function validTicket(ticket: ScoreTransformTicket) { return !disposed && !readOnly && !busy && !historyPending && ticket.revision === state.document.revision && ticket.xml === state.document.xml; }
+  function closeTransform(restore = false) {
+    const previous = transformDraft; transformDraft = undefined; previous?.form.dispose();
+    if (restore && previous) { restorePosition(previous.prior, false); canvas.focusNote?.(previous.prior.selection.kind === 'notes' ? previous.prior.selection.anchor : undefined); }
+  }
+  function cancelDrag() { dragTicket = undefined; dragPrior = undefined; }
+  function cancelInteractions() { canvas.cancelInteraction?.(); cancelDrag(); }
+  function openTransform(mode: 'move' | 'copy') {
+    const ticket = frozenTransform(mode); if (!ticket || !validTicket(ticket)) return;
+    const prior = transformDraft?.prior ?? capturePosition(); cancelInteractions(); closeTransform(); closeAnnotation();
+    entering = false; entryIntent++; inputs.length = 0;
+    const note = indexed.notes.get(ticket.anchorNoteId)!.view, target = notePosition(indexed, note);
+    const edit: ScoreEventTransform = { type: 'transform-events', mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target };
+    const form = createTransformProperties({ index: indexed, edit, snap: snapValue, count: selectedNotes().length, onSnap: value => { snapValue = value; snap.select.value = value; }, onSubmit: submitTransform, onCancel: () => { closeTransform(true); render(); } });
+    transformDraft = { ticket, prior, form }; properties.append(form.element); render(); form.focus();
+  }
+  function unchangedTransform(command: ScoreEventTransform) {
+    if (command.mode !== 'move' || command.lanes?.some(value => JSON.stringify([value.from.partId, value.from.voice, value.from.staff]) !== JSON.stringify([value.to.partId, value.to.voice, value.to.staff]) || value.to.instrumentId)) return false;
+    const anchor = indexed.notes.get(command.anchorNoteId)!.view, original = notePosition(indexed, anchor);
+    if (command.target.partId !== original.partId || command.target.measureIndex !== original.measureIndex || !new Fraction(command.target.offset).equals(original.offset)) return false;
+    return !command.pitch || !command.pitch.chromatic && !command.pitch.diatonic;
+  }
+  function commitTransform(command: ScoreEventTransform, ticket: ScoreTransformTicket, before?: ViewPosition) {
+    if (!validTicket(ticket) || unchangedTransform(command)) return;
+    if (before) restorePosition(before, false);
+    transformSubmitting = true;
+    void run(async () => {
+      const next = await options.actions.edit([command], ticket.revision);
+      if (next.edit && !activeOperation?.invalidated && (next.document.revision === state.document.revision || next.document.revision === ticket.revision + 1)) closeTransform();
+      return next;
+    }).then(accepted => { if (accepted && !disposed) canvas.focusNote?.(selectedAnchor()); }).finally(() => { transformSubmitting = false; if (ticket.revision !== state.document.revision || ticket.xml !== state.document.xml) { closeTransform(); render(); } });
+  }
+  function submitTransform() {
+    if (!transformDraft || !validTicket(transformDraft.ticket)) return;
+    try { commitTransform(transformDraft.form.command(), transformDraft.ticket); } catch (reason) { showError(reason); }
+  }
+  function beginDrag(noteId: string, mode: 'move' | 'copy') {
+    if (entering || annotationForm || !annotationPicker.hidden || transformDraft) return;
+    const ticket = frozenTransform(mode, noteId); if (!ticket || !validTicket(ticket)) return;
+    dragTicket = ticket; dragPrior = capturePosition(); return ticket;
+  }
+  function dragCommand(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): ScoreEventTransform | undefined {
+    const anchor = indexed.notes.get(ticket.anchorNoteId)!.view;
+    const sourceLanes = new Set(ticket.noteIds.map(id => { const note = indexed.notes.get(id)!.view; return JSON.stringify([note.partId, note.voice, note.staff]); }));
+    const crossing = drop.partId !== anchor.partId || drop.staff !== anchor.staff;
+    if (crossing && sourceLanes.size > 1) return;
+    const command: ScoreEventTransform = { type: 'transform-events', mode: ticket.mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target: { partId: drop.partId, measureIndex: drop.measureIndex, offset: drop.offset }, ...(crossing ? { lanes: [{ from: { partId: anchor.partId, voice: anchor.voice, staff: anchor.staff }, to: { partId: drop.partId, voice: anchor.voice, staff: drop.staff } }] } : {}) };
+    if (drop.pitchIntent === 'written' && drop.writtenPitch && ticket.noteIds.every(id => indexed.notes.get(id)!.view.kind === 'pitched')) {
+      const pitch = deriveTransformAnchorPitch(indexed, command, drop.writtenPitch); if (pitch) command.pitch = pitch;
+    }
+    return command;
+  }
+  function previewDrag(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): ScoreTransformPreview | undefined {
+    if (ticket !== dragTicket || !validTicket(ticket)) return;
+    try { const command = dragCommand(ticket, drop); if (!command) return; const projected = projectEventTransform(indexed, command); return { target: projected.anchor.position, notes: projected.notes, ...(command.pitch ? { pitch: command.pitch } : {}), preserve: !command.pitch }; } catch { return; }
+  }
+  function commitDrag(ticket: ScoreTransformTicket, drop: ScoreTransformDrop) {
+    const prior = dragPrior, current = dragTicket; cancelDrag();
+    if (current !== ticket || !validTicket(ticket)) return;
+    try { const command = dragCommand(ticket, drop); if (command) commitTransform(command, ticket, prior); } catch (reason) { showError(reason); }
+  }
   function showError(reason: unknown) {
     error.textContent = t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.'); error.hidden = false;
   }
@@ -280,6 +372,7 @@ export function createScoreWorkspace(options: {
     if (restore && previous) restorePosition(previous, false);
   }
   function openAnnotation(category: AnnotationCategory = 'words', target?: AnnotationTarget, preservePrior = false, initialVerse?: string) {
+    cancelInteractions(); closeTransform();
     const previous = preservePrior ? annotationPrior : capturePosition();
     closeAnnotation(); annotationPrior = previous; annotationRevision = state.document.revision;
     if (entering) { entering = false; entryIntent++; inputs.length = 0; }
@@ -304,7 +397,7 @@ export function createScoreWorkspace(options: {
     properties.append(annotationForm.element); render();
   }
   function chooseAnnotations(ids?: readonly string[]) {
-    closeAnnotation(); annotationPrior = capturePosition(); annotationPicker.hidden = false;
+    cancelInteractions(); closeTransform(); closeAnnotation(); annotationPrior = capturePosition(); annotationPicker.hidden = false;
     const select = document.createElement('select'); select.name = 'annotation-selection'; select.setAttribute('aria-label', t('Select annotation'));
     const prompt = document.createElement('option'); prompt.value = ''; prompt.textContent = t('Select annotation'); select.append(prompt);
     const candidates = annotationTargets().filter(value => !ids || ids.includes(value.id));
@@ -347,7 +440,7 @@ export function createScoreWorkspace(options: {
     }
     if (!indexed.notes.has(hit.noteId)) return;
     if (pickingEndpoint && annotationForm && !annotationStale) { annotationForm.pick(indexed.notes.get(hit.noteId)!.view); render(); return; }
-    closeAnnotation();
+    closeTransform(); closeAnnotation();
     const selected = new Set(selectedIds()), anchor = selectedAnchor();
     if (hit.range && anchor) {
       const ordered = orderedNotes().map(note => note.id), from = ordered.indexOf(anchor), to = ordered.indexOf(hit.noteId);
@@ -379,7 +472,7 @@ export function createScoreWorkspace(options: {
     const tracked = historyRevision === beforeRevision;
     const historyEntry = tracked ? (historyDirection === 'undo' ? cursorHistory : cursorFuture).at(-1) : undefined;
     const active = { revision: beforeRevision, invalidated: false }; activeOperation = active;
-    busy = true; error.hidden = true; refreshControls();
+    cancelInteractions(); busy = true; error.hidden = true; refreshControls();
     const result = (async () => {
       try {
         const next = await operation();
@@ -410,6 +503,7 @@ export function createScoreWorkspace(options: {
     const advanced = next.document.revision !== state.document.revision;
     const replaced = !advanced && next.document.xml !== state.document.xml;
     if (advanced || replaced) {
+      cancelInteractions(); if (!transformSubmitting) closeTransform();
       // State broadcasts can precede the RPC result for this operation.
       const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
@@ -428,7 +522,7 @@ export function createScoreWorkspace(options: {
       } else {
         if (!keepDraft) closeAnnotation();
         const anchor = selectedAnchor();
-        selection = { kind: 'notes', ids: expandSelection(next.edit.selection), anchor: anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
+        selection = { kind: 'notes', ids: expandSelection(next.edit.selection), anchor: next.edit.cursor ? next.edit.selection.find(id => indexed.notes.has(id)) : anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
       }
     } else if (selection.kind === 'notes') selection = { kind: 'notes', ids: expandSelection(selection.ids), ...(selection.anchor && indexed.notes.has(selection.anchor) ? { anchor: selection.anchor } : {}) };
     else if (!uniqueTarget(selection.id)) { selection = { kind: 'notes', ids: new Set() }; }
@@ -467,7 +561,7 @@ export function createScoreWorkspace(options: {
   function toggleEntry(value = !entering) {
     if (readOnly || disposed || (value && (busy || historyPending))) return;
     if (value && !inputPosition()) return;
-    closeAnnotation(); entering = value; entryIntent++; inputs.length = 0;
+    cancelInteractions(); closeTransform(); closeAnnotation(); entering = value; entryIntent++; inputs.length = 0;
     if (entering) {
       cursor ??= inputPosition();
       if (!noteValue.value) { noteValue.value = 'quarter'; dots.value = '0'; }
@@ -504,6 +598,7 @@ export function createScoreWorkspace(options: {
     if (target) edit([!('kind' in target) ? { type: 'delete-direction', directionId: target.id } : target.kind === 'endpoint' ? { type: 'delete-annotation-endpoint', endpointId: target.id } : { type: 'delete-annotation', annotationId: target.id }]);
     else edit(selectedNotes().filter(note => note.kind !== 'rest').map(note => ({ type: 'delete-note', noteId: note.id })));
   };
+  move.addEventListener('click', () => openTransform('move')); copy.addEventListener('click', () => openTransform('copy'));
   addAnnotation.addEventListener('click', () => { openAnnotation(); annotationForm?.focus(); });
   chooseAnnotation.addEventListener('click', () => chooseAnnotations());
   noteList.addEventListener('change', () => { if (noteList.value) select({ noteId: noteList.value, additive: false, range: false }); });
@@ -519,7 +614,7 @@ export function createScoreWorkspace(options: {
   });
   function history(direction: 'undo' | 'redo') {
     if (historyPending || readOnly || disposed) return;
-    closeAnnotation(); inputs.length = 0;
+    cancelInteractions(); closeTransform(true); closeAnnotation(); inputs.length = 0;
     historyPending = (async () => {
       await draining; await mutation;
       if (disposed || readOnly || !(direction === 'undo' ? state.canUndo : state.canRedo)) return;
@@ -529,6 +624,7 @@ export function createScoreWorkspace(options: {
   }
   inputMode.addEventListener('change', () => { preferredMode = inputMode.value as ScoreNoteInput['kind']; refreshControls(); });
   function submitInput() {
+    if (transformDraft) { submitTransform(); return; }
     if (annotationForm) { submitAnnotation(); return; }
     if (apply.disabled || disposed) return;
     if (entering) { enqueue(); return; }
@@ -568,6 +664,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (dragTicket || transformDraft)) { event.preventDefault(); event.stopPropagation(); if (dragTicket) cancelInteractions(); else closeTransform(true); render(); return; }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
@@ -588,8 +685,9 @@ export function createScoreWorkspace(options: {
     }
     if (busy || readOnly || disposed) return;
     if (modifier && event.key.toLowerCase() === 'a') {
-      event.preventDefault(); closeAnnotation(); selection = { kind: 'notes', ids: new Set(orderedNotes().map(note => note.id)) }; render();
-    } else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelection(); }
+      event.preventDefault(); closeTransform(); closeAnnotation(); selection = { kind: 'notes', ids: new Set(orderedNotes().map(note => note.id)) }; render();
+    } else if (transformDraft) return;
+    else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelection(); }
     else if (event.key === 'Escape') { if (annotationForm || !annotationPicker.hidden) closeAnnotation(true); else selection = { kind: 'notes', ids: new Set() }; render(); }
     else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
@@ -601,17 +699,17 @@ export function createScoreWorkspace(options: {
   render();
   return {
     element, update, showError, clearError,
-    cancelAnnotationDraft() { closeAnnotation(true); render(); },
-    setReadOnly(value: boolean) { readOnly = value; if (value) { inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
+    cancelAnnotationDraft() { cancelInteractions(); closeTransform(true); closeAnnotation(true); render(); },
+    setReadOnly(value: boolean) { readOnly = value; if (value) { cancelInteractions(); closeTransform(); inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
     whenIdle: async () => { let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); },
     selection: () => [...selectedIds()],
     translate() {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
-      editMenu.translate(); annotationForm?.translate(); translatePicker?.();
+      editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); translatePicker?.();
       for (const node of [undo, redo]) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.title = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();
     },
-    dispose() { disposed = true; closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; cancelInteractions(); closeTransform(); closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
   };
 }

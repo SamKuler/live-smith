@@ -9,7 +9,7 @@ import { ScoreError, type ScoreSourceEdit, type ScoreNote } from './types.js';
 /** Shared segment ownership; each source backend owns timing, identity allocation and final validation. */
 export function createSourceScoreTransaction<Source>(bindings: Map<string, Source[]>, operations: {
   create(note: ScoreNote, inherit?: Source): Source;
-  setPitch(source: Source, pitch: number): void;
+  setTarget(source: Source, target: { partId: string; pitch: number }): void;
   reshape(source: Source, before: SourceSpan | undefined, after: SourceSpan): void;
   remove(source: Source): void;
 }) {
@@ -34,18 +34,21 @@ export function createSourceScoreTransaction<Source>(bindings: Map<string, Sourc
   return {
     bindings: () => bindings,
     apply(document: Document, edit: ScoreSourceEdit): RhythmEffect {
-      if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') {
+      if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
         const effect = applyRhythmEdit(document, edit, peersFor), after = indexMusicXml(document);
-        for (const sustain of effect.sustains) {
-          const identities = new Set(sustain.previousSegmentIds.flatMap(id => bindings.get(id) ?? []));
-          if (sustain.previousSegmentIds.length && identities.size !== 1) throw new ScoreError('invalid-edit', 'The sustained event needs one exact source identity.');
+        const resolved = effect.sustains.map(sustain => {
+          if (sustain.source.kind === 'create') return { sustain, inherited: undefined };
+          const identities = new Set(sustain.source.segmentIds.flatMap(id => bindings.get(id) ?? []));
+          if (identities.size !== 1) throw new ScoreError('invalid-edit', 'The sustained event needs one exact source identity.');
+          return { sustain, inherited: [...identities][0]! };
+        });
+        for (const { sustain, inherited } of resolved) {
           const first = after.notes.get(sustain.segmentIds[0]!)!.view;
-          const source = [...identities][0] ?? create({ ...first, at: sustain.after.start, duration: new Fraction(sustain.after.end).sub(sustain.after.start).toFraction() });
-          operations.setPitch(source, first.midiPitch!);
-          if (!sustain.before || !new Fraction(sustain.before.start).equals(sustain.after.start) || !new Fraction(sustain.before.end).equals(sustain.after.end)) {
-            operations.reshape(source, sustain.before, sustain.after);
-          }
-          for (const id of sustain.previousSegmentIds) bindings.delete(id);
+          const source = sustain.source.kind === 'retain' ? inherited! : create({ ...first, at: sustain.after.start, duration: new Fraction(sustain.after.end).sub(sustain.after.start).toFraction() }, inherited);
+          operations.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });
+          const before = 'before' in sustain ? sustain.before : undefined;
+          if (!before || !new Fraction(before.start).equals(sustain.after.start) || !new Fraction(before.end).equals(sustain.after.end)) operations.reshape(source, before, sustain.after);
+          if (sustain.source.kind === 'retain') for (const id of sustain.source.segmentIds) bindings.delete(id);
           for (const id of sustain.segmentIds) bindings.set(id, [source]);
         }
         reconcile(document); prune(); return effect;
@@ -62,7 +65,7 @@ export function createSourceScoreTransaction<Source>(bindings: Map<string, Sourc
         for (const noteId of insertedSegments) bindings.set(noteId, [source]);
       } else if (edit.type === 'set-pitch' || edit.type === 'set-tab') {
         const changed = after.notes.get(edit.noteId)!.view;
-        if (selectedSources.length) for (const source of selectedSources) operations.setPitch(source, changed.midiPitch!);
+        if (selectedSources.length) for (const source of selectedSources) operations.setTarget(source, { partId: changed.partId, pitch: changed.midiPitch! });
         else if (changed.kind === 'pitched') bindings.set(changed.id, [create(changed)]);
       }
       prune(); return effect;
