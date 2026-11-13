@@ -1,3 +1,4 @@
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { subscribeMaterialLibraryInvalidations } from '../../../src/app/session/material-library-events.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -52,10 +53,11 @@ test('MIDI import owns the supplied bytes and saves source events without exposi
   const sourceId = inspectScoreDocument(imported.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
   await h.state.operate('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId: sourceId, pitch: { step: 'D', octave: 4 } }] });
   const saved = await readScoreDraft(h.directory, h.session.id, imported.draft.id);
-  assert.deepEqual(performanceNotes(saved.document.midi!.performance).map(note => [note.pitch, note.startTick, note.endTick, note.velocity]), [[62, 96, 960, 76]]);
+  const group = scorePerformanceView(saved.document).groups[0]!; assert.equal(group.kind, 'midi'); if (group.kind !== 'midi') throw new Error('expected MIDI');
+  assert.deepEqual(performanceNotes(group.performance).map(note => [note.pitch, note.startTick, note.endTick, note.velocity]), [[62, 96, 960, 76]]);
   const beforeExport = h.state.snapshot();
   const exported = parseMidiPerformance(await h.state.exportMidi(h.input()));
-  assert.deepEqual(performanceNotes(exported), performanceNotes(saved.document.midi!.performance));
+  assert.deepEqual(performanceNotes(exported), performanceNotes(group.performance));
   assert.deepEqual(h.state.snapshot(), beforeExport);
   for (const input of [{ ...h.input(), draftId: 'other' }, { ...h.input(), expectedRevision: 0 }, { ...h.input(), xml: '<score/>' }]) {
     await assert.rejects(h.state.exportMidi(input));

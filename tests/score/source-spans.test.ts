@@ -1,3 +1,4 @@
+import { midiBacking, clipBacking } from './support/performance.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi, type MidiEvent } from 'midi-file';
@@ -20,7 +21,7 @@ async function sourceDocument(kind: 'clip' | 'midi', notes: { pitch: number; sta
   track.push({ type: 'endOfTrack', deltaTime: 3840 - last });
   return (await importMidiScore(Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [track] })), { title: 'Source ties', grid: '1/16' })).document;
 }
-const backing = (document: ScoreDocument) => document.clipSource ?? document.midi!;
+const backing = (document: ScoreDocument) => document.version === 1 ? document.clipSource ?? document.midi! : document.groups[0]?.kind === 'clip' ? clipBacking(document) : midiBacking(document);
 function addTie(document: ScoreDocument, noteId: string, type: 'start' | 'stop', form: 'sound' | 'notation' | 'both') {
   const xml = parseMusicXml(document.xml), note = indexMusicXml(xml).notes.get(noteId)!.element;
   if (form !== 'notation') appendElement(note, 'tie').setAttribute('type', type);

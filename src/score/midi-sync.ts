@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
-import { createSourceScoreTransaction } from './source-sync.js';
+import { sourceBackend, type SourceOperations } from './source-sync.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { roundTick } from './rhythm-time.js';
 import { applyMidiPerformanceEditsWithResult, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
@@ -11,7 +11,7 @@ type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'ty
 interface SourceNote { original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction }
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
-export function createMidiScoreTransaction(backing: MidiScoreBacking, document: Document) {
+export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document) {
   const residuals = new Map(endpointResiduals(backing, indexMusicXml(document)).map(value => [value.sourceId, value]));
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   const sources: SourceNote[] = performanceNotes(backing.performance).map((note): SourceNote => {
@@ -34,7 +34,7 @@ export function createMidiScoreTransaction(backing: MidiScoreBacking, document: 
       startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0) };
     sources.push(source); return source;
   }
-  const transaction = createSourceScoreTransaction(bindings, {
+  const operations: SourceOperations<SourceNote> = {
     create: newSource,
     setTarget(source, { partId, pitch }) {
       const part = backing.parts.find(value => value.partId === partId);
@@ -48,10 +48,8 @@ export function createMidiScoreTransaction(backing: MidiScoreBacking, document: 
         endTick: roundTick(new Fraction(after.end).mul(ppq).add(source.endResidual)) };
     },
     remove(source) { source.current = undefined; },
-  });
-  return {
-    apply: transaction.apply,
-    finish(): MidiScoreBacking {
+  };
+  return sourceBackend(groupId, bindings, operations, (finalBindings): MidiScoreBacking => {
       const edits: MidiPerformanceEdit[] = [], inserted: SourceNote[] = [];
       const identities = new Map<SourceNote, string>();
       for (const source of sources) {
@@ -66,7 +64,6 @@ export function createMidiScoreTransaction(backing: MidiScoreBacking, document: 
       const finalResiduals = new Map(sources.filter(source => source.current).map(source => [identities.get(source)!, { sourceId: identities.get(source)!, startTicks: source.startResidual.toFraction(), endTicks: source.endResidual.toFraction() }]));
       return { ...backing, performance: result.state,
         endpointResiduals: performanceNotes(result.state).map(note => finalResiduals.get(note.id)!),
-        bindings: [...bindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => identities.get(source)!) })) };
-    },
-  };
+        bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => identities.get(source)!) })) };
+    });
 }

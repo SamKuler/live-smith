@@ -1,3 +1,4 @@
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -158,7 +159,7 @@ test('MIDI revisions preserve the complete backing and exact original bytes thro
   assert.equal(saved.failed, undefined, saved.content);
   const id = saved.artifacts![0]!.id, retained = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, id);
   assert.deepEqual(retained.document, createScoreEditor(document).apply(edits, 0).document);
-  assert.ok(retained.document.midi); assert.deepEqual(retained.artifact.original, source.original);
+  assert.equal(retained.document.version, 2); assert.equal(scorePerformanceView(retained.document).groups[0]?.kind, 'midi'); assert.deepEqual(retained.artifact.original, source.original);
   assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id))!.bytes, Buffer.from(bytes));
   const inspected = JSON.parse((await h.inspect(id)).content);
   assert.equal(inspected.midi, undefined); assert.deepEqual(inspected.original, source.original);
@@ -265,5 +266,5 @@ test('model annotation revisions retain original file bytes and every source bac
   const source=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{document,label:'Original',source:{kind:'editor'},original:{name:'original.mid',mediaType:'audio/midi',bytes}});
   const saved=await h.save({revisionOf:source.id,expectedRevision:document.revision,edits:[{type:'insert-annotation',annotation:{kind:'words',position:{partId:document.midi!.parts[0]!.partId,measureIndex:0,offset:'1/3',staff:1,voice:null},placement:'above',text:'retain'}}]});
   assert.equal(saved.failed,undefined,saved.content);const id=saved.artifacts![0]!.id,read=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,id);
-  assert.deepEqual(read.document.midi,document.midi);assert.deepEqual(read.artifact.original,source.original);assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory,h.input.sessionId,id))!.bytes,Buffer.from(bytes));
+  assert.deepEqual(scorePerformanceView(read.document).groups,scorePerformanceView(document).groups);assert.deepEqual(read.artifact.original,source.original);assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory,h.input.sessionId,id))!.bytes,Buffer.from(bytes));
 });

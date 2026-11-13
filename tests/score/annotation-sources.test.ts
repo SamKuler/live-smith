@@ -1,3 +1,4 @@
+import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -26,13 +27,13 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
   const clip=(await importClipScore([{pitch:60,startTime:0.031,duration:1.097,velocity:89,releaseVelocity:31,probability:.37,muted:false,velocityDeviation:13,selected:true}],{title:'Clip',sourceEndBeat:4,grid:'1/16'})).document;
   for(const initial of [midi,clip]){
     const originalMidi=await exportScoreMidi(initial),editor=createScoreEditor(initial),result=editor.apply(annotationBatch(initial),0).document;
-    assert.deepEqual(result.midi,initial.midi);assert.deepEqual(result.clipSource,initial.clipSource);
+    assert.deepEqual(scorePerformanceView(result).groups, scorePerformanceView(initial).groups);
     assert.deepEqual(await exportScoreMidi(result),originalMidi);
     assert.deepEqual(createScoreEditor(result).snapshot(),result);
     assert.equal(editor.undo(result.revision).xml,initial.xml);assert.equal(editor.redo(editor.snapshot().revision).xml,result.xml);
     const note=inspectScoreDocument(result).notes.find(value=>value.kind==='pitched')!;
     const mixed=editor.apply([{type:'set-pitch',noteId:note.id,pitch:{step:'D',octave:4}},{type:'set-lyric',noteId:note.id,verse:'2',text:'new'}],editor.snapshot().revision).document;
-    assert.notDeepEqual(mixed.midi??mixed.clipSource,initial.midi??initial.clipSource);
+    assert.notDeepEqual(scorePerformanceView(mixed).groups, scorePerformanceView(initial).groups);
   }
 });
 

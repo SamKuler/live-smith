@@ -245,7 +245,7 @@ export async function createScoreWindowState(options: {
       for (const draft of [...(currentDraft ? [currentDraft] : []), ...savedDrafts.filter(draft => draft.id !== summary.id)]) {
         const saved = await readScoreLiveRecord(storageDirectory, sessionId, draft.id, { projectKey });
         authority?.();
-        if (!saved || !isDeepStrictEqual(saved.baseline.identity, capture.baseline.identity)) continue;
+        if (!saved || (saved.targetGroupId ?? 'legacy-clip') !== capture.targetGroupId || !isDeepStrictEqual(saved.baseline.identity, capture.baseline.identity)) continue;
         if (summary.id !== draft.id) {
           const loaded = await readScoreDraft(storageDirectory, sessionId, draft.id);
           authority?.();
@@ -256,11 +256,11 @@ export async function createScoreWindowState(options: {
     }
     authority?.(); await replace(capture.document);
     authority?.();
-    const saved = await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, capture.baseline, { projectKey });
+    const saved = await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, capture.baseline, { projectKey, targetGroupId: capture.targetGroupId });
     authority?.(); await live!.attach(summary.id, saved, capture);
   }
   await save();
-  if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey });
+  if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey, targetGroupId: options.initialClip.targetGroupId });
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
       current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.snapshot(), saved: savedRevision === editor.documentView().revision }),

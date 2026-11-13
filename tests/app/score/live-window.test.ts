@@ -1,3 +1,4 @@
+import { projectLinkedClip } from '../../../src/score/performance-groups.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { StatementSync, DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
@@ -177,7 +178,7 @@ test('explicit reread preserves the edited draft and creates a fresh offline cap
   await h.state.trustedOperate('live_reload', { draftId: originalId });
   assert.notEqual(h.input().draftId, originalId); assert.equal(h.state.snapshot().live?.linked, false);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
-  assert.equal((await readScoreDraft(h.directory, h.session.id, originalId)).document.clipSource!.sources[0]!.pitch, 62);
+  assert.equal(projectLinkedClip((await readScoreDraft(h.directory, h.session.id, originalId)).document, 'legacy-clip')[0]!.pitch, 62);
 });
 
 test('metadata listing does not read note arrays and selection captures the exact chosen same-name Clip', async t => {
@@ -286,7 +287,7 @@ test('duration, deletion and completed note input write each accepted source rev
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-duration', noteIds, duration: { value: 'half', dots: 0 } }] });
   await h.synced(); assert.equal(h.writes(), 1);
   const changed = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
-  assert.equal(h.clipData.notes[0]!.duration, changed.document.clipSource!.sources[0]!.duration);
+  assert.equal(h.clipData.notes[0]!.duration, projectLinkedClip(changed.document, 'legacy-clip')[0]!.duration);
   const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-note', noteId }] }); await h.synced();
   assert.equal(h.writes(), 2); assert.equal(h.clipData.notes.length, 0);

@@ -29,7 +29,7 @@ export interface ClipScoreBacking {
   endpointResiduals: { sourceId: string; startBeats: string; endBeats: string }[];
 }
 
-export interface ScoreDocument {
+export interface ScoreDocumentV1 {
   format: 'musicxml';
   version: 1;
   revision: number;
@@ -37,7 +37,21 @@ export interface ScoreDocument {
   midi?: MidiScoreBacking;
   clipSource?: ClipScoreBacking;
 }
-export type ScoreDocumentView = Pick<ScoreDocument, 'format' | 'version' | 'revision' | 'xml'>;
+export type ScorePerformanceGroup =
+  | { id: string; kind: 'midi'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
+  | { id: string; kind: 'clip'; sources: ClipScoreSource[]; sourceOrigin: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
+export interface ScoreDocumentV2 {
+  format: 'musicxml'; version: 2; revision: number; xml: string;
+  groups: ScorePerformanceGroup[];
+  bindings: { noteId: string; source: { groupId: string; sourceId: string } }[];
+  defaults: { partId: string; groupId: string }[];
+  meterProjections?: { partId: string; groupId: string; changes: { at: string; numerator: number; denominator: number }[] }[];
+  midi?: never;
+  clipSource?: never;
+}
+export type ScoreDocument = ScoreDocumentV1 | ScoreDocumentV2;
+export interface ScoreDocumentView { format: 'musicxml'; version: 1; revision: number; xml: string }
+
 
 export const WRITTEN_PITCH_STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const;
 export interface WrittenPitch { step: typeof WRITTEN_PITCH_STEPS[number]; alter?: number; octave: number }

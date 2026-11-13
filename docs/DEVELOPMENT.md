@@ -207,6 +207,9 @@ await editor.saveVersion(state.workspace.document.revision);
 ### 乐谱编辑器验证
 
 `tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
+来源模型用例保留显式 v1 输入，核对无变化操作、实际编辑升级及跨版本 Undo/Redo。
+混合导出需重新解析输出 MIDI，核对来源整数 tick、控制器与其他原始事件、打击乐通道、
+端口隔离和无来源音符；只统计音符数量不足以验证演奏保留。
 `tests/app/score/` 使用临时存储及真实 loopback HTTP/WebSocket 检查文件导入、草稿恢复、
 修订冲突、未知写入结果、MIDI 下载及取消与窗口关闭；`tests/ui/score/` 驱动实际文档脚本和 OSMD，验证
 音符与标注选择、连续输入、时值编辑、游标撤销、菜单键盘归属及编辑请求。标注用例覆盖

@@ -4,19 +4,18 @@ import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { clipFractionNumber, clipRational } from './clip-time.js';
 import { snapshotClipBacking } from './clip-validation.js';
-import { createSourceScoreTransaction } from './source-sync.js';
-import { ScoreError, type ClipScoreBacking, type ClipScoreSource } from './types.js';
+import { sourceBackend, type SourceOperations } from './source-sync.js';
+import { type ClipScoreBacking, type ClipScoreSource } from './types.js';
 
 interface SourceCell { current: ClipScoreSource | undefined; startResidual: Fraction; endResidual: Fraction }
-export function createClipScoreTransaction(backing: ClipScoreBacking, document: Document) {
+export function createClipScoreTransaction(groupId: string, backing: ClipScoreBacking, document: Document) {
   const origin = clipRational(backing.sourceOrigin), residuals = new Map(backing.endpointResiduals.map(value => [value.sourceId, value]));
   const sources: SourceCell[] = backing.sources.map(source => ({ current: { ...source },
     startResidual: clipRational(residuals.get(source.id)!.startBeats), endResidual: clipRational(residuals.get(source.id)!.endBeats) }));
   const byId = new Map(sources.map(source => [source.current!.id, source]));
   const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => byId.get(id)!)]));
-  const transaction = createSourceScoreTransaction(bindings, {
+  const operations: SourceOperations<SourceCell> = {
     create(note, inherit) {
-      if (note.partId !== backing.partId) throw new ScoreError('invalid-edit', 'The score part has no Clip source destination.');
       const current: ClipScoreSource = inherit?.current ? { ...inherit.current } : {
         id: '', pitch: note.midiPitch!, startTime: clipFractionNumber(new Fraction(note.at).add(origin)),
         duration: clipFractionNumber(new Fraction(note.duration)), velocity: 80, releaseVelocity: 64,
@@ -25,8 +24,7 @@ export function createClipScoreTransaction(backing: ClipScoreBacking, document: 
       const source: SourceCell = { current, startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0) };
       sources.push(source); return source;
     },
-    setTarget(source, { partId, pitch }) {
-      if (partId !== backing.partId) throw new ScoreError('invalid-edit', 'The score part has no Clip source destination.');
+    setTarget(source, { pitch }) {
       source.current = { ...source.current!, pitch };
     },
     reshape(source, before, after) {
@@ -35,13 +33,10 @@ export function createClipScoreTransaction(backing: ClipScoreBacking, document: 
       source.current = { ...source.current!, ...(startChanged ? { startTime: clipFractionNumber(start) } : {}), duration: clipFractionNumber(end.sub(start)) };
     },
     remove(source) { source.current = undefined; },
-  });
-  return {
-    apply: transaction.apply,
-    finish(): ClipScoreBacking {
-      return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
-        bindings: [...transaction.bindings()].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => source.current!.id) })),
-        endpointResiduals: sources.flatMap(source => source.current ? [{ sourceId: source.current.id, startBeats: source.startResidual.toFraction(), endBeats: source.endResidual.toFraction() }] : []) }, indexMusicXml(document));
-    },
   };
+  return sourceBackend(groupId, bindings, operations, (finalBindings): ClipScoreBacking => {
+      return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
+        bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => source.current!.id) })),
+        endpointResiduals: sources.flatMap(source => source.current ? [{ sourceId: source.current.id, startBeats: source.startResidual.toFraction(), endBeats: source.endResidual.toFraction() }] : []) }, indexMusicXml(document), true);
+    });
 }

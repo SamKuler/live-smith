@@ -1,25 +1,25 @@
 import { DOMImplementation } from '@xmldom/xmldom';
 import { appendElement, parseMusicXml, serializeMusicXml } from './xml.js';
 import { indexMusicXml, midiToPitch, STANDARD_GUITAR_TUNING } from './index.js';
-import { ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreDocumentV1, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
 export type { ScoreDocument, ScoreIndex, ScoreEdit, ScoreNote, WrittenPitch } from './types.js';
 
-export function importScoreDocument(xml: string): ScoreDocument {
+export function importScoreDocument(xml: string): ScoreDocumentV1 {
   const document = parseMusicXml(xml); indexMusicXml(document);
   return { format: 'musicxml', version: 1, revision: 0, xml: serializeMusicXml(document) };
 }
-export function inspectScoreDocument(score: ScoreDocument): ScoreIndex {
+export function inspectScoreDocument(score: Pick<ScoreDocument, 'xml'>): ScoreIndex {
   return indexMusicXml(parseMusicXml(score.xml)).view;
 }
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }
 export function scoreDocumentView(score: ScoreDocument): ScoreDocumentView {
-  return { format: score.format, version: score.version, revision: score.revision, xml: score.xml };
+  return { format: score.format, version: 1, revision: score.revision, xml: score.xml };
 }
 
 export function createScoreDocument(options: {
   title: string; parts: Array<{ id: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand' }>;
   measures: number; meter: ScoreMeter;
-}): ScoreDocument {
+}): ScoreDocumentV1 {
   if (!options.parts.length || !Number.isSafeInteger(options.measures) || options.measures < 1 ||
       !Number.isSafeInteger(options.meter.beats) || options.meter.beats < 1 || !Number.isSafeInteger(options.meter.beatType) || options.meter.beatType < 1) {
     throw new ScoreError('invalid-edit', 'Choose parts, a positive measure count and a valid meter.');

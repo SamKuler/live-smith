@@ -37,10 +37,10 @@ export function clipEndpointResiduals(backing: Omit<ClipScoreBacking, 'endpointR
   });
 }
 
-export function snapshotClipBacking(value: unknown, index: ReturnType<typeof indexMusicXml>): ClipScoreBacking {
+export function snapshotClipBacking(value: unknown, index: ReturnType<typeof indexMusicXml>, sparse = false): ClipScoreBacking {
   const raw = object(value);
   if (!Array.isArray(raw.sources) || !Array.isArray(raw.bindings) || !Array.isArray(raw.endpointResiduals) || typeof raw.sourceOrigin !== 'string' ||
-      typeof raw.partId !== 'string' || index.view.parts.length !== 1 || index.view.parts[0]!.id !== raw.partId) invalid();
+      typeof raw.partId !== 'string' || (!sparse && (index.view.parts.length !== 1 || index.view.parts[0]!.id !== raw.partId))) invalid();
   const origin = clipRational(raw.sourceOrigin);
   if (origin.compare(0) > 0) invalid();
   const sources: ClipScoreBacking['sources'] = [], sourceIds = new Set<string>();
@@ -55,7 +55,7 @@ export function snapshotClipBacking(value: unknown, index: ReturnType<typeof ind
     const binding = object(value);
     if (typeof binding.noteId !== 'string' || boundIds.has(binding.noteId) || !Array.isArray(binding.sourceIds)) invalid();
     const note = index.notes.get(binding.noteId)?.view;
-    if (!note || note.partId !== raw.partId || (note.kind === 'pitched' ? binding.sourceIds.length !== 1 : binding.sourceIds.length !== 0)) invalid();
+    if (!note || (!sparse && note.partId !== raw.partId) || (note.kind === 'pitched' ? binding.sourceIds.length !== 1 : binding.sourceIds.length !== 0)) invalid();
     const ids: string[] = [];
     for (const id of binding.sourceIds) {
       if (typeof id !== 'string' || !sourceMap.has(id) || sourceMap.get(id)!.pitch !== note.midiPitch) invalid();
@@ -63,7 +63,7 @@ export function snapshotClipBacking(value: unknown, index: ReturnType<typeof ind
     }
     boundIds.add(binding.noteId); bindings.push({ noteId: binding.noteId, sourceIds: ids });
   }
-  if (boundIds.size !== index.notes.size || referenced.size !== sources.length) invalid();
+  if ((!sparse && boundIds.size !== index.notes.size) || referenced.size !== sources.length) invalid();
   const spans = sourceSpans(bindings, index), residuals = new Map<string, ClipScoreBacking['endpointResiduals'][number]>();
   for (const value of raw.endpointResiduals) {
     const residual = object(value);

@@ -1,3 +1,4 @@
+import { midiBacking } from './support/performance.js';
 import Fraction from 'fraction.js';
 import { contextAt, indexMusicXml } from '../../src/score/index.js';
 import { applyRhythmEdit } from '../../src/score/rhythm-edit.js';
@@ -78,13 +79,13 @@ test('changing a chord member promotes the longest and preserves other endpoints
 test('split preserves root, annotations and performance identity; selecting a later segment changes the complete sustain', async () => {
   const events: MidiEvent[] = [{ type: 'noteOn', channel: 0, noteNumber: 60, velocity: 91, deltaTime: 7 }, { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 23, deltaTime: 392 }, { type: 'endOfTrack', meta: true, deltaTime: 1 }];
   const initial = (await importMidiScore(Uint8Array.from(writeMidi({ header: { format: 0, ticksPerBeat: 100, numTracks: 1 }, tracks: [events] })), { title: 'Timing', grid: '1/16' })).document;
-  const root = initial.midi!.bindings.find(binding => binding.sourceIds.length)!.noteId, editor = createScoreEditor(initial);
+  const root = midiBacking(initial).bindings.find(binding => binding.sourceIds.length)!.noteId, editor = createScoreEditor(initial);
   const split = editor.apply([{ type: 'split-event', noteId: root, offset: '1' }], 0);
-  assert.deepEqual(writeMidiPerformance(split.document.midi!.performance), writeMidiPerformance(initial.midi!.performance));
-  assert.equal(split.selection[0], root); assert.equal(new Set(split.document.midi!.bindings.flatMap(binding => binding.sourceIds)).size, 1);
+  assert.deepEqual(writeMidiPerformance(midiBacking(split.document).performance), writeMidiPerformance(midiBacking(initial).performance));
+  assert.equal(split.selection[0], root); assert.equal(new Set(midiBacking(split.document).bindings.flatMap(binding => binding.sourceIds)).size, 1);
   const changed = editor.apply([{ type: 'set-duration', noteIds: [split.selection.at(-1)!, root], duration: duration('half') }], 1).document;
-  const before = performanceNotes(initial.midi!.performance)[0]!, after = performanceNotes(changed.midi!.performance)[0]!;
-  assert.deepEqual(after, { ...before, endTick: 199 }); assert.equal(changed.midi!.bindings.find(binding => binding.noteId === root)!.sourceIds[0], before.id);
+  const before = performanceNotes(midiBacking(initial).performance)[0]!, after = performanceNotes(midiBacking(changed).performance)[0]!;
+  assert.deepEqual(after, { ...before, endTick: 199 }); assert.equal(midiBacking(changed).bindings.find(binding => binding.noteId === root)!.sourceIds[0], before.id);
   assert.deepEqual(snapshotScoreDocument(changed), changed);
 });
 
@@ -155,24 +156,24 @@ test('endpoint residuals survive repeated tuplet duration changes, save/reopen a
   const events: MidiEvent[] = [{ type: 'noteOn', channel: 0, noteNumber: 60, velocity: 91, deltaTime: 7 }, { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 23, deltaTime: 32 }, { type: 'controller', channel: 0, controllerType: 64, value: 0, deltaTime: 200 }, { type: 'endOfTrack', meta: true, deltaTime: 161 }];
   const imported = (await importMidiScore(Uint8Array.from(writeMidi({ header: { format: 0, ticksPerBeat: 100, numTracks: 1 }, tracks: [events] })), { title: 'Residuals', grid: '1/16' })).document;
   const xml = score([attributes(3) + note('a', '1', '<type>eighth</type>' + tm + tuplet('start')) + `<note id="r"><rest/><duration>5</duration><voice>1</voice><type>quarter</type>${tm}${tuplet('stop')}</note>` + rest('outside', '6')]).xml;
-  const source = performanceNotes(imported.midi!.performance)[0]!;
-  const initial = snapshotScoreDocument({ ...imported, xml, midi: { performance: imported.midi!.performance, parts: imported.midi!.parts, bindings: [{ noteId: 'a', sourceIds: [source.id] }, { noteId: 'r', sourceIds: [] }, { noteId: 'outside', sourceIds: [] }] } });
+  const source = performanceNotes(midiBacking(imported).performance)[0]!;
+  const initial = snapshotScoreDocument({ ...imported, xml, midi: { performance: midiBacking(imported).performance, parts: midiBacking(imported).parts, bindings: [{ noteId: 'a', sourceIds: [source.id] }, { noteId: 'r', sourceIds: [] }, { noteId: 'outside', sourceIds: [] }] } });
   let editor = createScoreEditor(initial);
   const ticks: number[] = [];
   for (const value of [duration('quarter'), duration('quarter', 1), duration('half')]) {
     const result = editor.apply([{ type: 'set-duration', noteIds: ['a'], duration: value }], editor.snapshot().revision).document;
-    ticks.push(performanceNotes(result.midi!.performance)[0]!.endTick);
+    ticks.push(performanceNotes(midiBacking(result).performance)[0]!.endTick);
     editor = createScoreEditor(JSON.parse(JSON.stringify(result)) as ScoreDocument);
   }
   assert.deepEqual(ticks, [72, 106, 139]);
   const direct = createScoreEditor(initial).apply([{ type: 'set-duration', noteIds: ['a'], duration: duration('half') }], 0).document;
-  assert.deepEqual(performanceNotes(editor.snapshot().midi!.performance), performanceNotes(direct.midi!.performance));
+  assert.deepEqual(performanceNotes(midiBacking(editor.snapshot()).performance), performanceNotes(midiBacking(direct).performance));
   const restored = editor.apply([{ type: 'set-duration', noteIds: ['a'], duration: duration('eighth') }], 3).document;
-  assert.deepEqual(writeMidiPerformance(restored.midi!.performance), writeMidiPerformance(initial.midi!.performance));
-  assert.deepEqual(restored.midi!.endpointResiduals, initial.midi!.endpointResiduals);
-  const corrupted = structuredClone(restored); corrupted.midi!.endpointResiduals![0]!.endTicks = '0';
+  assert.deepEqual(writeMidiPerformance(midiBacking(restored).performance), writeMidiPerformance(midiBacking(initial).performance));
+  assert.deepEqual(midiBacking(restored).endpointResiduals, midiBacking(initial).endpointResiduals);
+  const corrupted = structuredClone(restored); midiBacking(corrupted).endpointResiduals![0]!.endTicks = '0';
   assert.throws(() => createScoreEditor(corrupted), /residuals/u);
-  const missing = structuredClone(restored); missing.midi!.endpointResiduals![0]!.sourceId = 'unknown';
+  const missing = structuredClone(restored); midiBacking(missing).endpointResiduals![0]!.sourceId = 'unknown';
   assert.throws(() => createScoreEditor(missing), /residuals/u);
 });
 
@@ -228,7 +229,7 @@ test('cross-measure chord edits keep original carriers and every surviving membe
 test('MIDI timing edits reject a changed same-pitch FIFO identity and roll back XML, residuals and history', async () => {
   const events: MidiEvent[] = [{ type: 'noteOn', channel: 0, noteNumber: 60, velocity: 91, deltaTime: 0 }, { type: 'noteOn', channel: 0, noteNumber: 60, velocity: 72, deltaTime: 100 }, { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 23, deltaTime: 100 }, { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 17, deltaTime: 100 }, { type: 'endOfTrack', meta: true, deltaTime: 100 }];
   const initial = (await importMidiScore(Uint8Array.from(writeMidi({ header: { format: 0, ticksPerBeat: 100, numTracks: 1 }, tracks: [events] })), { title: 'Overlaps', grid: '1/16' })).document;
-  const first = performanceNotes(initial.midi!.performance)[0]!, root = initial.midi!.bindings.find(binding => binding.sourceIds.includes(first.id))!.noteId;
+  const first = performanceNotes(midiBacking(initial).performance)[0]!, root = midiBacking(initial).bindings.find(binding => binding.sourceIds.includes(first.id))!.noteId;
   const editor = createScoreEditor(initial);
   assert.throws(() => editor.apply([{ type: 'set-duration', noteIds: [root], duration: duration('whole') }], 0), /FIFO/u);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false); assert.equal(editor.canRedo, false);
@@ -237,9 +238,9 @@ test('MIDI timing edits reject a changed same-pitch FIFO identity and roll back 
 test('MIDI rest input creates one source per chord tone and keeps complete bindings after split and reopen', async () => {
   const initial = (await importMidiScore(Uint8Array.from(writeMidi({ header: { format: 0, ticksPerBeat: 100, numTracks: 1 }, tracks: [[{ type: 'endOfTrack', meta: true, deltaTime: 400 }]] })), { title: 'Empty', grid: '1/16' })).document;
   const editor = createScoreEditor(initial), result = editor.apply([{ type: 'insert-event', position: { partId: 'P1', measureIndex: 0, offset: '1', voice: '1', staff: 1 }, duration: duration('half'), content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }, { kind: 'pitched', pitch: { step: 'E', octave: 4 } }] } }], 0);
-  assert.deepEqual(performanceNotes(result.document.midi!.performance).map(note => [note.pitch, note.startTick, note.endTick]), [[60, 100, 300], [64, 100, 300]]);
+  assert.deepEqual(performanceNotes(midiBacking(result.document).performance).map(note => [note.pitch, note.startTick, note.endTick]), [[60, 100, 300], [64, 100, 300]]);
   const split = editor.apply([{ type: 'split-event', noteId: result.selection[0]!, offset: '1' }], 1).document;
-  assert.deepEqual(split.midi!.performance, result.document.midi!.performance); assert.deepEqual(snapshotScoreDocument(split), split);
+  assert.deepEqual(midiBacking(split).performance, midiBacking(result.document).performance); assert.deepEqual(snapshotScoreDocument(split), split);
 });
 
 test('duration arithmetic budget rejects huge generated spans while preserving the small source document', () => {

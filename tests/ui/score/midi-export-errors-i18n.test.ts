@@ -56,3 +56,42 @@ test('MIDI export grace and repeat failures reach the same localized formatter',
   check(await exportError('<barline location="left"><repeat direction="forward"/></barline>'),
     'A forward repeat has no closing backward repeat.', '前反复记号缺少对应的后反复记号，请补全反复范围。');
 });
+
+test('mixed source conflicts, unavailable Clip and invalid bindings reach the localized formatter', async t => {
+  const check = formatter(t);
+  const { scorePerformanceView, projectLinkedClip } = await import('../../../src/score/performance-groups.js');
+  const { snapshotScoreDocument } = await import('../../../src/score/snapshot.js');
+  const xml = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>');
+  const score = scorePerformanceView(xml);
+  const group = (id: string, tempo: string) => ({ id, kind: 'midi' as const, parts: [], endpointResiduals: [], performance: { version: 1 as const, format: 0 as const, ticksPerQuarterNote: 480, nextNoteId: 1,
+    tracks: [{ id: 'track', events: [{ id: 'tempo', tick: 0, kind: 'meta' as const, metaType: 0x51, dataBase64: tempo }, { id: 'end', tick: 1920, kind: 'meta' as const, metaType: 0x2f, dataBase64: '' }] }] } });
+  score.groups.push(group('a', 'B6Eg'), group('b', 'CSfA'));
+  let conflict: ScoreError | undefined;
+  await assert.rejects(exportScoreMidi(score), error => { assert.ok(error instanceof ScoreError); conflict = error; return true; });
+  check(conflict!, 'Mixed sources have conflicting effective tempo or meter.', '不同来源的播放速度或拍号存在冲突，请先统一后再导出。');
+  assert.throws(() => projectLinkedClip(score, 'missing'), error => {
+    assert.ok(error instanceof ScoreError);
+    check(error, 'The linked Clip source group is unavailable.', '已关联的 Clip 来源不可用，请重新选择 Clip。'); return true;
+  });
+  assert.throws(() => snapshotScoreDocument({ ...score, bindings: [{ noteId: 'missing', source: { groupId: 'a', sourceId: 'private-id' } }] }), error => {
+    assert.ok(error instanceof ScoreError);
+    check(error, 'Invalid score document: invalid binding.', '乐谱的音符来源绑定无效。'); return true;
+  });
+});
+
+test('a MIDI note spanning a port change produces a localized mixed-export error', async t => {
+  const { writeMidi } = await import('midi-file');
+  const { importMidiScore } = await import('../../../src/score/midi.js');
+  const { scorePerformanceView } = await import('../../../src/score/performance-groups.js');
+  const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [[
+    { type: 'noteOn', channel: 0, noteNumber: 60, velocity: 80, deltaTime: 0 },
+    { type: 'portPrefix', port: 1, deltaTime: 240 },
+    { type: 'noteOff', channel: 0, noteNumber: 60, velocity: 64, deltaTime: 240 },
+    { type: 'endOfTrack', deltaTime: 0 },
+  ]] }));
+  const score = scorePerformanceView((await importMidiScore(bytes, { title: 'Port change' })).document);
+  score.groups.push({ id: 'empty', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
+  let caught: ScoreError | undefined;
+  await assert.rejects(exportScoreMidi(score), error => { assert.ok(error instanceof ScoreError); caught = error; return true; });
+  formatter(t)(caught!, 'A MIDI note crosses a source port change.', 'MIDI 音符跨越来源端口切换，无法保留其播放目标。');
+});

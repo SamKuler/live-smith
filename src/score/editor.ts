@@ -3,12 +3,12 @@ import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
 import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
 import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
-import { applyScoreEdit } from './operations.js';
+import type { RhythmEffect } from './rhythm-edit.js';
+import { createSourceScoreTransaction } from './source-sync.js';
+import { scorePerformanceView } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scoreDocumentView } from './document.js';
-import { assertUnambiguousTie, indexScoreTies } from './ties.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult } from './types.js';
@@ -43,11 +43,17 @@ export function createScoreEditor(initial: ScoreDocument) {
       current(expectedRevision);
       if (!edits.length) return { document: snapshot(), selection: [] };
       const next = parseMusicXml(score.xml);
-      let midiTransaction: ReturnType<typeof createMidiScoreTransaction> | undefined;
-      let clipTransaction: ReturnType<typeof createClipScoreTransaction> | undefined;
+      const working = scorePerformanceView(score);
+      const backends = working.groups.map(group => {
+        const bindings = working.bindings.filter(binding => binding.source.groupId === group.id)
+          .map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
+        return group.kind === 'midi'
+          ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next)
+          : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
+      });
+      const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, new Map(working.defaults.map(value => [value.partId, value.groupId])));
       let annotationSelection: string | undefined;
       const removedNoteIds = new Set<string>();
-      let pitchIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of parseScoreEdits(edits)) {
         annotationSelection = undefined;
@@ -55,43 +61,30 @@ export function createScoreEditor(initial: ScoreDocument) {
           const feedback = applyAnnotationEdit(next, edit); annotationSelection = feedback.annotationSelection;
           effect = { removedNoteIds: [], sustains: [], selection: feedback.selection }; continue;
         }
-        if (score.midi && !midiTransaction) midiTransaction = createMidiScoreTransaction(score.midi, next);
-        if (score.clipSource && !clipTransaction) clipTransaction = createClipScoreTransaction(score.clipSource, next);
-        const sourceTransaction = midiTransaction ?? clipTransaction;
         const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
         if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-        if (edit.type === 'transform-events') pitchIdentity = undefined;
-        if (sourceTransaction) effect = sourceTransaction.apply(next, edit);
-        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
-          pitchIdentity = undefined;
-          effect = applyRhythmEdit(next, edit);
-        } else {
-          let peers: readonly string[] | undefined;
-          if (edit.type === 'set-pitch' || edit.type === 'set-tab') {
-            if (!pitchIdentity) {
-              const ties = indexScoreTies(indexMusicXml(next).notes.values());
-              const identities = new Map([...new Set(ties.groups.values())].map(group => [group, group.map(note => note.view.id)]));
-              pitchIdentity = { groups: new Map([...ties.groups].map(([id, group]) => [id, identities.get(group)!])), ambiguous: ties.ambiguous };
-            }
-            // Pitch gestures retain their segment identities through temporary unisons.
-            assertUnambiguousTie(pitchIdentity, edit.noteId);
-            peers = pitchIdentity.groups.get(edit.noteId);
-          } else if (edit.type === 'add-chord-note' || edit.type === 'delete-note') pitchIdentity = undefined;
-          const result = applyScoreEdit(next, edit, peers);
-          effect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : next.getElementById(edit.noteId) ? [edit.noteId] : [] };
-        }
+        effect = sourceTransaction.apply(next, edit);
         if (slurs.length) reconcileRemovedSlurs(next, slurs);
         for (const id of effect.removedNoteIds) removedNoteIds.add(id);
       }
       indexMusicXml(next);
-      const midi = midiTransaction?.finish() ?? score.midi;
-      const clipSource = clipTransaction?.finish() ?? score.clipSource;
-      const xml = serializeMusicXml(next);
-      // Replacing a source note can change its performance while retaining identical notation.
-      if (xml !== score.xml || (midi?.performance !== score.midi?.performance && JSON.stringify(midi) !== JSON.stringify(score.midi)) || JSON.stringify(clipSource) !== JSON.stringify(score.clipSource)) {
+      const results = sourceTransaction.finish();
+      const groups = working.groups.map((group, i) => {
+        const result = results[i]!;
+        if (group.kind === 'midi') {
+          const midi = result as import('./types.js').MidiScoreBacking;
+          return { id: group.id, kind: 'midi' as const, performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
+        }
+        const clip = result as import('./types.js').ClipScoreBacking;
+        return { id: group.id, kind: 'clip' as const, sources: clip.sources, sourceOrigin: clip.sourceOrigin, endpointResiduals: clip.endpointResiduals };
+      });
+      const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
+      const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
+      const comparable = (value: ScoreDocument) => { const { revision: _revision, ...content } = scorePerformanceView(value); return JSON.stringify(content); };
+      if (comparable(candidate) !== comparable(score)) {
         const revision = nextRevision();
         history.push(score); future.length = 0;
-        score = { ...score, xml, ...(midi ? { midi } : {}), ...(clipSource ? { clipSource } : {}), revision };
+        score = { ...candidate, revision };
       }
       return { document: snapshot(), selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) };
     },

@@ -1,3 +1,4 @@
+import { projectLinkedClip } from '../../src/score/performance-groups.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import * as fs from 'node:fs/promises';
@@ -52,7 +53,7 @@ test('Clip performance survives draft revisions, retained favorites and an indep
   const second = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 1, label: 'Live phrase' });
   assert.equal(second.version.number, 2);
   assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, first.id)).document, document);
-  assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, second.id)).document.clipSource!.sources.map(({ id: _id, ...note }) => note),
+  assert.deepEqual(projectLinkedClip((await readScoreArtifact(h.directory, h.session.id, second.id)).document, 'legacy-clip').map(({ id: _id, ...note }) => note),
     [{ ...notes[0], pitch: 62 }, notes[1]]);
   await h.lifecycle.remove(h.session.id, h.signal, assertCurrent);
   const retained = await inspectLibraryMaterial(h.directory, favorite.id, h.signal);

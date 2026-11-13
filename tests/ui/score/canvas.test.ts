@@ -335,7 +335,7 @@ test('the real workspace expands ties while slurs and triplets retain independen
     + note('triplet2', 'E', { duration: 1, type: 'eighth', extra: triplet() })
     + note('triplet3', 'F', { duration: 1, type: 'eighth', extra: triplet('stop') }), '', attributes.replace('<divisions>4</divisions>', '<divisions>3</divisions>'));
   const editor = createScoreEditor(document), calls: unknown[][] = [];
-  const snapshot = () => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(select) { h.routeSelection(select); return h.canvas; }, actions: {
     async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
     async history(direction, revision) { editor[direction](revision); return snapshot(); },
@@ -479,7 +479,7 @@ for (const mode of ['move', 'copy'] as const) test(`the real workspace consumes 
   const h = harness(t), initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>');
   const doc = importScoreDocument(initial.xml.replace('</measure></part>', '</measure><measure number="2"><note><rest measure="yes"/><duration>16</duration><voice>1</voice></note></measure></part>'));
   const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
-  const snapshot = () => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;

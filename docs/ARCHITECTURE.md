@@ -11,6 +11,12 @@
 工作文档统一使用 MusicXML 4.0，标准 partwise DOCTYPE 同步到该版本；内部子集、
 自定义声明、注释与处理指令保留。导入原件独立保存原始字节。
 
+持久文档支持 v1 与 v2。v1 读取和无变化保存保持原格式；接受了音乐或演奏来源变化的
+编辑事务后，文档升级为 v2。Undo 可恢复 v1 内容，修订号继续递增。v2 使用 `groups`
+保留各 MIDI/Clip 后端数据，`bindings` 将完整持续音的片段映射到组内来源，`defaults`
+决定各分部新建音符的来源。未绑定音符由 XML 生成演奏；已有音符的归属保持明确。
+`performance-groups.ts` 提供版本间的来源投影，读取过程保持原文档不变。
+
 `editor.ts` 拥有单调修订和完整撤销历史。音高、弦品、歌词、奏法、休止符输入、和弦加音
 及删除经过同一批次入口；失败保留原文档。持续音的编辑覆盖其延音片段，和弦首音移除时
 保留声部游标跨度、符杠与连音组的编辑层。新音符使用独立身份，删除后的选择不能命中新音符。
@@ -63,14 +69,16 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 `midi-endpoints.ts` 为每个来源音符保存精确 tick 残差，时间编辑与重新打开后继续使用
 同一端点精度。单纯记谱分段保持原 MIDI 事件字节。
 
-`clip-source.ts` 直接接纳 Clip 音符记录，按每个 occurrence 分配来源身份。`clipSource`
-保存完整可选属性、固定 `sourceOrigin` 和节拍端点残差，与 SMF 的 `midi` backing 互斥。
+`clip-source.ts` 直接接纳 Clip 音符记录，按每个 occurrence 分配来源身份。v1 的 `clipSource`
+保存完整可选属性、固定 `sourceOrigin` 和节拍端点残差，与 SMF 的 `midi` backing 互斥；
+v2 将这些数据分别保留在来源组内。
 原始浮点值直接保留；实际时间修改使用 Fraction 和独立的 Decimal 精度上下文转换，
 规范有理数字符串限制为 128 字符。新导入的负起点按默认拍号向前扩展整小节，
 固定原点保留源节拍相位；删除音符保持原点不变。显示投影使用数值平移，
 来源端点与持久残差继续采用精确有理数，已有文档沿用保存的原点。
-`source-sync.ts` 共用记谱片段与来源的映射、命令分派；两个后端分别处理记录更新与
-SMF 事件配对。`source-spans.ts` 校验完整持续音的连续性、延音编号与首尾闭合，
+`source-sync.ts` 对每条命令执行一次 XML 变换，再按组派发来源效果；两个后端分别处理
+记录更新与 SMF 事件配对。来源身份以组 ID 与组内 ID 共同确定。
+`source-spans.ts` 校验完整持续音的连续性、延音编号与首尾闭合，
 重复同音通过来源身份保持独立。
 
 `clip-midi-export.ts` 从 Clip 演奏记录生成单通道 SMF，文件零点对应 `sourceOrigin`。
@@ -86,9 +94,18 @@ SMF 事件配对。`source-spans.ts` 校验完整持续音的连续性、延音�
 分段让出宿主并检查取消。格式 1 的 conductor 位于首轨。无法表达的演奏指令和超出
 当前 MIDI 容量的文档会明确失败，完整乐谱仍由 MusicXML 保存。
 
-`snapshotScoreDocument` 是持久数据与编辑器初始化共用的校验入口。有音高的记谱片段精确
-对应一个演奏源音符，休止符保留空来源。完整演奏来源由宿主持有，`documentView()`
-只提供 MusicXML、格式版本与修订号。原生 MusicXML 文档使用自身记谱身份和延音关系。
+`midi-export-mixed.ts` 合并各组与未绑定 XML 音符的演奏，复用现有解析与写出流程。
+已保存 MIDI 的整数 tick 是演奏时间的权威，端点残差继续用于编辑规划；混合输出的
+共同时间网格必须精确容纳原 MIDI 事件。轨道、端口、通道、控制状态及同音配对共同
+约束合并；无法保留的组合返回明确诊断。静音与 Clip 专属表达沿用既有 MIDI 转换规则。
+`meter-projection.ts` 为可靠的 v1 来源迁移记录分部拍号投影基线；仅当前完整拍号图仍与
+基线相同时将其视为推导信息。XML 原生拍号、偏离基线的修改及各来源明确的速度/拍号
+按有效时间区间参与冲突校验。
+
+`snapshotScoreDocument` 是持久数据与编辑器初始化共用的校验入口。完整持续音的全部
+片段共同绑定一个组内来源，或全部保持未绑定；休止符与无音高音符保持空来源。
+完整演奏来源由宿主持有，`documentView()` 提供独立的 v1 XML 视图与修订号，
+视图格式与内部持久版本分开演进。原生 MusicXML 文档使用自身记谱身份和延音关系。
 
 `src/ui/client/score/workspace.ts` 组合编辑控件与谱面画布，接受宿主提供的版本化操作接口。
 `binding.ts` 使用声部、小节内精确时间、谱表、书写音高和音头索引建立双向唯一映射；
@@ -223,6 +240,10 @@ baseline、固定 pending candidate 和紧凑回执。大正文使用既有 file
 存储串行边界覆盖各次记录修改；跨记录提交由持久身份协调。未知结果保留未解决 Apply，
 聊天和 MCP 共用既有恢复阻挡。显式重新检查只读取新鲜且明确选择的 binding，比较固定候选
 或原 baseline，并补齐同一 operationId 的结果；存档名称、索引和身份用于比较。
+记录中的可选 `targetGroupId` 确定本地 Clip 来源组，旧记录解析为 `legacy-clip`。
+`projectLinkedClip` 只生成该组的候选，组 ID 与 Live grant 各自持有独立职责。
+pending 期间本地编辑和保存继续进行；文档升级保持已有 intent、baseline 与 digest，
+恢复完成后由原队列从当前修订生成后续候选。Clip 的播放和循环范围继续参与漂移检查。
 
 ## 交互式 MIDI 工具
 

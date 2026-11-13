@@ -11,11 +11,11 @@ import { annotatedScore } from '../../score/support/musicxml.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-function harness(t: test.TestContext, initial = importScoreDocument(annotatedScore), existingEditor?: ReturnType<typeof createScoreEditor>) {
+function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: ReturnType<typeof createScoreEditor>) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
-  const snapshot = (): ScoreWorkspaceState => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {};
   let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
@@ -1076,7 +1076,7 @@ test('transform fields survive locale and save broadcasts, fail with a correctab
   change(h, 'transform-beat', '1'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 0); assert.ok(h.view.element.querySelector('.score-transform-properties'));
   assert.equal(h.view.element.querySelector<HTMLElement>('.score-error')!.hidden, false);
-  h.view.update({ ...h.snapshot(), document: { ...h.editor.snapshot(), xml: h.editor.snapshot().xml.replace('<step>C</step>', '<step>D</step>') } }); await h.view.whenIdle();
+  h.view.update({ ...h.snapshot(), document: { ...h.editor.documentView(), xml: h.editor.snapshot().xml.replace('<step>C</step>', '<step>D</step>') } }); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('.score-transform-properties'), null);
 });
 
