@@ -226,8 +226,8 @@ POSSIBILITY OF SUCH DAMAGE.
 
 The MCP transport dependencies are:
 
-- `@hono/node-server` 2.1.5 — Copyright (c) 2022 - present, Yusuke Wada and Hono contributors
-- `hono` 4.13.13 — Copyright (c) 2021 - present, Yusuke Wada and Hono contributors
+- `@hono/node-server` 2.1.8 — Copyright (c) 2022 - present, Yusuke Wada and Hono contributors
+- `hono` 4.13.18 — Copyright (c) 2021 - present, Yusuke Wada and Hono contributors
 
 - `event-target-shim` 6.0.2 — Copyright (c) 2015 Toru Nagashima
 - `eventsource` 3.0.7 — Copyright (c) EventSource GitHub organisation
