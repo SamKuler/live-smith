@@ -9,14 +9,15 @@ import { prepareScoreEngraving } from '../score/binding.js';
 import { preparePdfText } from './pdf-text.js';
 
 export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: 'pdf' | 'svg' | 'musicxml' }
-export interface ScoreFile { name: string; format: ScoreExportOptions['format']; bytes: Uint8Array }
-export const scoreMediaTypes = { pdf: 'application/pdf', svg: 'image/svg+xml', musicxml: 'application/vnd.recordare.musicxml+xml' } as const;
+export type ScoreFileFormat = ScoreExportOptions['format'] | 'midi';
+export interface ScoreFile { name: string; format: ScoreFileFormat; bytes: Uint8Array }
+export const scoreMediaTypes = { pdf: 'application/pdf', svg: 'image/svg+xml', musicxml: 'application/vnd.recordare.musicxml+xml', midi: 'audio/midi' } as const;
 export const isScoreView = (view: string): view is ScoreView => view === 'staff' || view === 'guitar-tab';
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
-export function scoreFileName(title: string, format: ScoreExportOptions['format']): string {
-  const clean = title.normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').replace(/^[. ]+|[. ]+$/g, '').slice(0, 100) || 'MIDI';
-  return `${clean}.${format}`;
+export function scoreFileName(title: string, format: ScoreFileFormat): string {
+  const clean = [...title.normalize('NFC').replace(/[\u0000-\u001f\u007f/\\:*?"<>|]/g, '_').replace(/^[. ]+|[. ]+$/g, '')].slice(0, 100).join('') || 'MIDI';
+  return `${clean}.${format === 'midi' ? 'mid' : format}`;
 }
 
 let exporting = false;
@@ -29,11 +30,11 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
 }
 
 /** Export the complete canonical document, including its authored metadata and annotations. */
-export function createMusicXmlScoreFile(xml: string, format: ScoreFile['format'], title: string, signal?: AbortSignal): Promise<ScoreFile> {
+export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal): Promise<ScoreFile> {
   return exportDocument(async () => xml, format, title, true, signal);
 }
 
-async function exportDocument(source: () => Promise<string>, format: ScoreFile['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
+async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
   let engine: import('opensheetmusicdisplay').OpenSheetMusicDisplay | undefined, host: HTMLDivElement | undefined;

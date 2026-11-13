@@ -4,7 +4,7 @@ import { createGuitarFretboard } from './midi-guitar-views.js';
 import { createMidiNotation } from './midi-notation-view.js';
 import { createScoreFile, isScoreView, type ScoreExportOptions } from './notation/export.js';
 import { saveScoreFile } from './notation/save-file.js';
-import { createScoreExportMenu } from './notation/export-menu.js';
+import { createScoreExportMenu, notationExportFormats } from './notation/export-menu.js';
 import { GuitarNotationError } from '../../score/projection/guitar.js';
 import { throwIfAborted } from '../../runtime/cancellation.js';
 export { isScoreView } from './notation/export.js';
@@ -31,7 +31,7 @@ export function createMidiPreview(input: { id: string; label(): string; focusLab
   let disposed = false, exportController: AbortController | undefined;
   let viewChange = 0, rendered = Promise.resolve();
   const status = document.createElement('p'); status.className = 'field-hint'; status.setAttribute('role', 'status'); status.hidden = true;
-  const exportMenu = createScoreExportMenu(format => { void exportScore(format); });
+  const exportMenu = createScoreExportMenu(notationExportFormats, format => { void exportScore(format); });
   const resetViews = new Set<ToolMidiView>();
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
     ?? Object.entries(values ?? {}).reduce((message, [key, value]) => message.replaceAll(`{${key}}`, value), text);

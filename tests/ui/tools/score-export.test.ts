@@ -56,7 +56,7 @@ test('export cancellation and excessive source length fail without returning a t
 
 const bundle = (await esbuild.build({ stdin: { contents: `
 export {saveScoreFile} from './src/ui/client/notation/save-file.ts';
-export {createScoreExportMenu} from './src/ui/client/notation/export-menu.ts';
+export {createScoreExportMenu, notationExportFormats} from './src/ui/client/notation/export-menu.ts';
 export {resolveToolScore} from './src/ui/client/tool-score-export.ts';
 export {isToolScoreExportRequest} from './src/ui/client/wire-contracts/tool-score-export.ts';`, resolveDir: process.cwd(), loader: 'ts' },
   bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreTest', write: false })).outputFiles[0]!.text;
@@ -70,7 +70,7 @@ function harness(t: test.TestContext) {
 
 test('score export menu supports keyboard choice, Escape, outside dismissal and busy state', t => {
   const { dom, api } = harness(t); const calls: string[] = [];
-  const menu = api.createScoreExportMenu(format => calls.push(format)); menu.element.hidden = false; menu.update(false);
+  const menu = api.createScoreExportMenu(api.notationExportFormats, format => calls.push(format)); menu.element.hidden = false; menu.update(false);
   dom.window.document.body.append(menu.element);
   menu.button.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
   assert.equal(dom.window.document.activeElement?.textContent, 'PDF');

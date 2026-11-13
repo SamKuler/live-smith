@@ -59,6 +59,22 @@
   width: 5em;
 }
 
+.score-note-properties select[name='note-value'],
+.score-note-properties select[name='cursor-part'] {
+  width: 9em;
+  max-width: 100%;
+}
+
+.score-note-properties input[name='cursor-beat'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.score-workspace-toolbar button[aria-pressed='true'] {
+  color: var(--color-text);
+  background: var(--color-surface-hover);
+  border-color: var(--color-focus);
+}
+
 .score-error {
   margin: 0;
   padding: var(--spacing-2) var(--spacing-4);

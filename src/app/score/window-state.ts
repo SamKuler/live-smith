@@ -4,12 +4,13 @@ import { Validator } from '@cfworker/json-schema';
 import { uiMessage, UiMessageError, type UiMessage } from '../../i18n/ui-message.js';
 import type { UiLanguage } from '../../i18n/languages.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
-import { createHostAbortController } from '../../runtime/host.js';
+import { combineHostAbortSignals, createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from '../../runtime/host.js';
 import { createScoreDocument, inspectScoreDocument } from '../../score/document.js';
 import { parseScoreEdits } from '../../score/commands.js';
 import { createScoreEditor } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
+import { exportScoreMidi } from '../../score/midi-export.js';
 import { scoreWorkspaceState } from '../../score/workspace-state.js';
 import { ScoreError, type ScoreDocument } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
@@ -17,7 +18,7 @@ import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
 import { createScoreDraft, listScoreDrafts, readScoreDraft, saveScoreDraft, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { listSessions } from '../../storage/sessions.js';
-import type { NewScoreOptions, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../ui/score-state.js';
 
 const newScoreValidator = new Validator({ type: 'object', additionalProperties: false, required: ['title', 'kind', 'measures', 'meter'], properties: {
   title: { type: 'string', maxLength: 256 }, kind: { enum: ['piano', 'guitar', 'bass'] }, measures: { type: 'integer', minimum: 1, maximum: 1024 },
@@ -55,8 +56,8 @@ export async function createScoreWindowState(options: {
   function provisionalSummary(id: string): ScoreDraftSummary {
     return { id, sessionId, title: inspectScoreDocument(editor.documentView()).title, revision: editor.documentView().revision, updatedAt: new Date().toISOString() };
   }
-  async function ensureOwner(writable = true) {
-    const session = (await listSessions(storageDirectory, projectKey)).find(session => session.id === sessionId && (!writable || !session.archivedAt));
+  async function ensureOwner() {
+    const session = (await listSessions(storageDirectory, projectKey)).find(session => session.id === sessionId && !session.archivedAt);
     if (!session) throw new UiMessageError(uiMessage('The owning Session is unavailable for this score.'));
     options.assertCurrent?.();
   }
@@ -111,8 +112,21 @@ export async function createScoreWindowState(options: {
   return {
     snapshot,
     updateLanguage(value: UiLanguage) { language = value; sequence++; options.changed?.(); },
-    operate(method: string, value: unknown): Promise<ScoreWindowSnapshot> {
+    async exportMidi(value: unknown, callerSignal?: AbortSignal): Promise<Uint8Array> {
+      let input: Record<string, unknown>;
+      try { input = record(cloneJsonValue(value), ['draftId', 'expectedRevision']); }
+      catch { throw invalid(); }
+      const signal = callerSignal ? combineHostAbortSignals([preparation.signal, callerSignal]) : preparation.signal;
+      await waitForPromiseWithSignal(tail, signal);
+      throwIfAborted(signal);
+      if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
+      selected(input);
+      // The admitted in-memory document remains exportable when its storage needs recovery.
+      return exportScoreMidi(editor.snapshot(), { signal });
+    },
+    operate(method: string, value: unknown): Promise<ScoreWindowCommandResult> {
       let params: unknown;
+      let edit: ScoreWindowCommandResult['edit'];
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
@@ -120,7 +134,9 @@ export async function createScoreWindowState(options: {
           case 'state': record(params, []); drafts = await listScoreDrafts(storageDirectory, sessionId); return;
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits']); selected(input);
-            editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number); await save(); return;
+            const result = editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number);
+            edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
+            await save(); return;
           }
           case 'history': {
             const input = record(params, ['draftId', 'expectedRevision', 'direction']); selected(input);
@@ -145,7 +161,7 @@ export async function createScoreWindowState(options: {
           }
           default: throw invalid();
         }
-      });
+      }).then(state => edit ? { ...state, edit } : state);
     },
     importFile(name: string, input: Uint8Array): Promise<ScoreWindowSnapshot> {
       if (typeof name !== 'string' || !name || !(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());

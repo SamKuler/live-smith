@@ -7,6 +7,8 @@ import { renderScoreDocument } from '../../ui/score-document.js';
 import { authenticatedWindowUrl, parseWindowRpcRequest } from '../window-rpc.js';
 import { scoreWindowError, type ScoreWindowState } from './window-state.js';
 import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
+import { createHostAbortController } from '../../runtime/host.js';
+import { assertJsonContentType, readJsonBody } from '../chat/chat-bridge-http.js';
 
 async function readImport(request: IncomingMessage): Promise<Buffer> {
   const declared = Number(request.headers['content-length']);
@@ -49,6 +51,21 @@ export async function startScoreWindowBridge(options: {
         try { name = decodeURIComponent(request.headers['x-score-filename']); } catch { throw new UiMessageError(uiMessage('Choose a valid score file name.')); }
         const state = await options.state.importFile(name, await readImport(request));
         if (!response.destroyed) { response.writeHead(200, { ...headers, 'Content-Type': 'application/json' }); response.end(JSON.stringify(state)); }
+        return;
+      }
+      if (request.method === 'POST' && url.pathname === '/export/midi') {
+        assertJsonContentType(request);
+        const controller = createHostAbortController();
+        const cancel = () => controller.abort();
+        response.once('close', cancel);
+        try {
+          const input = await readJsonBody<unknown>(request, 4096);
+          const bytes = await options.state.exportMidi(input, controller.signal);
+          if (!response.destroyed) {
+            response.writeHead(200, { ...headers, 'Content-Type': 'audio/midi', 'Content-Length': bytes.byteLength });
+            response.end(Buffer.from(bytes));
+          }
+        } finally { response.off('close', cancel); }
         return;
       }
       response.writeHead(404, headers).end();

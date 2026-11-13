@@ -1,3 +1,4 @@
+import { endpointResiduals } from './midi-endpoints.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { indexMusicXml } from './index.js';
 import { performanceNotes, validateMidiPerformanceState } from './midi-performance.js';
@@ -59,5 +60,7 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   }
   if (boundNotes.size !== index.notes.size || referencedSources.size !== sourceNotes.size) invalid('MIDI bindings must cover every score and performance note.');
   result.midi = { performance: midi.performance, bindings, parts: [...parts.values()] };
+  if (midi.endpointResiduals !== undefined) result.midi.endpointResiduals = midi.endpointResiduals as MidiScoreBacking['endpointResiduals'] & {};
+  result.midi.endpointResiduals = endpointResiduals(result.midi, index);
   return result;
 }

@@ -6,11 +6,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
-import { performanceNotes } from '../../../src/score/midi-performance.js';
+import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createSession, setSessionArchived } from '../../../src/storage/sessions.js';
 import { readScoreDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
 import { StorageCommitOutcomeUnknownError } from '../../../src/storage/persistence.js';
+import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { interceptStoredWrites, interceptStoredMutationSetup } from '../../storage/support/sqlite-fault-test-helpers.js';
 
 async function harness(t: test.TestContext) {
@@ -49,6 +50,55 @@ test('MIDI import owns the supplied bytes and saves source events without exposi
   await h.state.operate('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId: sourceId, pitch: { step: 'D', octave: 4 } }] });
   const saved = await readScoreDraft(h.directory, h.session.id, imported.draft.id);
   assert.deepEqual(performanceNotes(saved.document.midi!.performance).map(note => [note.pitch, note.startTick, note.endTick, note.velocity]), [[62, 96, 960, 76]]);
+  const beforeExport = h.state.snapshot();
+  const exported = parseMidiPerformance(await h.state.exportMidi(h.input()));
+  assert.deepEqual(performanceNotes(exported), performanceNotes(saved.document.midi!.performance));
+  assert.deepEqual(h.state.snapshot(), beforeExport);
+  for (const input of [{ ...h.input(), draftId: 'other' }, { ...h.input(), expectedRevision: 0 }, { ...h.input(), xml: '<score/>' }]) {
+    await assert.rejects(h.state.exportMidi(input));
+  }
+});
+
+test('MIDI recovery export uses unsaved in-memory notes without retrying storage or changing history', async t => {
+  const h = await harness(t), draftId = h.input().draftId;
+  let attempts = 0;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.endsWith(`${draftId}.jsonl`)) { attempts++; throw new Error('disk failure'); }
+  } });
+  try {
+    await assert.rejects(h.edit('C'), /disk failure/);
+    const before = h.state.snapshot(), writes = attempts;
+    const notes = performanceNotes(parseMidiPerformance(await h.state.exportMidi(h.input())));
+    assert.deepEqual(notes.map(note => note.pitch), [60]);
+    assert.equal(attempts, writes); assert.deepEqual(h.state.snapshot(), before);
+    assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 0);
+  } finally { restore(); }
+});
+
+test('MIDI export waiting on an admitted edit cancels independently and later exports use the saved revision', async t => {
+  const h = await harness(t), held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const lock = withStorageTransaction(h.directory, async () => { held.resolve(); await release.promise; });
+  await held.promise;
+  const edit = h.edit('C');
+  const controller = new AbortController();
+  const cancelled = assert.rejects(h.state.exportMidi(h.input(), controller.signal), { name: 'AbortError' });
+  controller.abort();
+  try { await cancelled; } finally { release.resolve(); await lock; }
+  await edit;
+  assert.equal(performanceNotes(parseMidiPerformance(await h.state.exportMidi(h.input())))[0]!.pitch, 60);
+  await h.state.close(); await assert.rejects(h.state.exportMidi(h.input()));
+});
+
+test('edit replies return exact selected identities without moving selection in background snapshots', async t => {
+  const h = await harness(t);
+  const initial = await h.edit('C');
+  const noteId = inspectScoreDocument(initial.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const result = await h.state.operate('edit', { ...h.input(), edits: [{ type: 'add-chord-note', noteId, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }] });
+  const added = inspectScoreDocument(result.workspace.document).notes.find(note => note.kind === 'pitched' && note.id !== noteId)!;
+  assert.deepEqual(result.edit?.selection, [added.id]);
+  assert.equal('edit' in h.state.snapshot(), false);
+  assert.equal('edit' in await h.state.operate('state', {}), false);
+  assert.equal('midi' in result.workspace.document, false);
 });
 
 test('failed save keeps the edit and its undo history in memory until an exact retry succeeds', async t => {

@@ -1,5 +1,5 @@
 import Fraction from 'fraction.js';
-import type { Document, Element } from '@xmldom/xmldom';
+import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
@@ -14,6 +14,20 @@ export interface IndexedScoreNote {
   transpose: number;
   clef: string | undefined;
   divisions: string;
+  chordLeaderId: string;
+}
+
+export interface ScoreStreamAnchor { node: Node; before: Fraction; after: Fraction; divisions: Fraction }
+export interface ScoreAttributeContext {
+  at: Fraction; staffCount: number; tunings: Map<number, readonly (number | undefined)[]>; transpositions: Map<number, number>; clefs: Map<number, string | undefined>;
+}
+export interface IndexedScoreMeasure {
+  partId: string; measureIndex: number; element: Element; start: Fraction; span: Fraction;
+  meterGroups: ScoreMeter[] | null; entries: ScoreStreamAnchor[]; contexts: ScoreAttributeContext[]; divisions: Fraction;
+}
+export function contextAt(measure: IndexedScoreMeasure, offset: Fraction, staff: number) {
+  const context = measure.contexts.filter(value => value.at.compare(offset) <= 0).at(-1)!;
+  return { staffCount: context.staffCount, tuning: context.tunings.get(staff), transpose: context.transpositions.get(staff) ?? context.transpositions.get(0) ?? 0, clef: context.clefs.get(staff) };
 }
 
 function decimal(value: string | undefined, label: string): Fraction {
@@ -90,7 +104,7 @@ function applyStaffAttributes(
   }
 }
 
-export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote> } {
+export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote>; measures: IndexedScoreMeasure[] } {
   const root = document.documentElement!;
   const partList = child(root, 'part-list');
   if (!partList) throw new ScoreError('invalid-musicxml', 'MusicXML requires a part list.');
@@ -99,28 +113,42 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
   if (declared.size !== declarations.length || declared.has(null) || declared.has('')) throw new ScoreError('invalid-musicxml', 'MusicXML part IDs must be unique and nonempty.');
   const work = child(root, 'work');
   const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [] };
-  const indexed = new Map<string, IndexedScoreNote>();
+  const indexed = new Map<string, IndexedScoreNote>(), measures: IndexedScoreMeasure[] = [];
   for (const part of childElements(root, 'part')) {
     const id = part.getAttribute('id');
     if (!id || !declared.has(id)) throw new ScoreError('invalid-musicxml', 'Each MusicXML part must match its part list entry.');
     const result: ScoreIndex['parts'][number] = { id, name: declared.get(id)!, measures: [] }; view.parts.push(result);
-    let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = { beats: 4, beatType: 4 };
+    let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
+    let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
     const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, number>();
     const clefs = new Map<number, string | undefined>();
     for (const [measureIndex, measure] of childElements(part, 'measure').entries()) {
+      const contexts: ScoreAttributeContext[] = [{ at: new Fraction(0), staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), clefs: new Map(clefs) }];
+      const entries: ScoreStreamAnchor[] = [], initialDivisions = divisions;
       const contextEvents: ({ at: Fraction; attributes: Element } | { at: Fraction; note: IndexedScoreNote })[] = [];
       let cursor = new Fraction(0), extent = new Fraction(0), previousOnset: Fraction | undefined, previousDuration: Fraction | undefined;
-      for (const entry of childElements(measure)) {
+      let chordLeaderId = '';
+      for (let node = measure.firstChild; node; node = node.nextSibling) {
+        if (entries.length) entries.at(-1)!.after = cursor;
+        entries.push({ node, before: cursor, after: cursor, divisions });
+        if (node.nodeType !== 1) continue;
+        const entry = node as Element;
         if (entry.namespaceURI !== root.namespaceURI) continue;
         if (entry.localName === 'attributes') {
           const value = childText(entry, 'divisions'); if (value !== undefined) divisions = positive(value, 'divisions');
           const time = child(entry, 'time');
           if (time) {
             const beats = childText(time, 'beats');
-            if (child(time, 'senza-misura')) meter = null;
+            if (child(time, 'senza-misura')) { meter = null; meterGroups = null; }
             else if (beats !== undefined) {
-              const total = beats.split('+').reduce((sum, n) => sum + integer(n, 4, 'meter'), 0);
-              meter = { beats: total, beatType: integer(childText(time, 'beat-type'), 4, 'meter denominator') };
+              const fields = childElements(time), groups: ScoreMeter[] = [];
+              for (let n = 0; n < fields.length; n++) if (fields[n]!.localName === 'beats') {
+                const beatType = integer(fields[n + 1]?.textContent ?? undefined, 4, 'meter denominator');
+                for (const count of (fields[n]!.textContent ?? '').split('+')) groups.push({ beats: integer(count, 4, 'meter'), beatType });
+              }
+              meterGroups = groups;
+              const denominator = groups.reduce((value, group) => value.lcm(group.beatType), new Fraction(1));
+              meter = { beats: groups.reduce((sum, group) => sum.add(denominator.div(group.beatType).mul(group.beats)), new Fraction(0)).valueOf(), beatType: denominator.valueOf() };
             }
           }
           contextEvents.push({ at: cursor, attributes: entry });
@@ -161,15 +189,21 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
             string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),
           } } : {}),
         };
-        const indexedNote: IndexedScoreNote = { view: note, element: entry, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction() };
+        if (!chord) chordLeaderId = note.id;
+        const indexedNote: IndexedScoreNote = { view: note, element: entry, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction(), chordLeaderId };
         view.notes.push(note); indexed.set(note.id, indexedNote);
         contextEvents.push({ at: onset, note: indexedNote });
       }
+      if (entries.length) entries.at(-1)!.after = cursor;
       // MusicXML attributes apply in score time across voices. At a shared onset,
       // apply attributes first; stable sorting preserves declaration order between patches.
       contextEvents.sort((a, b) => a.at.compare(b.at) || Number('note' in a) - Number('note' in b));
       for (const event of contextEvents) {
-        if ('attributes' in event) applyStaffAttributes(event.attributes, tunings, transpositions, clefs);
+        if ('attributes' in event) {
+          staffCount = integer(childText(event.attributes, 'staves'), staffCount, 'staff count', 0);
+          applyStaffAttributes(event.attributes, tunings, transpositions, clefs);
+          contexts.push({ at: event.at, staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), clefs: new Map(clefs) });
+        }
         else {
           const note = event.note;
           note.transpose = transpositions.get(note.view.staff) ?? transpositions.get(0) ?? 0;
@@ -178,11 +212,12 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
           if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch) + note.transpose;
         }
       }
-      const span = extent.compare(0) > 0 ? extent : meter ? new Fraction(meter.beats * 4, meter.beatType) : new Fraction(0);
+      const span = extent.compare(0) > 0 ? extent : meterGroups?.reduce((sum, group) => sum.add(new Fraction(group.beats).mul(4).div(group.beatType)), new Fraction(0)) ?? new Fraction(0);
       result.measures.push({ number: measure.getAttribute('number') ?? String(measureIndex + 1), at: start.toFraction(), duration: span.toFraction(), meter: meter ? { ...meter } : null });
+      measures.push({ partId: id, measureIndex, element: measure, start, span, meterGroups: meterGroups?.map(group => ({ ...group })) ?? null, entries, contexts, divisions: initialDivisions });
       start = start.add(span);
     }
   }
   if (!view.parts.length || view.parts.length !== declared.size) throw new ScoreError('invalid-musicxml', 'MusicXML must contain all declared parts.');
-  return { view, notes: indexed };
+  return { view, notes: indexed, measures };
 }

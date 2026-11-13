@@ -11,17 +11,26 @@ import { annotatedScore } from '../../score/support/musicxml.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-function harness(t: test.TestContext, initial = importScoreDocument(annotatedScore)) {
+function harness(t: test.TestContext, initial = importScoreDocument(annotatedScore), existingEditor?: ReturnType<typeof createScoreEditor>) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
-  const editor = createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
+  const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.snapshot(), canUndo: editor.canUndo, canRedo: editor.canRedo });
-  let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [];
+  let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const view = factory({ initial: snapshot(), actions: {
-    async edit(edits, revision) { calls.push({ edits, revision }); await gate; if (failure) throw new Error('Rejected'); editor.apply(edits, revision); return snapshot(); },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) {
+      calls.push({ edits, revision }); await gate;
+      try {
+        if (failure) throw new Error('Rejected');
+        const result = editor.apply(edits, revision);
+        if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
+        if (failureAfterCommit) throw new Error('Reply lost');
+        return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } };
+      } catch (reason) { throw new dom.window.Error((reason as Error).message); }
+    },
+    async history(direction, revision) { editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
   }, canvas(onSelect) {
     const element = dom.window.document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true';
     let xml = '';
@@ -46,7 +55,7 @@ function harness(t: test.TestContext, initial = importScoreDocument(annotatedSco
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, snapshot, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; } };
+  return { dom, editor, view, calls, snapshot, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -63,6 +72,387 @@ test('score workspace converts a selected rest, adds a chord and undoes the same
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch), [60]);
   h.control('Redo').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.length, 2);
+});
+
+function blankScore(clef: 'treble' | 'tab' = 'treble', beats = 4, beatType = 4) {
+  return createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Part', clef }], measures: 1, meter: { beats, beatType } });
+}
+function change(h: ReturnType<typeof harness>, name: string, value: string) {
+  const control = h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!;
+  control.value = value; control.dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); return control;
+}
+function sendKey(h: ReturnType<typeof harness>, key: string, flags: { ctrlKey?: boolean; altKey?: boolean } = {}) {
+  h.view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ...flags, bubbles: true, cancelable: true }));
+}
+async function enter(h: ReturnType<typeof harness>) {
+  await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  h.control('Note input').click(); change(h, 'note-value', 'quarter'); change(h, 'dots', '0');
+}
+
+test('rhythm input inserts inside silence and duration editing leaves following notes at their original onset', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  change(h, 'cursor-beat', '2'); change(h, 'pitch', 'E'); h.control('Insert note').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => [note.at, note.duration, note.kind]), [['0', '1', 'rest'], ['1', '1', 'pitched'], ['2', '2', 'rest']]);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+  const inserted = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  assert.deepEqual([...h.view.selection()], [inserted.id]);
+  h.control('Note input').click(); change(h, 'note-value', 'eighth'); h.control('Set duration').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === inserted.id)!.duration, '1/2');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.at === '2')!.duration, '2');
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === inserted.id)!.duration, '1');
+});
+
+test('continuous canvas entry retains every captured pitch and uses returned cursor and latest revision through the document end', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  for (const key of ['c', 'd', 'e', 'f', 'g', 'a']) sendKey(h, key);
+  assert.equal(h.calls.length, 1);
+  let idle = false; const waiting = h.view.whenIdle().then(() => { idle = true; }); await Promise.resolve(); assert.equal(idle, false);
+  release(); await waiting;
+  assert.deepEqual(h.calls.map(call => call.revision), [0, 1, 2, 3, 4, 5]);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]), [['0', 60], ['1', 62], ['2', 64], ['3', 65], ['4', 67], ['5', 69]]);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-measure]')!.value, '2');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+});
+
+test('a rejected continuous input clears pending keys and preserves drafts for retry', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.reject();
+  sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'e'); release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 0);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!.value, 'E');
+  assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.hidden, false);
+});
+
+test('Escape cancels unstarted entry and its pending result cannot restore the old input cursor', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  const original = [...h.view.selection()]; sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'Escape');
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  release(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '1');
+  assert.deepEqual([...h.view.selection()], original.filter(id => inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === id)));
+});
+
+test('disposing cancels unstarted entry while whenIdle drains the admitted edit', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  sendKey(h, 'c'); sendKey(h, 'd'); h.view.dispose(); release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 1);
+});
+
+test('TAB Enter accepts open strings, inactive pitch validation is excluded, and rest insertion ignores pitch drafts', async t => {
+  const h = harness(t, blankScore('tab')); await enter(h);
+  change(h, 'octave', '-2'); change(h, 'fret', '0');
+  h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.tab, { string: 1, fret: 0 });
+  change(h, 'fret', '-1'); h.control('Insert note').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  h.control('Insert rest').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 2);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+});
+
+test('compound-meter beat positions use exact eighth units and fractional cursor positions remain editable', async t => {
+  const h = harness(t, blankScore('treble', 6, 8)); await enter(h);
+  change(h, 'cursor-beat', '7/3'); change(h, 'note-value', 'eighth');
+  // A triplet onset requires an actual imported tuplet group; the cursor itself stays exact.
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '7/3');
+  change(h, 'cursor-beat', '4'); h.control('Insert note').click(); await h.view.whenIdle();
+  const command = h.calls[0]!.edits[0]!; assert.equal(command.type, 'insert-event');
+  if (command.type === 'insert-event') assert.equal(command.position.offset, '3/2');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.at, '3/2');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '5');
+});
+
+test('notation split uses an explicit internal beat and the duration control keeps the whole tied sustain', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  h.control('Set pitch').click(); await h.view.whenIdle();
+  change(h, 'cursor-beat', '2'); h.control('Split notation').click(); await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
+  const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched'); assert.ok(notes.length > 1);
+  await h.clickNote(notes.at(-1)!.id);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'whole');
+  change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').reduce((sum, note) => sum + Number(note.duration), 0), 2);
+});
+
+test('entry keyboard handling is limited to the canvas and takes Enter before canvas selection handlers', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  h.control('Note input').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }));
+  const pitchSelect = h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!;
+  const fieldEnter = new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); pitchSelect.dispatchEvent(fieldEnter); assert.equal(fieldEnter.defaultPrevented, false);
+  sendKey(h, 'a', { ctrlKey: true }); sendKey(h, 'g', { altKey: true }); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  let canvasEnter = 0; h.view.element.querySelector('[data-canvas]')!.addEventListener('keydown', () => { canvasEnter++; });
+  sendKey(h, 'Enter'); await h.view.whenIdle(); assert.equal(h.calls.length, 1); assert.equal(canvasEnter, 0);
+});
+
+test('triplet entry consumes exact fractional positions and retains written duration inside the group', async t => {
+  const tm = '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes><normal-type>quarter</normal-type></time-modification>';
+  const initial = importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>3</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type>${tm}<notations><tuplet type="start" number="1"/></notations></note><note id="r"><rest/><duration>5</duration><voice>1</voice>${tm}<notations><tuplet type="stop" number="1"/></notations></note><note id="outside"><rest/><duration>6</duration><voice>1</voice></note></measure></part></score-partwise>`);
+  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('a');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'eighth');
+  h.control('Note input').click(); change(h, 'note-value', 'eighth'); change(h, 'dots', '0'); change(h, 'cursor-beat', '4/3');
+  sendKey(h, 'd'); sendKey(h, 'e'); await h.view.whenIdle();
+  assert.deepEqual(h.calls.map(call => { const edit = call.edits[0]!; return edit.type === 'insert-event' ? edit.position.offset : ''; }), ['1/3', '2/3']);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.duration, note.midiPitch]), [['0', '1/3', 60], ['1/3', '1/3', 62], ['2/3', '1/3', 64]]);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+});
+
+test('mixed selections require an explicit duration and invalid position drafts survive locale and state pushes', async t => {
+  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('bass', { ctrlKey: true });
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, '');
+  assert.equal(h.control('Set duration').disabled, true);
+  change(h, 'note-value', 'eighth'); assert.equal(h.control('Set duration').disabled, false);
+  h.control('Note input').click(); change(h, 'cursor-beat', '1/0'); change(h, 'fret', '7');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.equal(h.control('Insert note').textContent, '输入音符');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '1/0');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.value, '7');
+  h.control('Insert note').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+});
+
+test('disconnect cancels pending keys and blocks further rhythm input', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  sendKey(h, 'c'); sendKey(h, 'd'); h.view.setReadOnly(true); sendKey(h, 'e'); release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.control('Insert rest').disabled, true);
+  h.view.setReadOnly(false); h.control('Insert rest').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 2);
+});
+
+test('unmetered cursor positions use explicit quarter units without a false meter', async t => {
+  const initial = blankScore(); initial.xml = initial.xml.replace('<beats>4</beats><beat-type>4</beat-type>', '<senza-misura/>');
+  const h = harness(t, initial); await enter(h); change(h, 'cursor-beat', '2'); h.control('Insert note').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.at, '1');
+  const beat = h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!;
+  assert.equal(beat.labels![0]!.querySelector('span')!.textContent, 'Quarter beat');
+});
+
+test('native pitch submission validates its active fields while an unfinished rhythm position remains a draft', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  change(h, 'cursor-measure', ''); change(h, 'pitch', 'G'); h.control('Set pitch').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 67);
+  change(h, 'octave', '-2'); h.control('Set pitch').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+});
+
+test('rhythm collision errors are localized and leave the confirmed document unchanged', async t => {
+  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  const before = h.editor.snapshot(); change(h, 'cursor-beat', '1');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); sendKey(h, 'd'); await h.view.whenIdle();
+  assert.deepEqual(h.editor.snapshot(), before);
+  assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.textContent, '新时值与此声部的其他音符重叠，请缩短时值或更换输入位置。');
+});
+
+test('queued TAB input captures each string, fret and written duration before later field changes', async t => {
+  const h = harness(t, blankScore('tab')); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  change(h, 'string', '1'); change(h, 'fret', '0'); h.control('Insert note').click();
+  change(h, 'string', '2'); change(h, 'fret', '3'); change(h, 'note-value', 'eighth'); h.control('Insert note').click();
+  change(h, 'string', '3'); change(h, 'fret', '2'); change(h, 'dots', '1'); h.control('Insert note').click();
+  change(h, 'fret', '9'); release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 3);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.duration, note.midiPitch, note.tab]), [
+    ['0', '1', 64, { string: 1, fret: 0 }], ['1', '1/2', 62, { string: 2, fret: 3 }], ['3/2', '3/4', 57, { string: 3, fret: 2 }],
+  ]);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '13/4');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.value, '9');
+});
+
+test('Undo keeps note input active and the replacement key starts at the undone input position', async t => {
+  const h = harness(t, blankScore()); await enter(h); h.pushBeforeReply();
+  sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot());
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'true');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  sendKey(h, 'e'); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]), [['0', 60], ['1', 64]]);
+  assert.equal(h.control('Redo').disabled, true);
+});
+
+test('Undo and Redo restore the exact tail cursor across appended measures without entering a closed input mode', async t => {
+  const h = harness(t, blankScore()); await enter(h); change(h, 'note-value', 'whole');
+  sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length, 2);
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length, 1);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-measure]')!.value, '2');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '1');
+  h.control('Redo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-measure]')!.value, '3');
+  h.control('Note input').click(); h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+});
+
+test('pitch and chord edits occupy cursor history while no-change edits leave the matching entry intact', async t => {
+  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
+  sendKey(h, 'ArrowUp'); await h.view.whenIdle();
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.at === '1' && note.kind === 'pitched')!.midiPitch, 62);
+  h.control('Note input').click(); change(h, 'pitch', 'F'); h.control('Add chord tone').click(); await h.view.whenIdle();
+  h.control('Note input').click(); h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
+  h.control('Note input').click(); change(h, 'pitch', 'D'); h.control('Set pitch').click(); await h.view.whenIdle();
+  const revision = h.editor.snapshot().revision; h.control('Set pitch').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, revision);
+  h.control('Note input').click(); h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 1);
+});
+
+test('Undo cancels keys not yet admitted and waits for the active input before traversing history', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'e'); sendKey(h, 'z', { ctrlKey: true });
+  release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 2);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 0);
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'true');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '1');
+});
+
+test('external changes and reopened history fall back without guessing an input cursor', async t => {
+  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'F', octave: 4 } }], h.editor.snapshot().revision); h.view.update(h.snapshot());
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  const reopened = harness(t, h.editor.snapshot(), h.editor); await enter(reopened);
+  reopened.control('Undo').click(); await reopened.view.whenIdle();
+  assert.equal(reopened.control('Note input').getAttribute('aria-pressed'), 'false');
+});
+
+test('a failed reply after the document advanced invalidates local cursor history', async t => {
+  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  h.failAfterCommit(); sendKey(h, 'd'); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 2);
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 1);
+});
+
+test('selected TAB position survives entering input and successive cursor option refreshes', async t => {
+  const initial = blankScore('tab'), editor = createScoreEditor(initial), id = inspectScoreDocument(initial).notes[0]!.id;
+  editor.apply([{ type: 'set-tab', noteId: id, string: 4, fret: 2 }, { type: 'set-duration', noteIds: [id], duration: { value: 'quarter', dots: 0 } }], 0);
+  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(id);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
+  h.control('Note input').click(); change(h, 'cursor-beat', '2');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
+  h.control('Insert note').click(); await h.view.whenIdle(); h.control('Insert note').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch, note.tab]), [
+    ['0', 52, { string: 4, fret: 2 }], ['1', 52, { string: 4, fret: 2 }], ['2', 52, { string: 4, fret: 2 }],
+  ]);
+});
+
+test('committed duration drafts refresh from the restored selection after Undo and Redo', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'whole');
+  h.control('Redo').click(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'half');
+});
+
+test('successful pitch and duration submissions preserve newer unsubmitted field drafts', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  change(h, 'note-value', 'half'); h.control('Set duration').click(); change(h, 'note-value', 'eighth'); release(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '2');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'eighth');
+  h.control('Set duration').click(); await h.view.whenIdle();
+  h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  change(h, 'pitch', 'D'); h.control('Set pitch').click(); change(h, 'pitch', 'G'); release(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 62);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!.value, 'G');
+});
+
+test('failed duration submission preserves its draft until a later explicit change', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  h.reject(); change(h, 'note-value', 'half'); h.control('Set duration').click(); await h.view.whenIdle();
+  h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'half');
+});
+
+test('clean selection changes initialize TAB fields and an unavailable string is resolved in the new input context', async t => {
+  const initial = createScoreDocument({ title: 'Tuning contexts', parts: [{ id: 'P1', name: 'Full tuning', clef: 'tab' }, { id: 'P2', name: 'Partial tuning', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  initial.xml = initial.xml.replace(/(<part id="P2">)([\s\S]*?)(<\/part>)/u, (_all, open: string, body: string, close: string) => open + body.replace(/<staff-tuning line="3">.*?<\/staff-tuning>/u, '') + close);
+  const ids = inspectScoreDocument(initial).notes.map(note => note.id), editor = createScoreEditor(initial);
+  editor.apply([{ type: 'set-tab', noteId: ids[0]!, string: 4, fret: 2 }, { type: 'set-tab', noteId: ids[1]!, string: 2, fret: 3 }, { type: 'set-duration', noteIds: ids, duration: { value: 'quarter', dots: 0 } }], 0);
+  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(ids[1]!);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '2');
+  await h.clickNote(ids[0]!); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
+  h.control('Note input').click(); change(h, 'cursor-part', 'P2'); change(h, 'cursor-beat', '2');
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '1');
+  h.control('Insert note').click(); await h.view.whenIdle();
+  const inserted = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.partId === 'P2' && note.at === '1' && note.kind === 'pitched')!;
+  assert.deepEqual(inserted.tab, { string: 1, fret: 2 }); assert.equal(inserted.midiPitch, 66);
+});
+
+const emptyMeasure = (attributes = '<time><beats>4</beats><beat-type>4</beat-type></time>', body = '') => importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>4</divisions>${attributes}<clef><sign>G</sign><line>2</line></clef></attributes>${body}</measure></part></score-partwise>`);
+
+test('an imported empty metered measure accepts its first note and first rest from the existing context', async t => {
+  for (const rest of [false, true]) {
+    const h = harness(t, emptyMeasure()); await h.view.whenIdle(); assert.equal(h.control('Note input').disabled, false);
+    h.control('Note input').click(); h.control(rest ? 'Insert rest' : 'Insert note').click(); await h.view.whenIdle();
+    assert.equal(h.calls.length, 1);
+    const first = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+    assert.equal(first.at, '0'); assert.equal(first.staff, 1); assert.equal(first.voice, '1');
+    assert.equal(first.kind, rest ? 'rest' : 'pitched');
+    assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  }
+});
+
+test('zero-staff and zero-span empty contexts expose no note-input target', async t => {
+  for (const initial of [emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time><staves>0</staves>'), emptyMeasure('<time><senza-misura/></time>')]) {
+    const h = harness(t, initial); await h.view.whenIdle();
+    assert.equal(h.control('Note input').disabled, true); sendKey(h, 'n'); sendKey(h, 'c'); await h.view.whenIdle();
+    assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false'); assert.equal(h.calls.length, 0);
+  }
+});
+
+test('empty input begins at the first existing writable context after an invisible span', async t => {
+  const h = harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time><staves>0</staves>', '<forward><duration>4</duration></forward><attributes><staves>1</staves></attributes><forward><duration>12</duration></forward>'));
+  await h.view.whenIdle(); h.control('Note input').click();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
+  sendKey(h, 'e'); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.at, '1');
+});
+
+test('staff validation prevents requests outside canonical staffCount and keeps the invalid field draft', async t => {
+  const h = harness(t, blankScore()); await enter(h);
+  const field = change(h, 'cursor-staff', '99') as HTMLInputElement;
+  assert.equal(field.max, '1'); h.control('Insert note').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 0); assert.equal(field.value, '99'); assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'true');
+  change(h, 'cursor-staff', '1'); h.control('Insert note').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+});
+
+test('grand-staff input accepts staff two from the declared context', async t => {
+  const initial = createScoreDocument({ title: 'Grand staff', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, initial); await enter(h);
+  const field = change(h, 'cursor-staff', '2') as HTMLInputElement; assert.equal(field.max, '2');
+  h.control('Insert note').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.staff, 2);
+});
+
+test('a measure-end cursor uses the next measure staff context admitted by the core', async t => {
+  const initial = emptyMeasure(); initial.xml = initial.xml.replace('</part></score-partwise>', '<measure number="2"><attributes><staves>2</staves></attributes></measure></part></score-partwise>');
+  const h = harness(t, initial); await h.view.whenIdle(); h.control('Note input').click();
+  change(h, 'cursor-beat', '5'); const field = change(h, 'cursor-staff', '2') as HTMLInputElement;
+  assert.equal(field.max, '2'); h.control('Insert note').click(); await h.view.whenIdle();
+  const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  assert.equal(note.measureIndex, 1); assert.equal(note.staff, 2); assert.equal(note.at, '4');
+});
+
+test('moving into a zero-staff span disables insertion and moving back restores the valid field range', async t => {
+  const h = harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time>', '<forward><duration>4</duration></forward><attributes><staves>0</staves></attributes><forward><duration>12</duration></forward>'));
+  await h.view.whenIdle(); h.control('Note input').click(); change(h, 'cursor-beat', '2');
+  const field = h.view.element.querySelector<HTMLInputElement>('[name=cursor-staff]')!;
+  assert.equal(field.max, '0'); assert.equal(field.disabled, true); assert.equal(h.control('Insert note').disabled, true); assert.equal(h.control('Insert rest').disabled, true);
+  sendKey(h, 'c'); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  change(h, 'cursor-beat', '1'); assert.equal(field.max, '1'); assert.equal(field.disabled, false);
+  h.control('Insert note').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
 });
 
 test('TAB rest selection accepts string and fret, adds a second string and preserves invalid drafts', async t => {

@@ -216,14 +216,14 @@ static NSDictionary *readMessage(void) {
   if (![identifier isKindOfClass:NSString.class] || [identifier length] == 0 || [identifier length] > 128 ||
       [identifier rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return;
   id name = body[@"name"], format = body[@"format"], base64 = body[@"base64"];
+  NSString *extension = [format isKindOfClass:NSString.class] ? @{@"pdf": @"pdf", @"svg": @"svg", @"musicxml": @"musicxml", @"midi": @"mid"}[format] : nil;
   NSSet *keys = [NSSet setWithArray:body.allKeys];
   const NSUInteger maximumBytes = 32 * 1024 * 1024;
   BOOL valid = [keys isEqualToSet:[NSSet setWithArray:@[@"id", @"name", @"format", @"base64"]]] &&
     [name isKindOfClass:NSString.class] && [name length] > 0 && [name length] <= 255 &&
     [name rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location == NSNotFound &&
     [name rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"/\\:"]].location == NSNotFound &&
-    [format isKindOfClass:NSString.class] && [@[@"pdf", @"svg", @"musicxml"] containsObject:format] &&
-    [[name pathExtension] isEqualToString:format] && [base64 isKindOfClass:NSString.class] &&
+    extension && [[name pathExtension] isEqualToString:extension] && [base64 isKindOfClass:NSString.class] &&
     [base64 length] > 0 && [base64 length] <= ((maximumBytes + 2) / 3) * 4;
   NSData *bytes = valid ? [[NSData alloc] initWithBase64EncodedString:base64 options:0] : nil;
   if (!bytes.length || bytes.length > maximumBytes || self.scoreSavePanel || self.allowClose) {
@@ -231,7 +231,7 @@ static NSDictionary *readMessage(void) {
   }
   NSSavePanel *panel = [NSSavePanel savePanel];
   panel.nameFieldStringValue = name;
-  panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:format]];
+  panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:extension]];
   panel.allowsOtherFileTypes = NO;
   self.scoreSavePanel = panel;
   [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {

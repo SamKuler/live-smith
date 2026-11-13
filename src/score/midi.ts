@@ -1,3 +1,4 @@
+import { snapshotScoreDocument } from './snapshot.js';
 import { Buffer } from 'node:buffer';
 import { TextDecoder } from 'node:util';
 import type { MidiNotationTiming } from '../attachments/midi-notation.js';
@@ -62,5 +63,6 @@ export async function importMidiScore(bytes: Uint8Array, options: { title: strin
   }
   throwIfAborted(options.signal);
   const midi: MidiScoreBacking = { performance, bindings, parts };
-  return { document: { ...importScoreDocument(serializeMusicXml(document!)), midi }, midi, quantized };
+  const score = snapshotScoreDocument({ ...importScoreDocument(serializeMusicXml(document!)), midi });
+  return { document: score, midi: score.midi!, quantized };
 }

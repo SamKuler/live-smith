@@ -8,12 +8,12 @@ import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.j
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
 
-function appendOrderedNoteChild(note: Element, name: string): Element {
+export function appendOrderedNoteChild(note: Element, name: string): Element {
   const before = childElements(note).find(entry => entry.namespaceURI === note.namespaceURI && noteOrder.indexOf(entry.localName!) > noteOrder.indexOf(name));
   const added = appendElement(note, name); if (before) note.insertBefore(added, before); return added;
 }
 const orderedNoteChild = (note: Element, name: string): Element => child(note, name) ?? appendOrderedNoteChild(note, name);
-function setPitch(note: Element, pitch: WrittenPitch): void {
+export function setPitch(note: Element, pitch: WrittenPitch): void {
   pitchToMidi(pitch);
   let element = child(note, 'pitch');
   if (!element) {
@@ -36,7 +36,7 @@ function setPitch(note: Element, pitch: WrittenPitch): void {
     if (names[value]) accidental.textContent = names[value]!; else note.removeChild(accidental);
   }
 }
-function setTab(note: Element, string: number, fret: number): void {
+export function setTab(note: Element, string: number, fret: number): void {
   const containers = notationChildren(note, 'technical');
   for (const [name, value] of [['string', string], ['fret', fret]] as const) {
     const existing = containers.flatMap(container => childElements(container, name));
@@ -71,7 +71,8 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
   return { string, fret };
 }
 
-export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerIds?: readonly string[]): readonly string[] | void {
+export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[] }
+export function applyScoreEdit(document: Document, edit: Exclude<ScoreEdit, { type: 'set-duration' | 'insert-event' | 'split-event' }>, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -84,7 +85,7 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
     }) : tiedNotes(entry, index.notes.values());
   switch (edit.type) {
     case 'add-chord-note': {
-      const input = edit.input;
+      const input = edit.input, insertedNoteIds: string[] = [];
       const midi = input.kind === 'tab' ? tabPitch(entry, input.string, input.fret) : pitchToMidi(input.pitch) + entry.transpose;
       const group = peers(), tabPeers = group.filter(peer => peer.clef === 'TAB');
       let string = input.kind === 'tab' ? input.string : undefined;
@@ -100,9 +101,9 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
         if (input.kind === 'tab' || peer.clef === 'TAB') {
           tab = chordTabPosition(peer, midi, index.notes.values(), string!);
         }
-        addChordNote(peer, pitch, index.notes.values(), tab);
+        insertedNoteIds.push(addChordNote(peer, pitch, index.notes.values(), tab));
       }
-      return;
+      return { removedNoteIds: [], insertedNoteIds };
     }
     case 'delete-note': {
       if (entry.view.kind === 'unpitched' && (childElements(note, 'tie').length || notationChildren(note, 'tied').length)) {
@@ -110,7 +111,7 @@ export function applyScoreEdit(document: Document, edit: ScoreEdit, sourcePeerId
       }
       const removed = peers();
       for (const peer of removed) deleteNote(peer, index.notes.values());
-      return removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id);
+      return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }
     case 'set-pitch': {
       const midi = pitchToMidi(edit.pitch) + entry.transpose;

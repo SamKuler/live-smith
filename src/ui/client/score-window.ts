@@ -1,8 +1,8 @@
-import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
-import { createMusicXmlScoreFile, type ScoreFile } from './notation/export.js';
+import { createMusicXmlScoreFile, scoreFileName, type ScoreFile } from './notation/export.js';
 import { createScoreExportMenu } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
@@ -23,7 +23,7 @@ let connected = false, serial = 0, fileBusy = false, fileMutation = false, closi
 let closeTask: Promise<void> | undefined, exportController: AbortController | undefined;
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
-const pending = new Map<string, { resolve(value: ScoreWindowSnapshot): void; reject(reason: Error): void }>();
+const pending = new Map<string, { resolve(value: ScoreWindowCommandResult): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -53,7 +53,7 @@ form.append(field('Title', title), field('Instrument', kind), field('Measures', 
 panel.append(fileActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
 const retry = button('Retry save'); retry.hidden = true; saveState.append(retry);
-const exportMenu = createScoreExportMenu(format => { void exportScore(format); }); exportMenu.element.hidden = false;
+const exportMenu = createScoreExportMenu(['midi', 'musicxml', 'pdf', 'svg'] as const, format => { void exportScore(format); }); exportMenu.element.hidden = false;
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 controls.append(fileControl, exportMenu.element, cancelExport, saveState);
 
@@ -108,7 +108,7 @@ function apply(next: ScoreWindowSnapshot) {
   drafts.value = next.draft.id;
   translate(); updateControls();
 }
-function request(method: string, params: unknown = {}): Promise<ScoreWindowSnapshot> {
+function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult> {
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
   return new Promise((resolve, reject) => {
@@ -119,7 +119,11 @@ function request(method: string, params: unknown = {}): Promise<ScoreWindowSnaps
 }
 async function mutate(method: string, params: unknown) {
   ++mutations;
-  try { await request(method, params); return snapshot!.workspace; }
+  try {
+    const result = await request(method, params), current = snapshot!;
+    const edit = result.draft.id === current.draft.id && result.workspace.document.revision === current.workspace.document.revision ? result.edit : undefined;
+    return { ...current.workspace, ...(edit ? { edit } : {}) };
+  }
   finally { --mutations; }
 }
 function closePanel(focus = false) {
@@ -164,7 +168,19 @@ async function exportScore(format: ScoreFile['format']) {
     await workspace?.whenIdle();
     if (controller.signal.aborted) return;
     const current = snapshot;
-    const file = await createMusicXmlScoreFile(current.workspace.document.xml, format, scoreTitle(current.draft.title), controller.signal);
+    let file: ScoreFile;
+    if (format === 'midi') {
+      const response = await window.fetch(`/export/midi?token=${encodeURIComponent(configuration.token)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ draftId: current.draft.id, expectedRevision: current.workspace.document.revision }), signal: controller.signal,
+      });
+      if (!response.ok) {
+        const result = await response.json() as { error: UiMessage; state?: ScoreWindowSnapshot };
+        if (result.state) apply(result.state);
+        throw new Error(localization.format(result.error));
+      }
+      file = { name: scoreFileName(scoreTitle(current.draft.title), 'midi'), format: 'midi', bytes: new Uint8Array(await response.arrayBuffer()) };
+    } else file = await createMusicXmlScoreFile(current.workspace.document.xml, format, scoreTitle(current.draft.title), controller.signal);
     if (!controller.signal.aborted) await saveScoreFile(file);
   } catch (reason) { if (!controller.signal.aborted) showError(reason); }
   finally { if (exportController === controller) exportController = undefined; updateControls(); }
@@ -236,7 +252,7 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowSnapshot; state?: ScoreWindowSnapshot; error?: UiMessage };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
     if (reply.result) apply(reply.result);

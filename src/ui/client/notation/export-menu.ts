@@ -1,12 +1,14 @@
-import type { ScoreExportOptions } from './export.js';
+import type { ScoreFileFormat } from './export.js';
+
+export const notationExportFormats = ['pdf', 'svg', 'musicxml'] as const;
 
 /** A local action menu using the existing toolbar controls and menu styling. */
-export function createScoreExportMenu(run: (format: ScoreExportOptions['format']) => void) {
+export function createScoreExportMenu<Format extends ScoreFileFormat>(formats: readonly Format[], run: (format: Format) => void) {
   const element = document.createElement('div'); element.className = 'score-export'; element.hidden = true;
   const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
   button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
   const menu = document.createElement('div'); menu.className = 'score-export-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
-  const items = (['pdf', 'svg', 'musicxml'] as const).map(format => {
+  const items = formats.map(format => {
     const item = document.createElement('button'); item.type = 'button'; item.setAttribute('role', 'menuitem');
     item.textContent = format === 'musicxml' ? 'MusicXML' : format.toUpperCase();
     item.addEventListener('click', () => { close(true); run(format); }); menu.append(item); return item;

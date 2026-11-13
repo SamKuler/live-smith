@@ -5,6 +5,7 @@ import { request } from 'node:http';
 import { setImmediate } from 'node:timers/promises';
 import test from 'node:test';
 import { WebSocket } from 'ws';
+import { parseMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
@@ -94,6 +95,45 @@ test('actual MIDI upload retains its original while invalid imports preserve the
   const invalidName = await fetch(url, { method: 'POST', headers: { ...headers, 'X-Score-Filename': '%' }, body: bytes });
   assert.equal(invalidName.status, 400);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
+});
+
+test('MIDI download admits only the authenticated selected revision and returns a decodable file', async t => {
+  const h = await scoreWindowFixture(t), initial = h.state.snapshot();
+  const edited = await h.state.operate('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial)) });
+  const beforeExport = h.state.snapshot();
+  const url = new URL(h.bridge.url); url.pathname = '/export/midi';
+  const headers = { Origin: url.origin, 'Content-Type': 'application/json' };
+  const body = JSON.stringify(selected(edited));
+  for (const origin of ['', 'https://foreign.example']) {
+    assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, Origin: origin }, body })).status, 403);
+  }
+  const wrongToken = new URL(url); wrongToken.searchParams.set('token', 'wrong');
+  assert.equal((await fetch(wrongToken, { method: 'POST', headers, body })).status, 403);
+  const result = await fetch(url, { method: 'POST', headers, body });
+  assert.equal(result.status, 200); assert.equal(result.headers.get('content-type'), 'audio/midi');
+  const bytes = new Uint8Array(await result.arrayBuffer()), parsed = parseMidi(bytes);
+  assert.deepEqual(parsed.tracks.flat().filter(event => event.type === 'noteOn').map(event => event.noteNumber), [65]);
+  assert.equal(Number(result.headers.get('content-length')), bytes.byteLength);
+  for (const invalid of [JSON.stringify(selected(initial)), JSON.stringify({ ...selected(edited), bytes: [] }), 'x'.repeat(4097)]) {
+    assert.equal((await fetch(url, { method: 'POST', headers, body: invalid })).status, 400);
+  }
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body })).status, 400);
+  assert.deepEqual(h.state.snapshot(), beforeExport);
+});
+
+test('abandoning a MIDI download cancels its projection without closing the editor', async t => {
+  const h = await scoreWindowFixture(t), entered = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  const hook = t.mock.method(h.state, 'exportMidi', async (_input: unknown, signal?: AbortSignal) => {
+    entered.resolve();
+    await new Promise<void>((_resolve, reject) => signal!.addEventListener('abort', () => { aborted.resolve(); reject(signal!.reason); }, { once: true }));
+    return new Uint8Array();
+  });
+  const url = new URL(h.bridge.url); url.pathname = '/export/midi';
+  const controller = new AbortController();
+  const rejected = assert.rejects(fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(selected(h.state.snapshot())), signal: controller.signal }), { name: 'AbortError' });
+  await entered.promise; controller.abort(); await rejected; await aborted.promise; hook.mock.restore();
+  assert.equal((await fetch(h.bridge.url)).status, 200);
 });
 
 test('stale edits and concurrent owners preserve the stored winner and recover by reload', async t => {

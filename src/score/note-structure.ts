@@ -36,7 +36,7 @@ function durationText(value: Fraction): string {
 }
 
 /** Copy rhythmic structure without duplicating annotation IDs or foreign extensions. */
-function cloneStructure(source: Element): Element {
+export function cloneStructure(source: Element): Element {
   const copy = source.cloneNode(true) as Element;
   const pending = [copy];
   while (pending.length) {
@@ -70,7 +70,7 @@ export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<Ind
   return strings;
 }
 
-export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): void {
+export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): string {
   pitchToMidi(pitch);
   const soundingPitch = (value: WrittenPitch, transpose: number) => new Fraction(pitchToMidi({ ...value, alter: 0 })).add(value.alter ?? 0).add(transpose);
   const midi = soundingPitch(pitch, source.transpose);
@@ -106,6 +106,7 @@ export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, note
     appendElement(technical, 'fret', String(tab.fret));
   }
   source.element.parentNode!.insertBefore(added, source.element.nextSibling);
+  return added.getAttribute('id')!;
 }
 
 function replaceWithRest(note: Element): void {
@@ -124,7 +125,7 @@ function replaceWithRest(note: Element): void {
 }
 
 /** Beam and tuplet boundaries belong to the rhythmic event carried by its leading note. */
-function transferRhythmMarks(source: Element, successor: Element): void {
+export function transferRhythmMarks(source: Element, successor: Element): void {
   for (const beam of childElements(source, 'beam')) {
     for (const existing of childElements(successor, 'beam')) {
       if ((existing.getAttribute('number') ?? '1') === (beam.getAttribute('number') ?? '1')) successor.removeChild(existing);

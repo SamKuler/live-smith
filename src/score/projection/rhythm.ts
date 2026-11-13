@@ -1,3 +1,4 @@
+import { meterBeatGroups } from '../rhythm-time.js';
 export const NOTATION_EPSILON = 1e-7;
 const EPSILON = NOTATION_EPSILON;
 export class StaffScoreError extends Error {}
@@ -72,8 +73,8 @@ function durationAt(start: number, end: number, measure: NotationMeasureTiming) 
   const local = start - measure.startBeat, remaining = end - start;
   const beat = 4 / measure.denominator;
   const compound = measure.numerator >= 6 && measure.numerator % 3 === 0;
-  const group = measure.denominator === 4 && measure.numerator === 4 ? 2
-    : compound ? 3 * beat : undefined;
+  const group = measure.denominator === 4 && measure.numerator === 4 || compound
+    ? meterBeatGroups([{ beats: measure.numerator, beatType: measure.denominator }])[0]!.valueOf() : undefined;
   const aligned = (unit: number) => Math.abs(local / unit - Math.round(local / unit)) < EPSILON;
   const untilNext = (unit: number) => (Math.floor(local / unit + EPSILON) + 1) * unit - local;
   let room = remaining;

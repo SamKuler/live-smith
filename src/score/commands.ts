@@ -1,6 +1,6 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, type ScoreEdit } from './types.js';
+import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, type ScoreEdit } from './types.js';
 
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -12,7 +12,18 @@ const input: Schema = { oneOf: [
   { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch } },
   { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret } },
 ] };
+const rational: Schema = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:/[0-9]+)?$' };
+const duration: Schema = { type: 'object', additionalProperties: false, required: ['value', 'dots'], properties: { value: { enum: [...NOTE_VALUES] }, dots: { type: 'integer', minimum: 0, maximum: 3 } } };
+const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
+  partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
+} };
 const fields: Record<ScoreEdit['type'], Record<string, Schema>> = {
+  'set-duration': { noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, duration },
+  'split-event': { noteId, offset: rational },
+  'insert-event': { position, duration, content: { oneOf: [
+    { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'rest' } } },
+    { type: 'object', additionalProperties: false, required: ['kind', 'notes'], properties: { kind: { const: 'chord' }, notes: { type: 'array', minItems: 1, maxItems: 128, items: input } } },
+  ] } },
   'set-pitch': { noteId, pitch },
   'add-chord-note': { noteId, input },
   'delete-note': { noteId },

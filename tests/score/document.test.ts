@@ -90,10 +90,10 @@ test('TAB edits set the sounding pitch from retained tuning and keep lyric and a
 test('edits are atomic, reject stale revisions and keep monotonic undo/redo revisions', () => {
   const editor = createScoreEditor(importScoreDocument(annotatedScore));
   const before = editor.snapshot();
-  assert.throws(() => editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'discarded' }, { type: 'set-tab', noteId: 'missing', string: 1, fret: 3 }], 0), /note/i);
+  assert.throws(() => editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'discarded' }, { type: 'set-tab', noteId: 'missing', string: 1, fret: 3 }], 0).document, /note/i);
   assert.deepEqual(editor.snapshot(), before); assert.equal(editor.canUndo, false);
   editor.apply([{ type: 'set-tab', noteId: 'melody', string: 1, fret: 3 }], 0);
-  assert.throws(() => editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'stale' }], 0), /revision/i);
+  assert.throws(() => editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'stale' }], 0).document, /revision/i);
   const edited = editor.snapshot().xml;
   editor.undo(1); assert.equal(editor.snapshot().xml, before.xml); assert.equal(editor.snapshot().revision, 2);
   editor.redo(2); assert.equal(editor.snapshot().xml, edited); assert.equal(editor.snapshot().revision, 3);
@@ -123,7 +123,7 @@ test('ambiguous unison tie chains reject the complete edit instead of choosing a
   const duplicate = '<note id="duplicate"><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><tie type="stop"/><voice>1</voice><type>whole</type><notations><tied type="stop"/></notations></note>';
   const document = importScoreDocument(tiedScore.replace('<lyric number="1"><text>held</text></lyric></note></measure>', '<lyric number="1"><text>held</text></lyric></note>' + duplicate + '</measure>'));
   const editor = createScoreEditor(document);
-  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'start', pitch: { step: 'F', octave: 4 } }], 0), /tie/i);
+  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'start', pitch: { step: 'F', octave: 4 } }], 0).document, /tie/i);
   assert.deepEqual(editor.snapshot(), document);
 });
 
@@ -186,7 +186,7 @@ test('unmetered measures use their actual extent and keep sustained ties connect
 test('imported TAB requires known tuning for pitch conversion while new guitar scores own their tuning', () => {
   const source = annotatedScore.replace(/<staff-details>[\s\S]*?<\/staff-details>/u, '<staff-details><staff-lines>4</staff-lines></staff-details>');
   const initial = importScoreDocument(source), editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'set-tab', noteId: 'melody', string: 2, fret: 6 }], 0), /tuning/i);
+  assert.throws(() => editor.apply([{ type: 'set-tab', noteId: 'melody', string: 2, fret: 6 }], 0).document, /tuning/i);
   assert.deepEqual(editor.snapshot(), initial);
   editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'E', octave: 4 } }, { type: 'set-tab', noteId: 'melody', string: 2, fret: 5 }], 0);
   assert.deepEqual(editor.snapshot(), initial);
@@ -211,7 +211,7 @@ test('invalid XML characters cannot enter an imported score or a committed lyric
   for (const invalid of ['\u0000', '\u000b', '\ud800']) {
     assert.throws(() => importScoreDocument(annotatedScore.replace('<text>été</text>', `<text>${invalid}</text>`)), /XML|characters/i);
     const initial = importScoreDocument(annotatedScore), editor = createScoreEditor(initial);
-    assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }, { type: 'set-lyric', noteId: 'melody', verse: '1', text: invalid }], 0), /XML|characters/i);
+    assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }, { type: 'set-lyric', noteId: 'melody', verse: '1', text: invalid }], 0).document, /XML|characters/i);
     assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
   }
 });

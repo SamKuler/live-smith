@@ -33,7 +33,7 @@ test('transposition follows each voice onset across backup and preserves the sou
 
 test('set-pitch uses the selected onset context and preserves unrelated voices through undo and redo', () => {
   const original = importScoreDocument(twoVoices), editor = createScoreEditor(original);
-  const edited = editor.apply(['other-first', 'other-later', 'next'].map(noteId => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'D' as const, octave: 4 } })), 0);
+  const edited = editor.apply(['other-first', 'other-later', 'next'].map(noteId => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'D' as const, octave: 4 } })), 0).document;
   assert.deepEqual(inspectScoreDocument(edited).notes.map(entry => [entry.id, entry.midiPitch]), [
     ['first', 60], ['later', 72], ['other-first', 62], ['other-later', 74], ['next', 74],
   ]);
@@ -70,14 +70,14 @@ const tabVoices = score(measure(initial + attributes(details('<staff-lines>2</st
 test('TAB edits and written pitch edits use tuning and transposition at each selected onset', () => {
   const editor = createScoreEditor(importScoreDocument(tabVoices));
   const ids = ['tab-other-first', 'tab-other-later', 'tab-next'];
-  const edited = editor.apply(ids.map(noteId => ({ type: 'set-tab' as const, noteId, string: 1, fret: 3 })), 0);
+  const edited = editor.apply(ids.map(noteId => ({ type: 'set-tab' as const, noteId, string: 1, fret: 3 })), 0).document;
   const changed = inspectScoreDocument(edited).notes.filter(entry => ids.includes(entry.id));
   assert.deepEqual(changed.map(entry => [entry.id, entry.pitch, entry.midiPitch, entry.tab]), [
     ['tab-other-first', { step: 'D', octave: 4, alter: 1 }, 63, { string: 1, fret: 3 }],
     ['tab-other-later', { step: 'F', octave: 5 }, 65, { string: 1, fret: 3 }],
     ['tab-next', { step: 'F', octave: 5 }, 65, { string: 1, fret: 3 }],
   ]);
-  const repitched = editor.apply(ids.map((noteId, i) => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'G' as const, octave: i === 0 ? 4 : 5 } })), 1);
+  const repitched = editor.apply(ids.map((noteId, i) => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'G' as const, octave: i === 0 ? 4 : 5 } })), 1).document;
   assert.deepEqual(inspectScoreDocument(repitched).notes.filter(entry => ids.includes(entry.id)).map(entry => [entry.midiPitch, entry.tab?.fret]), [[67, 7], [67, 5], [67, 5]]);
   for (const id of ['tab-first', 'tab-later']) assert.equal(parseMusicXml(repitched.xml).getElementById(id)!.toString(), parseMusicXml(tabVoices).getElementById(id)!.toString());
 });
@@ -90,7 +90,7 @@ test('partial tuning patches use musical predecessors and retain independent sta
     ['late', [62, 57]], ['middle', [60, 57]], ['other-late', [62, 57]], ['staff-two', [64]], ['next', [62, 57]],
   ]);
   const editor = createScoreEditor(importScoreDocument(source));
-  const edited = editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 1 }], 0);
+  const edited = editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 1 }], 0).document;
   assert.equal(inspectScoreDocument(edited).notes.find(entry => entry.id === 'next')!.midiPitch, 58);
 });
 
@@ -102,9 +102,9 @@ test('staff-line changes reset unknown strings at the musical boundary and inher
     ['three-lines', [64, undefined, undefined]], ['two-lines', [60, 55]], ['other-three-lines', [64, undefined, undefined]], ['next', [64, undefined, undefined]],
   ]);
   const original = importScoreDocument(source), editor = createScoreEditor(original);
-  assert.throws(() => editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 0 }], 0), /tuning/i);
+  assert.throws(() => editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 0 }], 0).document, /tuning/i);
   assert.deepEqual(editor.snapshot(), original);
-  assert.equal(inspectScoreDocument(editor.apply([{ type: 'set-tab', noteId: 'next', string: 1, fret: 1 }], 0)).notes.at(-1)!.midiPitch, 65);
+  assert.equal(inspectScoreDocument(editor.apply([{ type: 'set-tab', noteId: 'next', string: 1, fret: 1 }], 0).document).notes.at(-1)!.midiPitch, 65);
 });
 
 test('clef changes follow musical time across voices and same-onset declarations', () => {

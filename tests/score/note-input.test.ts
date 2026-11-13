@@ -15,17 +15,17 @@ test('TAB rest input and chord input preserve rhythm and history with distinct s
   const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const original = inspectScoreDocument(initial).notes[0]!, editor = createScoreEditor(initial);
   editor.apply([{ type: 'set-tab', noteId: original.id, string: 1, fret: 3 }], 0);
-  const result = editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 2, fret: 3 } }], 1);
+  const result = editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 2, fret: 3 } }], 1).document;
   const notes = inspectScoreDocument(result).notes;
   assert.deepEqual(notes.map(note => [note.midiPitch, note.tab, note.at, note.duration]), [
     [67, { string: 1, fret: 3 }, original.at, original.duration], [62, { string: 2, fret: 3 }, original.at, original.duration],
   ]);
   assert.notEqual(notes[0]!.id, notes[1]!.id);
   const before = editor.snapshot();
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 1, fret: 5 } }], 2), /string/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 1, fret: 5 } }], 2).document, /string/i);
   assert.deepEqual(editor.snapshot(), before);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 7, fret: 0 } }], 2), /tuning/i);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 3, fret: 100 } }], 2), /pitch/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 7, fret: 0 } }], 2).document, /tuning/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 3, fret: 100 } }], 2).document, /pitch/i);
   assert.deepEqual(editor.snapshot(), before);
   const undo = editor.undo(2); assert.equal(inspectScoreDocument(undo).notes.length, 1);
   assert.equal(editor.redo(3).xml, result.xml);
@@ -34,12 +34,12 @@ test('TAB rest input and chord input preserve rhythm and history with distinct s
 test('pitched input on TAB creates visible fingering using available strings without changing authored positions', () => {
   const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const id = inspectScoreDocument(initial).notes[0]!.id, editor = createScoreEditor(initial);
-  const entered = editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'G', octave: 4 } }], 0);
+  const entered = editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'G', octave: 4 } }], 0).document;
   assert.deepEqual(inspectScoreDocument(entered).notes[0]!.tab, { string: 1, fret: 3 });
-  const result = editor.apply([{ type: 'add-chord-note', noteId: id, input: { kind: 'pitched', pitch: { step: 'D', octave: 4 } } }], 1);
+  const result = editor.apply([{ type: 'add-chord-note', noteId: id, input: { kind: 'pitched', pitch: { step: 'D', octave: 4 } } }], 1).document;
   assert.deepEqual(inspectScoreDocument(result).notes.map(note => [note.midiPitch, note.tab]), [[67, { string: 1, fret: 3 }], [62, { string: 2, fret: 3 }]]);
   const untuned = importScoreDocument(initial.xml.replace(/<staff-details>.*?<\/staff-details>/u, ''));
-  assert.throws(() => createScoreEditor(untuned).apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'E', octave: 4 } }], 0), /tuning/i);
+  assert.throws(() => createScoreEditor(untuned).apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'E', octave: 4 } }], 0).document, /tuning/i);
 });
 
 test('explicit TAB chords derive each tied segment from its effective tuning and transpose', () => {
@@ -48,7 +48,7 @@ test('explicit TAB chords derive each tied segment from its effective tuning and
     `<attributes>${tuning('A')}<transpose><chromatic>-12</chromatic></transpose></attributes>` +
     note('end', 'E', 3, '<tie type="stop"/><notations><technical><string>1</string><fret>0</fret></technical><tied type="stop"/></notations>').replace('<octave>4</octave>', '<octave>5</octave>'), `<divisions>3</divisions><clef><sign>TAB</sign></clef>${tuning('B')}`);
   const editor = createScoreEditor(initial);
-  const result = editor.apply([{ type: 'add-chord-note', noteId: 'start', input: { kind: 'tab', string: 2, fret: 3 } }], 0);
+  const result = editor.apply([{ type: 'add-chord-note', noteId: 'start', input: { kind: 'tab', string: 2, fret: 3 } }], 0).document;
   const added = inspectScoreDocument(result).notes.filter(note => !['start', 'end'].includes(note.id));
   assert.deepEqual(added.map(note => [note.midiPitch, note.pitch?.octave, note.tab, note.duration]), [[62, 4, { string: 2, fret: 3 }, '1'], [62, 5, { string: 2, fret: 5 }, '1']]);
   assert.equal(element(result.xml, added[0]!.id).getElementsByTagName('tie')[0]!.getAttribute('type'), 'start');
@@ -59,7 +59,7 @@ test('known tuning on an ordinary staff leaves pitched rest and chord input in s
   const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   initial.xml = initial.xml.replace('<sign>TAB</sign>', '<sign>G</sign>');
   const id = inspectScoreDocument(initial).notes[0]!.id, editor = createScoreEditor(initial);
-  const result = editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'C', octave: 4 } }, { type: 'add-chord-note', noteId: id, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0);
+  const result = editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'C', octave: 4 } }, { type: 'add-chord-note', noteId: id, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0).document;
   assert.deepEqual(inspectScoreDocument(result).notes.map(note => [note.midiPitch, note.tab]), [[60, undefined], [64, undefined]]);
 });
 
@@ -75,7 +75,7 @@ const sustainedTab = (blockEarlierString = false) => {
 
 test('automatic TAB chords choose a common free string across the entire tie and use each segment tuning', () => {
   const initial = sustainedTab(), editor = createScoreEditor(initial);
-  const result = editor.apply([{ type: 'add-chord-note', noteId: 'start', input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 0);
+  const result = editor.apply([{ type: 'add-chord-note', noteId: 'start', input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 0).document;
   const oldIds = new Set(inspectScoreDocument(initial).notes.map(note => note.id));
   const notes = inspectScoreDocument(result).notes;
   assert.deepEqual(notes.filter(note => !oldIds.has(note.id)).map(note => [note.at, note.midiPitch, note.tab]), [
@@ -90,7 +90,7 @@ test('automatic TAB chords reject atomically when each segment is playable but n
   assert.throws(() => editor.apply([
     { type: 'set-lyric', noteId: 'start', verse: '1', text: 'discarded' },
     { type: 'add-chord-note', noteId: 'start', input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } },
-  ], 0), /available string/i);
+  ], 0).document, /available string/i);
   assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false); assert.equal(editor.canRedo, false);
 });
 
@@ -165,7 +165,7 @@ test('new chord pitches propagate through ties and later pitch edits follow the 
 test('duplicate sounding chord pitches reject atomic batches even with a different written spelling', () => {
   const initial = score(note('source', 'C', 3, '<type>quarter</type>'));
   const editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'source', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }, { type: 'add-chord-note', noteId: 'source', input: { kind: 'pitched', pitch: { step: 'F', alter: -1, octave: 4 } } }], 0), /pitch|unison|duplicate/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'source', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }, { type: 'add-chord-note', noteId: 'source', input: { kind: 'pitched', pitch: { step: 'F', alter: -1, octave: 4 } } }], 0).document, /pitch|unison|duplicate/i);
   assert.deepEqual(editor.snapshot(), initial);
   assert.equal(editor.canUndo, false);
 });
@@ -174,7 +174,7 @@ test('duplicate sounding pitch comparison keeps decimal alterations and staff tr
   const member = '<note id="member"><chord/><pitch><step>C</step><alter>0.3</alter><octave>4</octave></pitch><duration>3</duration><voice>1</voice><staff>2</staff></note>';
   const initial = score(note('root', 'C', 3) + member, '<divisions>3</divisions><transpose number="1"><chromatic>0.2</chromatic></transpose>');
   const editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'root', input: { kind: 'pitched', pitch: { step: 'C', alter: 0.1, octave: 4 } } }], 0), /pitch/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'root', input: { kind: 'pitched', pitch: { step: 'C', alter: 0.1, octave: 4 } } }], 0).document, /pitch/i);
   assert.deepEqual(editor.snapshot(), initial);
 });
 
@@ -227,17 +227,17 @@ test('deleting a newly added sustained chord sound removes its complete chain', 
 
 test('failed note input batches and stale revisions leave XML and undo state untouched', () => {
   const initial = score('<note id="rest"><rest/><duration>3</duration><voice>1</voice></note>'), editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'rest', pitch: { step: 'C', octave: 4 } }, { type: 'add-chord-note', noteId: 'rest', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }, { type: 'delete-note', noteId: 'missing' }], 0), /note/i);
+  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'rest', pitch: { step: 'C', octave: 4 } }, { type: 'add-chord-note', noteId: 'rest', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }, { type: 'delete-note', noteId: 'missing' }], 0).document, /note/i);
   assert.deepEqual(editor.snapshot(), initial);
   assert.equal(editor.canUndo, false);
-  assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'rest' }], 1), /revision/i);
+  assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'rest' }], 1).document, /revision/i);
   assert.deepEqual(editor.snapshot(), initial);
 });
 
 test('unpitched percussion stays outside pitched note input', () => {
   const initial = score('<note id="drum"><unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched><duration>3</duration><voice>1</voice></note>'), editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'drum', pitch: { step: 'C', octave: 4 } }], 0), /unpitched|percussion/i);
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'drum', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0), /pitched|percussion/i);
+  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'drum', pitch: { step: 'C', octave: 4 } }], 0).document, /unpitched|percussion/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'drum', input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 0).document, /pitched|percussion/i);
   assert.deepEqual(editor.snapshot(), initial);
 });
 
@@ -260,7 +260,7 @@ test('chord insertion and root promotion retain exact onsets across effective di
 test('rhythmic operations reject unrepresentable exact movement atomically', () => {
   const initial = score(note('root', 'C', 1) + '<attributes><divisions>2</divisions></attributes>' + note('member', 'E', 0.5, '', true) + note('following', 'G', 2));
   const editor = createScoreEditor(initial);
-  assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'root' }], 0), /divisions|rhythm/i);
+  assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'root' }], 0).document, /divisions|rhythm/i);
   assert.deepEqual(editor.snapshot(), initial);
 });
 
@@ -330,7 +330,7 @@ test('one selected-note deletion batch tolerates targets already removed by its 
   editor.undo(2);
   assert.equal(editor.snapshot().xml, before.xml);
   const restored = editor.snapshot();
-  assert.throws(() => editor.apply([...selected.map(value => ({ type: 'delete-note' as const, noteId: value.id })), { type: 'delete-note', noteId: 'initially-missing' }], 3), /note/i);
+  assert.throws(() => editor.apply([...selected.map(value => ({ type: 'delete-note' as const, noteId: value.id })), { type: 'delete-note', noteId: 'initially-missing' }], 3).document, /note/i);
   assert.deepEqual(editor.snapshot(), restored);
 });
 
@@ -347,7 +347,7 @@ test('unpitched deletion handles independent sounds and rejects unresolved percu
   assert.equal(inspectScoreDocument(independent.snapshot()).notes[0]!.kind, 'rest');
   for (const tie of ['<tie type="start"/>', '<notations><tied type="start"/></notations>']) {
     const initial = score(source.replace('</note>', `${tie}</note>`)), editor = createScoreEditor(initial);
-    assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'drum' }], 0), /percussion|unpitched|tie/i);
+    assert.throws(() => editor.apply([{ type: 'delete-note', noteId: 'drum' }], 0).document, /percussion|unpitched|tie/i);
     assert.deepEqual(editor.snapshot(), initial);
   }
 });
@@ -376,7 +376,7 @@ test('adding a grace chord pitch distinguishes adjacent grace events sharing the
   const notes = inspectScoreDocument(editor.snapshot()).notes;
   assert.deepEqual(notes.map(value => [value.midiPitch, value.at, value.duration, value.chord]), [[60, '0', '0', false], [62, '0', '0', false], [60, '0', '0', true], [64, '0', '1', false]]);
   const snapshot = editor.snapshot();
-  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'second', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } }], 1), /pitch/i);
+  assert.throws(() => editor.apply([{ type: 'add-chord-note', noteId: 'second', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } }], 1).document, /pitch/i);
   assert.deepEqual(editor.snapshot(), snapshot);
 });
 

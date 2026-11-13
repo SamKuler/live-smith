@@ -1,10 +1,11 @@
 import { cloneJsonValue } from '../model/json-clone.js';
+import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { applyScoreEdit } from './operations.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreEdit } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult } from './types.js';
 
 /** Each accepted command batch is one reversible edit with a monotonic revision. */
 export function createScoreEditor(initial: ScoreDocument) {
@@ -34,16 +35,22 @@ export function createScoreEditor(initial: ScoreDocument) {
     }),
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },
-    apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreDocument {
+    apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
       current(expectedRevision);
-      if (!edits.length) return snapshot();
+      if (!edits.length) return { document: snapshot(), selection: [] };
       const next = parseMusicXml(score.xml);
-      const midiTransaction = score.midi ? createMidiScoreTransaction(score.midi) : undefined;
+      const midiTransaction = score.midi ? createMidiScoreTransaction(score.midi, next) : undefined;
       const removedNoteIds = new Set<string>();
+      let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of edits) {
         if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-        const removed = midiTransaction ? midiTransaction.apply(next, edit) : applyScoreEdit(next, edit);
-        if (removed) for (const id of removed) removedNoteIds.add(id);
+        if (midiTransaction) effect = midiTransaction.apply(next, edit);
+        else if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event') effect = applyRhythmEdit(next, edit);
+        else {
+          const result = applyScoreEdit(next, edit);
+          effect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : next.getElementById(edit.noteId) ? [edit.noteId] : [] };
+        }
+        for (const id of effect.removedNoteIds) removedNoteIds.add(id);
       }
       indexMusicXml(next);
       const midi = midiTransaction?.finish();
@@ -54,7 +61,7 @@ export function createScoreEditor(initial: ScoreDocument) {
         history.push(score); future.length = 0;
         score = { ...score, xml, ...(midi ? { midi } : {}), revision };
       }
-      return snapshot();
+      return { document: snapshot(), selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}) };
     },
     undo: (expectedRevision: number) => restore(history, future, expectedRevision),
     redo: (expectedRevision: number) => restore(future, history, expectedRevision),

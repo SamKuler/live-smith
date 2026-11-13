@@ -1,8 +1,10 @@
 import Fraction from 'fraction.js';
 import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js';
 import { parseMusicXml } from '../../../score/xml.js';
-import type { ScoreDocument, ScoreEdit, ScoreNote, ScoreNoteInput, WrittenPitch } from '../../../score/types.js';
+import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
+import { rational } from '../../../score/rhythm-time.js';
+import { firstWritablePosition, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 
 export interface ScoreCanvasSelection { noteId: string; additive: boolean; range: boolean }
 export interface ScoreCanvas {
@@ -12,9 +14,10 @@ export interface ScoreCanvas {
   dispose(): void;
 }
 export interface ScoreWorkspaceActions {
-  edit(edits: readonly ScoreEdit[], revision: number): Promise<ScoreWorkspaceState>;
+  edit(edits: readonly ScoreEdit[], revision: number): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
 }
+export type ScoreWorkspaceUpdate = ScoreWorkspaceState & { edit?: Pick<ScoreEditResult, 'selection' | 'cursor'> };
 
 /** Shared editing controls for the trusted standalone window and embedded tool component. */
 export function createScoreWorkspace(options: {
@@ -31,7 +34,7 @@ export function createScoreWorkspace(options: {
   const noteList = document.createElement('select'); noteList.name = 'note-selection'; noteList.hidden = true;
   noteList.setAttribute('aria-label', t('Select note'));
   const undo = button('Undo'), redo = button('Redo'), remove = button('Delete note');
-  const properties = document.createElement('form'); properties.className = 'score-note-properties';
+  const properties = document.createElement('form'); properties.className = 'score-note-properties'; properties.noValidate = true;
   const inputMode = document.createElement('select'); inputMode.name = 'note-input-mode';
   for (const [value, label] of [['pitched', 'Written pitch'], ['tab', 'String / fret']]) {
     const option = document.createElement('option'); option.value = value!; option.dataset.label = label; option.textContent = t(label!); inputMode.append(option);
@@ -46,20 +49,46 @@ export function createScoreWorkspace(options: {
   }
   const octave = document.createElement('input'); octave.type = 'number'; octave.name = 'octave'; octave.min = '0'; octave.max = '9'; octave.step = '1'; octave.required = true;
   const addChord = button('Add chord tone'), apply = button('Set pitch'); apply.type = 'submit';
+  const entryToggle = button('Note input'), insertRest = button('Insert rest'), setDuration = button('Set duration'), split = button('Split notation');
+  split.dataset.title = 'Split at the chosen beat; sustained notes remain tied.'; split.title = t(split.dataset.title);
+  const noteValue = document.createElement('select'); noteValue.name = 'note-value';
+  for (const [value, label] of [['', 'Choose duration'], ...NOTE_VALUES.map(value => [value, value === 'quarter' ? 'Quarter' : value === 'eighth' ? 'Eighth' : value === 'whole' ? 'Whole' : value === 'half' ? 'Half' : value])]) {
+    const option = document.createElement('option'); option.value = value!; option.dataset.label = label; option.textContent = t(label!); noteValue.append(option);
+  }
+  const dots = document.createElement('select'); dots.name = 'dots';
+  for (let value = 0; value <= 3; value++) { const option = document.createElement('option'); option.value = String(value); option.textContent = String(value); dots.append(option); }
+  const part = document.createElement('select'); part.name = 'cursor-part';
+  const measure = document.createElement('input'); measure.type = 'number'; measure.name = 'cursor-measure'; measure.min = '1'; measure.step = '1'; measure.required = true;
+  const beat = document.createElement('input'); beat.name = 'cursor-beat'; beat.required = true;
+  const voice = document.createElement('input'); voice.name = 'cursor-voice'; voice.required = true;
+  const staff = document.createElement('input'); staff.type = 'number'; staff.name = 'cursor-staff'; staff.min = '1'; staff.step = '1'; staff.required = true;
+  const beatField = field('Beat', beat);
+  const positionFields = [field('Part', part), field('Measure', measure), beatField, field('Voice', voice), field('Staff', staff)];
+  const durationFields = [field('Length', noteValue), field('Dots', dots)];
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   const canvas = options.canvas(select);
   toolbar.append(heading);
   if (options.toolbar) toolbar.append(options.toolbar);
-  toolbar.append(noteList, undo, redo, selectedLabel, remove);
+  toolbar.append(noteList, undo, redo, selectedLabel, entryToggle, remove);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
   const tabFields = [field('String', string), field('Fret', fret)];
-  properties.append(modeField, ...pitchFields, ...tabFields, apply, addChord);
+  properties.append(modeField, ...pitchFields, ...tabFields, ...durationFields, apply, addChord, setDuration, insertRest, ...positionFields, split);
   element.append(toolbar, properties, canvas.element, error);
   let state = options.initial, indexed = indexMusicXml(parseMusicXml(state.document.xml)), index = indexed.view, selected = new Set<string>(), anchor: string | undefined;
-  let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation = Promise.resolve();
+  let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
+  let entering = false, cursor: ScorePosition | undefined, durationDirty = false, durationKey = '', positionDirty = false;
+  let inputDraftGeneration = 0, durationDraftGeneration = 0;
+  let draining: Promise<void> | undefined, inserting = false;
+  let entryIntent = 0;
+  type ViewPosition = { cursor: ScorePosition | undefined; selection: string[]; anchor: string | undefined };
+  type ViewEdit = { before: ViewPosition; after: ViewPosition };
+  const cursorHistory: ViewEdit[] = [], cursorFuture: ViewEdit[] = [];
+  let historyRevision = state.document.revision, historyPending: Promise<void> | undefined;
+  let activeOperation: { revision: number; invalidated: boolean } | undefined;
+  const inputs: { duration: WrittenDuration; content: Extract<ScoreEdit, { type: 'insert-event' }>['content'] }[] = [];
 
   function button(label: string): HTMLButtonElement {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node;
@@ -73,25 +102,30 @@ export function createScoreWorkspace(options: {
       || (left.midiPitch ?? -1) - (right.midiPitch ?? -1));
   }
   function selectedNotes(): ScoreNote[] { return index.notes.filter(note => selected.has(note.id)); }
+  function inputPosition(): ScorePosition | undefined {
+    if (cursor) return cursor;
+    const note = selectedNotes()[0] ?? index.notes[0];
+    return note ? notePosition(indexed, note) : firstWritablePosition(indexed);
+  }
   function refreshControls() {
     heading.textContent = index.title || t('Untitled score');
-    undo.disabled = busy || readOnly || !state.canUndo; redo.disabled = busy || readOnly || !state.canRedo;
+    undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
     remove.disabled = busy || readOnly || !notes.some(note => note.kind !== 'rest');
     selectedLabel.textContent = notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
-    const disabled = busy || readOnly || !notes.length || notes.some(note => note.kind === 'unpitched');
+    const disabled = (busy && !inserting) || !!historyPending || readOnly || (entering ? !cursor : !notes.length || notes.some(note => note.kind === 'unpitched'));
     for (const control of properties.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input,select,button')) control.disabled = disabled;
-    const entries = notes.map(note => indexed.notes.get(note.id)!);
+    const entries = entering && cursor ? [positionContext(indexed, cursor)].filter(entry => entry !== undefined) : notes.map(note => indexed.notes.get(note.id)!);
     const strings = (entries[0]?.tuning ?? []).flatMap((value, position) => value !== undefined && entries.every(entry => entry.tuning?.[position] !== undefined) ? [position + 1] : []);
     const hasTuning = strings.length > 0;
-    const nextPropertiesKey = JSON.stringify(entries.map(entry => [entry.view.id, entry.view.pitch ?? null, entry.view.tab ?? null, entry.tuning, entry.clef]));
+    const nextPropertiesKey = JSON.stringify([entering ? cursor : notes.map(note => [note.id, note.pitch, note.tab]), entries.map(entry => [entry.tuning, entry.clef])]);
     if (propertiesKey !== nextPropertiesKey) {
       propertiesKey = nextPropertiesKey;
       const previousString = string.value;
       string.replaceChildren(...strings.map(value => { const option = document.createElement('option'); option.value = String(value); option.textContent = String(value); return option; }));
-      if (inputDirty && strings.includes(Number(previousString))) string.value = previousString;
-      if (!inputDirty) {
+      if ((inputDirty || entering) && strings.includes(Number(previousString))) string.value = previousString;
+      if (!inputDirty && !entering) {
         const first = notes[0]?.pitch ?? { step: 'C', octave: 4 };
         for (const option of accidental.querySelectorAll('option[data-custom]')) option.remove();
         if (![...accidental.options].some(option => option.value === String(first.alter ?? 0))) {
@@ -108,9 +142,56 @@ export function createScoreWorkspace(options: {
     for (const label of tabFields) label.hidden = !tabMode;
     for (const control of [pitch, accidental, octave]) control.disabled = disabled || tabMode;
     for (const control of [string, fret]) control.disabled = disabled || !tabMode;
-    apply.dataset.label = tabMode ? 'Set TAB position' : 'Set pitch'; apply.textContent = t(apply.dataset.label);
-    addChord.disabled = busy || readOnly || notes.length !== 1 || notes[0]?.kind !== 'pitched';
+    apply.dataset.label = entering ? 'Insert note' : tabMode ? 'Set TAB position' : 'Set pitch'; apply.textContent = t(apply.dataset.label);
+    addChord.disabled = busy || readOnly || notes.length !== 1 || notes[0]?.kind !== 'pitched'; addChord.hidden = entering;
+    entryToggle.disabled = readOnly || !!historyPending || (busy && (!inserting || !entering)) || (!entering && !inputPosition());
+    entryToggle.setAttribute('aria-pressed', String(entering));
+    insertRest.hidden = !entering; setDuration.hidden = entering; split.hidden = entering;
+    split.disabled = busy || readOnly || notes.length !== 1 || !!notes[0]?.grace;
+    const nextDurationKey = JSON.stringify([state.document.revision, notes.map(note => note.id)]);
+    if (!entering && !durationDirty && durationKey !== nextDurationKey) {
+      const value = selectionDuration(indexed, notes); noteValue.value = value?.value ?? ''; dots.value = String(value?.dots ?? 0); durationKey = nextDurationKey;
+    }
+    setDuration.disabled = busy || readOnly || !notes.length || notes.some(note => note.grace) || !noteValue.value;
+    for (const label of positionFields) label.hidden = !cursor;
+    if (cursor) {
+      if (!positionDirty) syncPositionFields();
+      const unit = positionBeatType(indexed, cursor), caption = beatField.querySelector('span')!;
+      caption.dataset.label = unit ? 'Beat (1/{unit})' : 'Quarter beat'; caption.textContent = t(caption.dataset.label, { unit: String(unit) });
+    }
+    for (const control of [part, measure, beat, voice, staff]) control.disabled = busy || readOnly || !cursor;
+    if (cursor && staff.max === '0') { staff.disabled = true; if (entering) { apply.disabled = true; insertRest.disabled = true; } }
     element.setAttribute('aria-busy', String(busy));
+  }
+  function syncPositionFields() {
+    if (!cursor) return;
+    const identities = index.parts.map(value => value.id).join('\u0000');
+    if (part.dataset.parts !== identities) {
+      part.dataset.parts = identities;
+      part.replaceChildren(...index.parts.map(value => { const option = document.createElement('option'); option.value = value.id; option.textContent = value.name; return option; }));
+    }
+    part.value = cursor.partId; measure.value = String(cursor.measureIndex + 1); voice.value = cursor.voice; staff.value = String(cursor.staff);
+    staff.max = String(positionContext(indexed, cursor)?.staffCount ?? 0);
+    measure.max = String(index.parts.find(value => value.id === cursor!.partId)!.measures.length + 1);
+    beat.value = new Fraction(cursor.offset).mul(positionBeatType(indexed, cursor) ?? 4).div(4).add(1).toFraction();
+    beat.setCustomValidity('');
+  }
+  function readPosition(): ScorePosition | undefined {
+    try {
+      const next = { partId: part.value, measureIndex: Number(measure.value) - 1, voice: voice.value.trim(), staff: Number(staff.value), offset: '0' };
+      const value = rational(beat.value).sub(1).mul(4).div(positionBeatType(indexed, next) ?? 4);
+      const target = positionMeasure(indexed, next);
+      if (!target || target.span.compare(0) <= 0 || !measure.checkValidity() || !next.voice || value.compare(0) < 0 || (next.measureIndex > target.measureIndex ? !value.equals(0) : value.compare(target.span) > 0)) throw new Error('Choose an exact beat position within this measure.');
+      next.offset = value.toFraction(); beat.setCustomValidity('');
+      const staffCount = positionContext(indexed, next)?.staffCount ?? 0;
+      staff.max = String(staffCount);
+      if (staffCount === 0 || !staff.checkValidity()) return undefined;
+      return next;
+    } catch { beat.setCustomValidity(t('Choose an exact beat position within this measure.')); return undefined; }
+  }
+  function chosenDuration(): WrittenDuration | undefined {
+    if (!noteValue.value) { showError(new Error('Choose a duration before editing.')); return undefined; }
+    return { value: noteValue.value as WrittenDuration['value'], dots: Number(dots.value) };
   }
   function render() {
     refreshControls();
@@ -150,23 +231,68 @@ export function createScoreWorkspace(options: {
       if (selection.additive && selected.has(selection.noteId)) selected.delete(selection.noteId); else selected.add(selection.noteId);
       anchor = selection.noteId;
     }
+    cursor = notePosition(indexed, index.notes.find(note => note.id === selection.noteId)!); positionDirty = false;
+    durationDirty = false; durationKey = '';
     render();
   }
-  function run(operation: () => Promise<ScoreWorkspaceState>): Promise<void> {
-    if (busy || readOnly || disposed) return mutation;
-    busy = true; error.hidden = true; refreshControls();
-    mutation = (async () => {
-      try { const next = await operation(); if (!disposed) update(next); }
-      catch (reason) { if (!disposed) showError(reason); }
-      finally { if (!disposed) { busy = false; render(); } }
-    })();
-    return mutation;
+  function capturePosition(): ViewPosition { return { cursor: cursor ? { ...cursor } : undefined, selection: [...selected], anchor }; }
+  function clearCursorHistory() { cursorHistory.length = 0; cursorFuture.length = 0; historyRevision = state.document.revision; }
+  function restorePosition(position: ViewPosition | undefined) {
+    cursor = position?.cursor ? { ...position.cursor } : undefined; positionDirty = false;
+    if (position) {
+      const present = new Set(index.notes.map(note => note.id));
+      selected = new Set(position.selection.filter(id => present.has(id)));
+      anchor = position.anchor && present.has(position.anchor) ? position.anchor : undefined;
+    } else if (entering) { entering = false; entryIntent++; inputs.length = 0; }
   }
-  function update(next: ScoreWorkspaceState) {
+  function run(operation: () => Promise<ScoreWorkspaceUpdate>, intent?: number, historyDirection?: 'undo' | 'redo'): Promise<boolean> {
+    if (busy || readOnly || disposed || (historyPending && !historyDirection)) return Promise.resolve(false);
+    const beforeRevision = state.document.revision, before = capturePosition();
+    const tracked = historyRevision === beforeRevision;
+    const historyEntry = tracked ? (historyDirection === 'undo' ? cursorHistory : cursorFuture).at(-1) : undefined;
+    const active = { revision: beforeRevision, invalidated: false }; activeOperation = active;
+    busy = true; error.hidden = true; refreshControls();
+    const result = (async () => {
+      try {
+        const next = await operation();
+        if (!disposed) {
+          update(intent !== undefined && intent !== entryIntent ? { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo } : next);
+          if (next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated && tracked) {
+            if (historyDirection) {
+              if (historyEntry) {
+                (historyDirection === 'undo' ? cursorHistory : cursorFuture).pop();
+                (historyDirection === 'undo' ? cursorFuture : cursorHistory).push(historyEntry);
+                restorePosition(historyDirection === 'undo' ? historyEntry.before : historyEntry.after);
+              } else { clearCursorHistory(); restorePosition(undefined); }
+            } else { cursorHistory.push({ before, after: capturePosition() }); cursorFuture.length = 0; }
+            historyRevision = next.document.revision;
+          } else if (next.document.revision !== beforeRevision || active.invalidated) {
+            clearCursorHistory(); if (historyDirection) restorePosition(undefined);
+          }
+        }
+        return true;
+      }
+      catch (reason) { if (!disposed) { if (state.document.revision !== beforeRevision || active.invalidated) clearCursorHistory(); showError(reason); } return false; }
+      finally { activeOperation = undefined; if (!disposed) { busy = false; render(); } }
+    })();
+    mutation = result; return result;
+  }
+  function update(next: ScoreWorkspaceUpdate) {
     if (disposed || next.document.revision < state.document.revision) return;
+    const advanced = next.document.revision !== state.document.revision;
+    const replaced = !advanced && next.document.xml !== state.document.xml;
+    if (advanced || replaced) {
+      // State broadcasts can precede the RPC result for this operation.
+      const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
+      if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
+    }
     if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; }
     state = next;
-    const present = new Set(index.notes.map(note => note.id)); selected = new Set([...selected].filter(id => present.has(id)));
+    if (!activeOperation) historyRevision = state.document.revision;
+    const present = new Set(index.notes.map(note => note.id));
+    selected = new Set((next.edit?.selection ?? [...selected]).filter(id => present.has(id)));
+    if (next.edit) anchor = [...selected][0];
+    if (next.edit?.cursor) { cursor = { ...next.edit.cursor }; positionDirty = false; }
     if (anchor && !present.has(anchor)) anchor = undefined;
     render();
   }
@@ -176,38 +302,119 @@ export function createScoreWorkspace(options: {
   function chosenInput(): ScoreNoteInput {
     return inputMode.value === 'tab' ? { kind: 'tab', string: Number(string.value), fret: Number(fret.value) } : { kind: 'pitched', pitch: chosenPitch() };
   }
-  function edit(edits: ScoreEdit[], commitInput = false) {
+  function validInput() { return (inputMode.value === 'tab' ? [string, fret] : [pitch, accidental, octave]).every(control => control.reportValidity()); }
+  function edit(edits: ScoreEdit[], committedDraft?: 'pitch' | 'duration') {
+    const generation = committedDraft === 'pitch' ? inputDraftGeneration : durationDraftGeneration;
     if (edits.length) void run(async () => {
       const next = await options.actions.edit(edits, state.document.revision);
-      if (commitInput) { inputDirty = false; propertiesKey = undefined; }
+      if (committedDraft === 'pitch' && generation === inputDraftGeneration) { inputDirty = false; propertiesKey = undefined; }
+      if (committedDraft === 'duration' && generation === durationDraftGeneration) { durationDirty = false; durationKey = ''; }
       return next;
     });
   }
+  function toggleEntry(value = !entering) {
+    if (readOnly || disposed || (value && (busy || historyPending))) return;
+    if (value && !inputPosition()) return;
+    entering = value; entryIntent++; inputs.length = 0;
+    if (entering) {
+      cursor ??= inputPosition();
+      if (!noteValue.value) { noteValue.value = 'quarter'; dots.value = '0'; }
+      if (!octave.value) octave.value = '4';
+      if (!fret.value) fret.value = '0';
+      positionDirty = false;
+    }
+    render();
+  }
+  function enqueue(rest = false) {
+    if (!entering || readOnly || disposed || historyPending || (busy && !inserting)) return;
+    const duration = chosenDuration();
+    if (!duration || !cursor || (!rest && !validInput())) return;
+    if (!draining) { const position = readPosition(); if (!position) { staff.reportValidity(); beat.reportValidity(); return; } cursor = position; }
+    inputs.push({ duration, content: rest ? { kind: 'rest' } : { kind: 'chord', notes: [chosenInput()] } });
+    if (draining) return;
+    const intent = entryIntent;
+    draining = (async () => {
+      while (inputs.length && entering && !readOnly && !disposed && intent === entryIntent) {
+        const input = inputs.shift()!;
+        inserting = true;
+        const accepted = await run(async () => {
+          const next = await options.actions.edit([{ type: 'insert-event', position: { ...cursor! }, ...input }], state.document.revision);
+          if (!next.edit?.cursor) throw new Error('The score input position is unavailable. Select a note to continue.');
+          return next;
+        }, intent);
+        inserting = false;
+        if (!accepted) { inputs.length = 0; break; }
+      }
+    })().finally(() => { inputs.length = 0; draining = undefined; if (!disposed) refreshControls(); });
+  }
   const deleteSelection = () => edit(selectedNotes().filter(note => note.kind !== 'rest').map(note => ({ type: 'delete-note', noteId: note.id })));
   noteList.addEventListener('change', () => { if (noteList.value) select({ noteId: noteList.value, additive: false, range: false }); });
-  properties.addEventListener('input', event => { if (event.target !== inputMode) inputDirty = true; });
-  properties.addEventListener('change', event => { if (event.target !== inputMode) inputDirty = true; });
+  const pitchControls: EventTarget[] = [pitch, accidental, octave, string, fret];
+  for (const name of ['input', 'change']) properties.addEventListener(name, event => {
+    if (pitchControls.includes(event.target!)) { inputDirty = true; inputDraftGeneration++; }
+    if (event.target === noteValue || event.target === dots) { durationDirty = true; durationDraftGeneration++; refreshControls(); }
+    if ([part, measure, beat, voice, staff].includes(event.target as HTMLInputElement)) {
+      positionDirty = true;
+      if (event.target === part) { measure.value = '1'; beat.value = '1'; measure.max = String(index.parts.find(value => value.id === part.value)!.measures.length + 1); }
+      const position = readPosition(); if (position) cursor = position; refreshControls();
+    }
+  });
+  function history(direction: 'undo' | 'redo') {
+    if (historyPending || readOnly || disposed) return;
+    inputs.length = 0;
+    historyPending = (async () => {
+      await draining; await mutation;
+      if (disposed || readOnly || !(direction === 'undo' ? state.canUndo : state.canRedo)) return;
+      await run(() => options.actions.history(direction, state.document.revision), undefined, direction);
+    })().finally(() => { historyPending = undefined; if (!disposed) refreshControls(); });
+    refreshControls();
+  }
   inputMode.addEventListener('change', () => { preferredMode = inputMode.value as ScoreNoteInput['kind']; refreshControls(); });
   properties.addEventListener('submit', event => {
     event.preventDefault();
-    if (properties.reportValidity()) {
+    if (entering) { enqueue(); return; }
+    if (validInput()) {
       const input = chosenInput();
-      edit(selectedNotes().map(note => input.kind === 'tab' ? { type: 'set-tab', noteId: note.id, string: input.string, fret: input.fret } : { type: 'set-pitch', noteId: note.id, pitch: input.pitch }), true);
+      edit(selectedNotes().map(note => input.kind === 'tab' ? { type: 'set-tab', noteId: note.id, string: input.string, fret: input.fret } : { type: 'set-pitch', noteId: note.id, pitch: input.pitch }), 'pitch');
     }
   });
-  addChord.addEventListener('click', () => { if (selected.size === 1 && properties.reportValidity()) edit([{ type: 'add-chord-note', noteId: [...selected][0]!, input: chosenInput() }], true); });
+  entryToggle.addEventListener('click', () => toggleEntry());
+  insertRest.addEventListener('click', () => enqueue(true));
+  setDuration.addEventListener('click', () => { const duration = chosenDuration(); if (duration) edit([{ type: 'set-duration', noteIds: [...selected], duration }], 'duration'); });
+  split.addEventListener('click', () => {
+    const note = selectedNotes()[0], position = readPosition();
+    if (!note || !position) { staff.reportValidity(); beat.reportValidity(); return; }
+    try {
+      if (position.partId !== note.partId || position.voice !== note.voice || position.staff !== note.staff) throw new Error('Choose a split point in the selected note.');
+      const target = positionMeasure(indexed, position)!;
+      const offset = target.start.add(position.offset).sub(sustainStart(indexed, note));
+      edit([{ type: 'split-event', noteId: note.id, offset: offset.toFraction() }]);
+    } catch (reason) { showError(reason); }
+  });
+  addChord.addEventListener('click', () => { if (selected.size === 1 && validInput()) edit([{ type: 'add-chord-note', noteId: [...selected][0]!, input: chosenInput() }], 'pitch'); });
   remove.addEventListener('click', deleteSelection);
-  undo.addEventListener('click', () => { void run(() => options.actions.history('undo', state.document.revision)); });
-  redo.addEventListener('click', () => { void run(() => options.actions.history('redo', state.document.revision)); });
+  undo.addEventListener('click', () => history('undo'));
+  redo.addEventListener('click', () => history('redo'));
+  element.addEventListener('keydown', event => {
+    if (!entering || event.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
+    if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
+    if (event.key === 'Enter' && (onCanvas || (event.target instanceof HTMLInputElement && pitchControls.includes(event.target)))) { event.preventDefault(); event.stopPropagation(); enqueue(); }
+  }, true);
   element.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.isComposing) return;
     const modifier = event.metaKey || event.ctrlKey;
     if (modifier && event.key.toLowerCase() === 'z') {
       event.preventDefault(); const direction = event.shiftKey ? 'redo' : 'undo';
-      if (direction === 'undo' ? state.canUndo : state.canRedo) void run(() => options.actions.history(direction, state.document.revision));
+      history(direction);
       return;
     }
     if (!(event.target instanceof Node) || !canvas.element.contains(event.target)) return;
+    if (!modifier && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); toggleEntry(); return; }
+    if (entering && !modifier && !event.altKey && /^[a-g]$/iu.test(event.key) && inputMode.value === 'pitched') {
+      event.preventDefault(); pitch.value = event.key.toUpperCase(); inputDirty = true; inputDraftGeneration++; enqueue(); return;
+    }
+    if (busy || readOnly || disposed) return;
     if (modifier && event.key.toLowerCase() === 'a') {
       event.preventDefault(); selected = new Set(orderedNotes().map(note => note.id)); render();
     } else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelection(); }
@@ -222,10 +429,14 @@ export function createScoreWorkspace(options: {
   render();
   return {
     element, update, showError, clearError,
-    setReadOnly(value: boolean) { readOnly = value; refreshControls(); },
-    whenIdle: async () => { let pending, action; do { pending = work; action = mutation; await action; await pending; } while (pending !== work || action !== mutation); },
+    setReadOnly(value: boolean) { readOnly = value; if (value) inputs.length = 0; refreshControls(); },
+    whenIdle: async () => { let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); },
     selection: () => [...selected],
-    translate() { for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!); render(); },
-    dispose() { disposed = true; canvas.dispose(); element.remove(); },
+    translate() {
+      for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
+      for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
+      render();
+    },
+    dispose() { disposed = true; inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
   };
 }

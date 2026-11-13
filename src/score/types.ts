@@ -4,6 +4,7 @@ import { UiMessageError, uiMessage, type UiMessageDescriptor } from '../i18n/ui-
 export interface MidiScoreBacking {
   performance: MidiPerformanceState;
   bindings: { noteId: string; sourceIds: string[] }[];
+  endpointResiduals?: { sourceId: string; startTicks: string; endTicks: string }[];
   parts: { partId: string; trackId: string; channel: number }[];
 }
 
@@ -46,13 +47,22 @@ export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
 export type ScoreNoteInput =
   | { kind: 'pitched'; pitch: WrittenPitch }
   | { kind: 'tab'; string: number; fret: number };
+export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'] as const;
+export type NoteValue = typeof NOTE_VALUES[number];
+export interface WrittenDuration { value: NoteValue; dots: number }
+export interface ScorePosition { partId: string; measureIndex: number; offset: string; voice: string; staff: number }
 export type ScoreEdit =
+  | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
+  | { type: 'insert-event'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
+  | { type: 'split-event'; noteId: string; offset: string }
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }
   | { type: 'delete-note'; noteId: string }
   | { type: 'set-tab'; noteId: string; string: number; fret: number }
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }
   | { type: 'set-articulation'; noteId: string; articulation: ScoreArticulation; enabled: boolean };
+
+export interface ScoreEditResult { document: ScoreDocument; selection: string[]; cursor?: ScorePosition }
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {
