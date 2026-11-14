@@ -36,10 +36,10 @@ for (const kind of ['clip', 'midi'] as const) {
     const corrupted = structuredClone(initial);
     addTie(corrupted, ids[0]!, 'start', 'both'); addTie(corrupted, ids[1]!, 'stop', 'both');
     assert.throws(() => snapshotScoreDocument(corrupted), /continuous|tie/u);
-    assert.throws(() => createScoreEditor(corrupted), /continuous|tie/u);
-    const editor = createScoreEditor(initial), changed = editor.apply([{ type: 'set-pitch', noteId: ids[0]!, pitch: { step: 'D', octave: 4 } }], 0).document;
+    await assert.rejects(async () => await createScoreEditor(corrupted), /continuous|tie/u);
+    const editor = await createScoreEditor(initial), changed = (await editor.apply([{ type: 'set-pitch', noteId: ids[0]!, pitch: { step: 'D', octave: 4 } }], 0)).document;
     assert.deepEqual(indexMusicXml(parseMusicXml(changed.xml)).view.notes.filter(note => note.kind === 'pitched').map(note => note.midiPitch), [62, 60]);
-    assert.deepEqual(snapshotScoreDocument(changed), changed); assert.deepEqual(editor.undo(1).xml, initial.xml);
+    assert.deepEqual(snapshotScoreDocument(changed), changed); assert.deepEqual((await editor.undo(1)).xml, initial.xml);
   });
 
   test(`${kind} source admission rejects isolated and outer-chain tie endpoints`, async () => {
@@ -66,14 +66,14 @@ for (const kind of ['clip', 'midi'] as const) {
       const staff = child(note, 'staff') ?? appendElement(note, 'staff'); staff.textContent = '2';
     }
     initial.xml = serializeMusicXml(xml);
-    const editor = createScoreEditor(snapshotScoreDocument(initial));
-    const changed = editor.apply([{ type: 'set-pitch', noteId: ids.at(-1)!, pitch: { step: 'E', octave: 4 } }], 0).document;
+    const editor = await createScoreEditor(snapshotScoreDocument(initial));
+    const changed = (await editor.apply([{ type: 'set-pitch', noteId: ids.at(-1)!, pitch: { step: 'E', octave: 4 } }], 0)).document;
     const after = indexMusicXml(parseMusicXml(changed.xml));
     for (const binding of backing(changed).bindings) if (binding.sourceIds.length) {
       assert.equal(after.notes.get(binding.noteId)!.view.midiPitch, binding.sourceIds[0] === sources[0] ? 64 : 60);
     }
     assert.ok(ids.slice(1).every(id => after.notes.get(id)!.view.staff === 2));
-    assert.deepEqual(snapshotScoreDocument(changed), changed); assert.deepEqual(backing(editor.undo(1)), backing(initial));
+    assert.deepEqual(snapshotScoreDocument(changed), changed); assert.deepEqual(backing(await editor.undo(1)), backing(initial));
     assert.ok(childElements(after.notes.get(ids[0]!)!.element, 'tie').some(tie => tie.getAttribute('type') === 'start'));
   });
 }

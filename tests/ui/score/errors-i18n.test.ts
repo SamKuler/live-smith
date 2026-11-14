@@ -34,9 +34,9 @@ function localization(t: test.TestContext) {
   };
 }
 
-function thrown(operation: () => unknown): Error {
+async function thrown(operation: () => unknown): Promise<Error> {
   let caught: Error | undefined;
-  assert.throws(operation, error => { assert.ok(error instanceof Error); caught = error; return true; });
+  await assert.rejects(async () => operation(), error => { assert.ok(error instanceof Error); caught = error; return true; });
   return caught!;
 }
 
@@ -44,12 +44,12 @@ function blank(title = '') {
   return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 }
 
-test('insert-measures diagnostics identify the invalid boundary and free-meter duration in both languages',t=>{
-  const check=localization(t),score=blank(),editor=createScoreEditor(score);
-  check(thrown(()=>editor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:2}],0)),
+test('insert-measures diagnostics identify the invalid boundary and free-meter duration in both languages',async t=>{
+  const check=localization(t),score=blank(),editor=await createScoreEditor(score);
+  check(await thrown(async ()=>await editor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:2}],0)),
     'Choose an existing measure boundary.','请选择已有的小节边界。');
-  const free=importScoreDocument(score.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>')),freeEditor=createScoreEditor(free);
-  check(thrown(()=>freeEditor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0}],0)),
+  const free=importScoreDocument(score.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>')),freeEditor=await createScoreEditor(free);
+  check(await thrown(async ()=>await freeEditor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0}],0)),
     'A free-meter insertion requires an exact positive duration.','自由节拍插入需要明确的大于零的时长。');
   assert.deepEqual(editor.snapshot(),score);assert.deepEqual(freeEditor.snapshot(),free);
 });
@@ -58,20 +58,20 @@ test('a MIDI-backed score edit localizes the nested pitch label and numeric rang
   const check = localization(t);
   const bytes = writeStandardMidi({ tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 });
   const { document } = await importMidiScore(bytes, { title: 'MIDI pitch' });
-  const editor = createScoreEditor(document), noteId = inspectScoreDocument(document).notes.find(note => note.kind === 'pitched')!.id;
-  const error = thrown(() => editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'B', octave: 9 } }], 0));
+  const editor = await createScoreEditor(document), noteId = inspectScoreDocument(document).notes.find(note => note.kind === 'pitched')!.id;
+  const error = await thrown(async () => await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'B', octave: 9 } }], 0));
   check(error, 'MIDI pitch must be an integer from 0 through 127.', 'MIDI 音高需要为 0 至 127 之间的整数。');
   assert.equal(inspectScoreDocument(editor.snapshot()).title, 'MIDI pitch');
   assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === noteId)!.midiPitch, 60);
   assert.equal(editor.canUndo, false);
 });
 
-test('score editing and import failures retain their meaning in both UI languages', t => {
-  const check = localization(t), document = blank(), editor = createScoreEditor(document);
+test('score editing and import failures retain their meaning in both UI languages', async t => {
+  const check = localization(t), document = blank(), editor = await createScoreEditor(document);
   const cases: Array<[() => unknown, string, string]> = [
-    [() => editor.apply([{ type: 'delete-note', noteId: 'missing' }], 0),
+    [async () => await editor.apply([{ type: 'delete-note', noteId: 'missing' }], 0),
       'The selected note is no longer in this score.', '所选音符已从乐谱中移除。'],
-    [() => editor.undo(1), 'The score revision changed. Reload before editing.', '乐谱版本已变化，请重新载入后编辑。'],
+    [async () => await editor.undo(1), 'The score revision changed. Reload before editing.', '乐谱版本已变化，请重新载入后编辑。'],
     [() => parseScoreEdits([{ type: 'set-pitch', noteId: 'missing', pitch: { step: 'H', octave: 4 } }]),
       'Choose a valid score edit.', '请选择有效的乐谱编辑操作。'],
     [() => importScoreFile(Buffer.from([0xff]), 'score.musicxml'),
@@ -85,17 +85,17 @@ test('score editing and import failures retain their meaning in both UI language
     [() => blank('A\u0001title'), 'MusicXML contains characters or markup that cannot be saved.', 'MusicXML 含无法保存的字符或标记。'],
   ];
   for (const [operation, english, chinese] of cases) {
-    const error = thrown(operation);
+    const error = await thrown(operation);
     assert.equal(error.message, english);
     check(error, english, chinese);
   }
   assert.deepEqual(editor.snapshot(), document);
 });
 
-test('event transform diagnostics retain their selected-anchor meaning through the localized error formatter', t => {
+test('event transform diagnostics retain their selected-anchor meaning through the localized error formatter', async t => {
   const check = localization(t), score = createScoreDocument({ title: 'Anchors', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
-  const notes = inspectScoreDocument(score).notes, editor = createScoreEditor(score);
-  const error = thrown(() => editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [notes[0]!.id], anchorNoteId: notes[1]!.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0));
+  const notes = inspectScoreDocument(score).notes, editor = await createScoreEditor(score);
+  const error = await thrown(async () => await editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [notes[0]!.id], anchorNoteId: notes[1]!.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0));
   check(error, 'Choose an anchor inside the selected events.', '请选择选区内的定位音符。'); assert.deepEqual(editor.snapshot(), score);
 });
 
@@ -128,9 +128,9 @@ test('window save, conflict and closed-window errors reach the existing localize
   });
 });
 
-test('transform pitch rejection gives an actionable localized reason and preserves the source without internal identifiers', t => {
-  const score = blank(), editor = createScoreEditor(score), id = inspectScoreDocument(score).notes[0]!.id;
-  const error = thrown(() => editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [id], anchorNoteId: id, target: { partId: 'P1', measureIndex: 1, offset: '0' }, pitch: { basis: 'sounding', chromatic: 2, diatonic: 1 } }], 0));
+test('transform pitch rejection gives an actionable localized reason and preserves the source without internal identifiers', async t => {
+  const score = blank(), editor = await createScoreEditor(score), id = inspectScoreDocument(score).notes[0]!.id;
+  const error = await thrown(async () => await editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [id], anchorNoteId: id, target: { partId: 'P1', measureIndex: 1, offset: '0' }, pitch: { basis: 'sounding', chromatic: 2, diatonic: 1 } }], 0));
   localization(t)(error, 'Select pitched notes before applying a pitch interval.', '请先选择有音高的音符，再应用音程。');
   assert.deepEqual(editor.snapshot(), score); assert.equal(editor.canUndo, false);
 });
@@ -138,14 +138,14 @@ test('transform pitch rejection gives an actionable localized reason and preserv
 test('shared score timing errors localize actual command and playback diagnostics',async t=>{
   const check=localization(t),{exportScoreMidi}=await import('../../../src/score/midi-export.js');
   const xml=readFileSync(new URL('../../score/support/async-measures/async12.musicxml',import.meta.url),'utf8'),document=importScoreDocument(xml);
-  check(thrown(()=>createScoreEditor(document).apply([{type:'transform-events',mode:'move',noteIds:['P1n0'],anchorNoteId:'P1n0',target:{partId:'P1',sharedAt:'-1'}}],0)),
+  check(await thrown(async ()=>await (await createScoreEditor(document)).apply([{type:'transform-events',mode:'move',noteIds:['P1n0'],anchorNoteId:'P1n0',target:{partId:'P1',sharedAt:'-1'}}],0)),
     'Choose a beat inside the score.','请选择乐谱内的拍点。');
   const origin=importScoreDocument(xml.replace('<part id="P2"><measure number="start">','<part id="P2"><measure number="start" non-controlling="yes">'));
-  check(thrown(()=>createScoreEditor(origin).apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:1}],0)),
+  check(await thrown(async ()=>await (await createScoreEditor(origin)).apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:1}],0)),
     'Part P2, measure 1 has no controlling origin.','分部 P2 的第 1 小节缺少共同控制起点。');
   const free=importScoreDocument(blank().xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>'));
   const id=inspectScoreDocument(free).notes[0]!.id;
-  check(thrown(()=>createScoreEditor(free).apply([{type:'set-duration',noteIds:[id],duration:{value:'breve',dots:0}}],0)),
+  check(await thrown(async ()=>await (await createScoreEditor(free)).apply([{type:'set-duration',noteIds:[id],duration:{value:'breve',dots:0}}],0)),
     'Extending free meter requires an explicit measure duration.','自由节拍续接需要明确的小节时长。');
   const repeat=readFileSync(new URL('../../score/support/async-measures/repeat12.musicxml',import.meta.url),'utf8').replace(/(.*<part id="P2">)([^]*)/u,(_all,left:string,right:string)=>left+right.replace('times="2"','times="3"'));
   const repeatDocument=importScoreDocument(repeat),repeatBefore=JSON.parse(JSON.stringify(repeatDocument));

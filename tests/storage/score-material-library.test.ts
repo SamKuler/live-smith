@@ -46,9 +46,9 @@ test('Clip performance survives draft revisions, retained favorites and an indep
   assert.deepEqual((await readScoreDraft(h.directory, h.session.id, 'clip-draft')).document, document);
   const first = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, label: 'Live phrase' });
   const favorite = await saveLibraryMaterial(h.directory, { sessionId: h.session.id, artifact: { kind: 'score', id: first.id }, signal: h.signal, assertCurrent });
-  const editor = createScoreEditor(document);
+  const editor = await createScoreEditor(document);
   const noteId = document.clipSource!.bindings.find(binding => binding.sourceIds.includes(document.clipSource!.sources[0]!.id))!.noteId;
-  const changed = editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const changed = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   await saveScoreDraft(h.directory, h.session.id, 'clip-draft', { expectedRevision: 0, document: changed });
   const second = await publishScoreDraftVersion(h.directory, h.session.id, 'clip-draft', { expectedRevision: 1, label: 'Live phrase' });
   assert.equal(second.version.number, 2);

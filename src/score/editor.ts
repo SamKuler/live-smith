@@ -1,28 +1,36 @@
-import { mixedXmlParts } from './mixed-parts.js';
-import Fraction from 'fraction.js';
-import { projectedMeterMaps } from './meter-projection.js';
-import { deleteScorePart } from './delete-part.js';
-import { applyStructureEdit, isStructureEdit } from './structure.js';
-import { parseScoreEdits } from './commands.js';
-import { prepareScoreClipboard, selectScoreClipboard } from './clipboard-fragment.js';
-import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
-import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
-import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
-import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
-import type { RhythmEffect } from './rhythm-edit.js';
-import { createSourceScoreTransaction } from './source-sync.js';
-import { scorePerformanceView } from './performance-groups.js';
-import { createMidiScoreTransaction } from './midi-sync.js';
-import { snapshotScoreDocument } from './snapshot.js';
+import { throwIfAborted } from '../runtime/host.js';
+import { prepareScoreClipboard } from './clipboard-fragment.js';
+import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { scoreDocumentView } from './document.js';
-import { indexMusicXml } from './index.js';
-import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreEditResultWithFeedback, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
+import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
+import { scorePerformanceView } from './performance-groups.js';
+import { snapshotScoreDocument } from './snapshot.js';
+import { ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreEditResult, type ScoreEditResultWithFeedback, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
-/** Each accepted command batch is one reversible edit with a monotonic revision. */
-export function createScoreEditor(initial: ScoreDocument) {
+export type ScoreEditorWork = { signal?: AbortSignal; assertCurrent?: () => void };
+
+function assertWorkCurrent(work: ScoreEditorWork) {
+  work.assertCurrent?.();
+  throwIfAborted(work.signal);
+}
+
+/** Leaf display uses its canonical XML independently of playback export capabilities. */
+async function prepareDocumentView(document: ScoreDocument): Promise<ScoreDocumentView> {
+  return scoreDocumentView(document);
+}
+
+function comparable(document: ScoreDocument): string {
+  const { revision: _revision, ...content } = scorePerformanceView(document);
+  return JSON.stringify(content);
+}
+
+/** Each ready command batch publishes content, display and history in one synchronous commit. */
+export async function createScoreEditor(initial: ScoreDocument, work: ScoreEditorWork = {}) {
+  assertWorkCurrent(work);
   let score = snapshotScoreDocument(initial);
+  let view = await prepareDocumentView(score);
+  assertWorkCurrent(work);
   const history: ScoreDocument[] = [], future: ScoreDocument[] = [];
   const snapshot = (): ScoreDocument => cloneJsonValue(score);
   function current(revision: number) {
@@ -32,139 +40,60 @@ export function createScoreEditor(initial: ScoreDocument) {
     if (score.revision === Number.MAX_SAFE_INTEGER) throw new ScoreError('revision-conflict', 'The score revision limit has been reached.');
     return score.revision + 1;
   }
-  function restore(from: ScoreDocument[], into: ScoreDocument[], revision: number): ScoreDocument {
-    current(revision);
-    const restored = from.at(-1);
-    if (restored !== undefined) {
-      const revision = nextRevision();
-      from.pop(); into.push(score); score = { ...restored, revision };
+  async function commit<Result extends ScoreEditResult>(result: Result, expectedRevision: number, work: ScoreEditorWork, alwaysChanged = false): Promise<Result> {
+    const changed = alwaysChanged || comparable(result.document) !== comparable(score);
+    const candidate = changed ? { ...result.document, revision: nextRevision() } : score;
+    const candidateView = await prepareDocumentView(candidate);
+    assertWorkCurrent(work);
+    current(expectedRevision);
+    if (changed) {
+      history.push(score); future.length = 0;
+      score = candidate; view = candidateView;
     }
+    return { ...result, document: snapshot() };
+  }
+  async function restore(from: ScoreDocument[], into: ScoreDocument[], expectedRevision: number, work: ScoreEditorWork): Promise<ScoreDocument> {
+    assertWorkCurrent(work);
+    current(expectedRevision);
+    const restored = from.at(-1);
+    if (restored === undefined) return snapshot();
+    const candidate = { ...restored, revision: nextRevision() };
+    const candidateView = await prepareDocumentView(candidate);
+    assertWorkCurrent(work);
+    current(expectedRevision);
+    from.pop(); into.push(score); score = candidate; view = candidateView;
     return snapshot();
   }
-  function applyEdits(edits: readonly ScoreEdit[]): ScoreEditResult {
-      if (!edits.length) return { document: snapshot(), selection: [] };
-      const next = parseMusicXml(score.xml);
-      const working = scorePerformanceView(score);
-      const backends = working.groups.map(group => {
-        const bindings = working.bindings.filter(binding => binding.source.groupId === group.id)
-          .map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
-        return group.kind === 'midi'
-          ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next, group.routing === 'part')
-          : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
-      });
-      const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-      const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults);
-      let hasFeedback = false;
-      let annotationSelection: string | undefined;
-      const removedNoteIds = new Set<string>();
-      let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
-      for (const edit of parseScoreEdits(edits)) {
-        if (isStructureEdit(edit)) {
-          if (edit.type === 'insert-measures') {
-            const meters = working.meterProjections?.length ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
-            const inserted = sourceTransaction.insertMeasures(next,edit);
-            if (working.meterProjections) working.meterProjections = working.meterProjections.map(value => {
-              const present = new Set(meters?.get(value.partId)?.map(change=>JSON.stringify(change)));
-              const changes = value.changes.filter(change=>present.has(JSON.stringify(change))).map(change=>({
-                ...change, at: new Fraction(change.at).compare(inserted.boundaryBeat)>=0 ? new Fraction(change.at).add(inserted.durationBeats).toFraction() : change.at,
-              }));
-              return {...value,changes};
-            });
-            hasFeedback = true; annotationSelection = undefined;
-            effect = {removedNoteIds:[],sustains:[],selection:[],cursor:inserted.cursor}; continue;
-          }
-          if (edit.type === 'delete-part') {
-            const baseline = working.meterProjections?.find(value => value.partId === edit.partId);
-            const currentMeters = baseline ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
-            const projectedMeter = !!baseline && !!currentMeters && JSON.stringify(currentMeters.get(edit.partId)) === JSON.stringify(baseline.changes);
-            sourceTransaction.structure(next, bindings => {
-              const bound = working.groups.length ? new Set(bindings.keys()) : new Set<string>();
-              const parts = working.groups.length ? mixedXmlParts(indexMusicXml(next), bindings, working.groups, defaults).parts : undefined;
-              return deleteScorePart(next, edit.partId, bound, parts, projectedMeter);
-            });
-            defaults.delete(edit.partId);
-            working.defaults = working.defaults.filter(value => value.partId !== edit.partId);
-            if (working.meterProjections) working.meterProjections = working.meterProjections.filter(value => value.partId !== edit.partId);
-            for (const group of working.groups) if (group.kind === 'midi') {
-              const position = group.parts.findIndex(value => value.partId === edit.partId);
-              if (position >= 0) group.parts.splice(position, 1);
-            }
-            if (effect.cursor?.partId === edit.partId) { const { cursor: _cursor, ...rest } = effect; effect = rest; }
-            const remaining = indexMusicXml(next);
-            effect = { ...effect, selection: effect.selection.filter(id => remaining.notes.has(id)) };
-            if (annotationSelection && !remaining.annotations.annotations.some(value => value.view.id === annotationSelection) && !remaining.annotations.directions.some(value => value.view.id === annotationSelection)) annotationSelection = undefined;
-            continue;
-          }
-          const cursor = applyStructureEdit(next, edit);
-          if (cursor) { hasFeedback = true; annotationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
-          continue;
-        }
-        hasFeedback = true;
-        annotationSelection = undefined;
-        if (isAnnotationEdit(edit)) {
-          const feedback = applyAnnotationEdit(next, edit); annotationSelection = feedback.annotationSelection;
-          effect = { removedNoteIds: [], sustains: [], selection: feedback.selection }; continue;
-        }
-        const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
-        if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-        effect = sourceTransaction.apply(next, edit);
-        if (slurs.length) reconcileRemovedSlurs(next, slurs);
-        for (const id of effect.removedNoteIds) removedNoteIds.add(id);
-      }
-      indexMusicXml(next);
-      const results = sourceTransaction.finish();
-      const groups = working.groups.map((group, i) => {
-        const result = results[i]!;
-        if (group.kind === 'midi') {
-          const midi = result as import('./types.js').MidiScoreBacking;
-          return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
-        }
-        const clip = result as import('./types.js').ClipScoreBacking;
-        return { id: group.id, kind: 'clip' as const, ...(group.routing ? { routing: group.routing } : {}), sources: clip.sources, sourceOrigin: clip.sourceOrigin, endpointResiduals: clip.endpointResiduals };
-      });
-      const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
-      const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-      const comparable = (value: ScoreDocument) => { const { revision: _revision, ...content } = scorePerformanceView(value); return JSON.stringify(content); };
-      if (comparable(candidate) !== comparable(score)) {
-        const revision = nextRevision();
-        history.push(score); future.length = 0;
-        score = { ...candidate, revision };
-      }
-      return { document: snapshot(), ...(hasFeedback ? { selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
-  }
-  function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], expectedRevision: number): ScoreEditResultWithFeedback;
-  function apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult;
-  function apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
+  function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], expectedRevision: number, work?: ScoreEditorWork): Promise<ScoreEditResultWithFeedback>;
+  function apply(edits: readonly ScoreEdit[], expectedRevision: number, work?: ScoreEditorWork): Promise<ScoreEditResult>;
+  async function apply(edits: readonly ScoreEdit[], expectedRevision: number, work: ScoreEditorWork = {}): Promise<ScoreEditResult> {
+    assertWorkCurrent(work);
     current(expectedRevision);
-    return applyEdits(edits);
+    return commit(applyLeafScoreEdits(score, edits), expectedRevision, work);
   }
   return {
     snapshot,
-    documentView: () => scoreDocumentView(score),
+    documentView: () => ({ ...view }),
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },
     prepareClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number) {
       current(expectedRevision);
       return prepareScoreClipboard(score, noteIds, anchorNoteId);
     },
-    pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResultWithFeedback {
+    async pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number, work: ScoreEditorWork = {}): Promise<ScoreEditResultWithFeedback> {
+      assertWorkCurrent(work);
       current(expectedRevision);
-      const next = parseMusicXml(score.xml), working = scorePerformanceView(score);
-      const feedback = pasteScoreFragment(next, working, text, target, lanes);
-      const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) });
-      const revision = nextRevision();
-      history.push(score); future.length = 0; score = { ...candidate, revision };
-      return { document: snapshot(), ...feedback };
+      return commit(pasteLeafScoreClipboard(score, text, target, lanes), expectedRevision, work, true);
     },
-    cutClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number): ScoreEditResultWithFeedback {
+    async cutClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number, work: ScoreEditorWork = {}): Promise<ScoreEditResultWithFeedback> {
+      assertWorkCurrent(work);
       current(expectedRevision);
-      const { selection } = selectScoreClipboard(score, noteIds, anchorNoteId);
-      const edits: ScoreEdit[] = selection.events.filter(event => event[0]!.view.kind !== 'rest' || noteIds.includes(event[0]!.view.id)).map(event => ({ type: 'delete-note', noteId: event[0]!.view.id }));
-      const result = applyEdits(edits);
-      return { ...result, selection: [] };
+      return commit(cutLeafScoreClipboard(score, noteIds, anchorNoteId), expectedRevision, work);
     },
     apply,
-    undo: (expectedRevision: number) => restore(history, future, expectedRevision),
-    redo: (expectedRevision: number) => restore(future, history, expectedRevision),
+    undo: (expectedRevision: number, work: ScoreEditorWork = {}) => restore(history, future, expectedRevision, work),
+    redo: (expectedRevision: number, work: ScoreEditorWork = {}) => restore(future, history, expectedRevision, work),
   };
 }
+
+export type ScoreEditor = Awaited<ReturnType<typeof createScoreEditor>>;

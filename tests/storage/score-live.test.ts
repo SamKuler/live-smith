@@ -22,9 +22,9 @@ async function fixture(t: test.TestContext) {
     sources: imported.clipSource.sources, snapshot: { clipName: 'Phrase', trackName: 'Track', location: { kind: 'arrangement', trackIndex: 0, clipIndex: 0 },
       notes, startTime: 16, endTime: 20, duration: 4, startMarker: -0.25, endMarker: 4, loopStart: 0, loopEnd: 4, looping: true } };
   await captureScoreLiveBaseline(directory, session.id, 'draft', baseline);
-  const editor = createScoreEditor(imported.document);
+  const editor = await createScoreEditor(imported.document);
   const noteId = inspectScoreDocument(imported.document).notes.find(note => note.kind === 'pitched')!.id;
-  const document = editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const document = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   await saveScoreDraft(directory, session.id, 'draft', { expectedRevision: 0, document });
   const value = { operationId: 'operation', documentRevision: document.revision, baseline, sources: await projectLinkedClip(document, 'legacy-clip', 'P1') };
   const intent = { ...value, digest: intentDigest(value) };
@@ -41,7 +41,7 @@ test('pending source data stays fixed across later drafts, retries and caller mu
   assert.deepEqual((await h.begin(expected)).pending, first.pending);
   const changed = { ...expected, sources: expected.sources.map(source => ({ ...source, pitch: 65 })) }; changed.digest = intentDigest(changed);
   await assert.rejects(h.begin(changed));
-  const later = h.editor.apply([{ type: 'set-pitch', noteId: h.noteId, pitch: { step: 'E', octave: 4 } }], 1).document;
+  const later = (await h.editor.apply([{ type: 'set-pitch', noteId: h.noteId, pitch: { step: 'E', octave: 4 } }], 1)).document;
   await saveScoreDraft(h.directory, h.session.id, 'draft', { expectedRevision: 1, document: later });
   assert.deepEqual((await h.read())!.pending, expected);
 });
@@ -73,7 +73,7 @@ test('legacy pending record survives a later v2 edit and retains its original di
   const key = `live-smith-score-drafts/${h.session.id}/live/draft.json`;
   await writeStoredJson(h.directory, key, legacy);
   const original = structuredClone(legacy.pending!);
-  const later = h.editor.apply([{ type: 'set-pitch', noteId: h.noteId, pitch: { step: 'E', octave: 4 } }], 1).document;
+  const later = (await h.editor.apply([{ type: 'set-pitch', noteId: h.noteId, pitch: { step: 'E', octave: 4 } }], 1)).document;
   await saveScoreDraft(h.directory, h.session.id, 'draft', { expectedRevision: 1, document: later });
   assert.deepEqual((await h.read())!.pending, original);
   const result = { snapshot: { ...h.baseline.snapshot, notes: original.sources.map(({ id: _id, ...note }) => note) }, sources: original.sources };
@@ -89,8 +89,8 @@ test('capture reuse requires the saved target group', async t => {
 
 test('intent validation includes foreign sources in its selected part', async t => {
   const h = await fixture(t);
-  const copied = h.editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [h.noteId], anchorNoteId: h.noteId,
-    target: { partId: 'P1', measureIndex: 2, offset: '0' } }], 1).document;
+  const copied = (await h.editor.apply([{ type: 'transform-events', mode: 'copy', noteIds: [h.noteId], anchorNoteId: h.noteId,
+    target: { partId: 'P1', measureIndex: 2, offset: '0' } }], 1)).document;
   assert.equal(copied.version, 2); if (copied.version !== 2 || copied.groups[0]?.kind !== 'clip') throw new Error('expected Clip group');
   const original = copied.groups[0], secondId = original.sources[1]!.id;
   copied.groups.push({ ...original, id: 'other', sources: original.sources.filter(source => source.id === secondId),

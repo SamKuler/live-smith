@@ -16,30 +16,30 @@ function events(bytes: Uint8Array) {
   return midi.tracks.flatMap(track => { let tick = 0; return track.flatMap(event => { tick += event.deltaTime; return event.type === 'setTempo' ? [{ kind: 'tempo', at: tick / ppq, value: event.microsecondsPerBeat }] : event.type === 'noteOn' && event.velocity ? [{ kind: 'note', at: tick / ppq, value: event.noteNumber }] : []; }); }).sort((a,b) => a.at-b.at || a.kind.localeCompare(b.kind));
 }
 test('deleting a tempo-owning longest part preserves the surviving MIDI clock and history', async () => {
-  const original = importScoreDocument(xml), editor = createScoreEditor(original), before = events(await exportScoreMidi(original));
-  const after = editor.apply([{ type:'delete-part', partId:'P' }], 0).document;
+  const original = importScoreDocument(xml), editor = await createScoreEditor(original), before = events(await exportScoreMidi(original));
+  const after = (await editor.apply([{ type:'delete-part', partId:'P' }], 0)).document;
   assert.deepEqual(events(await exportScoreMidi(after)), before);
   assert.deepEqual(inspectScoreDocument(after).parts.map(value => value.id), ['Q']);
-  assert.equal(childElements(child(parseMusicXml(after.xml).documentElement!, 'part-list')!, 'part-group').length, 0); assert.equal(editor.undo(1).xml, original.xml); assert.equal(editor.redo(2).xml, after.xml);
-  const current = editor.snapshot(); assert.throws(() => editor.apply([{type:'delete-part',partId:'Q'}],3)); assert.deepEqual(editor.snapshot(),current);
+  assert.equal(childElements(child(parseMusicXml(after.xml).documentElement!, 'part-list')!, 'part-group').length, 0); assert.equal((await editor.undo(1)).xml, original.xml); assert.equal((await editor.redo(2)).xml, after.xml);
+  const current = editor.snapshot(); await assert.rejects(async () => await editor.apply([{type:'delete-part',partId:'Q'}],3)); assert.deepEqual(editor.snapshot(),current);
 });
 test('deleting the sole MIDI mapped part retains its controller events and XML part can play', async () => {
   const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[{type:'controller',deltaTime:0,channel:0,controllerType:7,value:100},{type:'noteOn',deltaTime:483,channel:0,noteNumber:60,velocity:80},{type:'noteOff',deltaTime:480,channel:0,noteNumber:60,velocity:64},{type:'endOfTrack',deltaTime:0}]]}));
-  const original = scorePerformanceView((await importMidiScore(bytes,{title:'Test',grid:'1/16'})).document), id=inspectScoreDocument(original).parts[0]!.id, editor=createScoreEditor(original);
-  const result=editor.apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:id},{type:'delete-part',partId:id},{type:'insert-event',position:{partId:'Q',measureIndex:0,offset:'0',voice:'1',staff:1},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],0).document;
+  const original = scorePerformanceView((await importMidiScore(bytes,{title:'Test',grid:'1/16'})).document), id=inspectScoreDocument(original).parts[0]!.id, editor=await createScoreEditor(original);
+  const result=(await editor.apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:id},{type:'delete-part',partId:id},{type:'insert-event',position:{partId:'Q',measureIndex:0,offset:'0',voice:'1',staff:1},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],0)).document;
   assert.equal(result.version,2); if(result.version!==2) return;
   const group=result.groups[0]!; assert.equal(group.kind,'midi'); if(group.kind!=='midi') return;
   assert.deepEqual(group.parts,[]); assert.deepEqual(performanceNotes(group.performance),[]);
   const midi=parseMidi(await exportScoreMidi(result)); assert.ok(midi.tracks.flat().some(event=>event.type==='controller'&&event.controllerType===7)); assert.ok(midi.tracks.flat().some(event=>event.type==='noteOn'&&event.noteNumber===62&&event.velocity));
 });
 
-test('shared grace make-time survives an equal provider and rejects a unique effective insertion', () => {
+test('shared grace make-time survives an equal provider and rejects a unique effective insertion', async () => {
   const grace = (id: string) => `<note id="${id}"><grace make-time="1"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note>`;
   const withGrace = xml.replace('<forward><duration>4</duration></forward></measure><measure number="2">', grace('gp') + '<forward><duration>4</duration></forward></measure><measure number="2">');
-  const unique = createScoreEditor(importScoreDocument(withGrace));
-  assert.throws(() => unique.apply([{type:'delete-part',partId:'P'}],0), /grace timing/); assert.equal(unique.canUndo,false);
-  const equal = createScoreEditor(importScoreDocument(withGrace.replace('<forward><duration>1</duration></forward></measure><measure number="2">', grace('gq') + '<forward><duration>1</duration></forward></measure><measure number="2">')));
-  assert.doesNotThrow(() => equal.apply([{type:'delete-part',partId:'P'}],0));
+  const unique = await createScoreEditor(importScoreDocument(withGrace));
+  await assert.rejects(async () => await unique.apply([{type:'delete-part',partId:'P'}],0), /grace timing/); assert.equal(unique.canUndo,false);
+  const equal = await createScoreEditor(importScoreDocument(withGrace.replace('<forward><duration>1</duration></forward></measure><measure number="2">', grace('gq') + '<forward><duration>1</duration></forward></measure><measure number="2">')));
+  assert.doesNotThrow(async () => await equal.apply([{type:'delete-part',partId:'P'}],0));
 });
 
 test('surviving MIDI endpoints retain their current time across part-local clock relocation', async () => {
@@ -59,13 +59,13 @@ test('surviving MIDI endpoints retain their current time across part-local clock
   for(const node of childElements(first)) if(node.localName==='note'||node.localName==='forward'||node.localName==='backup') first.removeChild(node);
   const forward=dom.createElement('forward'), duration=dom.createElement('duration');duration.textContent=String(divisions);forward.appendChild(duration);first.appendChild(forward);
   const legacy={...imported,xml:serializeMusicXml(dom),midi:{...imported.midi!, bindings: imported.midi!.bindings.filter(value => !removedRestIds.has(value.noteId))}}; delete legacy.midi.endpointResiduals;
-  const editor=createScoreEditor(snapshotScoreDocument(legacy)), note=inspectScoreDocument(editor.snapshot()).notes.find(value=>value.partId==='P2'&&value.kind==='pitched')!;
-  const changed=editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}},{type:'delete-part',partId:'P1'}],0).document;
+  const editor=await createScoreEditor(snapshotScoreDocument(legacy)), note=inspectScoreDocument(editor.snapshot()).notes.find(value=>value.partId==='P2'&&value.kind==='pitched')!;
+  const changed=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}},{type:'delete-part',partId:'P1'}],0)).document;
   assert.equal(changed.version,2); if(changed.version!==2) return;
   const group=changed.groups[0]!; if(group.kind!=='midi') throw Error();
   assert.deepEqual(performanceNotes(group.performance).map(value=>[value.startTick,value.endTick]),[[1923,2883]]);
   assert.deepEqual(group.endpointResiduals.map(value=>[value.startTicks,value.endTicks]),[['3','3']]);
-  const next=editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'quarter',dots:0}}],1).document;
+  const next=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'quarter',dots:0}}],1)).document;
   if(next.version!==2||next.groups[0]!.kind!=='midi') throw Error();
   assert.deepEqual(performanceNotes(next.groups[0]!.performance).map(value=>[value.startTick,value.endTick]),[[1923,2403]]);
 });
@@ -77,7 +77,7 @@ test('Clip endpoints survive deletion clock relocation and a later duration edit
   const { clipEndpointResiduals } = await import('../../src/score/clip-validation.js');
   const imported=(await importClipScore([{pitch:64,startTime:4.05,duration:1}],{title:'Clip',sourceEndBeat:8,grid:'1/16'})).document;
   const initial=scorePerformanceView(imported), partId=inspectScoreDocument(initial).parts[0]!.id;
-  const extended=createScoreEditor(initial).apply([{type:'add-part',partId:'Long',name:'Long',clef:'treble',referencePartId:partId}],0).document;
+  const extended=(await (await createScoreEditor(initial)).apply([{type:'add-part',partId:'Long',name:'Long',clef:'treble',referencePartId:partId}],0)).document;
   if(extended.version!==2) throw Error();
   const dom=parseMusicXml(extended.xml), part=childElements(dom.documentElement!,'part').find(value=>value.getAttribute('id')===partId)!, first=childElements(part,'measure')[0]!;
   const divisions=Number(child(child(first,'attributes')!,'divisions')!.textContent);
@@ -85,44 +85,44 @@ test('Clip endpoints survive deletion clock relocation and a later duration edit
   const f=dom.createElement('forward'),d=dom.createElement('duration');d.textContent=String(divisions);f.appendChild(d);first.appendChild(f);
   extended.xml=serializeMusicXml(dom); const group=extended.groups[0]!; if(group.kind!=='clip') throw Error();
   group.endpointResiduals=clipEndpointResiduals({...group,partId:'',bindings:extended.bindings.map(value=>({noteId:value.noteId,sourceIds:[value.source.sourceId]}))},indexMusicXml(dom));
-  const editor=createScoreEditor(extended), note=inspectScoreDocument(extended).notes.find(value=>value.partId===partId&&value.kind==='pitched')!;
-  const result=editor.apply([{type:'delete-part',partId:'Long'}],extended.revision).document;
+  const editor=await createScoreEditor(extended), note=inspectScoreDocument(extended).notes.find(value=>value.partId===partId&&value.kind==='pitched')!;
+  const result=(await editor.apply([{type:'delete-part',partId:'Long'}],extended.revision)).document;
   if(result.version!==2||result.groups[0]!.kind!=='clip')throw Error();
   assert.equal(result.groups[0]!.sources[0]!.startTime,4.05);assert.equal(result.groups[0]!.sources[0]!.duration,1);
-  const changed=editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}}],result.revision).document;
+  const changed=(await editor.apply([{type:'set-duration',noteIds:[note.id],duration:{value:'half',dots:0}}],result.revision)).document;
   if(changed.version!==2||changed.groups[0]!.kind!=='clip')throw Error();
   assert.equal(changed.groups[0]!.sources[0]!.startTime,4.05);assert.equal(changed.groups[0]!.sources[0]!.duration,2);
 });
 
-test('migrates a meter already effective on the destination and reports staff conflicts', () => {
+test('migrates a meter already effective on the destination and reports staff conflicts', async () => {
   const changed=xml.replace('<measure number="2"><forward><duration>4</duration></forward>', '<measure number="2"><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes><forward><duration>4</duration></forward>');
-  const result=createScoreEditor(importScoreDocument(changed)).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(changed))).apply([{type:'delete-part',partId:'P'}],0)).document;
   const second=inspectScoreDocument(result).parts[0]!.measures[1]!;assert.deepEqual(second.meter,{beats:4,beatType:4});
   const conflict=changed.replace('<measure number="2"><attributes><time><beats>4</beats><beat-type>4</beat-type></time></attributes>', '<measure number="2"><attributes><time number="2"><beats>3</beats><beat-type>4</beat-type></time></attributes>');
-  const editor=createScoreEditor(importScoreDocument(conflict));assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/meter.*P.*measure 2/i);assert.equal(editor.canUndo,false);
+  const editor=await createScoreEditor(importScoreDocument(conflict));await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/meter.*P.*measure 2/i);assert.equal(editor.canUndo,false);
 });
 
 test('repeat boundaries migrate while preserving a surviving barline style', async () => {
   const repeated=xml.replace('<part id="P"><measure number="1">','<part id="P"><measure number="1"><barline location="left"><repeat direction="forward"/></barline>')
     .replace('<measure number="2"><forward><duration>4</duration></forward></measure></part>', '<measure number="2"><forward><duration>4</duration></forward><barline><repeat direction="backward" times="2"/></barline></measure></part>')
     .replace('<duration>1</duration></note></measure></part>', '<duration>1</duration></note><barline><bar-style>light-heavy</bar-style></barline></measure></part>');
-  const original=importScoreDocument(repeated), editor=createScoreEditor(original), before=events(await exportScoreMidi(original));
-  const after=editor.apply([{type:'delete-part',partId:'P'}],0).document;
+  const original=importScoreDocument(repeated), editor=await createScoreEditor(original), before=events(await exportScoreMidi(original));
+  const after=(await editor.apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.deepEqual(events(await exportScoreMidi(after)),before);
   const body=childElements(parseMusicXml(after.xml).documentElement!,'part')[0]!, barline=child(childElements(body,'measure')[1]!,'barline')!;
   assert.equal(child(barline,'bar-style')!.textContent,'light-heavy');assert.equal(child(barline,'repeat')!.getAttribute('times'),'2');
 });
 
-test('references are checked after tempo migration and reject deleted instrument identities', () => {
+test('references are checked after tempo migration and reject deleted instrument identities', async () => {
   const withReference=xml.replace('<score-partwise>', '<score-partwise xmlns:xlink="http://www.w3.org/1999/xlink">')
     .replace('<direction><direction-type>', '<direction id="tempo-id"><direction-type>')
     .replace('<part id="Q"><measure number="1">', '<part id="Q"><measure number="1"><link xlink:href="#tempo-id"/>');
-  const result=createScoreEditor(importScoreDocument(withReference)).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(withReference))).apply([{type:'delete-part',partId:'P'}],0)).document;
   const doc=parseMusicXml(result.xml), direction=Array.from(doc.getElementsByTagName('direction')).find(value=>value.getAttribute('id')==='tempo-id');
   const link=doc.getElementsByTagName('link')[0]!;assert.ok(direction);assert.equal(link.getAttribute('xlink:href'),'#tempo-id');
   const dangling=xml.replace('<score-part id="P"><part-name>P</part-name></score-part>', '<score-part id="P"><part-name>P</part-name><score-instrument id="instrument-p"><instrument-name>P</instrument-name></score-instrument></score-part>')
     .replace('<note id="n"><pitch>', '<note id="n"><instrument id="instrument-p"/><pitch>');
-  const editor=createScoreEditor(importScoreDocument(dangling));assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/instrument-p/);assert.equal(editor.canUndo,false);
+  const editor=await createScoreEditor(importScoreDocument(dangling));await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/instrument-p/);assert.equal(editor.canUndo,false);
 });
 
 test('tempo migration keeps sound offset and repeat pass while dropping local controls', async () => {
@@ -130,7 +130,7 @@ test('tempo migration keeps sound offset and repeat pass while dropping local co
     .replace('<sound tempo="90"/>','<offset sound="yes">1</offset><sound tempo="90" dynamics="55" damper-pedal="yes" time-only="2"><offset>2</offset></sound>')
     .replace('<measure number="2"><forward><duration>4</duration></forward></measure></part>', '<measure number="2"><forward><duration>4</duration></forward><barline><repeat direction="backward"/></barline></measure></part>');
   const original=importScoreDocument(mixed), before=events(await exportScoreMidi(original));
-  const after=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document;
+  const after=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.deepEqual(events(await exportScoreMidi(after)),before);
   const sound=Array.from(parseMusicXml(after.xml).getElementsByTagName('sound')).find(value=>value.hasAttribute('tempo'))!;
   assert.equal(sound.hasAttribute('dynamics'),false);assert.equal(sound.hasAttribute('damper-pedal'),false);assert.equal(sound.getAttribute('time-only'),'2');
@@ -145,7 +145,7 @@ test('same-track MIDI channels remove only the deleted part notes and preserve o
   const original=scorePerformanceView((await importMidiScore(bytes,{title:'Channels'})).document), group=original.groups[0]!;if(group.kind!=='midi')throw Error();
   const before=performanceNotes(group.performance), removed=before.find(value=>value.channel===1)!, retained=before.find(value=>value.channel===2)!;
   const context=group.performance.tracks.flatMap(track=>track.events).filter(event=>![removed.onEventId,removed.offEventId,retained.onEventId,retained.offEventId].includes(event.id));
-  const result=createScoreEditor(original).apply([{type:'delete-part',partId:'P1'}],0).document;
+  const result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P1'}],0)).document;
   if(result.version!==2||result.groups[0]!.kind!=='midi')throw Error();
   const after=result.groups[0]!;assert.deepEqual(performanceNotes(after.performance).map(note=>note.id),[retained.id]);
   assert.deepEqual(after.performance.tracks.flatMap(track=>track.events).filter(event=>![retained.onEventId,retained.offEventId].includes(event.id)),context);
@@ -154,7 +154,7 @@ test('same-track MIDI channels remove only the deleted part notes and preserve o
 test('extending a measure preserves the next measure inherited divisions', async () => {
   const source=`<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions></attributes><forward><duration>3</duration></forward></measure><measure number="2"><forward><duration>2</duration></forward></measure></part><part id="Q"><measure number="1"><attributes><divisions>1</divisions></attributes><forward><duration>1</duration></forward></measure><measure number="2"><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>`;
   const original=importScoreDocument(source), before=events(await exportScoreMidi(original));
-  const result=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.deepEqual(events(await exportScoreMidi(result)),before);assert.equal(inspectScoreDocument(result).notes.find(note=>note.id==='n')!.duration,'1');
 });
 
@@ -163,17 +163,17 @@ test('overlapping groups retain their members and empty boundaries disappear in 
   const names=['P1','P2','P3','P4'];
   const declarations=names.map(id=>`<score-part id="${id}"><part-name>${id}</part-name></score-part>`);
   const source=`<score-partwise xmlns:x="urn:test"><part-list><part-group type="start" number="1"/>${declarations[0]}<part-group type="start" number="2"/>${declarations[1]}<x:keep value="yes"/><part-group type="stop" number="1"/>${declarations[2]}<part-group type="stop" number="2"/>${declarations[3]}</part-list>${names.map(id=>`<part id="${id}"><measure number="1"><attributes><divisions>1</divisions></attributes><forward><duration>1</duration></forward></measure></part>`).join('')}</score-partwise>`;
-  const original=importScoreDocument(source),editor=createScoreEditor(original);
-  const result=editor.apply([{type:'delete-part',partId:'P2'},{type:'delete-part',partId:'P1'},{type:'delete-part',partId:'P3'}],0).document;
+  const original=importScoreDocument(source),editor=await createScoreEditor(original);
+  const result=(await editor.apply([{type:'delete-part',partId:'P2'},{type:'delete-part',partId:'P1'},{type:'delete-part',partId:'P3'}],0)).document;
   const list=child(parseMusicXml(result.xml).documentElement!,'part-list')!;
   assert.deepEqual(childElements(list).map(node=>node.localName),['keep','score-part']);
-  assert.equal(childElements(list)[0]!.getAttribute('value'),'yes');assert.equal(editor.undo(1).xml,original.xml);assert.equal(editor.redo(2).xml,result.xml);
+  assert.equal(childElements(list)[0]!.getAttribute('value'),'yes');assert.equal((await editor.undo(1)).xml,original.xml);assert.equal((await editor.redo(2)).xml,result.xml);
 });
 
-test('unrelated local playback notation remains editable when deleting another part', () => {
+test('unrelated local playback notation remains editable when deleting another part', async () => {
   const rich=xml.replace('<note id="n"><pitch>', '<note id="n" pizzicato="yes"><pitch>').replace('<duration>1</duration></note></measure></part>', '<duration>1</duration><play><other-play type="custom">value</other-play></play></note></measure></part>');
-  const editor=createScoreEditor(importScoreDocument(rich));
-  const result=editor.apply([{type:'delete-part',partId:'P'},{type:'set-pitch',noteId:'n',pitch:{step:'D',octave:4}}],0).document;
+  const editor=await createScoreEditor(importScoreDocument(rich));
+  const result=(await editor.apply([{type:'delete-part',partId:'P'},{type:'set-pitch',noteId:'n',pitch:{step:'D',octave:4}}],0)).document;
   const note=inspectScoreDocument(result).notes.find(value=>value.id==='n')!;assert.equal(note.midiPitch,62);
   const node=Array.from(parseMusicXml(result.xml).getElementsByTagName('note')).find(value=>value.getAttribute('id')==='n')!;
   assert.equal(node.getAttribute('pizzicato'),'yes');assert.equal(child(node,'play')?.textContent,'value');
@@ -181,10 +181,10 @@ test('unrelated local playback notation remains editable when deleting another p
 
 test('later tempo editing in the same batch acts on the migrated marking', async () => {
   const source=xml.replace('<metronome>', '<metronome id="tempo">').replace('<sound tempo="90"/>', '');
-  const result=createScoreEditor(importScoreDocument(source)).apply([
+  const result=(await (await createScoreEditor(importScoreDocument(source))).apply([
     {type:'delete-part',partId:'P'},
     {type:'update-annotation',annotationId:'tempo',change:{kind:'tempo',perMinute:'120'}},
-  ],0).document;
+  ],0)).document;
   const tempos=events(await exportScoreMidi(result)).filter(value=>value.kind==='tempo');assert.ok(tempos.some(value=>value.value===500000));assert.ok(!tempos.some(value=>value.value===666667));
 });
 
@@ -194,7 +194,7 @@ test('empty Clip groups retain their identity after removing the linked part', a
   const partId=inspectScoreDocument(imported).parts[0]!.id, groupId=imported.groups[0]!.id;
   for (const routing of [undefined, 'part'] as const) {
     const input=structuredClone(imported);if(routing) input.groups[0]!.routing=routing;
-    const result=createScoreEditor(input).apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:partId},{type:'delete-part',partId}],0).document;
+    const result=(await (await createScoreEditor(input)).apply([{type:'add-part',partId:'Q',name:'Q',clef:'treble',referencePartId:partId},{type:'delete-part',partId}],0)).document;
     if(result.version!==2||result.groups[0]!.kind!=='clip')throw Error();
     assert.equal(result.groups[0]!.id,groupId);assert.equal(result.groups[0]!.routing,routing);
     assert.deepEqual(result.groups[0]!.sources,[]);assert.deepEqual(result.groups[0]!.endpointResiduals,[]);
@@ -206,14 +206,14 @@ test('alternate endings preserve the surviving occurrence sequence', async () =>
   const q=(n:number,step:string)=>`<measure number="${n}"><note><pitch><step>${step}</step><octave>4</octave></pitch><duration>1</duration></note></measure>`;
   const source=`<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list><part id="P">${p(1,'<barline location="left"><repeat direction="forward"/></barline>','')}${p(2,'<barline location="left"><ending type="start" number="1"/></barline>','<barline><ending type="stop" number="1"/><repeat direction="backward"/></barline>')}${p(3,'<barline location="left"><ending type="start" number="2"/></barline>','<barline><ending type="stop" number="2"/></barline>')}</part><part id="Q">${q(1,'C')}${q(2,'D')}${q(3,'E')}</part></score-partwise>`;
   const original=importScoreDocument(source),before=events(await exportScoreMidi(original));
-  const result=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.deepEqual(events(await exportScoreMidi(result)),before);
 });
 
 test('middle barline symbols retain their measure position', async () => {
   const { indexMusicXml }=await import('../../src/score/index.js');
   const source=`<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><forward><duration>1</duration></forward><barline location="middle" segno="S"><segno/></barline><forward><duration>3</duration></forward></measure></part><part id="Q"><measure number="1"><attributes><divisions>1</divisions></attributes><forward><duration>2</duration></forward><barline location="middle"><bar-style>dotted</bar-style></barline><forward><duration>2</duration></forward></measure></part></score-partwise>`;
-  const result=createScoreEditor(importScoreDocument(source)).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(source))).apply([{type:'delete-part',partId:'P'}],0)).document;
   const entries=indexMusicXml(parseMusicXml(result.xml)).measures[0]!.entries.filter(value=>value.node.nodeType===1&&(value.node as Element).localName==='barline');
   assert.deepEqual(entries.map(value=>[value.before.toFraction(),(value.node as Element).getAttribute('segno')]).sort(),[['1','S'],['2',null]]);
 });
@@ -231,7 +231,7 @@ const madeGrace='<note><grace make-time="1"/><pitch><step>D</step><octave>4</oct
 test('metronome retains its sound-owned offset when the sound contained local controls',async()=>{
   const source=reviewScore(reviewMeasure(reviewAttrs+'<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type><offset sound="yes">1</offset><sound dynamics="55" time-only="1"><offset>2</offset></sound></direction>'+reviewForward(4)),reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)));
   const original=importScoreDocument(source), before=midiTimeline(await exportScoreMidi(original));
-  const after=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document, rendered=midiTimeline(await exportScoreMidi(after));
+  const after=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document, rendered=midiTimeline(await exportScoreMidi(after));
   assert.deepEqual(before.flat().filter(e=>e.kind==='tempo'),rendered.flat().filter(e=>e.kind==='tempo'));
   assert.deepEqual(rendered.flat().filter(e=>e.kind==='tempo'&&e.value===666667).map(e=>e.at),[2]);
   const doc=parseMusicXml(after.xml),sound=doc.getElementsByTagName('sound')[0]!;assert.equal(sound.hasAttribute('dynamics'),false);assert.equal(sound.getAttribute('time-only'),'1');assert.equal(child(sound,'offset')!.textContent,'2');
@@ -239,47 +239,47 @@ test('metronome retains its sound-owned offset when the sound contained local co
 test('missing incomplete tail measures retain exact spans and repeated occurrence length',async()=>{
   const source=reviewScore(reviewMeasure(reviewAttrs+'<barline location="left"><repeat direction="forward"/></barline>'+reviewForward(4))+reviewMeasure(reviewForward(1)+'<barline><repeat direction="backward"/></barline>',2),reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)));
   const original=importScoreDocument(source),before=midiTimeline(await exportScoreMidi(original));
-  const after=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document, rendered=midiTimeline(await exportScoreMidi(after));
+  const after=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document, rendered=midiTimeline(await exportScoreMidi(after));
   assert.deepEqual(inspectScoreDocument(after).parts[0]!.measures.map(m=>m.duration),['4','1']);
   assert.deepEqual(before[0]!.filter(e=>e.kind==='end'),rendered[0]!.filter(e=>e.kind==='end'));assert.equal(rendered[0]!.find(e=>e.kind==='end')!.at,10);
 });
 test('unique grace insertion affecting surviving pedal and final clock rejects atomically, equal provider survives',async()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(2)+madeGrace+reviewForward(2));
   const q=reviewMeasure(reviewAttrs+'<sound damper-pedal="yes"/>'+reviewNote+reviewForward(2)+'<sound damper-pedal="no"/>'+reviewForward(1));
-  const initial=importScoreDocument(reviewScore(p,q)),editor=createScoreEditor(initial),before=midiTimeline(await exportScoreMidi(initial));
+  const initial=importScoreDocument(reviewScore(p,q)),editor=await createScoreEditor(initial),before=midiTimeline(await exportScoreMidi(initial));
   assert.deepEqual(before.flat().filter(e=>e.kind==='cc64').map(e=>[e.at,e.value]),[[0,127],[4,0]]);assert.equal(before[0]!.find(e=>e.kind==='end')!.at,5);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),initial);assert.equal(editor.canUndo,false);assert.equal(editor.canRedo,false);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),initial);assert.equal(editor.canUndo,false);assert.equal(editor.canRedo,false);
   const equalQ=reviewMeasure(reviewAttrs+'<sound damper-pedal="yes"/>'+reviewNote+reviewForward(1)+madeGrace+reviewForward(1)+'<sound damper-pedal="no"/>'+reviewForward(1));
   const equivalent=importScoreDocument(reviewScore(p,equalQ)), beforeEqual=midiTimeline(await exportScoreMidi(equivalent));
-  const result=createScoreEditor(equivalent).apply([{type:'delete-part',partId:'P'}],0).document, afterEqual=midiTimeline(await exportScoreMidi(result));
+  const result=(await (await createScoreEditor(equivalent)).apply([{type:'delete-part',partId:'P'}],0)).document, afterEqual=midiTimeline(await exportScoreMidi(result));
   assert.deepEqual(afterEqual.flat().filter(e=>e.kind==='cc64').map(e=>[e.at,e.value]),beforeEqual.flat().filter(e=>e.kind==='cc64').map(e=>[e.at,e.value]));
   assert.equal(afterEqual[0]!.find(e=>e.kind==='end')!.at,beforeEqual[0]!.find(e=>e.kind==='end')!.at);
 });
 test('grace insertion at the final boundary still protects later offset pedal events',async()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(4)+madeGrace);
   const q=reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)+'<direction><direction-type><pedal type="stop"/></direction-type><offset sound="yes">1</offset></direction>');
-  const original=importScoreDocument(reviewScore(p,q)), editor=createScoreEditor(original), before=midiTimeline(await exportScoreMidi(original));
+  const original=importScoreDocument(reviewScore(p,q)), editor=await createScoreEditor(original), before=midiTimeline(await exportScoreMidi(original));
   assert.deepEqual(before.flat().filter(e=>e.kind==='cc64').map(e=>e.at),[6]);assert.equal(before[0]!.find(e=>e.kind==='end')!.at,4);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
 });
 
-test('zero-span tail uses a compatible surviving part or reports an atomic conflict',()=>{
+test('zero-span tail uses a compatible surviving part or reports an atomic conflict',async ()=>{
   const part=(id:string,body:string)=>`<part id="${id}">${body}</part>`;
   const declaration=(id:string)=>`<score-part id="${id}"><part-name>${id}</part-name></score-part>`;
   const p=part('P',reviewMeasure('<attributes><divisions>1</divisions></attributes>'+reviewForward(4))+reviewMeasure('',2));
   const q=part('Q',reviewMeasure(reviewAttrs+reviewForward(4)));
   const r=part('R',reviewMeasure('<attributes><divisions>1</divisions></attributes>'+reviewForward(4))+reviewMeasure('',2));
   const score=(extra:string)=>`<score-partwise><part-list>${declaration('P')}${declaration('Q')}${extra?declaration('R'):''}</part-list>${p}${q}${extra}</score-partwise>`;
-  const conflict=importScoreDocument(score('')), editor=createScoreEditor(conflict);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/zero-length measure 2/);assert.deepEqual(editor.snapshot(),conflict);assert.equal(editor.canUndo,false);
-  const compatible=createScoreEditor(importScoreDocument(score(r))).apply([{type:'delete-part',partId:'P'}],0).document;
+  const conflict=importScoreDocument(score('')), editor=await createScoreEditor(conflict);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/zero-length measure 2/);assert.deepEqual(editor.snapshot(),conflict);assert.equal(editor.canUndo,false);
+  const compatible=(await (await createScoreEditor(importScoreDocument(score(r)))).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.deepEqual(inspectScoreDocument(compatible).parts.find(value=>value.id==='R')!.measures.map(value=>value.duration),['4','0']);
 });
 
 test('an unmatched make-time before the final score clock is rejected even after all notes end',async()=>{
   const source=reviewScore(reviewMeasure(reviewAttrs+reviewForward(2)+madeGrace+reviewForward(2)),reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)));
-  const original=importScoreDocument(source), before=midiTimeline(await exportScoreMidi(original)), editor=createScoreEditor(original);
-  assert.equal(before[0]!.find(event=>event.kind==='end')!.at,5);assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);
+  const original=importScoreDocument(source), before=midiTimeline(await exportScoreMidi(original)), editor=await createScoreEditor(original);
+  assert.equal(before[0]!.find(event=>event.kind==='end')!.at,5);await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);
   assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
 });
 test('make-time dependency respects repeated playback pass for offset controls',async()=>{
@@ -288,11 +288,11 @@ test('make-time dependency respects repeated playback pass for offset controls',
   const p=reviewMeasure(reviewAttrs+repeated+reviewForward(4)+conditional+end);
   const q=(pass:number)=>reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)+`<sound damper-pedal="no" time-only="${pass}"><offset>1</offset></sound>`);
   const safe=importScoreDocument(reviewScore(p,q(1))),before=midiTimeline(await exportScoreMidi(safe));
-  const result=createScoreEditor(safe).apply([{type:'delete-part',partId:'P'}],0).document,after=midiTimeline(await exportScoreMidi(result));
+  const result=(await (await createScoreEditor(safe)).apply([{type:'delete-part',partId:'P'}],0)).document,after=midiTimeline(await exportScoreMidi(result));
   assert.deepEqual(after.flat().filter(event=>event.kind==='cc64').map(event=>event.at),before.flat().filter(event=>event.kind==='cc64').map(event=>event.at));
   assert.equal(after[0]!.find(event=>event.kind==='end')!.at,before[0]!.find(event=>event.kind==='end')!.at);
-  const affected=importScoreDocument(reviewScore(p,q(2))),editor=createScoreEditor(affected);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),affected);
+  const affected=importScoreDocument(reviewScore(p,q(2))),editor=await createScoreEditor(affected);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),affected);
 });
 test('make-time detects a later offset instrument change',async()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(4)+madeGrace);
@@ -300,11 +300,11 @@ test('make-time detects a later offset instrument change',async()=>{
   const source=reviewScore(p,q).replace('<score-part id="Q"><part-name>Q</part-name></score-part>','<score-part id="Q"><part-name>Q</part-name><score-instrument id="IQ"><instrument-name>Q</instrument-name></score-instrument><midi-instrument id="IQ"><midi-channel>2</midi-channel><midi-program>1</midi-program></midi-instrument></score-part>');
   const original=importScoreDocument(source),midi=parseMidi(await exportScoreMidi(original));
   const changes=midi.tracks.flatMap(track=>{let tick=0;return track.flatMap(event=>{tick+=event.deltaTime;return event.type==='programChange'&&event.programNumber===1?[tick/midi.header.ticksPerBeat!]:[];});});
-  assert.deepEqual(changes,[6]);const editor=createScoreEditor(original);assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);
+  assert.deepEqual(changes,[6]);const editor=await createScoreEditor(original);await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);
 });
 test('make-time exactly at the final boundary with no later event can be removed',async()=>{
   const original=importScoreDocument(reviewScore(reviewMeasure(reviewAttrs+reviewForward(4)+madeGrace),reviewMeasure(reviewAttrs+reviewNote+reviewForward(3))));
-  const before=midiTimeline(await exportScoreMidi(original)), result=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document;
+  const before=midiTimeline(await exportScoreMidi(original)), result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.equal(midiTimeline(await exportScoreMidi(result))[0]!.find(event=>event.kind==='end')!.at,before[0]!.find(event=>event.kind==='end')!.at);
 });
 
@@ -313,20 +313,20 @@ test('make-time protects a global tempo that would migrate beyond the final boun
   const q=reviewMeasure(reviewAttrs+reviewNote+reviewForward(3));
   const original=importScoreDocument(reviewScore(p,q)), before=midiTimeline(await exportScoreMidi(original));
   assert.deepEqual(before.flat().filter(event=>event.kind==='tempo'&&event.value===666667).map(event=>event.at),[6]);
-  const editor=createScoreEditor(original);assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);
+  const editor=await createScoreEditor(original);await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);
 });
 
-test('a later unsupported local-only expression does not gate unrelated deletion',()=>{
+test('a later unsupported local-only expression does not gate unrelated deletion',async ()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(4)+madeGrace);
   const q=reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)+'<sound dynamics="uninterpreted"><offset>1</offset></sound>');
-  const original=importScoreDocument(reviewScore(p,q)),result=createScoreEditor(original).apply([{type:'delete-part',partId:'P'}],0).document;
+  const original=importScoreDocument(reviewScore(p,q)),result=(await (await createScoreEditor(original)).apply([{type:'delete-part',partId:'P'}],0)).document;
   const sound=parseMusicXml(result.xml).getElementsByTagName('sound')[0]!;assert.equal(sound.getAttribute('dynamics'),'uninterpreted');assert.deepEqual(inspectScoreDocument(result).parts.map(value=>value.id),['Q']);
 });
-test('a relevant malformed global tempo is not silently discarded during make-time analysis',()=>{
+test('a relevant malformed global tempo is not silently discarded during make-time analysis',async ()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(4)+madeGrace);
   const q=reviewMeasure(reviewAttrs+reviewNote+reviewForward(3)+'<sound tempo="uninterpreted"><offset>1</offset></sound>');
-  const original=importScoreDocument(reviewScore(p,q)),editor=createScoreEditor(original);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/tempo/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
+  const original=importScoreDocument(reviewScore(p,q)),editor=await createScoreEditor(original);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/tempo/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
 });
 
 function decodedPartNotes(bytes: Uint8Array, channel: number) {
@@ -349,24 +349,24 @@ test('final-boundary make-time can be deleted when a surviving grace borrows fro
   const grace=(octave:number,id:string,timing:string)=>`<note id="${id}g"><grace ${timing}/><pitch><step>D</step><octave>${octave}</octave></pitch><voice>1</voice><type>eighth</type></note>`;
   const declarations=['P','Q'].map((id,i)=>`<score-part id="${id}"><part-name>${id}</part-name><score-instrument id="${id}I"><instrument-name>${id}</instrument-name></score-instrument><midi-instrument id="${id}I"><midi-channel>${i+1}</midi-channel><midi-program>1</midi-program></midi-instrument></score-part>`).join('');
   const source=`<score-partwise><part-list>${declarations}</part-list><part id="P">${reviewMeasure(reviewAttrs+whole(3,'P')+grace(3,'P','make-time="1"'))}</part><part id="Q">${reviewMeasure(reviewAttrs+whole(4,'Q')+grace(4,'Q','steal-time-previous="25"'))}</part></score-partwise>`;
-  const original=importScoreDocument(source),before=await exportScoreMidi(original),editor=createScoreEditor(original);
+  const original=importScoreDocument(source),before=await exportScoreMidi(original),editor=await createScoreEditor(original);
   const expected=[{pitch:60,start:0,end:3},{pitch:62,start:3,end:4}];assert.deepEqual(decodedPartNotes(before,1),expected);
-  const result=editor.apply([{type:'delete-part',partId:'P'}],0).document,after=await exportScoreMidi(result);
+  const result=(await editor.apply([{type:'delete-part',partId:'P'}],0)).document,after=await exportScoreMidi(result);
   assert.deepEqual(decodedPartNotes(after,1),expected);assert.equal(midiTimeline(before)[0]!.find(value=>value.kind==='end')!.at,4);assert.equal(midiTimeline(after)[0]!.find(value=>value.kind==='end')!.at,4);
-  assert.equal(editor.undo(1).xml,original.xml);assert.equal(editor.redo(2).xml,result.xml);
+  assert.equal((await editor.undo(1)).xml,original.xml);assert.equal((await editor.redo(2)).xml,result.xml);
 });
 test('mid-measure make-time still rejects when surviving sounding notes shift',async()=>{
   const p=reviewMeasure(reviewAttrs+reviewForward(2)+madeGrace+reviewForward(2));
   const q=reviewMeasure(reviewAttrs+reviewForward(2)+reviewNote+reviewForward(1));
-  const original=importScoreDocument(reviewScore(p,q)),before=await exportScoreMidi(original),editor=createScoreEditor(original);
+  const original=importScoreDocument(reviewScore(p,q)),before=await exportScoreMidi(original),editor=await createScoreEditor(original);
   assert.deepEqual(decodedPartNotes(before,1),[{pitch:60,start:3,end:4}]);
-  assert.throws(()=>editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
+  await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/grace timing/);assert.deepEqual(editor.snapshot(),original);assert.equal(editor.canUndo,false);
 });
 
-test('an unrelated unplayable grace lane does not gate boundary deletion',()=>{
+test('an unrelated unplayable grace lane does not gate boundary deletion',async ()=>{
   const p=reviewMeasure(reviewAttrs+'<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>1</voice></note>'+madeGrace);
   const q=reviewMeasure(reviewAttrs+'<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note><note><grace steal-time-previous="25"/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note><backup><duration>3</duration></backup><note id="unrelated"><grace/><pitch><step>G</step><octave>4</octave></pitch><voice>2</voice><type>eighth</type></note>'+reviewForward(3));
-  const result=createScoreEditor(importScoreDocument(reviewScore(p,q))).apply([{type:'delete-part',partId:'P'}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(reviewScore(p,q)))).apply([{type:'delete-part',partId:'P'}],0)).document;
   assert.equal(inspectScoreDocument(result).notes.find(note=>note.id==='unrelated')!.voice,'2');
 });
 
@@ -375,8 +375,8 @@ test('deleting a final played make-time ignores controls beyond an unreachable e
   const skipped = '<barline location="left"><ending type="start" number="2"/></barline><forward><duration>1</duration></forward><barline><ending type="stop" number="2"/><repeat direction="backward" times="1"/></barline>';
   const p = reviewMeasure(reviewAttrs + forward + reviewForward(1)) + reviewMeasure(reviewForward(1), 2) + reviewMeasure('<attributes><time><senza-misura/></time></attributes>' + madeGrace, 3) + reviewMeasure(skipped, 4);
   const q = reviewMeasure(reviewAttrs + reviewNote) + reviewMeasure(reviewForward(1), 2) + reviewMeasure('<attributes><time><senza-misura/></time></attributes>', 3) + reviewMeasure('<sound tempo="90"><offset>10</offset></sound>' + reviewForward(1), 4);
-  const original = importScoreDocument(reviewScore(p, q)), editor = createScoreEditor(original);
-  const before = await exportScoreMidi(original), result = editor.apply([{ type: 'delete-part', partId: 'P' }], 0).document;
+  const original = importScoreDocument(reviewScore(p, q)), editor = await createScoreEditor(original);
+  const before = await exportScoreMidi(original), result = (await editor.apply([{ type: 'delete-part', partId: 'P' }], 0)).document;
   assert.deepEqual(events(await exportScoreMidi(result)), events(before).filter(value => value.kind === 'tempo' || value.value === 60));
-  assert.equal(editor.undo(1).xml, original.xml);
+  assert.equal((await editor.undo(1)).xml, original.xml);
 });

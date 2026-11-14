@@ -17,13 +17,13 @@ import { playbackItinerary } from '../../src/score/playback-itinerary.js';
 const fixture=(name:string)=>readFile(new URL(`./support/async-measures/${name}.musicxml`,import.meta.url),'utf8');
 
 test('a complete tuplet ending before a shared gap survives capture, admission and actual paste',async()=>{
-  const original=importScoreDocument(await fixture('tuplet-content-end')),editor=createScoreEditor(original);
+  const original=importScoreDocument(await fixture('tuplet-content-end')),editor=await createScoreEditor(original);
   const text=editor.prepareClipboard(['a','b','c'],'a',0).text,fragment=parseScoreClipboard(text);
   assert.deepEqual(fragment.events.map(event=>[event.tuplet!.start,event.tuplet!.end]),[['0','2'],['0','2'],['0','2']]);
-  const result=editor.pasteClipboard(text,{partId:'P1',measureIndex:1,offset:'0',voice:'2',staff:1},undefined,0);
+  const result=await editor.pasteClipboard(text,{partId:'P1',measureIndex:1,offset:'0',voice:'2',staff:1},undefined,0);
   const notes=inspectScoreDocument(result.document).notes.filter(note=>result.selection.includes(note.id));
   assert.deepEqual(notes.map(note=>[note.at,note.duration]),[['4','2/3'],['14/3','2/3'],['16/3','2/3']]);
-  assert.equal(editor.undo(1).xml,original.xml);assert.equal(editor.redo(2).xml,result.document.xml);
+  assert.equal((await editor.undo(1)).xml,original.xml);assert.equal((await editor.redo(2)).xml,result.document.xml);
 });
 for(const kind of ['clip','midi'] as const)for(const operation of ['set-pitch','set-tab','add-chord-note'] as const)test(`${kind} ${operation} default creation uses shared endpoints and retains source origin`,async()=>{
   const original=backedScore(await fixture('default-source'),kind);original.defaults=[{partId:'P2',groupId:'source'}];
@@ -41,23 +41,23 @@ for(const kind of ['clip','midi'] as const)for(const operation of ['set-pitch','
   original.xml=serializeMusicXml(xml);
   let origin=0;if(original.groups[0]!.kind==='clip'){origin=-8;original.groups[0]!.sourceOrigin='-8';for(const note of original.groups[0]!.sources)note.startTime=new Fraction(note.startTime).add(origin).valueOf();}
   const command=operation==='set-tab'?{type:operation,noteId:'P2n4',string:1,fret:0}:operation==='add-chord-note'?{type:operation,noteId:'P2n4',input:{kind:'pitched' as const,pitch:{step:'E' as const,octave:4}}}:{type:operation,noteId:'P2n4',pitch:{step:'E' as const,octave:4}};
-  const editor=createScoreEditor(original),result=editor.apply([command],0),after=result.document;
+  const editor=await createScoreEditor(original),result=await editor.apply([command],0),after=result.document;
   if(after.version!==2)throw Error();const group=after.groups[0]!;
   assert.deepEqual(group.kind==='clip'?group.sources.filter(note=>note.pitch===64).map(note=>[note.startTime,note.startTime+note.duration]):performanceNotes(group.performance).filter(note=>note.pitch===64).map(note=>[note.startTick/100,note.endTick/100]),[[12+origin,16+origin]]);
   const linked=kind==='clip'?after:{...after,groups:[...after.groups,{id:'linked',kind:'clip' as const,routing:'part' as const,sources:[],sourceOrigin:'0',endpointResiduals:[]}]};
   assert.deepEqual((await projectLinkedClip(linked,kind==='clip'?'source':'linked','P2')).filter(note=>note.pitch===64).map(note=>[note.startTime,note.duration]),[[12+origin,4]]);
   const newId=inspectScoreDocument(after).notes.find(note=>note.midiPitch===64)!.id;
-  const resized=editor.apply([{type:'set-duration',noteIds:[newId],duration:{value:'half',dots:0}}],1).document;
+  const resized=(await editor.apply([{type:'set-duration',noteIds:[newId],duration:{value:'half',dots:0}}],1)).document;
   if(resized.version!==2)throw Error();const resizedGroup=resized.groups[0]!;
   assert.deepEqual(resizedGroup.kind==='clip'?resizedGroup.sources.filter(note=>note.pitch===64).map(note=>[note.startTime,note.duration]):performanceNotes(resizedGroup.performance).filter(note=>note.pitch===64).map(note=>[note.startTick/100,(note.endTick-note.startTick)/100]),[[12+origin,2]]);
-  const restored=editor.undo(2);assert.equal(restored.version,2);if(restored.version!==2)throw Error();assert.deepEqual(restored.groups,after.groups);
-  assert.deepEqual(editor.undo(3).xml,original.xml);const redone=editor.redo(4);assert.equal(redone.version,2);if(redone.version!==2)throw Error();assert.deepEqual(redone.groups,after.groups);
+  const restored=await editor.undo(2);assert.equal(restored.version,2);if(restored.version!==2)throw Error();assert.deepEqual(restored.groups,after.groups);
+  assert.deepEqual((await editor.undo(3)).xml,original.xml);const redone=await editor.redo(4);assert.equal(redone.version,2);if(redone.version!==2)throw Error();assert.deepEqual(redone.groups,after.groups);
 });
 for(const kind of ['clip','midi'] as const)test(`${kind} chord creation inherits an existing source's expressive endpoints`,async()=>{
   const original=backedScore(await fixture('default-source'),kind),group=original.groups[0]!;
   const originId=original.bindings.find(binding=>binding.noteId==='P2n5')!.source.sourceId;
   const source=group.kind==='clip'?group.sources.find(note=>note.id===originId)!:performanceNotes(group.performance).find(note=>note.id===originId)!;
-  const result=createScoreEditor(original).apply([{type:'add-chord-note',noteId:'P2n5',input:{kind:'pitched',pitch:{step:'E',octave:4}}}],0).document;
+  const result=(await (await createScoreEditor(original)).apply([{type:'add-chord-note',noteId:'P2n5',input:{kind:'pitched',pitch:{step:'E',octave:4}}}],0)).document;
   if(result.version!==2)throw Error();const after=result.groups[0]!;
   const added=after.kind==='clip'?after.sources.find(note=>note.pitch===64)!:performanceNotes(after.performance).find(note=>note.pitch===64)!;
   for(const key of ['startTime','duration','startTick','endTick','velocity','releaseVelocity','probability','muted'] as const)if(key in source)assert.equal((added as unknown as Record<string,unknown>)[key],(source as unknown as Record<string,unknown>)[key]);
@@ -86,9 +86,9 @@ test('clipboard fixed barline relations retain the shared right boundary while c
   appendElement(appendElement(xml.getElementById('P1n0')!.parentNode as import('@xmldom/xmldom').Element,'barline'),'bar-style','regular');
   for(const [note,type]of [[first,'start'],[last,'stop']] as const)appendElement(appendElement(appendElement(note,'notations'),'ornaments'),'wavy-line').setAttribute('type',type);
   appendElement(appendElement(first.parentNode as import('@xmldom/xmldom').Element,'barline'),'wavy-line').setAttribute('type','continue');
-  const original=importScoreDocument(serializeMusicXml(xml)),editor=createScoreEditor(original),text=editor.prepareClipboard(['P2n0','P2n1'],'P2n0',0).text;
+  const original=importScoreDocument(serializeMusicXml(xml)),editor=await createScoreEditor(original),text=editor.prepareClipboard(['P2n0','P2n1'],'P2n0',0).text;
   const fragment=parseScoreClipboard(text);assert.equal(fragment.fixedRelations[0]!.fixed[0]!.at,'4');
-  const result=editor.pasteClipboard(text,{partId:'P1',measureIndex:0,offset:'0',voice:'2',staff:1},undefined,0);
+  const result=await editor.pasteClipboard(text,{partId:'P1',measureIndex:0,offset:'0',voice:'2',staff:1},undefined,0);
   assert.deepEqual(inspectScoreDocument(result.document).notes.filter(note=>result.selection.includes(note.id)).map(note=>[note.at,note.duration]),[['0','2'],['4','4']]);
 });
 

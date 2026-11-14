@@ -28,7 +28,7 @@ import { connectScoreWindow, waitForScore } from './support/window-fixture.js';
 type Client = Awaited<ReturnType<typeof connectScoreWindow>>;
 type NativeInput = Parameters<NativeChatHost['open']>[0];
 
-async function fixture(t: TestContext, options: { supported?: boolean; handshake?: boolean; pendingNativeStartup?: boolean; live?: ReturnType<typeof scoreEditFixture> } = {}) {
+async function fixture(t: TestContext, options: { supported?: boolean; handshake?: boolean; pendingNativeStartup?: boolean; browserLaunch?: Promise<void>; live?: ReturnType<typeof scoreEditFixture> } = {}) {
   const directory = await realpath(await mkdtemp(join(tmpdir(), 'score-windows-owner-')));
   const resources = ['__LIVE_SMITH_TOOL_I18N_SCRIPT__', '__LIVE_SMITH_TOOL_HOST_SCRIPT__', '__LIVE_SMITH_CHAT_STYLES__',
     '__LIVE_SMITH_SCORE_WINDOW_SCRIPT__', '__LIVE_SMITH_SCORE_STYLES__'];
@@ -64,6 +64,7 @@ async function fixture(t: TestContext, options: { supported?: boolean; handshake
     browserUrls.push(url);
     if (launchFailure) { const error = launchFailure; launchFailure = undefined; throw error; }
     if (options.handshake !== false) await connect(url);
+    await options.browserLaunch;
   } });
   t.after(async () => {
     for (const client of clients) client.socket.terminate();
@@ -169,6 +170,65 @@ test('owner close drains an admitted score save before terminating its view', { 
   const saved = await readScoreDraft(h.directory, initial.sessionId, initial.draft.id);
   assert.equal(saved.document.revision, 1); assert.equal(inspectScoreDocument(saved.document).notes[0]!.midiPitch, 60);
   await waitForScore(() => client.socket.readyState === WebSocket.CLOSED);
+});
+
+test('pending browser launch cancellation drains an already committed edit and permits reopening', { timeout: 10_000 }, async t => {
+  const release = Promise.withResolvers<void>(), h = await fixture(t, { supported: false, browserLaunch: release.promise });
+  const opening = h.owner.open(h.interaction).then(() => undefined, error => error as Error);
+  await waitForScore(() => h.clients.length === 1);
+  const client = h.clients[0]!, initial = await client.call('state');
+  let closing: Promise<void | Error> | undefined;
+  const hook = interceptStoredMutationSetup(t, key => key.endsWith(`${initial.draft.id}.jsonl`), () => {
+    closing = h.owner.close().catch(error => error as Error); release.resolve();
+  });
+  try {
+    const outcome = await client.request('edit', edit(initial)).catch(error => error as Error);
+    assert.equal(hook.fired(), true); assert.ok(closing); assert.equal(await closing, undefined);
+    assert.equal((await opening)?.name, 'AbortError');
+    if (!(outcome instanceof Error)) {
+      assert.equal(outcome.error, undefined); assert.equal(outcome.result!.saveState, 'saved');
+      assert.equal(outcome.result!.workspace.document.revision, 1);
+    } else assert.match(outcome.message, /socket closed/i);
+    const saved = await readScoreDraft(h.directory, initial.sessionId, initial.draft.id);
+    assert.equal(saved.document.revision, 1); assert.equal(inspectScoreDocument(saved.document).notes[0]!.midiPitch, 60);
+    await waitForScore(() => client.socket.readyState === WebSocket.CLOSED);
+    await assert.rejects(fetch(h.browserUrls[0]!));
+    await h.owner.open(h.interaction);
+    const resumed = await h.clients.at(-1)!.call('state');
+    assert.equal(resumed.draft.id, initial.draft.id); assert.equal(resumed.workspace.document.revision, 1);
+    assert.equal(inspectScoreDocument(resumed.workspace.document).notes[0]!.midiPitch, 60);
+    const edited = await h.clients.at(-1)!.call('edit', edit(resumed, 'D'));
+    assert.equal(edited.saveState, 'saved'); assert.equal(edited.workspace.document.revision, 2);
+  } finally { hook.restore(); release.resolve(); await opening; }
+});
+
+test('a real save failure during pending launch close retains an editable owner for save and history retry', { timeout: 10_000 }, async t => {
+  const release = Promise.withResolvers<void>(), h = await fixture(t, { supported: false, browserLaunch: release.promise });
+  const opening = h.owner.open(h.interaction).then(() => undefined, error => error as Error);
+  await waitForScore(() => h.clients.length === 1);
+  const client = h.clients[0]!, initial = await client.call('state');
+  let closing: Promise<void | Error> | undefined, failures = 0;
+  const writes = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.endsWith(`${initial.draft.id}.jsonl`)) { failures++; throw new Error('disk failure'); }
+  } });
+  const setup = interceptStoredMutationSetup(t, key => key.endsWith(`${initial.draft.id}.jsonl`), () => {
+    closing = h.owner.close().catch(error => error as Error); release.resolve();
+  });
+  try {
+    const rejected = await client.request('edit', edit(initial));
+    assert.equal(setup.fired(), true); assert.ok(rejected.error); assert.ok(closing);
+    assert.match(String(await closing), /disk failure/); assert.match(String(await opening), /disk failure/);
+    assert.ok(failures >= 2); assert.equal(rejected.state!.workspace.document.revision, 1);
+    assert.equal(rejected.state!.saveState, 'unsaved'); assert.equal(rejected.state!.workspace.canUndo, true);
+    assert.equal((await readScoreDraft(h.directory, initial.sessionId, initial.draft.id)).document.revision, 0);
+  } finally { setup.restore(); writes(); release.resolve(); await opening; }
+  const retained = await client.call('state');
+  const saved = await client.call('save', selection(retained)); assert.equal(saved.saveState, 'saved');
+  assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, initial.sessionId, initial.draft.id)).document).notes[0]!.midiPitch, 60);
+  const edited = await client.call('edit', edit(saved, 'D')); assert.equal(edited.workspace.document.revision, 2);
+  const undone = await client.call('history', { ...selection(edited), direction: 'undo' });
+  assert.equal(undone.saveState, 'saved'); assert.equal(inspectScoreDocument(undone.workspace.document).notes[0]!.midiPitch, 60);
+  await h.owner.close(); await waitForScore(() => client.socket.readyState === WebSocket.CLOSED);
 });
 
 test('dirty native owners retain their document and undo through failed close and launch, and session deletion terminates them', { timeout: 15_000 }, async t => {

@@ -31,15 +31,15 @@ test('transposition follows each voice onset across backup and preserves the sou
   assert.equal(importScoreDocument(twoVoices).xml, before);
 });
 
-test('set-pitch uses the selected onset context and preserves unrelated voices through undo and redo', () => {
-  const original = importScoreDocument(twoVoices), editor = createScoreEditor(original);
-  const edited = editor.apply(['other-first', 'other-later', 'next'].map(noteId => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'D' as const, octave: 4 } })), 0).document;
+test('set-pitch uses the selected onset context and preserves unrelated voices through undo and redo', async () => {
+  const original = importScoreDocument(twoVoices), editor = await createScoreEditor(original);
+  const edited = (await editor.apply(['other-first', 'other-later', 'next'].map(noteId => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'D' as const, octave: 4 } })), 0)).document;
   assert.deepEqual(inspectScoreDocument(edited).notes.map(entry => [entry.id, entry.midiPitch]), [
     ['first', 60], ['later', 72], ['other-first', 62], ['other-later', 74], ['next', 74],
   ]);
   for (const id of ['first', 'later']) assert.equal(parseMusicXml(edited.xml).getElementById(id)!.toString(), parseMusicXml(original.xml).getElementById(id)!.toString());
-  assert.equal(editor.undo(1).xml, original.xml);
-  assert.equal(editor.redo(2).xml, edited.xml);
+  assert.equal((await editor.undo(1)).xml, original.xml);
+  assert.equal((await editor.redo(2)).xml, edited.xml);
 });
 
 test('same-onset attributes reach earlier serialized notes, chords and grace notes on their own staff', () => {
@@ -67,44 +67,44 @@ const tabVoices = score(measure(initial + attributes(details('<staff-lines>2</st
   note('tab-first', 2, { tab: true }) + attributes(details(tuning(2, 'D', 4)) + transpose(-12)) + note('tab-later', 2, { tab: true, pitch: { step: 'D', octave: 5 } }) +
   backup(4) + note('tab-other-first', 2, { voice: '2', tab: true }) + note('tab-other-later', 2, { voice: '2', tab: true, pitch: { step: 'D', octave: 5 } })) + measure(note('tab-next', 2, { tab: true, pitch: { step: 'D', octave: 5 } }), 2));
 
-test('TAB edits and written pitch edits use tuning and transposition at each selected onset', () => {
-  const editor = createScoreEditor(importScoreDocument(tabVoices));
+test('TAB edits and written pitch edits use tuning and transposition at each selected onset', async () => {
+  const editor = await createScoreEditor(importScoreDocument(tabVoices));
   const ids = ['tab-other-first', 'tab-other-later', 'tab-next'];
-  const edited = editor.apply(ids.map(noteId => ({ type: 'set-tab' as const, noteId, string: 1, fret: 3 })), 0).document;
+  const edited = (await editor.apply(ids.map(noteId => ({ type: 'set-tab' as const, noteId, string: 1, fret: 3 })), 0)).document;
   const changed = inspectScoreDocument(edited).notes.filter(entry => ids.includes(entry.id));
   assert.deepEqual(changed.map(entry => [entry.id, entry.pitch, entry.midiPitch, entry.tab]), [
     ['tab-other-first', { step: 'D', octave: 4, alter: 1 }, 63, { string: 1, fret: 3 }],
     ['tab-other-later', { step: 'F', octave: 5 }, 65, { string: 1, fret: 3 }],
     ['tab-next', { step: 'F', octave: 5 }, 65, { string: 1, fret: 3 }],
   ]);
-  const repitched = editor.apply(ids.map((noteId, i) => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'G' as const, octave: i === 0 ? 4 : 5 } })), 1).document;
+  const repitched = (await editor.apply(ids.map((noteId, i) => ({ type: 'set-pitch' as const, noteId, pitch: { step: 'G' as const, octave: i === 0 ? 4 : 5 } })), 1)).document;
   assert.deepEqual(inspectScoreDocument(repitched).notes.filter(entry => ids.includes(entry.id)).map(entry => [entry.midiPitch, entry.tab?.fret]), [[67, 7], [67, 5], [67, 5]]);
   for (const id of ['tab-first', 'tab-later']) assert.equal(parseMusicXml(repitched.xml).getElementById(id)!.toString(), parseMusicXml(tabVoices).getElementById(id)!.toString());
 });
 
-test('partial tuning patches use musical predecessors and retain independent staff tunings', () => {
+test('partial tuning patches use musical predecessors and retain independent staff tunings', async () => {
   const source = score(measure(initial + attributes(details('<staff-lines>2</staff-lines>' + tuning(1, 'G', 3) + tuning(2, 'C', 4)) + details('<staff-lines>1</staff-lines>' + tuning(1, 'E', 4), 2)) +
     forward(2) + attributes(details(tuning(2, 'D', 4))) + note('late') + backup(4) + forward(1) + attributes(details(tuning(1, 'A', 3))) + note('middle', 1) +
     note('other-late', 1, { voice: '2' }) + backup(3) + note('staff-two', 1, { staff: 2 })) + measure(note('next'), 2));
   assert.deepEqual([...indexed(source).notes.values()].map(entry => [entry.view.id, entry.tuning]), [
     ['late', [62, 57]], ['middle', [60, 57]], ['other-late', [62, 57]], ['staff-two', [64]], ['next', [62, 57]],
   ]);
-  const editor = createScoreEditor(importScoreDocument(source));
-  const edited = editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 1 }], 0).document;
+  const editor = await createScoreEditor(importScoreDocument(source));
+  const edited = (await editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 1 }], 0)).document;
   assert.equal(inspectScoreDocument(edited).notes.find(entry => entry.id === 'next')!.midiPitch, 58);
 });
 
-test('staff-line changes reset unknown strings at the musical boundary and inherit the final tuning', () => {
+test('staff-line changes reset unknown strings at the musical boundary and inherit the final tuning', async () => {
   const source = score(measure(initial + forward(2) + attributes(details('<staff-lines>3</staff-lines>' + tuning(3, 'E', 4))) + note('three-lines') + backup(4) +
     attributes(details('<staff-lines>2</staff-lines>' + tuning(1, 'G', 3) + tuning(2, 'C', 4))) + note('two-lines', 2, { voice: '2' }) +
     note('other-three-lines', 2, { voice: '2' })) + measure(note('next'), 2));
   assert.deepEqual([...indexed(source).notes.values()].map(entry => [entry.view.id, entry.tuning]), [
     ['three-lines', [64, undefined, undefined]], ['two-lines', [60, 55]], ['other-three-lines', [64, undefined, undefined]], ['next', [64, undefined, undefined]],
   ]);
-  const original = importScoreDocument(source), editor = createScoreEditor(original);
-  assert.throws(() => editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 0 }], 0).document, /tuning/i);
+  const original = importScoreDocument(source), editor = await createScoreEditor(original);
+  await assert.rejects(async () => (await editor.apply([{ type: 'set-tab', noteId: 'next', string: 2, fret: 0 }], 0)).document, /tuning/i);
   assert.deepEqual(editor.snapshot(), original);
-  assert.equal(inspectScoreDocument(editor.apply([{ type: 'set-tab', noteId: 'next', string: 1, fret: 1 }], 0).document).notes.at(-1)!.midiPitch, 65);
+  assert.equal(inspectScoreDocument((await editor.apply([{ type: 'set-tab', noteId: 'next', string: 1, fret: 1 }], 0)).document).notes.at(-1)!.midiPitch, 65);
 });
 
 test('clef changes follow musical time across voices and same-onset declarations', () => {

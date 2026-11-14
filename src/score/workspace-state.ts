@@ -1,5 +1,5 @@
 import type { ScoreDocumentView } from './types.js';
-import type { createScoreEditor } from './editor.js';
+import type { ScoreEditor } from './editor.js';
 
 /** The editable view of one document; file ownership and Live bindings stay in the host. */
 export interface ScoreWorkspaceState {
@@ -8,6 +8,6 @@ export interface ScoreWorkspaceState {
   canRedo: boolean;
 }
 
-export function scoreWorkspaceState(editor: ReturnType<typeof createScoreEditor>): ScoreWorkspaceState {
+export function scoreWorkspaceState(editor: ScoreEditor): ScoreWorkspaceState {
   return { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo };
 }

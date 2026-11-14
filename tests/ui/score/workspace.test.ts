@@ -14,10 +14,10 @@ import { annotatedScore } from '../../score/support/musicxml.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: ReturnType<typeof createScoreEditor>) {
+async function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
-  const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
+  const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
@@ -29,14 +29,14 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
       calls.push({ edits, revision }); await gate;
       try {
         if (failure) throw new Error('Rejected');
-        const result = editor.apply(JSON.parse(JSON.stringify(edits)), revision);
+        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision);
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
         return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}) } } : {}) };
       } catch (reason) { throw new dom.window.Error((reason as Error).message); }
     },
-    async history(direction, revision) { editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
+    async history(direction, revision) { await editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
   }, canvas(onSelect, canvasInteractions) {
     interactions = canvasInteractions;
     const element = dom.window.document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true';
@@ -68,7 +68,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
-  const h = harness(t, createScoreDocument({ title: 'New score', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const h = await harness(t, createScoreDocument({ title: 'New score', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   await h.view.whenIdle();
   const id = inspectScoreDocument(h.editor.snapshot()).notes[0]!.id; await h.clickNote(id);
   const form = h.view.element.querySelector('form')!;
@@ -86,20 +86,20 @@ test('score workspace converts a selected rest, adds a chord and undoes the same
 function blankScore(clef: 'treble' | 'tab' = 'treble', beats = 4, beatType = 4) {
   return createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Part', clef }], measures: 1, meter: { beats, beatType } });
 }
-function change(h: ReturnType<typeof harness>, name: string, value: string) {
+function change(h: Awaited<ReturnType<typeof harness>>, name: string, value: string) {
   const control = h.view.element.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!;
   control.value = value; control.dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); return control;
 }
-function sendKey(h: ReturnType<typeof harness>, key: string, flags: { ctrlKey?: boolean; altKey?: boolean } = {}) {
+function sendKey(h: Awaited<ReturnType<typeof harness>>, key: string, flags: { ctrlKey?: boolean; altKey?: boolean } = {}) {
   h.view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ...flags, bubbles: true, cancelable: true }));
 }
-async function enter(h: ReturnType<typeof harness>) {
+async function enter(h: Awaited<ReturnType<typeof harness>>) {
   await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.control('Note input').click(); change(h, 'note-value', 'quarter'); change(h, 'dots', '0');
 }
 
 test('rhythm input inserts inside silence and duration editing leaves following notes at their original onset', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   change(h, 'cursor-beat', '2'); change(h, 'pitch', 'E'); h.control('Insert note').click(); await h.view.whenIdle();
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.map(note => [note.at, note.duration, note.kind]), [['0', '1', 'rest'], ['1', '1', 'pitched'], ['2', '2', 'rest']]);
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
@@ -113,7 +113,7 @@ test('rhythm input inserts inside silence and duration editing leaves following 
 });
 
 test('continuous canvas entry retains every captured pitch and uses returned cursor and latest revision through the document end', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   for (const key of ['c', 'd', 'e', 'f', 'g', 'a']) sendKey(h, key);
   assert.equal(h.calls.length, 1);
@@ -126,7 +126,7 @@ test('continuous canvas entry retains every captured pitch and uses returned cur
 });
 
 test('a rejected continuous input clears pending keys and preserves drafts for retry', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.reject();
   sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'e'); release(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 0);
@@ -135,7 +135,7 @@ test('a rejected continuous input clears pending keys and preserves drafts for r
 });
 
 test('Escape cancels unstarted entry and its pending result cannot restore the old input cursor', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   const original = [...h.view.selection()]; sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'Escape');
   assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
@@ -146,14 +146,14 @@ test('Escape cancels unstarted entry and its pending result cannot restore the o
 });
 
 test('disposing cancels unstarted entry while whenIdle drains the admitted edit', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   sendKey(h, 'c'); sendKey(h, 'd'); h.view.dispose(); release(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 1);
 });
 
 test('TAB Enter accepts open strings, inactive pitch validation is excluded, and rest insertion ignores pitch drafts', async t => {
-  const h = harness(t, blankScore('tab')); await enter(h);
+  const h = await harness(t, blankScore('tab')); await enter(h);
   change(h, 'octave', '-2'); change(h, 'fret', '0');
   h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle();
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.tab, { string: 1, fret: 0 });
@@ -163,7 +163,7 @@ test('TAB Enter accepts open strings, inactive pitch validation is excluded, and
 });
 
 test('compound-meter beat positions use exact eighth units and fractional cursor positions remain editable', async t => {
-  const h = harness(t, blankScore('treble', 6, 8)); await enter(h);
+  const h = await harness(t, blankScore('treble', 6, 8)); await enter(h);
   change(h, 'cursor-beat', '7/3'); change(h, 'note-value', 'eighth');
   // A triplet onset requires an actual imported tuplet group; the cursor itself stays exact.
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '7/3');
@@ -175,7 +175,7 @@ test('compound-meter beat positions use exact eighth units and fractional cursor
 });
 
 test('notation split uses an explicit internal beat and the duration control keeps the whole tied sustain', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.control('Apply').click(); await h.view.whenIdle();
   change(h, 'cursor-beat', '2'); h.control('Split notation').click(); await h.view.whenIdle();
   assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
@@ -187,7 +187,7 @@ test('notation split uses an explicit internal beat and the duration control kee
 });
 
 test('entry keyboard handling is limited to the canvas and takes Enter before canvas selection handlers', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   h.control('Note input').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }));
   const pitchSelect = h.view.element.querySelector<HTMLSelectElement>('[name=pitch]')!;
   const fieldEnter = new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); pitchSelect.dispatchEvent(fieldEnter); assert.equal(fieldEnter.defaultPrevented, false);
@@ -199,7 +199,7 @@ test('entry keyboard handling is limited to the canvas and takes Enter before ca
 test('triplet entry consumes exact fractional positions and retains written duration inside the group', async t => {
   const tm = '<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes><normal-type>quarter</normal-type></time-modification>';
   const initial = importScoreDocument(`<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>3</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type>${tm}<notations><tuplet type="start" number="1"/></notations></note><note id="r"><rest/><duration>5</duration><voice>1</voice>${tm}<notations><tuplet type="stop" number="1"/></notations></note><note id="outside"><rest/><duration>6</duration><voice>1</voice></note></measure></part></score-partwise>`);
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('a');
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote('a');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, 'eighth');
   h.control('Note input').click(); change(h, 'note-value', 'eighth'); change(h, 'dots', '0'); change(h, 'cursor-beat', '4/3');
   sendKey(h, 'd'); sendKey(h, 'e'); await h.view.whenIdle();
@@ -209,7 +209,7 @@ test('triplet entry consumes exact fractional positions and retains written dura
 });
 
 test('mixed selections require an explicit duration and invalid position drafts survive locale and state pushes', async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('bass', { ctrlKey: true });
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('bass', { ctrlKey: true });
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=note-value]')!.value, '');
   assert.equal(h.control('Apply').disabled, true);
   change(h, 'note-value', 'eighth'); assert.equal(h.control('Apply').disabled, false);
@@ -222,7 +222,7 @@ test('mixed selections require an explicit duration and invalid position drafts 
 });
 
 test('disconnect cancels pending keys and blocks further rhythm input', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   sendKey(h, 'c'); sendKey(h, 'd'); h.view.setReadOnly(true); sendKey(h, 'e'); release(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); assert.equal(h.control('Insert rest').disabled, true);
@@ -231,21 +231,21 @@ test('disconnect cancels pending keys and blocks further rhythm input', async t 
 
 test('unmetered cursor positions use explicit quarter units without a false meter', async t => {
   const initial = blankScore(); initial.xml = initial.xml.replace('<beats>4</beats><beat-type>4</beat-type>', '<senza-misura/>');
-  const h = harness(t, initial); await enter(h); change(h, 'cursor-beat', '2'); h.control('Insert note').click(); await h.view.whenIdle();
+  const h = await harness(t, initial); await enter(h); change(h, 'cursor-beat', '2'); h.control('Insert note').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.at, '1');
   const beat = h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!;
   assert.equal(beat.labels![0]!.querySelector('span')!.textContent, 'Quarter beat');
 });
 
 test('native pitch submission validates its active fields while an unfinished rhythm position remains a draft', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   change(h, 'cursor-measure', ''); change(h, 'pitch', 'G'); h.control('Apply').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 67);
   change(h, 'octave', '-2'); h.control('Apply').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
 });
 
 test('rhythm collision errors are localized and leave the confirmed document unchanged', async t => {
-  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
   const before = h.editor.snapshot(); change(h, 'cursor-beat', '1');
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); sendKey(h, 'd'); await h.view.whenIdle();
   assert.deepEqual(h.editor.snapshot(), before);
@@ -253,7 +253,7 @@ test('rhythm collision errors are localized and leave the confirmed document unc
 });
 
 test('queued TAB input captures each string, fret and written duration before later field changes', async t => {
-  const h = harness(t, blankScore('tab')); await enter(h);
+  const h = await harness(t, blankScore('tab')); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   change(h, 'string', '1'); change(h, 'fret', '0'); h.control('Insert note').click();
   change(h, 'string', '2'); change(h, 'fret', '3'); change(h, 'note-value', 'eighth'); h.control('Insert note').click();
@@ -268,7 +268,7 @@ test('queued TAB input captures each string, fret and written duration before la
 });
 
 test('Undo keeps note input active and the replacement key starts at the undone input position', async t => {
-  const h = harness(t, blankScore()); await enter(h); h.pushBeforeReply();
+  const h = await harness(t, blankScore()); await enter(h); h.pushBeforeReply();
   sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot());
   h.control('Undo').click(); await h.view.whenIdle();
@@ -280,7 +280,7 @@ test('Undo keeps note input active and the replacement key starts at the undone 
 });
 
 test('Undo and Redo restore the exact tail cursor across appended measures without entering a closed input mode', async t => {
-  const h = harness(t, blankScore()); await enter(h); change(h, 'note-value', 'whole');
+  const h = await harness(t, blankScore()); await enter(h); change(h, 'note-value', 'whole');
   sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length, 2);
   h.control('Undo').click(); await h.view.whenIdle();
@@ -294,7 +294,7 @@ test('Undo and Redo restore the exact tail cursor across appended measures witho
 });
 
 test('pitch and chord edits occupy cursor history while no-change edits leave the matching entry intact', async t => {
-  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await enter(h); sendKey(h, 'c'); sendKey(h, 'd'); await h.view.whenIdle();
   sendKey(h, 'ArrowUp'); await h.view.whenIdle();
   h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '3');
@@ -310,7 +310,7 @@ test('pitch and chord edits occupy cursor history while no-change edits leave th
 });
 
 test('Undo cancels keys not yet admitted and waits for the active input before traversing history', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   sendKey(h, 'c'); sendKey(h, 'd'); sendKey(h, 'e'); sendKey(h, 'z', { ctrlKey: true });
   release(); await h.view.whenIdle();
@@ -321,18 +321,18 @@ test('Undo cancels keys not yet admitted and waits for the active input before t
 });
 
 test('external changes and reopened history fall back without guessing an input cursor', async t => {
-  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
   const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
-  h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'F', octave: 4 } }], h.editor.snapshot().revision); h.view.update(h.snapshot());
+  await h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'F', octave: 4 } }], h.editor.snapshot().revision); h.view.update(h.snapshot());
   h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
-  const reopened = harness(t, h.editor.snapshot(), h.editor); await enter(reopened);
+  const reopened = await harness(t, h.editor.snapshot(), h.editor); await enter(reopened);
   reopened.control('Undo').click(); await reopened.view.whenIdle();
   assert.equal(reopened.control('Note input').getAttribute('aria-pressed'), 'false');
 });
 
 test('a failed reply after the document advanced invalidates local cursor history', async t => {
-  const h = harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await enter(h); sendKey(h, 'c'); await h.view.whenIdle();
   h.failAfterCommit(); sendKey(h, 'd'); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 2);
   h.control('Undo').click(); await h.view.whenIdle();
@@ -341,9 +341,9 @@ test('a failed reply after the document advanced invalidates local cursor histor
 });
 
 test('selected TAB position survives entering input and successive cursor option refreshes', async t => {
-  const initial = blankScore('tab'), editor = createScoreEditor(initial), id = inspectScoreDocument(initial).notes[0]!.id;
-  editor.apply([{ type: 'set-tab', noteId: id, string: 4, fret: 2 }, { type: 'set-duration', noteIds: [id], duration: { value: 'quarter', dots: 0 } }], 0);
-  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(id);
+  const initial = blankScore('tab'), editor = await createScoreEditor(initial), id = inspectScoreDocument(initial).notes[0]!.id;
+  await editor.apply([{ type: 'set-tab', noteId: id, string: 4, fret: 2 }, { type: 'set-duration', noteIds: [id], duration: { value: 'quarter', dots: 0 } }], 0);
+  const h = await harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(id);
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
   h.control('Note input').click(); change(h, 'cursor-beat', '2');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
@@ -354,7 +354,7 @@ test('selected TAB position survives entering input and successive cursor option
 });
 
 test('committed duration drafts refresh from the restored selection after Undo and Redo', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
   h.control('Undo').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
@@ -364,7 +364,7 @@ test('committed duration drafts refresh from the restored selection after Undo a
 });
 
 test('successful pitch and duration submissions preserve newer unsubmitted field drafts', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   change(h, 'note-value', 'half'); h.control('Apply').click(); change(h, 'note-value', 'eighth'); release(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '2');
@@ -377,7 +377,7 @@ test('successful pitch and duration submissions preserve newer unsubmitted field
 });
 
 test('failed duration submission preserves its draft until a later explicit change', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.reject(); change(h, 'note-value', 'half'); h.control('Apply').click(); await h.view.whenIdle();
   h.view.update(h.snapshot()); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.duration, '4');
@@ -387,9 +387,9 @@ test('failed duration submission preserves its draft until a later explicit chan
 test('clean selection changes initialize TAB fields and an unavailable string is resolved in the new input context', async t => {
   const initial = createScoreDocument({ title: 'Tuning contexts', parts: [{ id: 'P1', name: 'Full tuning', clef: 'tab' }, { id: 'P2', name: 'Partial tuning', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   initial.xml = initial.xml.replace(/(<part id="P2">)([\s\S]*?)(<\/part>)/u, (_all, open: string, body: string, close: string) => open + body.replace(/<staff-tuning line="3">.*?<\/staff-tuning>/u, '') + close);
-  const ids = inspectScoreDocument(initial).notes.map(note => note.id), editor = createScoreEditor(initial);
-  editor.apply([{ type: 'set-tab', noteId: ids[0]!, string: 4, fret: 2 }, { type: 'set-tab', noteId: ids[1]!, string: 2, fret: 3 }, { type: 'set-duration', noteIds: ids, duration: { value: 'quarter', dots: 0 } }], 0);
-  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(ids[1]!);
+  const ids = inspectScoreDocument(initial).notes.map(note => note.id), editor = await createScoreEditor(initial);
+  await editor.apply([{ type: 'set-tab', noteId: ids[0]!, string: 4, fret: 2 }, { type: 'set-tab', noteId: ids[1]!, string: 2, fret: 3 }, { type: 'set-duration', noteIds: ids, duration: { value: 'quarter', dots: 0 } }], 0);
+  const h = await harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote(ids[1]!);
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '2');
   await h.clickNote(ids[0]!); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
   h.control('Note input').click(); change(h, 'cursor-part', 'P2'); change(h, 'cursor-beat', '2');
@@ -403,7 +403,7 @@ const emptyMeasure = (attributes = '<time><beats>4</beats><beat-type>4</beat-typ
 
 test('an imported empty metered measure accepts its first note and first rest from the existing context', async t => {
   for (const rest of [false, true]) {
-    const h = harness(t, emptyMeasure()); await h.view.whenIdle(); assert.equal(h.control('Note input').disabled, false);
+    const h = await harness(t, emptyMeasure()); await h.view.whenIdle(); assert.equal(h.control('Note input').disabled, false);
     h.control('Note input').click(); h.control(rest ? 'Insert rest' : 'Insert note').click(); await h.view.whenIdle();
     assert.equal(h.calls.length, 1);
     const first = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
@@ -415,14 +415,14 @@ test('an imported empty metered measure accepts its first note and first rest fr
 
 test('zero-staff and zero-span empty contexts expose no note-input target', async t => {
   for (const initial of [emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time><staves>0</staves>'), emptyMeasure('<time><senza-misura/></time>')]) {
-    const h = harness(t, initial); await h.view.whenIdle();
+    const h = await harness(t, initial); await h.view.whenIdle();
     assert.equal(h.control('Note input').disabled, true); sendKey(h, 'n'); sendKey(h, 'c'); await h.view.whenIdle();
     assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false'); assert.equal(h.calls.length, 0);
   }
 });
 
 test('empty input begins at the first existing writable context after an invisible span', async t => {
-  const h = harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time><staves>0</staves>', '<forward><duration>4</duration></forward><attributes><staves>1</staves></attributes><forward><duration>12</duration></forward>'));
+  const h = await harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time><staves>0</staves>', '<forward><duration>4</duration></forward><attributes><staves>1</staves></attributes><forward><duration>12</duration></forward>'));
   await h.view.whenIdle(); h.control('Note input').click();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
   sendKey(h, 'e'); await h.view.whenIdle();
@@ -430,7 +430,7 @@ test('empty input begins at the first existing writable context after an invisib
 });
 
 test('staff validation prevents requests outside canonical staffCount and keeps the invalid field draft', async t => {
-  const h = harness(t, blankScore()); await enter(h);
+  const h = await harness(t, blankScore()); await enter(h);
   const field = change(h, 'cursor-staff', '99') as HTMLInputElement;
   assert.equal(field.max, '1'); h.control('Insert note').click(); await h.view.whenIdle();
   assert.equal(h.calls.length, 0); assert.equal(field.value, '99'); assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'true');
@@ -439,7 +439,7 @@ test('staff validation prevents requests outside canonical staffCount and keeps 
 
 test('grand-staff input accepts staff two from the declared context', async t => {
   const initial = createScoreDocument({ title: 'Grand staff', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, initial); await enter(h);
+  const h = await harness(t, initial); await enter(h);
   const field = change(h, 'cursor-staff', '2') as HTMLInputElement; assert.equal(field.max, '2');
   h.control('Insert note').click(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.staff, 2);
@@ -447,7 +447,7 @@ test('grand-staff input accepts staff two from the declared context', async t =>
 
 test('a measure-end cursor uses the next measure staff context admitted by the core', async t => {
   const initial = emptyMeasure(); initial.xml = initial.xml.replace('</part></score-partwise>', '<measure number="2"><attributes><staves>2</staves></attributes></measure></part></score-partwise>');
-  const h = harness(t, initial); await h.view.whenIdle(); h.control('Note input').click();
+  const h = await harness(t, initial); await h.view.whenIdle(); h.control('Note input').click();
   change(h, 'cursor-beat', '5'); const field = change(h, 'cursor-staff', '2') as HTMLInputElement;
   assert.equal(field.max, '2'); h.control('Insert note').click(); await h.view.whenIdle();
   const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
@@ -455,7 +455,7 @@ test('a measure-end cursor uses the next measure staff context admitted by the c
 });
 
 test('moving into a zero-staff span disables insertion and moving back restores the valid field range', async t => {
-  const h = harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time>', '<forward><duration>4</duration></forward><attributes><staves>0</staves></attributes><forward><duration>12</duration></forward>'));
+  const h = await harness(t, emptyMeasure('<time><beats>4</beats><beat-type>4</beat-type></time>', '<forward><duration>4</duration></forward><attributes><staves>0</staves></attributes><forward><duration>12</duration></forward>'));
   await h.view.whenIdle(); h.control('Note input').click(); change(h, 'cursor-beat', '2');
   const field = h.view.element.querySelector<HTMLInputElement>('[name=cursor-staff]')!;
   assert.equal(field.max, '0'); assert.equal(field.disabled, true); assert.equal(h.control('Insert note').disabled, true); assert.equal(h.control('Insert rest').disabled, true);
@@ -465,7 +465,7 @@ test('moving into a zero-staff span disables insertion and moving back restores 
 });
 
 test('TAB rest selection accepts string and fret, adds a second string and preserves invalid drafts', async t => {
-  const h = harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const h = await harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const id = inspectScoreDocument(h.editor.snapshot()).notes[0]!.id; h.setUnresolved([id]); await h.view.whenIdle();
   const list = h.view.element.querySelector<HTMLSelectElement>('[name=note-selection]')!;
   list.value = id; list.dispatchEvent(new h.dom.window.Event('change')); await h.view.whenIdle();
@@ -489,7 +489,7 @@ test('TAB rest selection accepts string and fret, adds a second string and prese
 });
 
 test('TAB drafts survive selection, locale and saved-state updates and submit multiselection atomically', async t => {
-  const h = harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  const h = await harness(t, createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
   await h.view.whenIdle(); const ids = inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.id); await h.clickNote(ids[0]!);
   const string = h.view.element.querySelector<HTMLSelectElement>('[name=string]')!, fret = h.view.element.querySelector<HTMLInputElement>('[name=fret]')!;
   string.value = '2'; fret.value = '8'; fret.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
@@ -505,7 +505,7 @@ test('TAB drafts survive selection, locale and saved-state updates and submit mu
 test('TAB mode lists only known strings and pitch mode retains its native validation and input path', async t => {
   const initial = createScoreDocument({ title: 'Partial', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   initial.xml = initial.xml.replace(/<staff-tuning line="[1-5]">.*?<\/staff-tuning>/gu, '');
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(initial).notes[0]!.id);
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(initial).notes[0]!.id);
   assert.deepEqual(Array.from(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.options, option => option.value), ['1']);
   const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
   const fret = h.view.element.querySelector<HTMLInputElement>('[name=fret]')!;
@@ -518,7 +518,7 @@ test('TAB mode lists only known strings and pitch mode retains its native valida
 });
 
 test('shift range and additive selection issue one atomic batch and preserve unrelated notes', async t => {
-  const h = harness(t); await h.view.whenIdle();
+  const h = await harness(t); await h.view.whenIdle();
   await h.clickNote('melody'); await h.clickNote('next', { shiftKey: true });
   assert.deepEqual([...h.view.selection()].sort(), ['bass', 'chord', 'melody', 'next'].sort());
   await h.clickNote('bass', { ctrlKey: true });
@@ -532,7 +532,7 @@ test('shift range and additive selection issue one atomic batch and preserve unr
 });
 
 test('pending mutations block duplicate submissions and rejected edits retain the current score', async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody');
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.reject();
   const before = h.editor.snapshot(); h.control('Delete note').click(); h.control('Delete note').click();
   assert.equal(h.calls.length, 1); assert.equal(h.control('Delete note').disabled, true);
@@ -543,7 +543,7 @@ test('pending mutations block duplicate submissions and rejected edits retain th
 });
 
 test('score shortcuts belong to the canvas and respect a child that already handled the event', async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody');
   const toolbarControl = h.control('Apply');
   for (const [key, ctrlKey] of [['a', true], ['Escape', false], ['Delete', false], ['Backspace', false], ['ArrowDown', false]] as const) {
     toolbarControl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ctrlKey, bubbles: true, cancelable: true }));
@@ -560,11 +560,11 @@ test('score shortcuts belong to the canvas and respect a child that already hand
 });
 
 test('text-field keys keep native editing and newer host snapshots invalidate deleted selections', async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('chord');
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('chord');
   const octave = h.view.element.querySelector<HTMLInputElement>('input[name=octave]')!;
   octave.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
   assert.equal(h.calls.length, 0);
-  h.editor.apply([{ type: 'delete-note', noteId: 'chord' }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
+  await h.editor.apply([{ type: 'delete-note', noteId: 'chord' }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
   assert.deepEqual([...h.view.selection()], []); assert.equal(h.control('Apply').disabled, true);
   h.view.update({ document: importScoreDocument(annotatedScore), canUndo: false, canRedo: false }); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('[data-note-id=chord]'), null);
@@ -572,7 +572,7 @@ test('text-field keys keep native editing and newer host snapshots invalidate de
 
 test('microtonal input keeps the existing alteration and labels follow language changes', async t => {
   const source = annotatedScore.replace('<pitch><step>F</step><alter>1</alter><octave>4</octave></pitch>', '<pitch><step>F</step><alter>0.5</alter><octave>4</octave></pitch>');
-  const h = harness(t, importScoreDocument(source)); await h.view.whenIdle(); await h.clickNote('next');
+  const h = await harness(t, importScoreDocument(source)); await h.view.whenIdle(); await h.clickNote('next');
   const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
   mode.value = 'pitched'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const form = h.view.element.querySelector('form')!;
@@ -587,7 +587,7 @@ test('microtonal input keeps the existing alteration and labels follow language 
 });
 
 test('notes without an unambiguous engraved hit target remain selectable for editing', async t => {
-  const h = harness(t); h.setUnresolved(['chord']); await h.view.whenIdle();
+  const h = await harness(t); h.setUnresolved(['chord']); await h.view.whenIdle();
   const list = h.view.element.querySelector<HTMLSelectElement>('select[name=note-selection]')!;
   assert.equal(list.hidden, false); list.value = 'chord'; list.dispatchEvent(new h.dom.window.Event('change')); await h.view.whenIdle();
   assert.deepEqual([...h.view.selection()], ['chord']);
@@ -601,7 +601,7 @@ function tiedScore() {
 }
 
 test('tie selection counts sustained notes, toggles complete chains and keeps the clicked segment cursor', async t => {
-  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
+  const h = await harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
   assert.deepEqual([...h.view.selection()].sort(), ['end', 'start']);
   assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value, '2');
@@ -619,7 +619,7 @@ test('tie selection counts sustained notes, toggles complete chains and keeps th
 });
 
 test('a tied sustain supports chord creation, notation splitting, deletion and restored selection', async t => {
-  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
+  const h = await harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('end');
   change(h, 'pitch', 'E'); h.control('Add chord tone').click(); await h.view.whenIdle();
   assert.equal(h.calls.at(-1)!.edits.length, 1);
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.midiPitch === 64).length, 2);
@@ -637,7 +637,7 @@ test('a tied sustain supports chord creation, notation splitting, deletion and r
 
 test('external revisions rebuild tie membership and preserve the selected written notes', async t => {
   const original = tiedScore(), separate = { ...original, xml: original.xml.replaceAll(/<tie[^>]*\/>/gu, '') };
-  const h = harness(t, separate); await h.view.whenIdle(); await h.clickNote('end');
+  const h = await harness(t, separate); await h.view.whenIdle(); await h.clickNote('end');
   assert.deepEqual([...h.view.selection()], ['end']);
   h.view.update({ document: { ...original, revision: 1 }, canUndo: false, canRedo: false }); await h.view.whenIdle();
   assert.deepEqual([...h.view.selection()].sort(), ['end', 'start']);
@@ -649,7 +649,7 @@ test('external revisions rebuild tie membership and preserve the selected writte
 test('ambiguous unison ties keep independent selection and domain rejection leaves the score usable', async t => {
   const initial = tiedScore();
   initial.xml = initial.xml.replace('<note id="end">', '<note id="duplicate"><chord/><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><tie type="start"/></note><note id="end">');
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end');
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote('end');
   assert.deepEqual([...h.view.selection()], ['end']);
   assert.equal(h.view.element.querySelector('output')!.textContent, '1 selected');
   await h.key('ArrowUp'); assert.equal(h.editor.snapshot().revision, 0);
@@ -660,7 +660,7 @@ test('ambiguous unison ties keep independent selection and domain rejection leav
 test('a pitch receipt keeps the clicked cross-staff segment as the notation split anchor', async t => {
   const initial = tiedScore();
   initial.xml = initial.xml.replace('<clef>', '<staves>2</staves><clef>').replace('<tie type="stop"/>', '<staff>2</staff><tie type="stop"/>');
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.key('ArrowUp');
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.key('ArrowUp');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-staff]')!.value, '2');
   change(h, 'cursor-beat', '5/2'); h.control('Split notation').click(); await h.view.whenIdle();
   assert.equal(h.calls.at(-1)!.edits[0]!.type, 'split-event');
@@ -671,7 +671,7 @@ test('keyboard transposition edits two neighboring tied chord tones in one batch
   const initial = tiedScore();
   initial.xml = initial.xml.replace(/<note id="(start|end)">([\s\S]*?<\/note>)/gu, (_, id: string, body: string) =>
     `<note id="${id}">${body}<note id="${id}-sharp"><chord/>${body.replace('<step>C</step>', '<step>C</step><alter>1</alter>')}`);
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.clickNote('end-sharp', { ctrlKey: true });
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote('end'); await h.clickNote('end-sharp', { ctrlKey: true });
   assert.equal(h.view.element.querySelector('output')!.textContent, '2 selected');
   await h.key('ArrowUp'); assert.equal(h.calls.length, 1); assert.equal(h.calls[0]!.edits.length, 2);
   const changed = inspectScoreDocument(h.editor.snapshot()).notes;
@@ -681,7 +681,7 @@ test('keyboard transposition edits two neighboring tied chord tones in one batch
 });
 
 test('property button and Enter submit edits directly while IME Enter preserves the current draft', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await h.view.whenIdle();
   await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   const form = h.view.element.querySelector('form')!;
   let submissions = 0; form.addEventListener('submit', () => { submissions++; });
@@ -698,7 +698,7 @@ test('property button and Enter submit edits directly while IME Enter preserves 
 });
 
 test('context properties submit only changed groups and combine pitch with duration in one revision', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await h.view.whenIdle();
   const properties = h.view.element.querySelector<HTMLFormElement>('.score-note-properties')!;
   assert.equal(properties.hidden, true);
   await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
@@ -717,7 +717,7 @@ test('context properties submit only changed groups and combine pitch with durat
 });
 
 test('edit menu keeps chord drafts independent, position controls accessible, and localized history actions functional', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await h.view.whenIdle();
   const noteId = inspectScoreDocument(h.editor.snapshot()).notes[0]!.id;
   await h.clickNote(noteId); h.control('Apply').click(); await h.view.whenIdle();
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes[0]!.midiPitch, 60);
@@ -742,7 +742,7 @@ test('edit menu keeps chord drafts independent, position controls accessible, an
 });
 
 test('atomic properties preserve newer pitch and duration drafts while their prior batch saves', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.control('Apply').click(); await h.view.whenIdle();
   const gate = Promise.withResolvers<void>(); h.setGate(gate.promise);
   change(h, 'pitch', 'D'); change(h, 'note-value', 'half'); h.control('Apply').click();
@@ -758,7 +758,7 @@ test('atomic properties preserve newer pitch and duration drafts while their pri
 });
 
 for (const mixed of [false, true]) test(`duration-only edits preserve rests in a ${mixed ? 'mixed selection' : 'single rest'}`, async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await h.view.whenIdle();
   await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   if (mixed) {
     h.control('Apply').click(); await h.view.whenIdle();
@@ -774,7 +774,7 @@ for (const mixed of [false, true]) test(`duration-only edits preserve rests in a
 });
 
 test('Edit retains visible focus and blocks reentry while its command is busy', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.control('Apply').click(); await h.view.whenIdle(); change(h, 'pitch', 'E');
   const gate = Promise.withResolvers<void>(); h.setGate(gate.promise);
   const trigger = [...h.view.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!;
@@ -792,7 +792,7 @@ test('Edit retains visible focus and blocks reentry while its command is busy', 
 });
 
 test('annotation context creates words through canonical feedback and restores note selection with Undo', async t => {
-  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
   await h.clickNote(note.id); h.control('Add annotation…').click();
   change(h, 'annotation-text', '柔和地'); h.control('Apply annotation').click(); await h.view.whenIdle();
   const words = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'words' && value.text === '柔和地')!;
@@ -806,31 +806,31 @@ test('annotation context creates words through canonical feedback and restores n
 });
 
 test('annotation drafts survive locale pushes and IME while external revisions require fresh fields', async t => {
-  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click();
+  const h = await harness(t); await h.view.whenIdle(); h.control('Add annotation…').click();
   const input = change(h, 'annotation-text', '未完成');
   input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
   h.view.update(h.snapshot()); h.view.translate(); assert.equal(input.value, '未完成'); assert.equal(h.calls.length, 0);
   const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
-  h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0); h.view.update(h.snapshot());
+  await h.editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0); h.view.update(h.snapshot());
   h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
   h.control('Reload annotation fields').click(); change(h, 'annotation-text', '新字段'); h.control('Apply annotation').click(); await h.view.whenIdle();
   assert.equal(h.calls[0]!.revision, 1);
 });
 
-async function chooseAnnotation(h: ReturnType<typeof harness>, id: string) {
+async function chooseAnnotation(h: Awaited<ReturnType<typeof harness>>, id: string) {
   h.control('Select annotation…').click();
   const index = inspectScoreDocument(h.editor.snapshot());
   const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
   picker.value = String([...index.annotations, ...index.directions].findIndex(value => value.id === id));
   picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
 }
-function annotationCategory(h: ReturnType<typeof harness>, category: string) {
+function annotationCategory(h: Awaited<ReturnType<typeof harness>>, category: string) {
   const select = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-type]')!;
   select.value = category; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
 }
 
 test('annotation types create dynamics tempo harmony lyric and articulations through one context form', async t => {
-  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
   for (const kind of ['dynamics', 'tempo', 'harmony', 'lyric', 'articulation']) {
     await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, kind);
     if (kind === 'lyric') { change(h, 'annotation-verse', '2'); change(h, 'annotation-text', '花'); }
@@ -847,7 +847,7 @@ test('annotation types create dynamics tempo harmony lyric and articulations thr
 });
 
 test('slur endpoint picking uses clicked tie segments and commits once, then deletes and undoes the complete span', async t => {
-  const h = harness(t); await h.view.whenIdle(); const originalIds = new Set(inspectScoreDocument(h.editor.snapshot()).annotations.map(value => value.id)); const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(value => value.kind === 'pitched');
+  const h = await harness(t); await h.view.whenIdle(); const originalIds = new Set(inspectScoreDocument(h.editor.snapshot()).annotations.map(value => value.id)); const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(value => value.kind === 'pitched');
   await h.clickNote(notes[0]!.id); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
   h.control('Pick end').click(); await h.clickNote(notes.at(-1)!.id); assert.equal(h.calls.length, 0);
   h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
@@ -859,7 +859,7 @@ test('slur endpoint picking uses clicked tie segments and commits once, then del
 });
 
 test('precise wedge positions commit through the domain and type switch or Escape cancels pending endpoints', async t => {
-  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
+  const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
   await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, 'wedge');
   change(h, 'annotation-end-beat', '3'); h.control('Apply annotation').click(); await h.view.whenIdle();
   const wedge = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'wedge'); assert.ok(wedge);
@@ -871,7 +871,7 @@ test('precise wedge positions commit through the domain and type switch or Escap
 });
 
 test('canonical marking groups move and delete all owned leaves while a leaf deletion preserves siblings', async t => {
-  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'dolce'); h.control('Apply annotation').click(); await h.view.whenIdle();
+  const h = await harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'dolce'); h.control('Apply annotation').click(); await h.view.whenIdle();
   const words = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'words' && value.text === 'dolce')!;
   assert.ok('directionId' in words); const directionId = words.directionId;
   await chooseAnnotation(h, directionId); change(h, 'annotation-position-beat', '2'); h.control('Apply annotation').click(); await h.view.whenIdle();
@@ -881,7 +881,7 @@ test('canonical marking groups move and delete all owned leaves while a leaf del
 });
 
 test('annotation cancellation restores selection, failures preserve fields, and read-only cancels an unfinished span', async t => {
-  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
   h.control('Add annotation…').click(); change(h, 'annotation-text', 'draft'); h.control('Cancel annotation').click(); await h.view.whenIdle(); assert.ok(h.view.selection().includes(note.id));
   h.control('Add annotation…').click(); change(h, 'annotation-text', 'retry'); h.reject(); h.control('Apply annotation').click(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-text]')!.value, 'retry'); assert.equal(h.editor.snapshot().revision, 0);
@@ -890,7 +890,7 @@ test('annotation cancellation restores selection, failures preserve fields, and 
 
 test('editing one lyric field preserves imported runs and unchanged Apply emits no command', async t => {
   const original = annotatedScore.replace('<lyric number="1"><syllabic>single</syllabic><text>été</text></lyric>', '<lyric id="complex-lyric" number="1"><syllabic>single</syllabic><text font-style="italic">青</text><elision> </elision><syllabic>single</syllabic><text font-weight="bold">山</text><extend type="start"/></lyric>');
-  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'complex-lyric');
+  const h = await harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'complex-lyric');
   h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
   change(h, 'annotation-verse', '2'); h.control('Apply annotation').click(); await h.view.whenIdle();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'update-annotation', annotationId: 'complex-lyric', change: { kind: 'lyric', verse: '2' } }]);
@@ -902,7 +902,7 @@ test('editing one lyric field preserves imported runs and unchanged Apply emits 
 });
 
 test('newer annotation fields survive an admitted edit and require reloading against the new revision', async t => {
-  const h = harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'first');
+  const h = await harness(t); await h.view.whenIdle(); h.control('Add annotation…').click(); change(h, 'annotation-text', 'first');
   const gate = Promise.withResolvers<void>(); h.setGate(gate.promise); h.control('Apply annotation').click();
   change(h, 'annotation-text', 'second'); gate.resolve(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-text]')!.value, 'second');
@@ -911,7 +911,7 @@ test('newer annotation fields survive an admitted edit and require reloading aga
 
 test('unpaired endpoints resolve by explicit endpoint IDs and remain independently deletable', async t => {
   const original = annotatedScore.replace('<slur type="start" number="1"/>', '<slur id="unpaired-start" type="start" number="1"/>').replace('<slur type="stop" number="1"/>', '<slur id="unpaired-stop" type="stop" number="2"/>');
-  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'unpaired-start');
+  const h = await harness(t, importScoreDocument(original)); await h.view.whenIdle(); await chooseAnnotation(h, 'unpaired-start');
   change(h, 'annotation-end-endpoint', 'unpaired-stop'); h.control('Apply annotation').click(); await h.view.whenIdle();
   assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'slur' && value.id === 'unpaired-start'));
   h.control('Undo').click(); await h.view.whenIdle(); await chooseAnnotation(h, 'unpaired-stop'); h.control('Delete endpoint').click(); await h.view.whenIdle();
@@ -920,7 +920,7 @@ test('unpaired endpoints resolve by explicit endpoint IDs and remain independent
 });
 
 test('lyric articulation and slur creation use the actual clicked segment of a tied sustain', async t => {
-  const h = harness(t, tiedScore()); await h.view.whenIdle();
+  const h = await harness(t, tiedScore()); await h.view.whenIdle();
   for (const kind of ['lyric', 'articulation', 'slur']) {
     await h.clickNote('end'); h.control('Add annotation…').click(); annotationCategory(h, kind);
     if (kind === 'lyric') change(h, 'annotation-text', '延');
@@ -937,7 +937,7 @@ test('lyric articulation and slur creation use the actual clicked segment of a t
 test('adding a lyric chooses a free verse and imported note dynamics and harmony groups stay independently editable', async t => {
   const original = annotatedScore.replace('<articulations>', '<dynamics id="note-dynamic"><p/><other-dynamics font-style="italic">subito</other-dynamics></dynamics><articulations>')
     .replace('<direction placement="above">', '<harmony id="stacked-harmony"><root><root-step>C</root-step></root><kind>major</kind><root><root-step>G</root-step></root><kind text="custom">dominant</kind><degree><degree-value>9</degree-value><degree-alter>1</degree-alter><degree-type>add</degree-type></degree></harmony><direction placement="above">');
-  const h = harness(t, importScoreDocument(original)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
+  const h = await harness(t, importScoreDocument(original)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-verse]')!.value, '2'); change(h, 'annotation-text', '山'); h.control('Apply annotation').click(); await h.view.whenIdle();
   assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'lyric' && value.verse === '1' && value.runs[0]?.text === 'été'));
   await chooseAnnotation(h, 'note-dynamic'); change(h, 'annotation-dynamic-0', 'f'); h.control('Apply annotation').click(); await h.view.whenIdle();
@@ -948,18 +948,18 @@ test('adding a lyric chooses a free verse and imported note dynamics and harmony
 });
 
 test('annotation labels translate without resetting fields and an external body update retires a candidate list', async t => {
-  const h = harness(t); await h.view.whenIdle(); const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'lyric')!;
+  const h = await harness(t); await h.view.whenIdle(); const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'lyric')!;
   await chooseAnnotation(h, lyric.id); const text = change(h, 'annotation-run-0', '保留'); text.focus(); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
   assert.equal(text.value, '保留'); assert.equal(h.dom.window.document.activeElement, text); assert.match(h.view.element.querySelector('.score-annotation-properties output[aria-label]')!.textContent!, /歌词/);
   h.control('Select annotation…').click(); assert.ok(h.view.element.querySelector('[name=annotation-selection]'));
-  h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
+  await h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 0); h.view.update(h.snapshot()); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('[name=annotation-selection]'), null);
 });
 
 test('lyric Apply and continue skips tied continuation, edits the existing verse and preserves ordinary Tab and Undo', async t => {
-  const document = tiedScore(); const editor = createScoreEditor(document);
-  editor.apply([{ type: 'set-lyric', noteId: 'next', verse: '1', text: '旧词' }], 0);
-  const h = harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote('start'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
+  const document = tiedScore(); const editor = await createScoreEditor(document);
+  await editor.apply([{ type: 'set-lyric', noteId: 'next', verse: '1', text: '旧词' }], 0);
+  const h = await harness(t, editor.snapshot()); await h.view.whenIdle(); await h.clickNote('start'); h.control('Add annotation…').click(); annotationCategory(h, 'lyric');
   const text = change(h, 'annotation-text', '青'); const tab = new h.dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }); text.dispatchEvent(tab);
   assert.equal(tab.defaultPrevented, false); assert.equal(h.calls.length, 0);
   h.control('Apply and continue').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
@@ -975,7 +975,7 @@ test('lyric Apply and continue skips tied continuation, edits the existing verse
 });
 
 for (const formal of ['notes', 'annotation'] as const) test(`read-only cancels endpoint decorations and preserves formal ${formal} selection`, async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody');
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody');
   const span = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'slur')!;
   if (formal === 'notes') { h.control('Add annotation…').click(); annotationCategory(h, 'slur'); }
   else await chooseAnnotation(h, span.id);
@@ -988,7 +988,7 @@ for (const formal of ['notes', 'annotation'] as const) test(`read-only cancels e
 });
 
 test('tempo and harmony labels follow locale while canonical values and imported names stay unchanged', async t => {
-  const h = harness(t); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  const h = await harness(t); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
   h.control('Add annotation…').click(); annotationCategory(h, 'tempo');
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=annotation-position-part]')!.selectedOptions[0]!.textContent, 'Guitar');
   const beat = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-beat-unit]')!;
@@ -1011,7 +1011,7 @@ test('tempo and harmony labels follow locale while canonical values and imported
 });
 
 test('slur endpoint summaries show the indexed instrument and complete written pitch as the picked note changes', async t => {
-  const h = harness(t); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
+  const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
   const outputs = () => [...h.view.element.querySelectorAll<HTMLOutputElement>('.score-position-fields output')].map(value => value.textContent!);
   assert.ok(outputs().some(value => /Guitar.*E4/.test(value))); h.control('Pick end').click(); await h.clickNote('next');
   assert.ok(outputs().some(value => /Guitar.*F \(\+1\)4/.test(value)));
@@ -1020,7 +1020,7 @@ test('slur endpoint summaries show the indexed instrument and complete written p
 });
 
 test('an untouched marking group keeps automatic placement and enables Apply only for its changed position', async t => {
-  const h = harness(t, importScoreDocument(annotatedScore.replace('<direction placement="above">', '<direction>'))); await h.view.whenIdle();
+  const h = await harness(t, importScoreDocument(annotatedScore.replace('<direction placement="above">', '<direction>'))); await h.view.whenIdle();
   const group = inspectScoreDocument(h.editor.snapshot()).directions[0]!; await chooseAnnotation(h, group.id);
   assert.equal(h.control('Apply annotation').disabled, true); change(h, 'annotation-position-beat', '2'); assert.equal(h.control('Apply annotation').disabled, false);
   h.control('Apply annotation').click(); await h.view.whenIdle();
@@ -1029,7 +1029,7 @@ test('an untouched marking group keeps automatic placement and enables Apply onl
 });
 
 test('lyric extension and syllabic choices retain their musical meanings and canonical values across locale changes', async t => {
-  const h = harness(t); await h.view.whenIdle();
+  const h = await harness(t); await h.view.whenIdle();
   const lyric = inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.kind === 'lyric')!;
   await chooseAnnotation(h, lyric.id); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
   for (const [value, label] of [['start', '起始'], ['continue', '延续'], ['stop', '终止']] as const) {
@@ -1051,7 +1051,7 @@ function transformScore() {
 }
 
 test('transform properties move a multi-selection once, retain the clicked anchor and restore view history', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('answer', { ctrlKey: true });
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('answer', { ctrlKey: true });
   const before = h.view.selection();
   h.control('Move…').click();
   const form = h.view.element.querySelector<HTMLElement>('.score-transform-properties')!;
@@ -1067,7 +1067,7 @@ test('transform properties move a multi-selection once, retain the clicked ancho
 });
 
 test('copy properties preserve the source and select the new occurrence; an unchanged move writes nothing', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody');
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody');
   h.control('Move…').click(); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
   h.control('Copy to…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3');
   h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
@@ -1077,7 +1077,7 @@ test('copy properties preserve the source and select the new occurrence; an unch
 });
 
 test('transform fields survive locale and save broadcasts, fail with a correctable draft and expire on XML replacement', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
   change(h, 'transform-beat', '2/3'); h.view.update(h.snapshot()); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=transform-beat]')!.value, '2/3');
   change(h, 'transform-beat', '1'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
@@ -1088,7 +1088,7 @@ test('transform fields survive locale and save broadcasts, fail with a correctab
 });
 
 test('exact transform pitch fields consume a sounding interval and preserve the draft while its RPC is pending', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
   const basis = change(h, 'transform-pitch-basis', 'sounding'); basis.dispatchEvent(new h.dom.window.Event('change'));
   change(h, 'transform-chromatic', '2'); change(h, 'transform-diatonic', '1');
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
@@ -1100,7 +1100,7 @@ test('exact transform pitch fields consume a sounding interval and preserve the 
 
 test('multi-lane properties submit exact voice mappings, preserve fractional targets and restore selection on cancel', async t => {
   const initial = importScoreDocument(transformScore().xml.replace('</measure><measure number="2">', '<backup><duration>4</duration></backup><note id="lower"><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>lower</voice><type>quarter</type></note></measure><measure number="2">'));
-  const h = harness(t, initial); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true });
+  const h = await harness(t, initial); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true });
   const selected = h.view.selection(); h.control('Move…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3/2');
   change(h, 'transform-voice-0', 'upper'); change(h, 'transform-voice-1', 'bottom');
   h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
@@ -1114,7 +1114,7 @@ test('multi-lane properties submit exact voice mappings, preserve fractional tar
 
 test('a destination instrument is chosen by its real ID and duplicate part names remain distinguishable', async t => {
   const xml = transformScore().xml.replace('</part-list>', '<score-part id="P2"><part-name>Piano</part-name><score-instrument id="target-keys"><instrument-name>Keys</instrument-name></score-instrument><score-instrument id="target-winds"><instrument-name>Winds</instrument-name></score-instrument></score-part></part-list>').replace('</score-partwise>', '<part id="P2"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
   const part = change(h, 'transform-part-0', 'P2') as HTMLSelectElement; part.dispatchEvent(new h.dom.window.Event('change'));
   assert.notEqual(part.options[0]!.textContent, part.options[1]!.textContent);
   const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!; assert.equal(instrument.closest<HTMLLabelElement>('label')!.hidden, false);
@@ -1127,7 +1127,7 @@ test('a destination instrument is chosen by its real ID and duplicate part names
 });
 
 test('transform fields preserve native editing and IME, enter submits once and read-only retires the target', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Move…').click();
   const measure = change(h, 'transform-measure', '2');
   for (const flags of [{ key: 'Enter', isComposing: true }, { key: 'z', ctrlKey: true }, { key: 'a', ctrlKey: true }]) measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...flags }));
   assert.equal(h.calls.length, 0);
@@ -1137,7 +1137,7 @@ test('transform fields preserve native editing and IME, enter submits once and r
 });
 
 test('choosing a transform exits note input, and choosing annotation properties retires the transform draft', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Note input').click(); await h.view.whenIdle();
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Note input').click(); await h.view.whenIdle();
   assert.equal(h.control('Move…').disabled, false); h.control('Move…').click(); assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
   assert.ok(h.view.element.querySelector('.score-transform-properties'));
   h.control('Add annotation…').click(); await h.view.whenIdle(); assert.equal(h.view.element.querySelector('.score-transform-properties'), null); assert.ok(h.view.element.querySelector('.score-annotation-properties'));
@@ -1146,7 +1146,7 @@ test('choosing a transform exits note input, and choosing annotation properties 
 
 test('unnamed transform destinations use localized ordinal labels while part and instrument values keep their identities', async t => {
   const xml = transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name/>').replace('</part-list>', '<score-part id="internal-part-two"><part-name/><score-instrument id="internal-keys"><instrument-name/></score-instrument><score-instrument id="internal-winds"><instrument-name/></score-instrument></score-part></part-list>').replace('</measure><measure number="2">', '<backup><duration>4</duration></backup><note id="lower"><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>lower</voice><type>quarter</type></note></measure><measure number="2">').replace('</score-partwise>', '<part id="internal-part-two"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest measure="yes"/><duration>4</duration></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part></score-partwise>');
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true }); h.control('Copy to…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); await h.clickNote('lower', { ctrlKey: true }); h.control('Copy to…').click();
   const part = h.view.element.querySelector<HTMLSelectElement>('[name=transform-part-0]')!;
   assert.deepEqual([...part.options].map(option => option.textContent), ['Part 1', 'Part 2']);
   assert.match(h.view.element.querySelector('.score-transform-properties .score-position-fields output')!.textContent!, /^Part 1 · Voice 1/);
@@ -1167,7 +1167,7 @@ test('unnamed transform destinations use localized ordinal labels while part and
 
 test('transform properties count logical sustained notes across measure boundaries and retain that count across locale changes', async t => {
   const xml = '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest/><duration>3</duration></note><note id="start"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/></note></measure><measure number="2"><note id="end"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/></note><note id="next"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note><note><rest/><duration>2</duration></note></measure></part></score-partwise>';
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('end'); h.control('Move…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('end'); h.control('Move…').click();
   const counter = () => h.view.element.querySelector('.score-transform-properties .score-selection-count')!;
   assert.equal(counter().textContent, '1 selected'); assert.equal(h.view.selection().length, 2);
   h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Cancel]')!.click(); await h.clickNote('next', { ctrlKey: true }); h.control('Copy to…').click();
@@ -1183,7 +1183,7 @@ test('final destination labels disambiguate authored names and localized fallbac
   const declarations = targets.map((id, i) => `<score-part id="${id}"><part-name>${names[i]}</part-name>${i === 0 ? instruments.map((name, n) => `<score-instrument id="internal-instrument-${n + 1}"><instrument-name>${name}</instrument-name></score-instrument>`).join('') : ''}</score-part>`).join('');
   const parts = targets.map(id => `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><rest measure="yes"/><duration>4</duration></note></measure><measure number="2"><note><rest measure="yes"/><duration>4</duration></note></measure></part>`).join('');
   const xml = transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name>Part 2</part-name>').replace('</part-list>', declarations + '</part-list>').replace('</score-partwise>', parts + '</score-partwise>');
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Copy to…').click();
   const part = h.view.element.querySelector<HTMLSelectElement>('[name=transform-part-0]')!;
   const labels = (select: HTMLSelectElement) => [...select.options].map(option => option.textContent);
   assert.deepEqual(labels(part), ['1 · Part 2', '2 · Part 2', '3 · 分部 2', '4 · 1 · Part 2']);
@@ -1210,7 +1210,7 @@ for (const locale of ['en', 'zh-CN'] as const) test(`the complete Instrument cho
   const declared = '<score-instrument id="original-instrument"><instrument-name>Original</instrument-name></score-instrument><score-instrument id="english-instrument"><instrument-name>Keep instrument references</instrument-name></score-instrument><score-instrument id="chinese-instrument"><instrument-name>保留乐器归属</instrument-name></score-instrument>';
   const initial = importScoreDocument(transformScore().xml.replace('<part-name>Piano</part-name>', '<part-name>Piano</part-name>' + declared).replace('</note>', '<instrument id="original-instrument"/></note>'));
   for (const choice of ['retain', 'declared'] as const) {
-    const h = harness(t, initial); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = locale; h.view.translate(); await h.clickNote('melody'); h.control('Copy to…').click();
+    const h = await harness(t, initial); await h.view.whenIdle(); h.dom.window.document.documentElement.lang = locale; h.view.translate(); await h.clickNote('melody'); h.control('Copy to…').click();
     const instrument = h.view.element.querySelector<HTMLSelectElement>('[name=transform-instrument-0]')!;
     const expected = locale === 'en' ? ['1 · Keep instrument references', '2 · Original', '3 · Keep instrument references', '4 · 保留乐器归属'] : ['1 · 保留乐器归属', '2 · Original', '3 · Keep instrument references', '4 · 保留乐器归属'];
     assert.deepEqual([...instrument.options].map(option => option.textContent), expected);
@@ -1233,7 +1233,7 @@ for (const locale of ['en', 'zh-CN'] as const) test(`the complete Instrument cho
 test('part properties retain a multi-part draft and apply it as one undoable batch', async t => {
   const document = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'Same', clef: 'treble' }, { id: 'P2', name: 'Same', clef: 'treble' }, { id: 'P3', name: '', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   document.xml = document.xml.replace('<score-part id="P1">', '<part-group type="start" number="1"/><score-part id="P1">').replace('<score-part id="P2">', '<part-group type="start" number="2"/><score-part id="P2">').replace('<score-part id="P3">', '<part-group type="stop" number="1"/><score-part id="P3">').replace('</part-list>', '<part-group type="stop" number="2"/></part-list>');
-  const h = harness(t, document); await h.view.whenIdle(); h.control('Parts…').click();
+  const h = await harness(t, document); await h.view.whenIdle(); h.control('Parts…').click();
   const part = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-part]')!;
   assert.equal(part.value, ''); assert.equal(new Set([...part.options].map(option => option.textContent)).size, 4);
   const choose = (id: string) => { part.value = id; part.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); };
@@ -1247,10 +1247,10 @@ test('part properties retain a multi-part draft and apply it as one undoable bat
 });
 
 test('part properties preserve drafts across translation, invalidate on external revisions, and cancel with Escape', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
   change(h, 'part-properties-name', 'Draft'); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!.value, 'Draft');
-  h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'External' }], 0); h.view.update(h.snapshot());
+  await h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'External' }], 0); h.view.update(h.snapshot());
   assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.disabled, true);
   h.view.element.querySelector<HTMLButtonElement>('[data-label="Reload part fields"]')!.click();
   const input = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!; assert.equal(input.value, 'External');
@@ -1260,7 +1260,7 @@ test('part properties preserve drafts across translation, invalidate on external
 
 test('part display resets preserve nullable abbreviation and cancellation prevents a late reply reopening fields', async t => {
   const initial = blankScore(); initial.xml = initial.xml.replace('</part-name>', '</part-name><part-name-display><display-text>Fancy</display-text></part-name-display><part-abbreviation-display><display-text>Short</display-text></part-abbreviation-display>');
-  const h = harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
+  const h = await harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
   const name = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!, reset = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-reset-abbreviation]')!;
   assert.equal(name.readOnly, true); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.disabled, true);
   reset.checked = true; reset.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
@@ -1275,7 +1275,7 @@ test('part display resets preserve nullable abbreviation and cancellation preven
 test('invalid part order keeps the draft and can be corrected before a single accepted edit', async t => {
   const initial = createScoreDocument({ title: 'Groups', parts: [{ id: 'P1', name: 'One', clef: 'treble' }, { id: 'P2', name: 'Two', clef: 'treble' }, { id: 'P3', name: 'Three', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   initial.xml = initial.xml.replace('<score-part id="P1">', '<part-group type="start" number="1"/><score-part id="P1">').replace('<score-part id="P3">', '<part-group type="stop" number="1"/><score-part id="P3">');
-  const h = harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
+  const h = await harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
   const part = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-part]')!, position = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-position]')!;
   part.value = 'P2'; part.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); position.value = '2'; position.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const apply = h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!; apply.click(); await h.view.whenIdle();
@@ -1285,7 +1285,7 @@ test('invalid part order keeps the draft and can be corrected before a single ac
 });
 
 for (const cancelled of [false, true]) test(`part submission ${cancelled ? 'after cancellation leaves focus alone' : 'restores canvas focus on success'}`, async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
   const name = change(h, 'part-properties-name', 'Changed'); name.focus();
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
@@ -1298,7 +1298,7 @@ for (const cancelled of [false, true]) test(`part submission ${cancelled ? 'afte
 
 test('add part creates each staff form through one edit and places the input cursor with undo and redo', async t => {
   for (const clef of ['treble', 'bass', 'tab', 'grand'] as const) {
-    const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click();
+    const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click();
     const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, 'P1');
     const selector = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-clef]')!; selector.value = clef; selector.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
     h.control('Create').click(); await h.view.whenIdle();
@@ -1311,7 +1311,7 @@ test('add part creates each staff form through one edit and places the input cur
 });
 
 test('add part reload resolves a committed edit whose reply was lost without another mutation', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.failAfterCommit(); h.control('Add part…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.failAfterCommit(); h.control('Add part…').click();
   change(h, 'add-part-name', 'Viola'); h.control('Create').click(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type !== 'add-part') throw new Error('expected add-part');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, 'Viola');
@@ -1320,7 +1320,7 @@ test('add part reload resolves a committed edit whose reply was lost without ano
 });
 
 test('add part preserves its draft on rejection and creates a new identity after cancellation', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Add part…').click(); change(h, 'add-part-name', 'Same');
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Add part…').click(); change(h, 'add-part-name', 'Same');
   h.control('Create').click(); await h.view.whenIdle(); h.control('Create').click(); await h.view.whenIdle();
   assert.deepEqual(h.calls[0]!.edits, h.calls[1]!.edits);
   h.view.cancelDraft(); h.control('Add part…').click(); h.control('Create').click(); await h.view.whenIdle();
@@ -1329,18 +1329,18 @@ test('add part preserves its draft on rejection and creates a new identity after
 
 test('add part requires an explicit reference for cross-part selection and preserves fields through reload and translation', async t => {
   const initial = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'Same', clef: 'treble' }, { id: 'P2', name: 'Same', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, initial); await h.view.whenIdle(); const notes = inspectScoreDocument(initial).notes;
+  const h = await harness(t, initial); await h.view.whenIdle(); const notes = inspectScoreDocument(initial).notes;
   await h.clickNote(notes[0]!.id); await h.clickNote(notes[1]!.id, { ctrlKey: true }); h.control('Add part…').click();
   const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, ''); assert.equal(h.control('Create').disabled, true);
   ref.value = 'P2'; ref.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); change(h, 'add-part-name', '  Same  ');
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); assert.equal(ref.value, 'P2');
-  h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'New' }], 0); h.view.update(h.snapshot()); assert.equal(h.control('Create').disabled, true);
+  await h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'New' }], 0); h.view.update(h.snapshot()); assert.equal(h.control('Create').disabled, true);
   h.control('Reload part fields').click(); assert.equal(ref.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, '  Same  ');
   h.control('Create').click(); await h.view.whenIdle(); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type === 'add-part') { assert.equal(edit.name, '  Same  '); assert.equal(edit.referencePartId, 'P2'); }
 });
 
 test('add part IME keys retain the form and cancellation rejects a late reply', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click(); const input = h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!;
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click(); const input = h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!;
   input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
   input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })); assert.equal(h.calls.length, 0); assert.ok(input.isConnected);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.failAfterCommit(); h.control('Create').click(); h.view.cancelDraft(); release(); await h.view.whenIdle();
@@ -1349,7 +1349,7 @@ test('add part IME keys retain the form and cancellation rejects a late reply', 
 
 
 for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late annotation receipt after ${end} keeps canonical write without restoring its form or focus`, async t => {
-  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
   h.control('Add annotation…').click(); const field = change(h, 'annotation-text', 'Delayed'); field.focus();
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.control('Apply annotation').click();
   if (end === 'cancel') h.view.cancelDraft(); else if (end === 'readonly') h.view.setReadOnly(true); else h.view.dispose();
@@ -1360,7 +1360,7 @@ for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late annotat
 });
 
 for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late transform receipt after ${end} preserves selection and external focus`, async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
   h.control('Copy to…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3');
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
   if (end === 'cancel') h.view.cancelDraft(); else if (end === 'readonly') h.view.setReadOnly(true); else h.view.dispose();
@@ -1370,17 +1370,17 @@ for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late transfo
 });
 
 test('late lyric continuation respects cancel while an accepted normal transform retains focus', async t => {
-  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('start'); const before = [...h.view.selection()]; h.control('Add annotation…').click(); annotationCategory(h, 'lyric'); change(h, 'annotation-text', '青');
+  const h = await harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('start'); const before = [...h.view.selection()]; h.control('Add annotation…').click(); annotationCategory(h, 'lyric'); change(h, 'annotation-text', '青');
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.control('Apply and continue').click(); h.view.cancelDraft(); release(); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 1); assert.equal(h.view.element.querySelector('[name=annotation-verse]'), null); assert.deepEqual([...h.view.selection()], before);
-  const moved = harness(t, transformScore()); await moved.view.whenIdle(); await moved.clickNote('melody'); moved.control('Copy to…').click(); change(moved, 'transform-measure', '2'); change(moved, 'transform-beat', '3');
+  const moved = await harness(t, transformScore()); await moved.view.whenIdle(); await moved.clickNote('melody'); moved.control('Copy to…').click(); change(moved, 'transform-measure', '2'); change(moved, 'transform-beat', '3');
   moved.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await moved.view.whenIdle();
   assert.ok(moved.view.element.querySelector('[data-canvas]')!.contains(moved.dom.window.document.activeElement));
 });
 
 
 test('cancelled transform gesture accepts its document without selecting its copy or moving focus', async t => {
-  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
+  const h = await harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
   const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!; canvas.focus();
   const transform = h.interactions().transform!, ticket = transform.begin('melody', 'copy')!; assert.ok(ticket);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
@@ -1391,7 +1391,7 @@ test('cancelled transform gesture accepts its document without selecting its cop
 
 test('delete part preserves surviving selection and supports one undo and redo', async t => {
   const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: '', clef: 'treble' }, { id: 'P2', name: '', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, doc); await h.view.whenIdle();
+  const h = await harness(t, doc); await h.view.whenIdle();
   const notes = inspectScoreDocument(doc).notes; await h.clickNote(notes[0]!.id);
   h.control('Delete part…').click();
   const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!;
@@ -1408,19 +1408,19 @@ test('delete part preserves surviving selection and supports one undo and redo',
 
 test('delete part stale reload retains a present target and closes for an absent target', async t => {
   const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }, { id: 'P3', name: 'C', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
+  const h = await harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
   const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!;
   assert.equal(select.value, ''); select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
-  h.editor.apply([{ type: 'delete-part', partId: 'P3' }], h.editor.documentView().revision); h.view.update(h.snapshot());
+  await h.editor.apply([{ type: 'delete-part', partId: 'P3' }], h.editor.documentView().revision); h.view.update(h.snapshot());
   assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
   h.control('Reload part fields').click(); assert.equal(select.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, false);
-  h.editor.apply([{ type: 'delete-part', partId: 'P2' }], h.editor.documentView().revision); h.view.update(h.snapshot());
+  await h.editor.apply([{ type: 'delete-part', partId: 'P2' }], h.editor.documentView().revision); h.view.update(h.snapshot());
   h.control('Reload part fields').click(); assert.equal(h.view.element.querySelector('select[name=delete-part]'), null); assert.equal(h.calls.length, 0);
 });
 
 for (const mode of ['cancel', 'readonly', 'dispose'] as const) test(`late delete part result after ${mode} retains canonical state and external focus`, async t => {
   const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes[0]!; await h.clickNote(note.id);
+  const h = await harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes[0]!; await h.clickNote(note.id);
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   h.control('Delete part…').click(); const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click();
@@ -1434,7 +1434,7 @@ for (const mode of ['cancel', 'readonly', 'dispose'] as const) test(`late delete
 
 test('delete part rejection retains target and language changes preserve the draft', async t => {
   const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
+  const h = await harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
   const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot()); assert.equal(select.value, 'P2');
   h.reject(); h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click(); await h.view.whenIdle();
@@ -1442,7 +1442,7 @@ test('delete part rejection retains target and language changes preserve the dra
 });
 
 test('workspace distinguishes absent feedback from an explicit empty selection', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
   h.view.update(h.snapshot()); assert.deepEqual([...h.view.selection()], [note.id]);
   h.view.update({ ...h.snapshot(), edit: { selection: [] } }); assert.deepEqual([...h.view.selection()], []);
 });
@@ -1450,7 +1450,7 @@ test('workspace distinguishes absent feedback from an explicit empty selection',
 test('deleting a tempo owning part retains the migrated annotation selection', async t => {
   const base = createScoreDocument({ title: 'Tempo', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const doc = importScoreDocument(base.xml.replace('</attributes>', '</attributes><direction><direction-type><metronome id="tempo-migrate"><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type></direction>'));
-  const h = harness(t, doc); await h.view.whenIdle(); await chooseAnnotation(h, 'tempo-migrate');
+  const h = await harness(t, doc); await h.view.whenIdle(); await chooseAnnotation(h, 'tempo-migrate');
   assert.equal(h.decoration().annotationId, 'tempo-migrate'); h.control('Delete part…').click();
   assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=delete-part]')!.value, 'P1');
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click(); await h.view.whenIdle();
@@ -1460,12 +1460,12 @@ test('deleting a tempo owning part retains the migrated annotation selection', a
 
 test('same revision replacement requires reload for present and absent delete targets', async t => {
   const base = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }, { id: 'P3', name: 'C', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, base); await h.view.whenIdle(); h.control('Delete part…').click();
+  const h = await harness(t, base); await h.view.whenIdle(); h.control('Delete part…').click();
   const select = h.view.element.querySelector<HTMLSelectElement>('[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   const changed = { ...h.snapshot(), document: { ...base, xml: base.xml.replace('<part-name>A</part-name>', '<part-name>Changed</part-name>') } };
   h.view.update(changed); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
   h.control('Reload part fields').click(); assert.equal(select.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, false);
-  const external = createScoreEditor(changed.document); external.apply([{ type: 'delete-part', partId: 'P2' }], changed.document.revision);
+  const external = await createScoreEditor(changed.document); await external.apply([{ type: 'delete-part', partId: 'P2' }], changed.document.revision);
   h.view.update({ ...changed, document: { ...external.documentView(), revision: changed.document.revision } });
   assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
   h.control('Reload part fields').click(); assert.equal(h.view.element.querySelector('[name=delete-part]'), null); assert.equal(h.calls.length, 0);
@@ -1473,7 +1473,7 @@ test('same revision replacement requires reload for present and absent delete ta
 
 test('broadcast before a cancelled delete reply clears invalid selection and cursor without stealing focus', async t => {
   const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
-  const h = harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes.find(value => value.partId === 'P2')!; await h.clickNote(note.id);
+  const h = await harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes.find(value => value.partId === 'P2')!; await h.clickNote(note.id);
   const reply = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.pushBeforeReply(); h.control('Delete part…').click();
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click();
   await new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -1486,7 +1486,7 @@ test('broadcast before a cancelled delete reply clears invalid selection and cur
 });
 
 test('insert measures form applies boundary and count, preserves history and retires unknown results', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle();
+  const h = await harness(t, blankScore()); await h.view.whenIdle();
   h.control('Insert measures…').click();
   const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
   location.value = 'after'; location.dispatchEvent(new h.dom.window.Event('change', { bubbles:true }));
@@ -1503,7 +1503,7 @@ test('insert measures form applies boundary and count, preserves history and ret
 });
 
 test('insert draft retains fields after rejection, invalidates on replacement and reloads without replay', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Insert measures…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Insert measures…').click();
   change(h,'insert-measures-count','2'); h.control('Insert measures').click(); await h.view.whenIdle();
   assert.equal(h.calls.length,1); assert.equal(h.control('Insert measures').disabled,false);
   h.control('Insert measures').click(); await h.view.whenIdle(); assert.deepEqual(h.calls.map(call=>call.revision),[0,0]);
@@ -1513,7 +1513,7 @@ test('insert draft retains fields after rejection, invalidates on replacement an
 });
 
 test('unsubmitted stale insert preserves count on reload and native select Enter does not submit', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click(); change(h,'insert-measures-count','3');
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click(); change(h,'insert-measures-count','3');
   const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
   location.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})); assert.equal(h.calls.length,0);
   const current = h.snapshot(); h.view.update({...current,document:{...current.document,xml:current.document.xml.replace('<work-title>Input</work-title>','<work-title>Replacement</work-title>')}}); await h.view.whenIdle();
@@ -1523,7 +1523,7 @@ test('unsubmitted stale insert preserves count on reload and native select Enter
 
 test('insert form uses the clicked continuation staff and voice with the complete compound staff meter', async t => {
   const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time number="1"><beats>4</beats><beat-type>4</beat-type></time><time number="2"><beats>3+2</beats><beat-type>8</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>5</duration><tie type="start"/><voice>7</voice><staff>2</staff></note></measure><measure number="2"><note id="tail"><pitch><step>C</step><octave>4</octave></pitch><duration>5</duration><tie type="stop"/><voice>7</voice><staff>2</staff></note></measure></part></score-partwise>`;
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('tail'); h.control('Insert measures…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('tail'); h.control('Insert measures…').click();
   change(h, 'insert-measures-count', '2');
   assert.match(h.view.element.querySelector('[data-score-insert-preview]')!.textContent!, /3\+2\/8.*5/);
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=insert-measures-duration]')!.disabled, true);
@@ -1537,7 +1537,7 @@ test('insert form uses the clicked continuation staff and voice with the complet
 
 test('free meter insertion previews and submits the exact explicit duration', async t => {
   const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Part</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><senza-misura/></time></attributes><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>3</voice></note></measure></part></score-partwise>`;
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click();
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click();
   assert.equal(h.control('Insert measures').disabled,true); change(h,'insert-measures-duration','3/2'); change(h,'insert-measures-count','2');
   assert.match(h.view.element.querySelector('[data-score-insert-preview]')!.textContent!, /3$/); h.control('Insert measures').click(); await h.view.whenIdle();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits[0])), {type:'insert-measures',partId:'P1',staff:1,voice:'3',beforeMeasureIndex:0,count:2,durationBeats:'3/2'});
@@ -1545,7 +1545,7 @@ test('free meter insertion previews and submits the exact explicit duration', as
 });
 
 test('broadcast before insert receipt reveals exactly once after the owned render', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
   const reply = Promise.withResolvers<void>(), render = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.setRenderGate(render.promise); h.pushBeforeReply();
   h.control('Insert measures').click(); await new Promise(resolve=>setImmediate(resolve));
   assert.equal(h.editor.snapshot().revision,1); assert.equal(h.reveals.length,0);
@@ -1556,7 +1556,7 @@ test('broadcast before insert receipt reveals exactly once after the owned rende
 });
 
 for (const retirement of ['external focus', 'cancel', 'readonly', 'history'] as const) test(`insert reveal respects ${retirement} while a broadcast precedes the receipt`, async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
   const reply = Promise.withResolvers<void>(), render = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.setRenderGate(render.promise); h.pushBeforeReply();
   h.control('Insert measures').click(); await new Promise(resolve=>setImmediate(resolve));
   const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus();
@@ -1571,7 +1571,7 @@ for (const retirement of ['external focus', 'cancel', 'readonly', 'history'] as 
 });
 
 test('insert receipt cannot reclaim external focus while its canvas render is pending', async t => {
-  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
   const render = Promise.withResolvers<void>(); h.setRenderGate(render.promise); h.control('Insert measures').click();
   await new Promise(resolve=>setImmediate(resolve)); assert.equal(h.editor.snapshot().revision,1); assert.equal(h.reveals.length,0);
   const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus();
@@ -1581,7 +1581,7 @@ test('insert receipt cannot reclaim external focus while its canvas render is pe
 
 for (const choice of ['before', 'end'] as const) test(`short-part tail cursor keeps ${choice} through reload and submits its explicit boundary`, async t => {
   const xml = `<score-partwise version="4.0"><work><work-title>Short</work-title></work><part-list><score-part id="P1"><part-name>Short</part-name></score-part><score-part id="P2"><part-name>Long</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="short"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice></note></measure></part><part id="P2"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="first"><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration></note></measure><measure number="2"><note id="later"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>`;
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('short'); change(h,'cursor-measure','2');
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('short'); change(h,'cursor-measure','2');
   h.control('Insert measures…').click(); const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
   assert.equal(location.value,'before'); assert.equal(location.options[1]!.disabled,true);
   if (choice === 'end') { location.value = 'end'; location.dispatchEvent(new h.dom.window.Event('change',{bubbles:true})); }
@@ -1596,7 +1596,7 @@ for (const choice of ['before', 'end'] as const) test(`short-part tail cursor ke
 
 test('mixed meter preview groups denominators and additive beats while insertion preserves the meter and duration', async t => {
   const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Part</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>2</beats><beat-type>4</beat-type><beats>3+2</beats><beat-type>8</beat-type></time></attributes><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>9</duration><voice>1</voice></note></measure></part></score-partwise>`;
-  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click(); change(h,'insert-measures-count','2');
+  const h = await harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click(); change(h,'insert-measures-count','2');
   const preview = h.view.element.querySelector('[data-score-insert-preview]')!.textContent!;
   assert.match(preview,/2\/4 \+ \(3\+2\)\/8/); assert.match(preview,/9$/);
   h.control('Insert measures').click(); await h.view.whenIdle();

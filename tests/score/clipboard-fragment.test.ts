@@ -94,11 +94,11 @@ test('unbound ties reject mismatched sounding pitches before paste without chang
   const { parseScoreClipboard } = await import('../../src/score/clipboard-validation.js');
   const { encodeScoreClipboard } = await import('../../src/score/clipboard-codec.js');
   const source = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Source</part-name></score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><notations><tied type="start"/></notations></note><note id="b"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/><voice>1</voice><notations><tied type="stop"/></notations></note></measure></part></score-partwise>');
-  const original = createScoreEditor(source), fragment = parseScoreClipboard(original.prepareClipboard(['a'], 'a', 0).text);
+  const original = await createScoreEditor(source), fragment = parseScoreClipboard(original.prepareClipboard(['a'], 'a', 0).text);
   fragment.events[0]!.segments[1]!.xml = fragment.events[0]!.segments[1]!.xml.replace('<step>C</step>', '<step>D</step>');
-  const text = encodeScoreClipboard(fragment).text, editor = createScoreEditor(source), before = editor.snapshot();
+  const text = encodeScoreClipboard(fragment).text, editor = await createScoreEditor(source), before = editor.snapshot();
   assert.throws(() => parseScoreClipboard(text));
-  assert.throws(() => editor.pasteClipboard(text, { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, undefined, 0));
+  await assert.rejects(async () => await editor.pasteClipboard(text, { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, undefined, 0));
   assert.deepEqual(editor.snapshot(), before); assert.equal(editor.canUndo, false); assert.equal(editor.canRedo, false);
 });
 
@@ -106,7 +106,7 @@ test('ties with distinct written pitches and staves are valid when sounding pitc
   const { importScoreDocument } = await import('../../src/score/document.js');
   const { parseScoreClipboard } = await import('../../src/score/clipboard-validation.js');
   const doc = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Source</part-name></score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions><staves>2</staves></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><staff>1</staff><notations><tied type="start"/></notations></note><attributes><transpose number="2"><chromatic>2</chromatic></transpose></attributes><note id="b"><pitch><step>B</step><alter>-1</alter><octave>3</octave></pitch><duration>1</duration><tie type="stop"/><voice>1</voice><staff>2</staff><notations><tied type="stop"/></notations></note></measure></part></score-partwise>');
-  const text = createScoreEditor(doc).prepareClipboard(['b'], 'b', 0).text;
+  const text = (await createScoreEditor(doc)).prepareClipboard(['b'], 'b', 0).text;
   assert.equal(parseScoreClipboard(text).events[0]!.segments.length, 2);
 });
 
@@ -115,7 +115,7 @@ test('unpitched tie identity rejects changing instrument between segments', asyn
   const { parseScoreClipboard } = await import('../../src/score/clipboard-validation.js');
   const { encodeScoreClipboard } = await import('../../src/score/clipboard-codec.js');
   const doc = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Drums</part-name><score-instrument id="I1"><instrument-name>Kick</instrument-name></score-instrument></score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched><duration>1</duration><tie type="start"/><instrument id="I1"/><voice>1</voice><notations><tied type="start"/></notations></note><note id="b"><unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched><duration>1</duration><tie type="stop"/><instrument id="I1"/><voice>1</voice><notations><tied type="stop"/></notations></note></measure></part></score-partwise>');
-  const fragment = parseScoreClipboard(createScoreEditor(doc).prepareClipboard(['a'], 'a', 0).text);
+  const fragment = parseScoreClipboard((await createScoreEditor(doc)).prepareClipboard(['a'], 'a', 0).text);
   fragment.parts[0]!.instruments.push('<score-instrument id="instrument-1-2"><instrument-name>Snare</instrument-name></score-instrument>');
   fragment.events[0]!.segments[1]!.xml = fragment.events[0]!.segments[1]!.xml.replace('instrument-1-1', 'instrument-1-2');
   assert.throws(() => parseScoreClipboard(encodeScoreClipboard(fragment).text));

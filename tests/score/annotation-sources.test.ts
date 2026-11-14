@@ -26,7 +26,7 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
   const midi=(await importMidiScore(bytes,{title:'MIDI',grid:'1/16'})).document;
   const clip=(await importClipScore([{pitch:60,startTime:0.031,duration:1.097,velocity:89,releaseVelocity:31,probability:.37,muted:false,velocityDeviation:13,selected:true}],{title:'Clip',sourceEndBeat:4,grid:'1/16'})).document;
   for(const initial of [midi,clip]){
-    const originalMidi=await exportScoreMidi(initial),editor=createScoreEditor(initial),result=editor.apply(annotationBatch(initial),0).document;
+    const originalMidi=await exportScoreMidi(initial),editor=await createScoreEditor(initial),result=(await editor.apply(annotationBatch(initial),0)).document;
     assert.deepEqual(scorePerformanceView(result).groups, scorePerformanceView(initial).groups);
     if (initial.midi) await assert.rejects(exportScoreMidi(result), /conflicting effective tempo or meter/u);
     else {
@@ -34,17 +34,17 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
       assert.ok(rendered.tracks.flat().some(event => event.type === 'setTempo' && event.microsecondsPerBeat === 833333));
       assert.notDeepEqual(await exportScoreMidi(result), originalMidi);
     }
-    assert.deepEqual(createScoreEditor(result).snapshot(),result);
-    assert.equal(editor.undo(result.revision).xml,initial.xml);assert.equal(editor.redo(editor.snapshot().revision).xml,result.xml);
+    assert.deepEqual((await createScoreEditor(result)).snapshot(),result);
+    assert.equal((await editor.undo(result.revision)).xml,initial.xml);assert.equal((await editor.redo(editor.snapshot().revision)).xml,result.xml);
     const note=inspectScoreDocument(result).notes.find(value=>value.kind==='pitched')!;
-    const mixed=editor.apply([{type:'set-pitch',noteId:note.id,pitch:{step:'D',octave:4}},{type:'set-lyric',noteId:note.id,verse:'2',text:'new'}],editor.snapshot().revision).document;
+    const mixed=(await editor.apply([{type:'set-pitch',noteId:note.id,pitch:{step:'D',octave:4}},{type:'set-lyric',noteId:note.id,verse:'2',text:'new'}],editor.snapshot().revision)).document;
     assert.notDeepEqual(scorePerformanceView(mixed).groups, scorePerformanceView(initial).groups);
   }
 });
 
 test('new numeric tempo projects at its rational position while explicit sound tempo keeps priority',async()=>{
-  const initial=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}),editor=createScoreEditor(initial);
-  const result=editor.apply([{type:'insert-annotation',annotation:{kind:'tempo',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null},placement:'above',beat:{value:'quarter',dots:0},perMinute:'60'}}],0);
+  const initial=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}),editor=await createScoreEditor(initial);
+  const result=await editor.apply([{type:'insert-annotation',annotation:{kind:'tempo',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null},placement:'above',beat:{value:'quarter',dots:0},perMinute:'60'}}],0);
   const midi=parseMidi(await exportScoreMidi(result.document));let tick=0;const tempos:number[]=[];
   for(const event of midi.tracks[0]!){tick+=event.deltaTime;if(event.type==='setTempo'&&event.microsecondsPerBeat===1000000)tempos.push(tick/midi.header.ticksPerBeat!);}
   assert.deepEqual(tempos,[1/3]);
@@ -53,12 +53,12 @@ test('new numeric tempo projects at its rational position while explicit sound t
 test('tempo movement retains listening time and numeric editing retains explicit sound tempo',async()=>{
   const base=createScoreDocument({title:'Tempo',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
   const direction='<direction id="d"><direction-type><metronome id="t"><beat-unit>quarter</beat-unit><per-minute>60</per-minute></metronome></direction-type><offset sound="yes">1</offset><listening><sync type="tempo"/><offset>2</offset></listening></direction>';
-  const source=importScoreDocument(base.xml.replace('</attributes>','</attributes>'+direction)),editor=createScoreEditor(source),before=inspectScoreDocument(source).directions[0]!.listening;
-  const moved=editor.apply([{type:'update-direction',directionId:'d',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null}}],0).document;
+  const source=importScoreDocument(base.xml.replace('</attributes>','</attributes>'+direction)),editor=await createScoreEditor(source),before=inspectScoreDocument(source).directions[0]!.listening;
+  const moved=(await editor.apply([{type:'update-direction',directionId:'d',position:{partId:'P1',measureIndex:0,offset:'1/3',staff:null,voice:null}}],0)).document;
   assert.deepEqual(inspectScoreDocument(moved).directions[0]!.listening,before);
   const decoded=parseMidi(await exportScoreMidi(moved));let tick=0;const times:number[]=[];for(const event of decoded.tracks[0]!){tick+=event.deltaTime;if(event.type==='setTempo'&&event.microsecondsPerBeat===1000000)times.push(tick/decoded.header.ticksPerBeat!);}assert.deepEqual(times,[1/3]);
-  const sounded=importScoreDocument(source.xml.replace('<listening>','<sound tempo="90"/><listening>')),soundEditor=createScoreEditor(sounded);
-  const updated=soundEditor.apply([{type:'update-annotation',annotationId:'t',change:{kind:'tempo',perMinute:'120'}}],0).document;
+  const sounded=importScoreDocument(source.xml.replace('<listening>','<sound tempo="90"/><listening>')),soundEditor=await createScoreEditor(sounded);
+  const updated=(await soundEditor.apply([{type:'update-annotation',annotationId:'t',change:{kind:'tempo',perMinute:'120'}}],0)).document;
   assert.deepEqual(inspectScoreDocument(updated).directions[0]!.sound,inspectScoreDocument(sounded).directions[0]!.sound);
   const events=parseMidi(await exportScoreMidi(updated)).tracks.flat().filter(event=>event.type==='setTempo');assert.ok(events.some(event=>event.type==='setTempo'&&event.microsecondsPerBeat===666667));assert.deepEqual(parseMidi(await exportScoreMidi(updated)),parseMidi(await exportScoreMidi(sounded)));
 });

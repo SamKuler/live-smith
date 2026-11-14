@@ -23,12 +23,12 @@ for (const [name, expected] of [['repeat12', [[0,4],[4,8],[8,12],[12,16],[16,20]
 
 test('inserting at P2 beat 3 splits the P1 measure and preserves the original sustained identity', async () => {
   const {createScoreEditor}=await import('../../src/score/editor.js');
-  const editor=createScoreEditor(importScoreDocument(await fixture('async12')));
-  const result=editor.apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0);
+  const editor=await createScoreEditor(importScoreDocument(await fixture('async12')));
+  const result=await editor.apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0);
   const played=await projectXmlPlayback(result.document,'P1',new Set());
   assert.deepEqual(played.map(note=>[note.start.valueOf(),note.end.valueOf()]),[[0,7],[7,11],[11,15]]);
   assert.deepEqual(result.cursor,{partId:'P2',measureIndex:1,offset:'0',voice:'1',staff:1});
-  assert.equal(editor.undo(1).xml,importScoreDocument(await fixture('async12')).xml);
+  assert.equal((await editor.undo(1)).xml,importScoreDocument(await fixture('async12')).xml);
 });
 
 test('deleting a compatible asynchronous part retains the survivors physical endpoints', async () => {
@@ -36,7 +36,7 @@ test('deleting a compatible asynchronous part retains the survivors physical end
   const document=importScoreDocument((await fixture('rejoin')).replace('<beats>3</beats>','<beats>4</beats>'));
   for(const [removed,survivor]of [['P1','P2'],['P2','P1']]) {
     const before=await projectXmlPlayback(document,survivor!,new Set());
-    const after=createScoreEditor(document).apply([{type:'delete-part',partId:removed!}],0).document;
+    const after=(await (await createScoreEditor(document)).apply([{type:'delete-part',partId:removed!}],0)).document;
     const notes=await projectXmlPlayback(after,survivor!,new Set());
     assert.deepEqual(notes.map(n=>[n.start.toFraction(),n.end.toFraction()]),before.map(n=>[n.start.toFraction(),n.end.toFraction()]));
   }
@@ -45,7 +45,7 @@ test('deleting a compatible asynchronous part retains the survivors physical end
 test('whole-event movement materializes a shared gap and shifts each part by one physical delta', async () => {
   const {createScoreEditor}=await import('../../src/score/editor.js');
   const original=importScoreDocument(await fixture('aligned'));
-  const result=createScoreEditor(original).apply([{type:'transform-events',mode:'move',noteIds:['P1n0','P2n0'],anchorNoteId:'P1n0',target:{partId:'P1',sharedAt:'3'},lanes:[{from:{partId:'P1',voice:'1',staff:1},to:{partId:'P1',voice:'2',staff:1}},{from:{partId:'P2',voice:'1',staff:1},to:{partId:'P2',voice:'2',staff:1}}]}],0).document;
+  const result=(await (await createScoreEditor(original)).apply([{type:'transform-events',mode:'move',noteIds:['P1n0','P2n0'],anchorNoteId:'P1n0',target:{partId:'P1',sharedAt:'3'},lanes:[{from:{partId:'P1',voice:'1',staff:1},to:{partId:'P1',voice:'2',staff:1}},{from:{partId:'P2',voice:'1',staff:1},to:{partId:'P2',voice:'2',staff:1}}]}],0)).document;
   for(const [part,expected]of [['P1',[[3,7],[4,8]]],['P2',[[3,5],[4,8]]]] as const) {
     const notes=await projectXmlPlayback(result,part,new Set());
     assert.deepEqual(notes.map(note=>[note.start.valueOf(),note.end.valueOf()]),expected);
@@ -58,14 +58,14 @@ for(const kind of ['clip','midi'] as const)test(`${kind} asynchronous insertion 
   const document=backedScore(await fixture('async12'),kind),before=JSON.parse(JSON.stringify(document));
   await projectXmlPlayback(document,'P1',new Set(document.bindings.map(binding=>binding.noteId)));
   assert.deepEqual(document,before);
-  const editor=createScoreEditor(document),after=editor.apply([{type:'insert-measures',partId:'P2',beforeMeasureIndex:1,staff:1}],0).document;
+  const editor=await createScoreEditor(document),after=(await editor.apply([{type:'insert-measures',partId:'P2',beforeMeasureIndex:1,staff:1}],0)).document;
   assert.equal(after.version,2);if(after.version!==2)return;
   const source=after.groups[0]!;
   const endpoints=source.kind==='clip'?source.sources.map(note=>[note.pitch,note.startTime,Number((note.startTime+note.duration).toFixed(8))]):performanceNotes(source.performance).map(note=>[note.pitch,note.startTick/100,note.endTick/100]);
   assert.deepEqual(endpoints,[[60,.01,7.02],[60,7.01,11.02],[60,11.01,15.02],[62,.01,3.02],[62,6.01,9.02],[62,9.01,12.02],[62,12.01,15.02]]);
   if(source.kind==='midi')assert.deepEqual(source.performance.tracks.flatMap(track=>track.events.filter(event=>event.kind==='channel'&&(event.status&0xf0)===0xb0).map(event=>event.tick)),[600,600]);
-  assert.deepEqual(editor.undo(1).xml,document.xml);assert.deepEqual((editor.redo(2) as typeof after).groups,after.groups);
-  const edited=editor.apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'quarter',dots:0}}],3).document;
+  assert.deepEqual((await editor.undo(1)).xml,document.xml);assert.deepEqual((await editor.redo(2) as typeof after).groups,after.groups);
+  const edited=(await editor.apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'quarter',dots:0}}],3)).document;
   assert.equal(edited.version,2);if(edited.version!==2)return;
   const changed=edited.groups[0]!;
   const end=changed.kind==='clip'?changed.sources.find(note=>note.pitch===62&&note.startTime===6.01)!:performanceNotes(changed.performance).find(note=>note.pitch===62&&note.startTick===601)!;
@@ -81,7 +81,7 @@ test('shared-gap preview describes the exact target and writer preserves unselec
   const command={type:'transform-events' as const,mode:'move' as const,noteIds:['P2n1'],anchorNoteId:'P2n1',target:{partId:'P2',sharedAt:'3'},lanes:[{from:{partId:'P2',voice:'1',staff:1},to:{partId:'P2',voice:'2',staff:1}}]};
   const preview=projectEventTransform(indexMusicXml(parseMusicXml(document.xml)),command);
   assert.deepEqual(preview.anchor.position,{kind:'shared',partId:'P2',staff:1,voice:'2',sharedAt:'3',gap:{start:'2',end:'4'}});
-  const result=createScoreEditor(document).apply([command],0).document;
+  const result=(await (await createScoreEditor(document)).apply([command],0)).document;
   if(result.version!==2||result.groups[0]!.kind!=='clip'||document.groups[0]!.kind!=='clip')throw Error();
   assert.deepEqual(result.groups[0]!.sources.slice(0,-1),document.groups[0]!.sources.slice(0,-1));
   assert.equal(result.groups[0]!.sources.at(-1)!.startTime,3.01);
@@ -124,7 +124,7 @@ test('jumping inside an active note restores destination dynamics and applies on
 test('duration extension keeps its shared onset when an earlier part gap becomes concrete',async()=>{
   const {backedScore}=await import('./support/async-measures/performance.js');const {createScoreEditor}=await import('../../src/score/editor.js');
   const document=backedScore(await fixture('aligned'),'clip');
-  const result=createScoreEditor(document).apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'breve',dots:0}}],0).document;
+  const result=(await (await createScoreEditor(document)).apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'breve',dots:0}}],0)).document;
   if(result.version!==2||result.groups[0]!.kind!=='clip')throw Error();
   const note=result.groups[0]!.sources.at(-1)!;assert.equal(note.startTime,4.01);assert.equal(note.duration,8.01);
   if(document.groups[0]!.kind!=='clip')throw Error();assert.deepEqual(result.groups[0]!.sources.slice(0,2),document.groups[0]!.sources.slice(0,2));
@@ -133,23 +133,23 @@ test('duration extension keeps its shared onset when an earlier part gap becomes
 test('clipboard preserves simultaneous shared origins and rebases untouched destination sources',async()=>{
   const {backedScore}=await import('./support/async-measures/performance.js');const {createScoreEditor}=await import('../../src/score/editor.js');
   const {parseScoreClipboard}=await import('../../src/score/clipboard-validation.js');
-  const document=backedScore(await fixture('aligned'),'clip'),editor=createScoreEditor(document);
+  const document=backedScore(await fixture('aligned'),'clip'),editor=await createScoreEditor(document);
   const text=editor.prepareClipboard(['P1n1','P2n1'],'P1n1',0).text,fragment=parseScoreClipboard(text);
   assert.deepEqual(fragment.events.map(event=>event.segments[0]!.at),['0','0']);
-  const result=editor.pasteClipboard(text,{partId:'P1',sharedAt:'0',voice:'2',staff:1},fragment.lanes.map((lane,i)=>({lane:lane.id,to:{partId:i===0?'P1':'P2',voice:'2',staff:1}})),0).document;
+  const result=(await editor.pasteClipboard(text,{partId:'P1',sharedAt:'0',voice:'2',staff:1},fragment.lanes.map((lane,i)=>({lane:lane.id,to:{partId:i===0?'P1':'P2',voice:'2',staff:1}})),0)).document;
   if(result.version!==2||result.groups[0]!.kind!=='clip'||document.groups[0]!.kind!=='clip'||result.groups[1]!.kind!=='clip')throw Error();
   assert.deepEqual(result.groups[0]!.sources,document.groups[0]!.sources);
   assert.deepEqual(result.groups[1]!.sources.map(note=>[note.startTime,note.duration]),[[.01,4.01],[.01,4.01]]);
-  const first=editor.snapshot();const changed=editor.apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'half',dots:0}}],1).document;
+  const first=editor.snapshot();const changed=(await editor.apply([{type:'set-duration',noteIds:['P2n1'],duration:{value:'half',dots:0}}],1)).document;
   if(changed.version!==2||changed.groups[0]!.kind!=='clip')throw Error();assert.equal(changed.groups[0]!.sources.at(-1)!.startTime,4.01);
-  assert.equal(editor.undo(2).xml,first.xml);
+  assert.equal((await editor.undo(2)).xml,first.xml);
 });
 
 test('numeric insertion preserves the selected position among zero-length controlling measures',()=>{
   const xml='<score-partwise version="4.0"><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure number="A"><attributes><divisions>1</divisions><time><senza-misura/></time></attributes><forward><duration>3</duration></forward></measure><measure number="Z1"/><measure number="Z2"/><measure number="B"><forward><duration>2</duration></forward></measure></part></score-partwise>';
   return import('../../src/score/editor.js').then(async({createScoreEditor})=>{
     const {indexMusicXml}=await import('../../src/score/index.js');const {parseMusicXml}=await import('../../src/score/xml.js');
-    const result=createScoreEditor(importScoreDocument(xml)).apply([{type:'insert-measures',partId:'P',staff:1,beforeMeasureIndex:2,durationBeats:'1'}],0);
+    const result=await (await createScoreEditor(importScoreDocument(xml))).apply([{type:'insert-measures',partId:'P',staff:1,beforeMeasureIndex:2,durationBeats:'1'}],0);
     assert.equal(result.cursor!.measureIndex,2);
     const measures=indexMusicXml(parseMusicXml(result.document.xml)).measures;
     assert.deepEqual(measures.filter(measure=>['A','Z1','Z2','B'].includes(measure.element.getAttribute('number')!)).map(measure=>[measure.element.getAttribute('number'),measure.start.toFraction()]),[['A','0'],['Z1','3'],['Z2','4'],['B','4']]);
@@ -164,7 +164,7 @@ test('numeric part-tail insertion follows its shared right barline and retains t
   child(note,'duration')!.textContent='2';appendElement(appendElement(note.parentNode as import('@xmldom/xmldom').Element,'barline'),'repeat').setAttribute('direction','backward');
   const document=importScoreDocument(serializeMusicXml(xml));
   const before=await projectXmlPlayback(document,'P1',new Set());
-  const result=createScoreEditor(document).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:2}],0).document;
+  const result=(await (await createScoreEditor(document)).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:2}],0)).document;
   const clock=measureTimeline(indexMusicXml(parseMusicXml(result.xml)));
   assert.equal(clock.scoreEnd.toFraction(),'12');
   assert.deepEqual((await projectXmlPlayback(result,'P1',new Set())).map(note=>[note.start.toFraction(),note.end.toFraction()]),before.map(note=>[note.start.toFraction(),note.end.toFraction()]));
@@ -176,7 +176,7 @@ test('materializing a shared gap retains the original sound-tie pass condition',
   let xml=await fixture('aligned');
   xml=xml.replace(/(<note id="P2n0"[^]*?<duration>2<\/duration>)/,'$1<tie type="start" time-only="2"/>').replace(/(<note id="P2n1"[^]*?<duration>4<\/duration>)/,'$1<tie type="stop" time-only="2"/>');
   xml=xml.replace('</measure></part></score-partwise>','<barline><repeat direction="backward"/></barline></measure></part></score-partwise>');
-  const result=createScoreEditor(importScoreDocument(xml)).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(xml))).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0)).document;
   assert.deepEqual((await projectXmlPlayback(result,'P2',new Set())).map(note=>[note.start.toFraction(),note.end.toFraction()]),[['0','2'],['8','12'],['12','24']]);
 });
 
@@ -185,7 +185,7 @@ test('internal measure splitting retains chord carriers across whitespace and pa
   let xml=await fixture('async12');
   const first='<note id="P1n0"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>';
   xml=xml.replace(first,first+'\n<!-- chord anchor -->\n<note id="P1chord"><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note><backup><duration>4</duration></backup><note id="P1voice2"><pitch><step>G</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice></note>');
-  const result=createScoreEditor(importScoreDocument(xml)).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0).document;
+  const result=(await (await createScoreEditor(importScoreDocument(xml))).apply([{type:'insert-measures',partId:'P2',staff:1,beforeMeasureIndex:1}],0)).document;
   assert.ok(inspectScoreDocument(result).notes.filter(note=>note.partId==='P1'&&note.midiPitch===64).every(note=>note.chord));
   assert.deepEqual((await projectXmlPlayback(result,'P1',new Set())).filter(note=>note.pitch===64||note.pitch===55).map(note=>[note.pitch,note.start.toFraction(),note.end.toFraction()]),[[64,'0','7'],[55,'0','7']]);
 });
@@ -196,7 +196,7 @@ for(const kind of ['clip','midi'] as const)test(`${kind} deletion preserves a su
   xml=xml.replace(/(<note id="P2n0"[^]*?<duration>)3(<\/duration>)/,'$12$2');
   const document=backedScore(xml,kind),source=document.groups[0]!;
   const before=source.kind==='clip'?source.sources.filter(note=>note.pitch===62):performanceNotes(source.performance).filter(note=>note.pitch===62);
-  const after=createScoreEditor(document).apply([{type:'delete-part',partId:'P1'}],0).document;
+  const after=(await (await createScoreEditor(document)).apply([{type:'delete-part',partId:'P1'}],0)).document;
   if(after.version!==2)throw Error();const group=after.groups[0]!;
   assert.deepEqual(group.kind==='clip'?group.sources:performanceNotes(group.performance),before);
   const projected=await projectXmlPlayback(importScoreDocument(after.xml),'P2',new Set());

@@ -18,10 +18,10 @@ import { listScoreArtifacts, publishScoreDraftVersion, readScoreArtifact } from 
 import { listLibraryMaterials, inspectLibraryMaterial, MATERIAL_LIBRARY_ROOT } from '../../../src/storage/material-library.js';
 import { interceptStoredWrites, interceptStoredMutationSetup } from '../../storage/support/sqlite-fault-test-helpers.js';
 
-async function harness(t: test.TestContext) {
+async function harness(t: test.TestContext, callbacks: Pick<Parameters<typeof createScoreWindowState>[0], 'assertCurrent'> = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'score-window-state-'));
   const session = await createSession(directory, { title: 'Score', projectKey: 'project', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
-  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'project', uiLanguage: 'zh-CN' as const };
+  const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'project', uiLanguage: 'zh-CN' as const, ...callbacks };
   const state = await createScoreWindowState(options);
   t.after(async () => { await state.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
   const input = () => ({ draftId: state.snapshot().draft.id, expectedRevision: state.snapshot().workspace.document.revision });
@@ -352,4 +352,56 @@ test('clipboard intent checks connection at execution and drains accepted saves'
     assert.equal(cut.saveState, 'saved'); assert.equal(connected, false);
     assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, input.draftId)).document).notes.filter(note => note.kind === 'pitched').length, 0);
   } finally { restore(); }
+});
+
+test('closing during editor preparation preserves the published draft and its complete redo history', async t => {
+  let check = () => {};
+  const h = await harness(t, { assertCurrent() { check(); } });
+  await h.edit('C'); await h.state.operate('history', { ...h.input(), direction: 'undo' });
+  const before = h.state.snapshot();
+  let checks = 0, closing: Promise<void> | undefined;
+  check = () => { if (++checks === 2) queueMicrotask(() => { closing = h.state.close(); }); };
+  await assert.rejects(h.edit('D'), /abort/i);
+  assert.ok(closing); await closing;
+  const after = h.state.snapshot();
+  assert.deepEqual(after.workspace, before.workspace); assert.deepEqual(after.draft, before.draft); assert.equal(after.saveState, 'saved');
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, before.draft.id)).document.xml, before.workspace.document.xml);
+});
+
+test('connection loss during preparation rejects an offline edit while Live revocation keeps editing available', async t => {
+  const h = await harness(t), before = h.state.snapshot();
+  let connected = true, queued = false;
+  await assert.rejects(h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId: h.firstId(), pitch: { step: 'D', octave: 4 } }] }, () => {
+    if (!connected) throw new Error('disconnected');
+    if (!queued) { queued = true; queueMicrotask(() => { connected = false; }); }
+  }), /disconnected/);
+  assert.deepEqual(h.state.snapshot().workspace, before.workspace);
+  queued = false;
+  const edited = await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-pitch', noteId: h.firstId(), pitch: { step: 'D', octave: 4 } }] }, () => {
+    if (!queued) { queued = true; queueMicrotask(() => h.state.revokeLive()); }
+  });
+  assert.equal(edited.workspace.document.revision, 1); assert.equal(edited.saveState, 'saved');
+});
+
+test('replacement failure before readiness leaves the active draft and its history usable', async t => {
+  const h = await harness(t); await h.edit('C');
+  const before = h.state.snapshot();
+  await assert.rejects(h.state.importFile('broken.musicxml', Buffer.from('<score-partwise><part-list/></score-partwise>')));
+  assert.deepEqual(h.state.snapshot().workspace, before.workspace); assert.deepEqual(h.state.snapshot().draft, before.draft);
+  await h.state.operate('history', { ...h.input(), direction: 'undo' });
+  assert.equal(h.state.snapshot().workspace.canRedo, true);
+});
+
+
+test('initialization cancellation before editor readiness keeps the existing saved draft available', async t => {
+  const h = await harness(t), before = h.state.snapshot(), controller = new AbortController();
+  const opening = createScoreWindowState({ ...h.options, assertCurrent() {
+    queueMicrotask(() => controller.abort(new Error('startup cancelled')));
+  } }, controller.signal);
+  await assert.rejects(opening, /startup cancelled/);
+  assert.deepEqual(h.state.snapshot(), before);
+  const drafts = await listScoreDrafts(h.directory, h.session.id);
+  assert.deepEqual(drafts.map(draft => draft.id), [before.draft.id]);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, before.draft.id)).document.revision, before.workspace.document.revision);
+  assert.equal((await h.edit('C')).saveState, 'saved');
 });

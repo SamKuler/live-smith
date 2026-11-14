@@ -68,7 +68,7 @@ function createScoreWindows(context: Api, dependencies: Dependencies) {
             ...(selected ? { source: { kind: 'artifact', id: selected.artifactId } as const } : {}),
             ...(initialClip ? { initialClip } : {}),
             ...(dependencies.liveMutationQueue ? { live: { context, mutationQueue: dependencies.liveMutationQueue, interaction, ...(track ? { track } : {}) } } : {}),
-            uiLanguage: settings.uiLanguage, changed: () => bridge?.publish() });
+            uiLanguage: settings.uiLanguage, changed: () => bridge?.publish() }, controller.signal);
           try { assertOpening(); bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: settings.interfaceMode !== 'browser' && native.supported }); }
           catch (error) { await state.close(); throw error; }
           const ownedBridge = bridge;

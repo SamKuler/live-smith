@@ -36,10 +36,10 @@ test('versioned endpoint routes survive draft publication, artifact reopening an
   const h = await setup(t), bytes = portSourceBytes();
   const initial = (await importMidiScore(bytes, { title: 'Port routes', grid: '1/16' })).document;
   const note = inspectScoreDocument(initial).notes.find(value => value.midiPitch === 60)!;
-  const editor = createScoreEditor(initial);
+  const editor = await createScoreEditor(initial);
   await createScoreDraft(h.directory, h.sessionId, { id: 'ports', document: initial, original: { name: 'ports.mid', mediaType: 'audio/midi', bytes } });
-  const moved = editor.apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
-    target: { partId: note.partId, sharedAt: '7/4' } }]), 0).document;
+  const moved = (await editor.apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '7/4' } }]), 0)).document;
   assert.equal(midiPerformance(moved).version, 2);
   await saveScoreDraft(h.directory, h.sessionId, 'ports', { expectedRevision: 0, document: moved });
   assert.deepEqual((await readScoreDraft(h.directory, h.sessionId, 'ports')).document, moved);
@@ -50,8 +50,8 @@ test('versioned endpoint routes survive draft publication, artifact reopening an
   const decoded = parseMidiPerformance(await exportScoreMidi(material.document));
   assert.deepEqual(noteValues(decoded).find(value => value.pitch === 60), { trackId: 'track-0', channel: 1, port: 3, pitch: 60, startTick: 840, endTick: 1080, velocity: 91, releaseVelocity: 37 });
   const reopened = await openScoreArtifactDraft(h.directory, h.sessionId, artifact.id);
-  const continued = createScoreEditor(reopened.document).apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
-    target: { partId: note.partId, sharedAt: '3' } }]), reopened.document.revision).document;
+  const continued = (await (await createScoreEditor(reopened.document)).apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '3' } }]), reopened.document.revision)).document;
   await saveScoreDraft(h.directory, h.sessionId, reopened.summary.id, { expectedRevision: reopened.document.revision, document: continued });
   const latest = (await readScoreDraft(h.directory, h.sessionId, reopened.summary.id)).document;
   assert.equal(midiPerformance(latest).version, 2);

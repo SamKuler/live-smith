@@ -55,9 +55,9 @@ test('a draft owns exact XML and complete MIDI backing across reopen while prese
   assert.ok(original); assert.deepEqual(original.bytes, originalBytes); assert.deepEqual(original.metadata, summary.original);
   original.bytes.fill(0);
   assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, summary.id))!.bytes, originalBytes);
-  const editor = createScoreEditor(expected);
+  const editor = await createScoreEditor(expected);
   const noteId = expected.midi.bindings[0].noteId;
-  const updated = editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const updated = (await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }], 0)).document;
   const saved = await saveScoreDraft(h.directory, h.session.id, summary.id, { expectedRevision: 0, document: updated });
   const restart = `import {readScoreDraft,readScoreOriginal} from './src/storage/score-drafts.ts';
     const [directory,sessionId,id]=process.argv.slice(1);

@@ -5,15 +5,15 @@ import { createScoreEditor } from '../../src/score/editor.js';
 
 const initial = () => createScoreDocument({ title: 'Version', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 
-test('a legacy score upgrades only on a changed transaction while its view remains version 1', () => {
-  const document = initial(), editor = createScoreEditor(document);
+test('a legacy score upgrades only on a changed transaction while its view remains version 1', async () => {
+  const document = initial(), editor = await createScoreEditor(document);
   const id = inspectScoreDocument(document).notes[0]!.id;
-  assert.equal(editor.apply([], 0).document.version, 1);
-  const edited = editor.apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0).document;
+  assert.equal((await editor.apply([], 0)).document.version, 1);
+  const edited = (await editor.apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0)).document;
   assert.equal(edited.version, 2);
   assert.equal(editor.documentView().version, 1);
-  assert.equal(editor.undo(1).version, 1);
-  assert.equal(editor.redo(2).version, 2);
+  assert.equal((await editor.undo(1)).version, 1);
+  assert.equal((await editor.redo(2)).version, 2);
 });
 
 test('grouped Clip notes edit atomically and survive reload, undo and redo', async () => {
@@ -31,17 +31,17 @@ test('grouped Clip notes edit atomically and survive reload, undo and redo', asy
   first.sources = first.sources.filter(note => note.id !== split);
   first.endpointResiduals = first.endpointResiduals.filter(value => value.sourceId !== split);
   for (const binding of v2.bindings) if (binding.source.sourceId === split) binding.source.groupId = 'second';
-  const initial = snapshotScoreDocument(v2), editor = createScoreEditor(initial);
+  const initial = snapshotScoreDocument(v2), editor = await createScoreEditor(initial);
   const noteIds = inspectScoreDocument(initial).notes.filter(note => note.kind === 'pitched').map(note => note.id);
-  assert.deepEqual(editor.apply([{ type: 'set-pitch', noteId: noteIds[0]!, pitch: { step: 'C', octave: 4 } }], 0).document, initial);
+  assert.deepEqual((await editor.apply([{ type: 'set-pitch', noteId: noteIds[0]!, pitch: { step: 'C', octave: 4 } }], 0)).document, initial);
   assert.equal(editor.canUndo, false);
-  const edited = editor.apply([{ type: 'transform-events', mode: 'move', noteIds, anchorNoteId: noteIds[0]!, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0).document;
+  const edited = (await editor.apply([{ type: 'transform-events', mode: 'move', noteIds, anchorNoteId: noteIds[0]!, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0)).document;
   assert.equal(edited.version, 2); if (edited.version !== 2) return;
   assert.deepEqual(edited.groups.map(group => group.kind === 'clip' ? group.sources.map(note => [note.pitch, note.startTime, note.velocity, note.muted, note.probability]) : []), [[[60, 4, 70, undefined, 0.2]], [[64, 5, 99, true, undefined]]]);
   assert.deepEqual(snapshotScoreDocument(JSON.parse(JSON.stringify(edited))), edited);
-  assert.deepEqual(editor.undo(1), { ...initial, revision: 2 });
-  assert.deepEqual(editor.redo(2), { ...edited, revision: 3 });
-  assert.throws(() => editor.apply([{ type: 'set-pitch', noteId: 'missing', pitch: { step: 'C', octave: 4 } }], 3));
+  assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...edited, revision: 3 });
+  await assert.rejects(async () => await editor.apply([{ type: 'set-pitch', noteId: 'missing', pitch: { step: 'C', octave: 4 } }], 3));
   assert.deepEqual(editor.snapshot(), { ...edited, revision: 3 });
 });
 
@@ -61,14 +61,14 @@ test('legacy v1 snapshot remains v1 through no-op, then undo restores that versi
   const imported = await importClipScore([{ pitch: 60, startTime: 0, duration: 1, velocity: 64 }], { title: 'Legacy' });
   const legacy = JSON.parse(JSON.stringify(imported.document));
   assert.equal(legacy.version, 1);
-  const original = snapshotScoreDocument(legacy), editor = createScoreEditor(original);
+  const original = snapshotScoreDocument(legacy), editor = await createScoreEditor(original);
   const note = inspectScoreDocument(original).notes.find(value => value.kind === 'pitched')!;
-  assert.deepEqual(editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: note.pitch! }], 0).document, original);
+  assert.deepEqual((await editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: note.pitch! }], 0)).document, original);
   assert.equal(editor.canUndo, false);
-  const changed = editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const changed = (await editor.apply([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0)).document;
   assert.equal(changed.version, 2);
-  assert.deepEqual(editor.undo(1), { ...original, revision: 2 });
-  assert.deepEqual(editor.redo(2), { ...changed, revision: 3 });
+  assert.deepEqual(await editor.undo(1), { ...original, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...changed, revision: 3 });
 });
 
 test('a MIDI and Clip selection shares one edit and default creation follows the anchor group', async () => {
@@ -95,10 +95,10 @@ test('a MIDI and Clip selection shares one edit and default creation follows the
   const midiSource = performanceNotes(mg.performance)[0]!.id;
   for (const binding of v2.bindings) if (binding.source.sourceId === removed) binding.source = { groupId: mg.id, sourceId: midiSource };
   v2.groups.push(mg);
-  const original = snapshotScoreDocument(v2), editor = createScoreEditor(original);
+  const original = snapshotScoreDocument(v2), editor = await createScoreEditor(original);
   const notes = inspectScoreDocument(original).notes.filter(note => note.kind === 'pitched');
-  const changed = editor.apply([{ type: 'transform-events', mode: 'move', noteIds: notes.map(note => note.id), anchorNoteId: notes[0]!.id,
-    target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0).document;
+  const changed = (await editor.apply([{ type: 'transform-events', mode: 'move', noteIds: notes.map(note => note.id), anchorNoteId: notes[0]!.id,
+    target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0)).document;
   assert.equal(changed.version, 2); if (changed.version !== 2) return;
   const movedMidi = changed.groups.find(group => group.kind === 'midi')!;
   assert.equal(movedMidi.kind, 'midi'); if (movedMidi.kind !== 'midi') return;
@@ -119,16 +119,16 @@ test('a MIDI and Clip selection shares one edit and default creation follows the
   const zeroRaw = parseStandardMidiWithEvents(await exportScoreMidi(snapshotScoreDocument(zeroOff)));
   assert.ok(zeroRaw.tracks.flat().some(event => event.kind === 'channel' && event.status === 0x90 && event.data[0] === 64 && event.data[1] === 0));
   const before = editor.snapshot();
-  assert.throws(() => editor.apply([
+  await assert.rejects(async () => await editor.apply([
     { type: 'set-pitch', noteId: notes[0]!.id, pitch: { step: 'D', octave: 4 } },
     { type: 'set-pitch', noteId: 'missing', pitch: { step: 'E', octave: 4 } },
   ], 1));
   assert.deepEqual(editor.snapshot(), before);
-  const added = editor.apply([{ type: 'add-chord-note', noteId: notes[1]!.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1).document;
+  const added = (await editor.apply([{ type: 'add-chord-note', noteId: notes[1]!.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1)).document;
   assert.equal(added.version, 2); if (added.version !== 2) return;
   const group = added.groups.find(value => value.kind === 'midi')!; if (group.kind !== 'midi') return;
   assert.deepEqual(performanceNotes(group.performance).map(note => [note.pitch, note.velocity, note.releaseVelocity]), [[64, 91, 35], [67, 91, 35]]);
-  assert.deepEqual(editor.undo(2), { ...before, revision: 3 });
+  assert.deepEqual(await editor.undo(2), { ...before, revision: 3 });
 });
 
 test('an unbound pitched event stays unbound through a move and its chord uses the default group', async () => {
@@ -141,12 +141,12 @@ test('an unbound pitched event stays unbound through a move and its chord uses t
   const removed = group.sources.find(source => source.pitch === 64)!.id;
   group.sources = group.sources.filter(source => source.id !== removed); group.endpointResiduals = group.endpointResiduals.filter(value => value.sourceId !== removed);
   v2.bindings = v2.bindings.filter(binding => binding.source.sourceId !== removed);
-  const original = snapshotScoreDocument(v2), editor = createScoreEditor(original);
+  const original = snapshotScoreDocument(v2), editor = await createScoreEditor(original);
   const note = inspectScoreDocument(original).notes.find(value => value.midiPitch === 64)!;
-  const moved = editor.apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0).document;
+  const moved = (await editor.apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id, target: { partId: 'P1', measureIndex: 1, offset: '0' } }], 0)).document;
   if (moved.version !== 2) throw new Error('expected v2');
   assert.equal(moved.bindings.some(binding => binding.noteId === note.id), false);
-  const chord = editor.apply([{ type: 'add-chord-note', noteId: note.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1).document;
+  const chord = (await editor.apply([{ type: 'add-chord-note', noteId: note.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1)).document;
   if (chord.version !== 2) throw new Error('expected v2');
   const added = inspectScoreDocument(chord).notes.find(value => value.midiPitch === 67)!;
   assert.equal(chord.bindings.find(binding => binding.noteId === added.id)?.source.groupId, group.id);
@@ -172,8 +172,8 @@ test('an unbound tied unison stays independent from a source-bound unison', asyn
   group.sources = group.sources.filter(source => source.id !== unboundId);
   group.endpointResiduals = group.endpointResiduals.filter(value => value.sourceId !== unboundId);
   v2.bindings = v2.bindings.filter(binding => binding.source.sourceId !== unboundId);
-  const editor = createScoreEditor(snapshotScoreDocument(v2));
-  const changed = editor.apply([{ type: 'set-pitch', noteId: unboundSegments.at(-1)!, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const editor = await createScoreEditor(snapshotScoreDocument(v2));
+  const changed = (await editor.apply([{ type: 'set-pitch', noteId: unboundSegments.at(-1)!, pitch: { step: 'D', octave: 4 } }], 0)).document;
   const notes = new Map(inspectScoreDocument(changed).notes.map(note => [note.id, note]));
   assert.ok(unboundSegments.every(id => notes.get(id)?.midiPitch === 62));
   assert.ok(boundSegments.every(id => notes.get(id)?.midiPitch === 60));
@@ -219,13 +219,13 @@ test('mixed export distinguishes projected meters from XML authored meter change
   laterChange.xml = laterChange.xml.replace('<measure number="2">', '<measure number="2"><attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes>');
   assert.notEqual(laterChange.xml, grouped.xml);
   await assert.rejects(exportScoreMidi(snapshotScoreDocument(laterChange)), /conflicting effective tempo or meter/u);
-  const editor = createScoreEditor(original), id = inspectScoreDocument(original).notes.find(note => note.kind === 'pitched')!.id;
-  assert.equal(editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'C', octave: 4 } }], 0).document.version, 1);
-  const edited = editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const editor = await createScoreEditor(original), id = inspectScoreDocument(original).notes.find(note => note.kind === 'pitched')!.id;
+  assert.equal((await editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'C', octave: 4 } }], 0)).document.version, 1);
+  const edited = (await editor.apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'D', octave: 4 } }], 0)).document;
   assert.equal(edited.version, 2); if (edited.version !== 2) throw new Error('expected v2');
   assert.deepEqual(edited.meterProjections, scorePerformanceView(original).meterProjections);
-  assert.deepEqual(editor.undo(1), { ...original, revision: 2 });
-  assert.deepEqual(editor.redo(2), { ...edited, revision: 3 });
+  assert.deepEqual(await editor.undo(1), { ...original, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...edited, revision: 3 });
 });
 
 test('mixed tempo compares effective intervals and preserves same-track same-tick order', async () => {

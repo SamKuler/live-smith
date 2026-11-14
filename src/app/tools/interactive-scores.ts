@@ -180,7 +180,9 @@ export function createInteractiveScores(options: {
           if (!operation) throw invalid();
           if (['edit', 'history', 'publish'].includes(operation)) await admit(scope, incarnation);
           const { editorId: _id, ...input } = p;
-          const result: ScoreWindowCommandResult = await owner.state.operate(operation, input);
+          const result: ScoreWindowCommandResult = await owner.state.operate(operation, input, () => {
+            if (bound(scope, p.editorId, incarnation) !== owner) throw invalid();
+          });
           const update: ToolScoreUpdate = { ...view(owner, result), ...(result.edit ? { edit: result.edit } : {}) };
           return update;
         } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }

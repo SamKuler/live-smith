@@ -351,11 +351,11 @@ test('the real workspace expands ties while slurs and triplets retain independen
     + note('triplet1', 'D', { duration: 1, type: 'eighth', extra: triplet('start') })
     + note('triplet2', 'E', { duration: 1, type: 'eighth', extra: triplet() })
     + note('triplet3', 'F', { duration: 1, type: 'eighth', extra: triplet('stop') }), '', attributes.replace('<divisions>4</divisions>', '<divisions>3</divisions>'));
-  const editor = createScoreEditor(document), calls: unknown[][] = [];
+  const editor = await createScoreEditor(document), calls: unknown[][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(select) { h.routeSelection(select); return h.canvas; }, actions: {
-    async edit(edits, revision) { calls.push([...edits]); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push([...edits]); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   h.click('end'); await workspace.whenIdle();
@@ -495,14 +495,14 @@ test('a pending XML load rejects gestures on the still-visible old head before r
 for (const mode of ['move', 'copy'] as const) test(`the real workspace consumes the OSMD ${mode} gesture as one domain command and one history entry`, async t => {
   const h = harness(t), initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>');
   const doc = importScoreDocument(initial.xml.replace('</measure></part>', '</measure><measure number="2"><note><rest measure="yes"/><duration>16</duration><voice>1</voice></note></measure></part>'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const head = workspace.element.querySelector<SVGElement>('[data-note-id=start]')!;
@@ -593,7 +593,7 @@ test('OSMD inherits grand-staff TAB and bass declarations through repeated and p
   await h.canvas.update(original,[]);const baseline=read();
   for(const position of [1,0]) {
     const command={type:'insert-measures' as const,partId:'P1',staff:1,beforeMeasureIndex:position};
-    const result=createScoreEditor(original).apply([command,command],0).document;
+    const result=(await (await createScoreEditor(original)).apply([command,command],0)).document;
     await h.canvas.update(result,[]);const rendered=read();
     assert.equal(rendered.length,6);assert.deepEqual(rendered[0]!.instructions,baseline[0]!.instructions);
     assert.ok(rendered.every(measure=>measure.active==='4/4'));
@@ -635,14 +635,14 @@ test('asynchronous measures retain canonical ownership for every rendered fragme
 
 test('dragging a temporary second fragment moves its canonical event by the shared delta', async t => {
   const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/drag-target.musicxml', 'utf8'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);
@@ -683,14 +683,14 @@ test('a zero-length controlling measure retains its grace owner and repeat in en
 
 test('dragging a sliced continuation applies its fragment offset only once', async t => {
   const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/tied-drag-target.musicxml', 'utf8'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n1"]')]; assert.equal(heads.length, 2);
@@ -746,14 +746,14 @@ test('successive zero-length controlling measures preserve distinct owners', asy
 
 test('a drag into a shared gap previews and commits the actual destination', async t => {
   const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/aligned.musicxml', 'utf8'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const head = workspace.element.querySelector<SVGElement>('[data-note-id="P2n1"]')!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
@@ -830,14 +830,14 @@ test('a zero-length origin in one part preserves the other part meter and onset'
 test('cross-part drag keeps one shared-time displacement and maps the destination lane', async t => {
   const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
   for (const id of ['P2n1', 'P2n2']) xml = xml.replace(new RegExp(`<note id="${id}">.*?</note>`), `<note id="${id}"><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>`);
-  const doc = importScoreDocument(xml), editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const doc = importScoreDocument(xml), editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const head = workspace.element.querySelector<SVGElement>('[data-note-id="P1n0"]')!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
@@ -908,14 +908,14 @@ test('an empty TAB part reveals the render column for its original measure and b
 
 test('a fragment drag into occupied music leaves the canonical score unchanged', async t => {
   const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);
@@ -940,14 +940,14 @@ test('a fragment drag into occupied music leaves the canonical score unchanged',
 
 test('dragging a temporary fragment to its original position writes nothing', async t => {
   const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/drag-target.musicxml', 'utf8'));
-  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const editor = await createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
   const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
     const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
     Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
   }, actions: {
-    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
-    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+    async edit(edits, revision) { calls.push(edits); const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);

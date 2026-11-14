@@ -1102,7 +1102,7 @@ test('private clipboard inspection and multi-lane paste preserve the anchor and 
   const { importScoreDocument } = await import('../../../src/score/document.js');
   const { createScoreEditor } = await import('../../../src/score/editor.js');
   const source = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
-  const text = createScoreEditor(source).prepareClipboard(['a', 'b'], 'b', 0).text;
+  const text = (await createScoreEditor(source)).prepareClipboard(['a', 'b'], 'b', 0).text;
   const destination = inspectScoreDocument(opened.workspace.document).parts[0]!.id;
   const target = { partId: destination, measureIndex: 0, offset: '3', voice: '1', staff: 1 };
   type Reply = { id?: number; error?: string; result: import('../../../src/tools/score-contract.js').ToolScoreUpdate & import('../../../src/score/clipboard-inspect.js').ScoreClipboardInspection };
@@ -1131,7 +1131,7 @@ test('embedded score keyboard paste focuses the new anchor after its rendered st
   const opened = await editor.ready(); t.after(() => editor.dispose());
   const { createScoreEditor } = await import('../../../src/score/editor.js');
   const sourceId = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
-  const text = createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document))).prepareClipboard([sourceId], sourceId, 0).text;
+  const text = (await createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document)))).prepareClipboard([sourceId], sourceId, 0).text;
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return text; } } });
   const rest = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'rest')!;
   const doc = scoreDoc(editor.element); await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${rest.id}"]`)));
@@ -1276,7 +1276,7 @@ test('clipboard validation errors reach the embedded score in Chinese and a late
   const opened = await editor.ready(); t.after(() => editor.dispose());
   const doc = scoreDoc(editor.element), note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!, rest = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'rest')!;
   const { createScoreEditor } = await import('../../../src/score/editor.js');
-  const valid = createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document))).prepareClipboard([note.id], note.id, 0).text;
+  const valid = (await createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document)))).prepareClipboard([note.id], note.id, 0).text;
   let clipboard = 'LiveSmith-Score-Clipboard/1;deflate-base64\nprivate-invalid-payload';
   Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return clipboard; } } });
   fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => doc.documentElement.lang === 'zh-CN');

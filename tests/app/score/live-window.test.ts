@@ -457,12 +457,12 @@ for (const kind of ['clip', 'midi', 'xml'] as const) test(`linked ${kind} clipbo
   if (kind === 'clip') source = (await importClipScore([{ pitch: 67, startTime: 0, duration: 1, velocity: 73, probability: 0.4, releaseVelocity: 23 }], { title: 'source' })).document;
   else if (kind === 'midi') source = (await importMidiScore(writeStandardMidi({ tracks: [{ name: 'source', channel: 1, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 73 }] }], durationBeats: 4 }), { title: 'source' })).document;
   else {
-    const editor = createScoreEditor(createScoreDocument({ title: 'source', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+    const editor = await createScoreEditor(createScoreDocument({ title: 'source', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
     const rest = inspectScoreDocument(editor.snapshot()).notes[0]!;
-    source = editor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0).document;
+    source = (await editor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0)).document;
   }
   const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
-  const text = createScoreEditor(source).prepareClipboard([note.id], note.id, source.revision).text;
+  const text = (await createScoreEditor(source)).prepareClipboard([note.id], note.id, source.revision).text;
   await h.enable();
   await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '0', voice: '2', staff: 1 } });
   await h.synced();
@@ -486,7 +486,7 @@ test('out-of-range clipboard expression is rejected before the Live setter', asy
   const { decodeScoreClipboard, encodeScoreClipboard } = await import('../../../src/score/clipboard-codec.js');
   const source = (await importClipScore([{ pitch: 67, startTime: 0, duration: 1, probability: 0.5 }], { title: 'source' })).document;
   const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
-  const text = createScoreEditor(source).prepareClipboard([note.id], note.id, 0).text;
+  const text = (await createScoreEditor(source)).prepareClipboard([note.id], note.id, 0).text;
   const fragment = decodeScoreClipboard(text).value as { groups: Array<{ kind: string; notes: Array<{ probability?: number }> }> };
   fragment.groups.find(group => group.kind === 'clip')!.notes[0]!.probability = 2;
   await h.enable();
@@ -506,13 +506,13 @@ test('mixed clipboard sources survive close, new owner and explicit Clip rebind 
   const { createScoreDocument } = await import('../../../src/score/document.js');
   const clip = (await importClipScore([{ pitch: 65, startTime: 0, duration: 1, velocity: 71, probability: 0.5 }], { title: 'clip' })).document;
   const midi = (await importMidiScore(writeStandardMidi({ tracks: [{ name: 'midi', channel: 1, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 73 }] }], durationBeats: 4 }), { title: 'midi' })).document;
-  const xmlEditor = createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const xmlEditor = await createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const rest = inspectScoreDocument(xmlEditor.snapshot()).notes[0]!;
-  const xml = xmlEditor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'A', octave: 4 } }], 0).document;
+  const xml = (await xmlEditor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'A', octave: 4 } }], 0)).document;
   await h.enable();
   for (const [index, source] of [clip, midi, xml].entries()) {
     const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
-    const text = createScoreEditor(source).prepareClipboard([note.id], note.id, source.revision).text;
+    const text = (await createScoreEditor(source)).prepareClipboard([note.id], note.id, source.revision).text;
     await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: String(index), voice: '2', staff: 1 } });
     await h.synced();
   }
@@ -535,11 +535,11 @@ test('XML sustain split retains identity without a setter; extending across a ba
   const h = await fixture(t);
   const { createScoreEditor } = await import('../../../src/score/editor.js');
   const { createScoreDocument } = await import('../../../src/score/document.js');
-  const source = createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const source = await createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const rest = inspectScoreDocument(source.snapshot()).notes[0]!;
-  const doc = source.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0).document;
+  const doc = (await source.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0)).document;
   const note = inspectScoreDocument(doc).notes.find(value => value.kind === 'pitched')!;
-  const text = createScoreEditor(doc).prepareClipboard([note.id], note.id, doc.revision).text;
+  const text = (await createScoreEditor(doc)).prepareClipboard([note.id], note.id, doc.revision).text;
   await h.enable();
   const pasted = await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '3', voice: '2', staff: 1 } });
   await h.synced();

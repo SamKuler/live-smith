@@ -90,8 +90,8 @@ test('exact-source locking, expected revisions and batched edits preserve immuta
   const h = await setup(t), first = (await h.save()).artifacts![0]!.id;
   const source = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, first);
   const draft = await openScoreArtifactDraft(h.input.storageDirectory, h.input.sessionId, first);
-  const editor = createScoreEditor(draft.document);
-  const human = editor.apply([pitchEdit('A')], 0).document;
+  const editor = await createScoreEditor(draft.document);
+  const human = (await editor.apply([pitchEdit('A')], 0)).document;
   await saveScoreDraft(h.input.storageDirectory, h.input.sessionId, draft.summary.id, { document: human, expectedRevision: 0 });
   const locked = createScoreArtifactToolset({ ...h.input, revisionOf: first });
   const save = (args: unknown) => locked.callTool({ id: 'edit', name: 'save_score_artifact', arguments: JSON.stringify(args) });
@@ -168,7 +168,7 @@ test('MIDI revisions preserve the complete backing and exact original bytes thro
   const saved = await h.save({ revisionOf: source.id, expectedRevision: 0, edits });
   assert.equal(saved.failed, undefined, saved.content);
   const id = saved.artifacts![0]!.id, retained = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, id);
-  assert.deepEqual(retained.document, createScoreEditor(document).apply(edits, 0).document);
+  assert.deepEqual(retained.document, (await (await createScoreEditor(document)).apply(edits, 0)).document);
   assert.equal(retained.document.version, 2); assert.equal(scorePerformanceView(retained.document).groups[0]?.kind, 'midi'); assert.deepEqual(retained.artifact.original, source.original);
   assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id))!.bytes, Buffer.from(bytes));
   const inspected = JSON.parse((await h.inspect(id)).content);

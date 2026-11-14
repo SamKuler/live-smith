@@ -36,8 +36,8 @@ for (const name of ['async12', 'rejoin', 'aligned', 'zero-repeat', 'midbar-meter
   assert.deepEqual(align(true), align(false));
 });
 
-for (const kind of ['clip', 'midi'] as const) test(`batch engraving preparation preserves ${kind} source data and canonical XML`, () => {
-  const xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'), editor = createScoreEditor(backedScore(xml, kind));
+for (const kind of ['clip', 'midi'] as const) test(`batch engraving preparation preserves ${kind} source data and canonical XML`, async () => {
+  const xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'), editor = await createScoreEditor(backedScore(xml, kind));
   const before = JSON.stringify(editor.snapshot()), view = editor.documentView(), prepared = prepareScoreEngraving(view.xml);
   assert.equal(prepared.index.notes.length, 7); assert.equal(prepared.fragments.size, 12);
   assert.equal(JSON.stringify(editor.snapshot()), before); assert.equal(editor.documentView().xml, view.xml);

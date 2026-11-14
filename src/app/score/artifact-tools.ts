@@ -8,7 +8,6 @@ import { throwIfAborted } from '../../runtime/host.js';
 import { SCORE_EDITS_SCHEMA, parseScoreEdits } from '../../score/commands.js';
 import { importScoreDocument, inspectScoreDocument } from '../../score/document.js';
 import { createScoreEditor } from '../../score/editor.js';
-import { snapshotScoreDocument } from '../../score/snapshot.js';
 import { ScoreError, type ScoreDocument } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
@@ -85,7 +84,9 @@ export function createScoreArtifactToolset(input: {
         let document: ScoreDocument, label: string, original: SaveScoreArtifactInput['original'];
         if (revisionOf) {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
-          document = createScoreEditor(source.document).apply(parseScoreEdits(args.edits), args.expectedRevision as number).document;
+          const work = { signal: input.signal, assertCurrent: current };
+          const editor = await createScoreEditor(source.document, work);
+          document = (await editor.apply(parseScoreEdits(args.edits), args.expectedRevision as number, work)).document;
           if (document.revision === source.document.revision) {
             current();
             return savedResult(source.artifact, true);
@@ -94,7 +95,7 @@ export function createScoreArtifactToolset(input: {
           const retained = await readScoreArtifactOriginal(input.storageDirectory, input.sessionId, revisionOf, input.signal);
           if (retained) original = { name: retained.metadata.name, mediaType: retained.metadata.mediaType, bytes: retained.bytes };
         } else {
-          document = snapshotScoreDocument(importScoreDocument(args.xml as string));
+          document = (await createScoreEditor(importScoreDocument(args.xml as string), { signal: input.signal, assertCurrent: current })).snapshot();
           label = args.label as string;
         }
         current();

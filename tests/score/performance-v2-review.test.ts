@@ -19,7 +19,7 @@ test('mixed export retains the saved integer MIDI endpoints after triplet editin
   ]] }));
   const original = (await importMidiScore(bytes, { title: 'Triplet', grid: 'triplet' })).document;
   const rest = inspectScoreDocument(original).notes.find(note => note.kind === 'rest' && note.at === '1/3')!;
-  const edited = createScoreEditor(original).apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'D', octave: 4 } }], 0).document;
+  const edited = (await (await createScoreEditor(original)).apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'D', octave: 4 } }], 0)).document;
   const notes = (state: ReturnType<typeof parseMidiPerformance>) => performanceNotes(state).map(note => [note.pitch, note.startTick / state.ticksPerQuarterNote, note.endTick / state.ticksPerQuarterNote]);
   const single = notes(parseMidiPerformance(await exportScoreMidi(edited)));
   const mixed = scorePerformanceView(edited); mixed.groups.push({ id: 'empty', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] });
@@ -60,7 +60,7 @@ for (const kind of ['clip', 'midi'] as const) test(`${kind} default creates a co
   score.bindings = score.bindings.filter(binding => binding.source.sourceId !== unboundId);
   const initial = snapshotScoreDocument(score), notes = inspectScoreDocument(initial).notes.filter(note => note.midiPitch === 64);
   assert.ok(notes.length > 1);
-  const editor = createScoreEditor(initial), edited = editor.apply([{ type: 'add-chord-note', noteId: notes[0]!.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 0).document;
+  const editor = await createScoreEditor(initial), edited = (await editor.apply([{ type: 'add-chord-note', noteId: notes[0]!.id, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 0)).document;
   if (edited.version !== 2) throw new Error('expected v2');
   const output = edited.groups[0]!;
   if (output.kind === 'clip') {
@@ -68,8 +68,8 @@ for (const kind of ['clip', 'midi'] as const) test(`${kind} default creates a co
   } else {
     const added = performanceNotes(output.performance).find(note => note.pitch === 67)!; assert.deepEqual([added.startTick, added.endTick], [480, 2880]);
   }
-  assert.deepEqual(editor.undo(1), { ...initial, revision: 2 });
-  assert.deepEqual(editor.redo(2), { ...edited, revision: 3 });
+  assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...edited, revision: 3 });
 });
 
 test('percussion channel conflicts are scoped by MIDI port and actual notes', async () => {

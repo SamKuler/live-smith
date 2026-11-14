@@ -176,8 +176,8 @@ test('stale edits and concurrent owners preserve the stored winner and recover b
 test('bridge close drains a mutation admitted to saving and closes its socket and listener', async t => {
   const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
   const initial = await channel.call('state'), closed = once(channel.socket, 'close');
-  let checks = 0, closing: Promise<void> | undefined;
-  h.setAuthorityCheck(() => { if (++checks === 2) closing = h.bridge.close(); });
+  let closing: Promise<void> | undefined;
+  interceptStoredWrites(t, { beforeWrite(write) { if (write.key.endsWith(`${initial.draft.id}.jsonl`)) closing ??= h.bridge.close(); } });
   const operation = channel.call('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial)) });
   const saved = await operation; assert.equal(saved.saveState, 'saved');
   await closed; assert.ok(closing); await closing; await h.bridge.closed;
@@ -265,7 +265,7 @@ test('a delayed state result from a disconnected client preserves its idle clean
   } finally { release.resolve(); await storage; hook.mock.restore(); t.mock.timers.reset(); }
 });
 
-for (const replacement of ['disconnect', 'takeover'] as const) test(`queued old-connection enable and local edit lose Live authority after ${replacement}`, async t => {
+for (const replacement of ['disconnect', 'takeover'] as const) test(`queued old-connection enable and local edit remain unpublished after ${replacement}`, async t => {
   const source = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1 }]);
   const h = await scoreWindowFixture(t, { initialClip: await captureWindowScoreClip(source.context, source.clip),
     live: { context: source.context, mutationQueue: new LiveMutationQueue(), interaction: { target: {} } as never, track: source.track } });
@@ -288,8 +288,8 @@ for (const replacement of ['disconnect', 'takeover'] as const) test(`queued old-
     release.resolve(); await held; await earlierRead; await enabling; await localEdit;
     const retained = await nextRead;
     assert.equal(retained.live?.linked, false);
-    assert.equal(retained.saveState, 'saved'); assert.equal(retained.workspace.document.revision, 1);
-    assert.equal(inspectScoreDocument(retained.workspace.document).notes.find(note => note.kind === 'pitched')!.midiPitch, 62);
+    assert.equal(retained.saveState, 'saved'); assert.deepEqual(retained.workspace, initial.workspace);
+    assert.equal((await readScoreDraft(h.directory, h.session.id, initial.draft.id)).document.revision, initial.workspace.document.revision);
     await next.call('edit', { ...selected(retained), edits: pitchEdit(firstNote(retained), 'E') });
     await h.bridge.close(); assert.equal(source.writes(), 0);
   } finally { release.resolve(); await held; await earlierRead.catch(() => {}); hook.mock.restore(); next?.socket.terminate(); old.socket.terminate(); }

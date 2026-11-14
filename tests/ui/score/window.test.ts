@@ -79,7 +79,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   installNotationDom(dom.window);
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); assert.deepEqual(errors, []); });
   let sequence = 0;
-  const editor = createScoreEditor(importScoreDocument(annotatedScore));
+  const editor = await createScoreEditor(importScoreDocument(annotatedScore));
   const state = (overrides: Partial<ScoreWindowSnapshot> = {}): ScoreWindowSnapshot => ({
     sequence: ++sequence, sessionId: 'session', draft: { id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
     drafts: [{ id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
@@ -113,10 +113,10 @@ test('trusted score document starts with canonical notes, sends selected edits a
   h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
   const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0); assert.equal(edit.params.draftId, 'first'); assert.equal(h.beforeUnload(), true);
-  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
+  await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
   await wait(() => !h.button('Undo').disabled); h.button('Undo').click();
   const undo = await h.next('history'); assert.equal(undo.params.direction, 'undo'); assert.equal(undo.params.expectedRevision, 1);
-  h.editor.undo(1); h.reply(undo, h.state({ uiLanguage: 'zh-CN' }));
+  await h.editor.undo(1); h.reply(undo, h.state({ uiLanguage: 'zh-CN' }));
   await wait(() => h.button('File').textContent === '文件');
   assert.equal(h.dom.window.document.documentElement.lang, 'zh-CN'); assert.equal(h.button('New score').textContent, '新建乐谱');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.midiPitch, 64);
@@ -129,10 +129,10 @@ for (const newerDocument of [false, true]) test(`edit selection follows its exac
   h.field<HTMLSelectElement>('pitch').value = 'A'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.button('Add chord tone').click();
   const request = await h.next('edit');
-  h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  await h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
   const added = inspectScoreDocument(h.editor.snapshot()).notes.find(note => !before.has(note.id))!;
   const result = h.state();
-  if (newerDocument) h.editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'Later edit' }], 1);
+  if (newerDocument) await h.editor.apply([{ type: 'set-lyric', noteId: 'melody', verse: '1', text: 'Later edit' }], 1);
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
   h.reply(request, { ...result, edit: { selection: [added.id] } });
   await wait(() => !h.button('Undo').disabled && h.button('File').textContent === '文件');
@@ -143,7 +143,7 @@ for (const newerDocument of [false, true]) test(`edit selection follows its exac
 
 test('an empty TAB selected through the fallback list renders editable fret heads after note and chord input', async t => {
   const h = await harness(t);
-  const editor = createScoreEditor(createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const editor = await createScoreEditor(createScoreDocument({ title: 'TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const state = () => h.state({ draft: { id: 'tab', sessionId: 'session', title: 'TAB', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' }, workspace: scoreWorkspaceState(editor) });
   h.socket.receive({ state: state() });
   const id = inspectScoreDocument(editor.snapshot()).notes[0]!.id;
@@ -152,13 +152,13 @@ test('an empty TAB selected through the fallback list renders editable fret head
   assert.equal(h.field<HTMLSelectElement>('note-input-mode').value, 'tab');
   h.field<HTMLInputElement>('fret').value = '3'; h.field('fret').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector('form.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const entered = await h.next('edit'); editor.apply(entered.params.edits as Parameters<typeof editor.apply>[0], 0); h.reply(entered, state());
+  const entered = await h.next('edit'); await editor.apply(entered.params.edits as Parameters<typeof editor.apply>[0], 0); h.reply(entered, state());
   const head = await h.note(id); assert.equal(head.textContent?.trim(), '3');
   await wait(() => !h.button('Add chord tone').disabled);
   h.field<HTMLSelectElement>('string').value = '2'; h.field('string').dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   h.field<HTMLInputElement>('fret').value = '5'; h.field('fret').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.button('Add chord tone').click();
-  const chord = await h.next('edit'); editor.apply(chord.params.edits as Parameters<typeof editor.apply>[0], 1); h.reply(chord, state());
+  const chord = await h.next('edit'); await editor.apply(chord.params.edits as Parameters<typeof editor.apply>[0], 1); h.reply(chord, state());
   const added = inspectScoreDocument(editor.snapshot()).notes.find(note => note.id !== id)!;
   const addedHead = await h.note(added.id); assert.equal(addedHead.textContent?.trim(), '5');
   assert.deepEqual(added.tab, { string: 2, fret: 5 });
@@ -237,7 +237,7 @@ test('file publication actions submit only the saved draft revision and keep art
   await h.clickNote('melody'); await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
   h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); h.button('Apply').click();
   const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0);
-  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
   const edited = h.state(); edited.draft.published = published; h.reply(edit, edited);
   await wait(() => !h.button('Undo').disabled);
   assert.equal((h.dom.window.document.querySelector('.score-publication-state') as HTMLElement).hidden, true);
@@ -262,7 +262,7 @@ test('File and Export keyboard navigation keeps selected notes unchanged while c
   key(await h.note('melody'), 'ArrowUp');
   const edit = await h.next('edit');
   assert.deepEqual(edit.params.edits, [{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'F', octave: 4 } }]);
-  h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
+  await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
 });
 
 test('file popup position observers stop on dismissal and document disposal', async t => {
@@ -292,7 +292,7 @@ test('save, locale and selection updates preserve rejected unsubmitted pitch fie
 
 test('autosave errors retain edits, retry exact revision, and failed close keeps the window open', async t => {
   const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click();
-  const edit = await h.next('edit'); h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  const edit = await h.next('edit'); await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
   h.socket.receive({ id: edit.id, error: { source: 'The score could not be saved. Try again.', values: {} }, state: h.state({ saveState: 'unsaved' }) });
   await wait(() => !h.button('Retry save').hidden); assert.equal(h.beforeUnload(), true);
   const close = h.close(), save = await h.next('save'); assert.equal(save.params.expectedRevision, 1);
@@ -309,16 +309,16 @@ test('a correlated edit reply cannot overwrite a newer pushed document or its ne
   h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   const form = h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!;
   form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const request = await h.next('edit'); h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0); const older = h.state();
-  h.editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 1);
+  const request = await h.next('edit'); await h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0); const older = h.state();
+  await h.editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 1);
   h.socket.receive({ state: h.state() }); h.reply(request, older);
   await wait(() => !h.field<HTMLSelectElement>('pitch').disabled); assert.equal(h.field<HTMLSelectElement>('pitch').value, 'G');
-  h.button('Undo').click(); const undo = await h.next('history'); assert.equal(undo.params.expectedRevision, 2); h.editor.undo(2); h.reply(undo);
+  h.button('Undo').click(); const undo = await h.next('history'); assert.equal(undo.params.expectedRevision, 2); await h.editor.undo(2); h.reply(undo);
 });
 
 test('explicit reload rebuilds a lower document revision and disconnect rejects in-flight edits while exports remain available', async t => {
   const h = await harness(t); await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click();
-  const edit = await h.next('edit'); h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit); await wait(() => !h.button('File').disabled && !h.button('Undo').disabled);
+  const edit = await h.next('edit'); await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit); await wait(() => !h.button('File').disabled && !h.button('Undo').disabled);
   h.button('File').click(); h.button('Reload saved score').click();
   const reload = await h.next('reload'); const initial = importScoreDocument(annotatedScore); h.reply(reload, h.state({ workspace: { document: initial, canUndo: false, canRedo: false } }));
   await h.clickNote('melody'); await wait(() => !h.button('Delete note').disabled); h.button('Delete note').click(); await h.next('edit');
@@ -477,9 +477,9 @@ test('Live picker distinguishes identical names by location and follows Chinese 
 for (const newerDocument of [false, true]) test(`annotation feedback keeps its exact revision after a ${newerDocument ? 'document' : 'locale'} publication`, async t => {
   const h = await harness(t); await h.clickNote('melody');
   h.button('Add annotation…').click(); h.field<HTMLInputElement>('annotation-text').value = 'cantabile'; h.field('annotation-text').dispatchEvent(new h.dom.window.Event('input', { bubbles: true })); h.button('Apply annotation').click();
-  const request = await h.next('edit'); const applied = h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  const request = await h.next('edit'); const applied = await h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
   const result = h.state();
-  if (newerDocument) h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 1);
+  if (newerDocument) await h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 1);
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
   assert.ok(applied.selection);
   h.reply(request, { ...result, edit: { selection: applied.selection, annotationSelection: applied.annotationSelection! } });
@@ -504,14 +504,14 @@ test('the trusted score menu copies through one RPC, waits for its receipt and u
   const apply = h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!; apply.click();
   const request = await h.next('edit'), edits = request.params.edits as Parameters<typeof h.editor.apply>[0];
   assert.equal(edits.length, 1); assert.equal(edits[0]!.type, 'transform-events'); assert.equal(request.params.expectedRevision, 0);
-  const result = h.editor.apply(edits, 0), broadcast = h.state(); h.socket.receive({ state: broadcast });
+  const result = await h.editor.apply(edits, 0), broadcast = h.state(); h.socket.receive({ state: broadcast });
   assert.ok(result.selection); const selectedIds = result.selection;
   assert.equal(h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.disabled, true);
   h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
   await wait(() => !h.button('Undo').disabled && !h.dom.window.document.querySelector('.score-transform-properties'));
   await wait(() => h.dom.window.document.querySelector(`[data-note-id="${selectedIds[0]}"]`)?.getAttribute('aria-pressed') === 'true');
   assert.notEqual(result.selection[0], 'bass'); assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === 'bass'));
-  h.button('Undo').click(); const undo = await h.next('history'); h.editor.undo(1); h.reply(undo);
+  h.button('Undo').click(); const undo = await h.next('history'); await h.editor.undo(1); h.reply(undo);
   await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');
 });
 
@@ -520,7 +520,7 @@ test('score clipboard errors follow locale through the window bridge and allow a
   const { scoreWindowError } = await import('../../../src/app/score/window-state.js');
   const { ScoreError } = await import('../../../src/score/types.js');
   const { inspectScoreClipboard } = await import('../../../src/score/clipboard-inspect.js');
-  const source = createScoreEditor(importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>'));
+  const source = await createScoreEditor(importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>'));
   const valid = source.prepareClipboard(['a'], 'a', 0).text, prefix = 'LiveSmith-Score-Clipboard/1;deflate-base64\n';
   let clipboard = prefix + 'A'.repeat(1024 * 1024 - prefix.length);
   const native = (h.dom.window as unknown as { webkit: { messageHandlers: Record<string, { postMessage(value: unknown): void }> }; LiveSmithScoreClipboard: { receive(value: unknown): void } });
@@ -540,14 +540,14 @@ test('score clipboard errors follow locale through the window bridge and allow a
   await wait(() => [...h.dom.window.document.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(node => node.textContent?.includes('The score clipboard fragment is invalid')));
   clipboard = valid; const inspect = await paste();
   h.socket.receive({ id: inspect.id, result: inspectScoreClipboard(h.editor.snapshot(), valid, inspect.params.target as import('../../../src/score/types.js').ScorePosition) });
-  const request = await h.next('clipboard_paste'); const result = h.editor.pasteClipboard(valid, request.params.target as import('../../../src/score/types.js').ScorePosition, undefined, 0);
+  const request = await h.next('clipboard_paste'); const result = await h.editor.pasteClipboard(valid, request.params.target as import('../../../src/score/types.js').ScorePosition, undefined, 0);
   h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
   await wait(() => h.editor.documentView().revision === 1 && h.button('Undo').disabled === false);
 });
 
 test('asynchronous SVG export preserves authored XML and renders original part measure numbers', async t => {
   const h = await harness(t), xml = await readFile('tests/score/support/async-measures/async12.musicxml', 'utf8');
-  const editor = createScoreEditor(importScoreDocument(xml)), canonical = editor.documentView().xml;
+  const editor = await createScoreEditor(importScoreDocument(xml)), canonical = editor.documentView().xml;
   h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(editor) }) });
   await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 2);
   for (const dimension of ['width', 'height']) Object.defineProperty(h.dom.window.SVGSVGElement.prototype, dimension, {
@@ -567,7 +567,7 @@ test('asynchronous SVG export preserves authored XML and renders original part m
   await wait(() => h.dom.window.document.querySelector('.score-export > button')!.getAttribute('aria-busy') === 'false');
   const hiddenXml = xml.replace('<note id="P1n0">', '<note id="P1n0" print-object="no">')
     .replace('</measure>', '<barline location="right"><bar-style>heavy-heavy</bar-style></barline></measure>');
-  const hidden = createScoreEditor(importScoreDocument(hiddenXml)), hiddenCanonical = hidden.documentView().xml;
+  const hidden = await createScoreEditor(importScoreDocument(hiddenXml)), hiddenCanonical = hidden.documentView().xml;
   h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(hidden) }) });
   await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 0);
   run('SVG'); await wait(() => h.files.length === 2 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);

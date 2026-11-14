@@ -4,12 +4,12 @@ import { parseScoreEdits } from '../../src/score/commands.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { createScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 
-test('admitted command batches edit a score and own their complete input values', () => {
-  const editor = createScoreEditor(createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], meter: { beats: 4, beatType: 4 }, measures: 1 }));
+test('admitted command batches edit a score and own their complete input values', async () => {
+  const editor = await createScoreEditor(createScoreDocument({ title: 'Input', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], meter: { beats: 4, beatType: 4 }, measures: 1 }));
   const noteId = inspectScoreDocument(editor.snapshot()).notes[0]!.id;
   const request = [{ type: 'set-pitch', noteId, pitch: { step: 'C', octave: 4 } }];
   const accepted = parseScoreEdits(request); request[0]!.pitch.octave = 7;
-  editor.apply(accepted, 0);
+  await editor.apply(accepted, 0);
   assert.equal(inspectScoreDocument(editor.snapshot()).notes[0]!.midiPitch, 60);
 });
 

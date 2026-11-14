@@ -49,7 +49,7 @@ function controls(bytes: Uint8Array) {
 test('standard repeats share playback across legacy, grouped, edited, and unbound sources', async () => {
   for (const source of await sources()) {
     const repeated = repeat(source), before = JSON.stringify(repeated), id = inspectScoreDocument(repeated).notes.find(note => note.kind === 'pitched')!.id;
-    const variants = [repeated, scorePerformanceView(repeated), createScoreEditor(repeated).apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0).document];
+    const variants = [repeated, scorePerformanceView(repeated), (await (await createScoreEditor(repeated)).apply([{ type: 'set-lyric', noteId: id, verse: '1', text: 'la' }], 0)).document];
     for (const score of variants) assert.deepEqual(notes(await exportScoreMidi(score)), [[60, 0, 1, 90, 40], [60, 4, 5, 90, 40]]);
     assert.deepEqual(notes(await exportScoreMidi(importScoreDocument(repeated.xml))), [[60, 0, 1, 80, 64], [60, 4, 5, 80, 64]]);
     assert.equal(JSON.stringify(repeated), before);
@@ -97,8 +97,8 @@ test('raw note pairing uses the effective port even for overlapping same-pitch m
 test('repeat traversal preserves v2 endpoint routes through source projection and actual MIDI encoding', async () => {
   const initial = (await importMidiScore(portSourceBytes(), { title: 'Ports', grid: '1/16' })).document;
   const note = inspectScoreDocument(initial).notes.find(value => value.midiPitch === 60)!;
-  const moved = createScoreEditor(initial).apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
-    target: { partId: note.partId, sharedAt: '7/4' } }], 0).document;
+  const moved = (await (await createScoreEditor(initial)).apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '7/4' } }], 0)).document;
   const output = parseMidiPerformance(await exportScoreMidi(repeat(moved, 0, 0)));
   assert.deepEqual(noteValues(output).map(value => [value.pitch, value.startTick, value.endTick, value.port, value.velocity, value.releaseVelocity]), [
     [60, 840, 1080, 3, 91, 37], [67, 1200, 1320, 4, 82, 44],

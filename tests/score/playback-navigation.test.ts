@@ -487,9 +487,9 @@ test('synchronous grace insertion preserves donors across a shared default Fine 
   const { createScoreEditor } = await import('../../src/score/editor.js');
   const meter = '<attributes><time><beats>1</beats><beat-type>4</beat-type></time></attributes>', grace = '<note id="g"><grace steal-time-previous="25"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note>';
   const parts = { P: [meter + note(1), grace + sound('segno="unrelated"') + sound('fine="yes"')], Q: [meter + '<forward><duration>1</duration></forward>', sound('dacapo="yes"')] };
-  const document = navigationParts(parts, ['P', 'Q']), editor = createScoreEditor(document);
-  const result = editor.apply([{ type: 'insert-measures', partId: 'P', staff: 1, beforeMeasureIndex: 1, count: 1 }], 0).document;
+  const document = navigationParts(parts, ['P', 'Q']), editor = await createScoreEditor(document);
+  const result = (await editor.apply([{ type: 'insert-measures', partId: 'P', staff: 1, beforeMeasureIndex: 1, count: 1 }], 0)).document;
   const { notes, end } = await performance(result);
   assert.deepEqual(notes, [[1, 0, 0.75], [3, 0.75, 1], [1, 2, 2.75], [3, 2.75, 3]]); assert.equal(end, 4);
-  assert.equal(editor.undo(1).xml, document.xml); assert.equal(editor.redo(2).xml, result.xml);
+  assert.equal((await editor.undo(1)).xml, document.xml); assert.equal((await editor.redo(2)).xml, result.xml);
 });

@@ -24,15 +24,15 @@ async function harness(t: test.TestContext, twoParts = false) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
   dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
   const create = (dom.window as unknown as { createCarrier: typeof createToolScoreEditor }).createCarrier;
-  const editor = createScoreEditor(createScoreDocument({ title: 'Carrier', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }, ...(twoParts ? [{ id: 'P2', name: 'Violin', clef: 'treble' as const }] : [])], measures: 2, meter: { beats: 4, beatType: 4 } }));
-  const original = inspectScoreDocument(editor.snapshot()).notes[0]!.id; editor.apply([{ type: 'set-pitch', noteId: original, pitch: { step: 'C', octave: 4 } }], 0);
+  const editor = await createScoreEditor(createScoreDocument({ title: 'Carrier', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }, ...(twoParts ? [{ id: 'P2', name: 'Violin', clef: 'treble' as const }] : [])], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  const original = inspectScoreDocument(editor.snapshot()).notes[0]!.id; await editor.apply([{ type: 'set-pitch', noteId: original, pitch: { step: 'C', octave: 4 } }], 0);
   let sequence = 0, gate: Promise<void> | undefined; const calls: string[] = [];
   const snapshot = () => ({ editorId: 'e', draftId: 'd', sequence: sequence++, workspace: { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo }, saveState: 'unsaved' as const });
   const carrier = create({ source: { source: { kind: 'score-draft', draftId: 'd' } }, async call(method, params) {
     calls.push(method); const input = params as { edits: ScoreEdit[]; expectedRevision: number; direction: 'undo' | 'redo' };
     if (method === 'scoreOpen') return snapshot();
-    if (method === 'scoreEdit') { await gate; const edit = editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision); return { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}), ...(edit.annotationSelection ? { annotationSelection: edit.annotationSelection } : {}) } } : {}) }; }
-    if (method === 'scoreHistory') { editor[input.direction](input.expectedRevision); return snapshot(); }
+    if (method === 'scoreEdit') { await gate; const edit = await editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision); return { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}), ...(edit.annotationSelection ? { annotationSelection: edit.annotationSelection } : {}) } } : {}) }; }
+    if (method === 'scoreHistory') { await editor[input.direction](input.expectedRevision); return snapshot(); }
     throw new Error(`Unexpected command: ${method}`);
   }, subscribe() { return () => {}; }, opened() {}, release() {} });
   dom.window.document.body.append(carrier.handle.element); await carrier.handle.ready();

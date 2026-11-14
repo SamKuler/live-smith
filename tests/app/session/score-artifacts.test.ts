@@ -28,7 +28,7 @@ test('score catalog groups immutable versions, hydrates only the selected detail
   const call = await appendSessionEvent(h.storageDirectory, h.sessionId, { kind: 'tool_call', name: 'save_score_artifact', content: '{}', requestEventId: request.id });
   const first = await saveScoreArtifact(h.storageDirectory, h.sessionId, { document, label: 'Theme', source: { kind: 'model', profileId: 'profile_one', model: 'model' } });
   await appendSessionEvent(h.storageDirectory, h.sessionId, { kind: 'tool_result', name: 'save_score_artifact', content: JSON.stringify({ artifacts: [{ kind: 'score', artifactRef: first.id }] }) });
-  const editor = createScoreEditor(document); editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 0);
+  const editor = await createScoreEditor(document); await editor.apply([{ type: 'set-pitch', noteId: 'melody', pitch: { step: 'G', octave: 4 } }], 0);
   const second = await saveScoreArtifact(h.storageDirectory, h.sessionId, { document: editor.snapshot(), label: 'Variation', source: { kind: 'editor' }, revisionOf: first.id });
   let listed = await listSessionArtifacts({ ...h, kind: 'score' });
   assert.equal(listed.total, 1); assert.equal(listed.artifacts[0]!.ref.id, second.id); assert.equal(listed.artifacts[0]!.score!.document, undefined);
