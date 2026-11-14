@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
 import Fraction from 'fraction.js';
 import { validatePlaybackMaps } from '../../src/score/midi-export-maps.js';
-import type { SourceEvent } from '../../src/score/midi-export.js';
+import type { TimedEvent } from '../../src/score/midi-export.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importScoreDocument, createScoreDocument } from '../../src/score/document.js';
 import { importMidiScore } from '../../src/score/midi.js';
@@ -125,7 +125,7 @@ test('chooses exact PPQN where possible, bounds quantization and refuses collaps
   await assert.rejects(exportScoreMidi(score(measure('<attributes><divisions>1000000</divisions></attributes>'+note('C',1)))),/tick grid/u);
 });
 test('rejects unsupported explicit playback commands and actual readback capacities', async () => {
-  for (const command of ['<sound dacapo="yes"/>','<sound dalsegno="segno"/>','<sound tocoda="coda"/>','<sound><swing><straight/></swing></sound>']) {
+  for (const command of ['<sound pizzicato="yes"/>','<sound pan="0"/>','<sound><swing><straight/></swing></sound>']) {
     await assert.rejects(exportScoreMidi(score(measure(attributes+command+note()))),/measure 1: MIDI export cannot render /u);
   }
   await assert.rejects(exportScoreMidi(score(measure(attributes+note('C',1200012)))),/100000/u);
@@ -267,11 +267,11 @@ test('same-beat identical tempo maps keep the host responsive through completed 
   }finally{running=false;}
 });
 
-test('map conflict indexing services cancellation inside the map-validation stage and limits actual pass work',async()=>{
-  const event:SourceEvent={part:'P1',measure:0,key:'tempo',at:new Fraction(0),event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:500000}};
+test('map conflict indexing services cancellation inside the map-validation stage and limits actual event work',async()=>{
+  const event:Pick<TimedEvent,'at'|'event'>={at:new Fraction(0),event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:500000}};
   const controller=new AbortController(),pending=validatePlaybackMaps(Array.from({length:3000},()=>event),controller.signal);
   setImmediate(()=>controller.abort());await assert.rejects(pending,{name:'AbortError'});
-  await assert.rejects(validatePlaybackMaps([{...event,pass:Array.from({length:400001},(_,index)=>index+1)}]),/processing budget/u);
+  await assert.rejects(validatePlaybackMaps(Array.from({length:400001},()=>event)),/processing budget/u);
   await assert.rejects(validatePlaybackMaps([event,{...event,event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:1000000}}]),/conflicting simultaneous/u);
 });
 

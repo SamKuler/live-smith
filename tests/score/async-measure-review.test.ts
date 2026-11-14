@@ -13,7 +13,7 @@ import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { parseMusicXml, serializeMusicXml, child, childElements, appendElement } from '../../src/score/xml.js';
 import { measureTimeline } from '../../src/score/measure-timeline.js';
-import { playbackIntervals } from '../../src/score/midi-export-repeat.js';
+import { playbackItinerary } from '../../src/score/playback-itinerary.js';
 const fixture=(name:string)=>readFile(new URL(`./support/async-measures/${name}.musicxml`,import.meta.url),'utf8');
 
 test('a complete tuplet ending before a shared gap survives capture, admission and actual paste',async()=>{
@@ -66,14 +66,14 @@ for(const kind of ['clip','midi'] as const)test(`${kind} chord creation inherits
 });
 test('each traversal visits its zero-length controlling owner before the backward repeat',async()=>{
   const document=importScoreDocument(await fixture('zero-repeat')),clock=measureTimeline(indexMusicXml(parseMusicXml(document.xml)));
-  assert.deepEqual(playbackIntervals(clock),[{intervalIndex:0,pass:1},{intervalIndex:1,pass:1},{intervalIndex:0,pass:2},{intervalIndex:1,pass:2}]);
+  const itinerary=playbackItinerary(clock);assert.equal(itinerary.terminal.cursor.toFraction(),'8');assert.equal(itinerary.visits.filter(visit=>visit.from.intervalIndex===1&&visit.to.intervalIndex===1).length,2);
   assert.deepEqual((await projectXmlPlayback(document,'P',new Set())).map(note=>[note.pitch,note.start.toFraction(),note.end.toFraction()]),[[60,'0','3'],[62,'3','4'],[60,'4','7'],[62,'7','8']]);
 });
 
 test('controls after a zero-length repeat owner affect only later original events at that beat',async()=>{
   const xml=(await fixture('zero-repeat')).replace('<part-name>P</part-name>','<part-name>P</part-name><score-instrument id="I"><instrument-name>Piano</instrument-name></score-instrument><midi-instrument id="I"><midi-program>1</midi-program></midi-instrument>').replace('</part></score-partwise>','<measure number="3"><sound dynamics="40"><midi-instrument id="I"><midi-program>21</midi-program></midi-instrument></sound></measure><measure number="4"><note id="e"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
   const document=importScoreDocument(xml),clock=measureTimeline(indexMusicXml(parseMusicXml(document.xml)));
-  assert.deepEqual(playbackIntervals(clock).map(value=>[value.intervalIndex,value.pass]),[[0,1],[1,1],[0,2],[1,2],[2,2],[3,2]]);
+  const itinerary=playbackItinerary(clock);assert.equal(itinerary.terminal.cursor.toFraction(),'12');assert.equal(itinerary.visits.filter(visit=>visit.from.intervalIndex===2&&visit.to.intervalIndex===2).length,1);
   assert.deepEqual((await projectXmlPlayback(document,'P',new Set())).map(note=>[note.pitch,note.start.toFraction(),note.end.toFraction(),note.velocity]),[[60,'0','3',80],[62,'3','4',80],[60,'4','7',80],[62,'7','8',80],[64,'8','12',36]]);
   const midi=parseMidiPerformance(await exportScoreMidi(document));
   assert.deepEqual(performanceNotes(midi).map(note=>[note.pitch,note.startTick/midi.ticksPerQuarterNote,note.endTick/midi.ticksPerQuarterNote,note.velocity]),[[60,0,3,80],[62,3,4,80],[60,4,7,80],[62,7,8,80],[64,8,12,36]]);

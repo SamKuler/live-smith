@@ -2,7 +2,6 @@ import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
-import { playbackPasses } from './global-controls.js';
 import { ScoreError } from './types.js';
 
 function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
@@ -64,12 +63,11 @@ export interface PlaybackTieIndex {
 }
 type PlaybackTieNote = PlaybackNoteContext & { start: Fraction; end: Fraction };
 /** Complete source relations retain sounding candidates and uncertainty before navigation. */
-export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, pass: number): PlaybackTieIndex {
-  const applies = (value: string | null) => { const only = playbackPasses(value); return !only || only.includes(pass); };
-  const sounding = new Map([...notes].filter(note => hasPlaybackPitch(note.source) && note.velocity !== 0 && applies(note.source.element.getAttribute('time-only'))).map(note => [note.source, note]));
+export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (note: IndexedScoreNote, value: string | null) => boolean): PlaybackTieIndex {
+  const sounding = new Map([...notes].filter(note => hasPlaybackPitch(note.source) && note.velocity !== 0 && applies(note.source, note.source.element.getAttribute('time-only'))).map(note => [note.source, note]));
   const boundary = (note: PlaybackTieNote, type: 'start' | 'stop') => {
     const source = note.source;
-    if (!childElements(source.element, 'tie').some(tie => tie.getAttribute('type') === type && applies(tie.getAttribute('time-only')))) return undefined;
+    if (!childElements(source.element, 'tie').some(tie => tie.getAttribute('type') === type && applies(source, tie.getAttribute('time-only')))) return undefined;
     return JSON.stringify([source.view.partId, source.view.voice, note.port, note.channel, (type === 'start' ? note.end : note.start).toFraction(), tieNumber(source, type)]);
   };
   const connections = indexTieConnections(sounding.keys(), (source, type) => {

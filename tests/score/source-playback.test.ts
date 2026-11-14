@@ -98,8 +98,8 @@ test('unknown device state passes unchanged in order and rejects an actual backw
   assert.deepEqual(await exportScoreMidi(score), bytes);
   await assert.rejects(exportScoreMidi(repeat(score)), /Source .*beat 0.*opaque MIDI device state/u);
 });
-test('unsupported navigation reports the same source position for every backing form', async () => {
-  for (const source of await sources()) for (const attribute of ['dacapo', 'dalsegno', 'tocoda', 'fine']) {
+test('unsupported playback attributes report the same source position for every backing form', async () => {
+  for (const source of await sources()) for (const attribute of ['pizzicato', 'pan', 'elevation']) {
     const changed = sound(source, { [attribute]: 'yes' }), variants = [changed, scorePerformanceView(changed), importScoreDocument(changed.xml)];
     for (const score of variants) await assert.rejects(exportScoreMidi(score), /measure 1: MIDI export cannot render .*Export MusicXML/u);
   }

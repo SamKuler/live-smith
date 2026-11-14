@@ -6,6 +6,7 @@ import type { Instrument, SourceEvent, TimedEvent } from './midi-export.js';
 import { child } from './xml.js';
 import { ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { comparePlaybackPoints, type PlaybackPoint } from './playback-itinerary.js';
 import { yieldToHost } from '../runtime/host.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -13,7 +14,7 @@ export interface SourceNoteState { instrument: Instrument; velocity: number; exp
 export interface SourceTimeline {
   notes: Map<string, SourceNoteState>;
   controls: SourceEvent[];
-  restore(at: Fraction, intervalIndex?:number): { event: MidiEvent; instrumentId: string }[];
+  restore(point: PlaybackPoint): { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[];
 }
 export function midiStateField(event: MidiEvent): string | undefined {
   return event.type === 'programChange' ? `program:${event.channel}` : event.type === 'controller' ? `cc:${event.channel}:${event.controllerType}` : undefined;
@@ -23,15 +24,15 @@ function initialEvent(key: string): MidiEvent {
   return kind === 'program' ? { type: 'programChange', deltaTime: 0, channel, programNumber: 0 }
     : { type: 'controller', deltaTime: 0, channel, controllerType, value: controllerType === 7 ? 100 : controllerType === 10 ? 64 : 0 };
 }
-/** Each pass category walks the sorted source once. Notes, emitted controls and
+/** Each effective condition set walks the sorted source once. Notes, emitted controls and
  * jump snapshots share this resolved state rather than rescanning controls. */
-export async function resolveSourceTimeline(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], pass: number,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal?: AbortSignal, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number} = note => ({at:new Fraction(note.view.at),intervalIndex:0})): Promise<SourceTimeline> {
+export async function resolveSourceTimeline(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal: AbortSignal | undefined, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Promise<SourceTimeline> {
   const current = new Map(declarations.map(value => [value.id, value]));
   const resolved = new Map<string, SourceNoteState>(), controls: SourceEvent[] = [];
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: 80, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
-  const applicable = events.filter(event => !event.pass || event.pass.includes(pass));
+  const applicable = events.filter(applies);
   const ordered = notes.map(note => ({ note, ...notePosition(note) })).sort((a, b) => a.at.compare(b.at)||a.intervalIndex-b.intervalIndex);
   let next = 0, work = 0;
   const consume = (event: SourceEvent): void => {
@@ -62,21 +63,24 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
     if (++work % 256 === 0) await yieldToHost(signal);
   }
   while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal); }
-  // Histories contain only changes to MIDI state, so destination lookup is logarithmic per field.
-  const histories = new Map<string, { field: string; instrumentId: string; values: { at: Fraction; intervalIndex:number; event: MidiEvent }[] }>();
-  const add = (event: MidiEvent, at: Fraction, instrumentId?: string,intervalIndex=0) => {
+  // Histories retain the exact author point and source of each effective state change.
+  const histories = new Map<string, { field: string; instrumentId: string; initial?: MidiEvent; values: { point: PlaybackPoint; event: MidiEvent; sourceControl: SourceEvent }[] }>();
+  const add = (event: MidiEvent, instrumentId?: string, sourceControl?: SourceEvent) => {
     const field = midiStateField(event); if (!field || !instrumentId) return;
     const key = JSON.stringify([instrumentId, field]), history = histories.get(key) ?? { field, instrumentId, values: [] };
-    history.values.push({ at, intervalIndex, event }); histories.set(key, history);
+    if (sourceControl) history.values.push({ point: eventPosition(sourceControl), event, sourceControl }); else history.initial = event;
+    histories.set(key, history);
   };
-  for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, new Fraction(-1), declaration.id);
-  for (const value of controls) { if (value.event) add(value.event, value.at, value.instrumentId,value.intervalIndex); if (++work % 256 === 0) await yieldToHost(signal); }
-  return { notes: resolved, controls, restore(at,intervalIndex=0) {
-    const result: { event: MidiEvent; instrumentId: string }[] = [];
-    for (const { field, instrumentId, values } of histories.values()) {
+  for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, declaration.id);
+  for (const value of controls) { if (value.event) add(value.event, value.instrumentId, value); if (++work % 256 === 0) await yieldToHost(signal); }
+  for (const history of histories.values()) history.values.sort((a, b) => comparePlaybackPoints(a.point, b.point));
+  return { notes: resolved, controls, restore(point) {
+    const result: { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[] = [];
+    for (const { field, instrumentId, initial, values } of histories.values()) {
       let low = 0, high = values.length;
-      while (low < high) { const middle = Math.floor((low + high) / 2); if (values[middle]!.at.compare(at) < 0||values[middle]!.at.equals(at)&&values[middle]!.intervalIndex<intervalIndex) low = middle + 1; else high = middle; }
-      result.push({ event: low ? values[low - 1]!.event : initialEvent(field), instrumentId });
+      while (low < high) { const middle = Math.floor((low + high) / 2); if (comparePlaybackPoints(values[middle]!.point, point) < 0) low = middle + 1; else high = middle; }
+      const prior = values[low - 1];
+      result.push({ event: prior?.event ?? initial ?? initialEvent(field), instrumentId, ...(prior ? { sourceControl: prior.sourceControl } : {}) });
     }
     return result;
   } };

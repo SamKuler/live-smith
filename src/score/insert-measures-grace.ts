@@ -4,7 +4,7 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
-import { playbackIntervals } from './midi-export-repeat.js';
+import { playbackItinerary } from './playback-itinerary.js';
 import { playbackNoteOccurrences } from './playback-clock.js';
 import { playbackPasses } from './global-controls.js';
 import { graceGroupTiming, graceTimingGroups } from './midi-export-grace.js';
@@ -20,7 +20,7 @@ interface Occurrence { source: IndexedScoreNote; start: Fraction; end: Fraction;
 const lane = (note: IndexedScoreNote) => JSON.stringify([note.view.partId,note.view.voice,note.view.staff]);
 const identity = (note: Occurrence) => JSON.stringify([note.source.view.id,note.ordinal]);
 function occurrences(index: Index, lanes: ReadonlySet<string>) {
-  const timeline=measureTimeline(index),itinerary=playbackIntervals(timeline);
+  const timeline=measureTimeline(index),itinerary=playbackItinerary(timeline);
   const played=playbackNoteOccurrences(index,timeline,itinerary).filter(value=>lanes.has(lane(value.source)));
   if(played.length>=MAX_STANDARD_MIDI_EVENTS)throw new ScoreError('invalid-edit','Expanded score exceeds the MIDI event processing budget.');
   return {played,itinerary};

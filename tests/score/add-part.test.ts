@@ -118,14 +118,40 @@ test('adding a part preserves decoded repeat, tempo and existing note trajectori
       else if (event.type === 'programChange' && event.channel < 2) controls.push({ time, type: event.type, channel: event.channel, program: event.programNumber });
       else if (event.type === 'controller' && event.channel < 2) controls.push({ time, type: event.type, channel: event.channel, controller: event.controllerType, value: event.value });
     } }
-    return { oldNotes, newNotes, controls };
+    const tempos = controls.filter(value => value.type === 'setTempo').sort((a, b) => a.time - b.time);
+    const secondsAt = (time: number) => {
+      let previous = 0, microseconds = 0, tempo = 500000;
+      for (const change of tempos) {
+        if (change.time > time) break;
+        microseconds += (change.time - previous) * tempo;
+        previous = change.time; tempo = change.tempo;
+      }
+      return (microseconds + (time - previous) * tempo) / 1000000;
+    };
+    // The last tempo at a tick governs playback until the next effective change.
+    const effectiveTempos = [...new Map(tempos.map(value => [value.time, value])).values()]
+      .filter((value, index, values) => index === 0 || value.tempo !== values[index - 1]!.tempo)
+      .map(value => [value.time, value.tempo]);
+    const withSeconds = (notes: typeof oldNotes) => notes.map(value => ({ ...value, seconds: secondsAt(value.time) }));
+    return { oldNotes: withSeconds(oldNotes), newNotes: withSeconds(newNotes), controls, effectiveTempos };
   }
   const before = await decode(source), afterBlank = await decode(blank), afterWritten = await decode(written);
   assert.deepEqual(afterBlank.oldNotes, before.oldNotes); assert.deepEqual(afterWritten.oldNotes, before.oldNotes);
   assert.deepEqual(afterBlank.controls, before.controls); assert.deepEqual(afterWritten.controls, before.controls);
   assert.deepEqual(before.oldNotes.filter(value => value.pitch === 62 && value.type === 'noteOn').map(value => value.time), [1, 9]);
-  assert.deepEqual(before.controls.filter(value => value.type === 'setTempo').map(value => [value.time, value.tempo]), [[0, 500000], [1, 800000], [9, 500000], [9, 800000]]);
+  for (const result of [before, afterBlank, afterWritten]) assert.deepEqual(result.effectiveTempos, [[0, 500000], [1, 800000]]);
+  assert.deepEqual(before.oldNotes.map(value => [value.pitch, value.type, value.seconds]), [
+    [60, 'noteOn', 0], [60, 'noteOff', 0.5],
+    [62, 'noteOn', 0.5], [62, 'noteOff', 3.7], [64, 'noteOn', 3.7], [64, 'noteOff', 5.3],
+    [62, 'noteOn', 6.9], [62, 'noteOff', 10.1], [64, 'noteOn', 10.1], [64, 'noteOff', 11.7],
+    [55, 'noteOn', 0], [55, 'noteOff', 0.25],
+    [57, 'noteOn', 0.5], [57, 'noteOff', 2.1], [59, 'noteOn', 3.7], [59, 'noteOff', 6.9],
+    [57, 'noteOn', 6.9], [57, 'noteOff', 8.5], [59, 'noteOn', 10.1], [59, 'noteOff', 13.3],
+  ]);
   assert.deepEqual(afterBlank.newNotes, []); assert.deepEqual(afterWritten.newNotes.filter(value => value.type === 'noteOn').map(value => value.time), [1, 9]);
+  assert.deepEqual(afterWritten.newNotes.map(value => [value.type, value.seconds]), [
+    ['noteOn', 0.5], ['noteOff', 1.3], ['noteOn', 6.9], ['noteOff', 7.7],
+  ]);
 });
 
 test('staff-specific additive beat grouping must match before creating a shared meter', () => {

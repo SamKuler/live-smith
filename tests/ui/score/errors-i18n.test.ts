@@ -148,9 +148,17 @@ test('shared score timing errors localize actual command and playback diagnostic
   check(thrown(()=>createScoreEditor(free).apply([{type:'set-duration',noteIds:[id],duration:{value:'breve',dots:0}}],0)),
     'Extending free meter requires an explicit measure duration.','自由节拍续接需要明确的小节时长。');
   const repeat=readFileSync(new URL('../../score/support/async-measures/repeat12.musicxml',import.meta.url),'utf8').replace(/(.*<part id="P2">)([^]*)/u,(_all,left:string,right:string)=>left+right.replace('times="2"','times="3"'));
-  const repeatError=await exportScoreMidi(importScoreDocument(repeat)).then(()=>assert.fail('expected repeat conflict'),error=>error);
-  check(repeatError,'Part P2, measure 4 has a conflicting repeat count at shared beat 12.','分部 P2 的第 4 小节在共享拍点 12 的反复次数有冲突。');
+  const repeatDocument=importScoreDocument(repeat),repeatBefore=JSON.parse(JSON.stringify(repeatDocument));
+  const repeatError=await exportScoreMidi(repeatDocument).then(()=>assert.fail('expected repeat conflict'),error=>error);
+  check(repeatError,
+    'Part B (P2), measure P2-3, beat offset 3: Conflicting playback navigation declarations: Backward repeat (2) and Backward repeat (3). Other declaration: part A (P1), measure P1-2, beat offset 4.',
+    '分部 B (P2) 第 P2-3 小节内偏移 3 拍：播放导航声明存在冲突：后反复（2） 与 后反复（3）。 另一处声明位于分部 A (P1) 第 P1-2 小节内偏移 4 拍。');
+  assert.deepEqual(repeatDocument,repeatBefore);
   const endings=xml.replace('<part id="P1"><measure number="start">','<part id="P1"><measure number="start"><barline location="left"><ending number="1" type="start"/></barline>').replace('<part id="P2"><measure number="start">','<part id="P2"><measure number="start"><barline location="left"><ending number="2" type="start"/></barline>');
-  const endingError=await exportScoreMidi(importScoreDocument(endings)).then(()=>assert.fail('expected ending conflict'),error=>error);
-  check(endingError,'Part P2, measure 1 has conflicting alternate endings at shared beat 0.','分部 P2 的第 1 小节在共享拍点 0 的反复房子有冲突。');
+  const endingDocument=importScoreDocument(endings),endingBefore=JSON.parse(JSON.stringify(endingDocument));
+  const endingError=await exportScoreMidi(endingDocument).then(()=>assert.fail('expected ending conflict'),error=>error);
+  check(endingError,
+    'Part B (P2), measure start, beat offset 0: Conflicting playback navigation declarations: Alternate ending (1) and Alternate ending (2). Other declaration: part A (P1), measure start, beat offset 0.',
+    '分部 B (P2) 第 start 小节内偏移 0 拍：播放导航声明存在冲突：不同结尾（1） 与 不同结尾（2）。 另一处声明位于分部 A (P1) 第 start 小节内偏移 0 拍。');
+  assert.deepEqual(endingDocument,endingBefore);
 });

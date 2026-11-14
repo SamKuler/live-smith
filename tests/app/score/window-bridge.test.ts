@@ -359,13 +359,13 @@ test('score socket bounds clipboard frames and preserves large ordinary response
 
 test('standalone MIDI HTTP export retains the same located score diagnostic and current revision', async t => {
   const h = await scoreWindowFixture(t);
-  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><sound dacapo="yes"/></measure></part></score-partwise>';
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><sound fine="3.5"/></measure></part></score-partwise>';
   const state = await h.state.importFile('jump.musicxml', Buffer.from(xml));
   const url = new URL(h.bridge.url); url.pathname = '/export/midi';
   const response = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify(selected(state)) });
   assert.equal(response.status, 400); assert.match(response.headers.get('content-type')!, /application\/json/);
   const body = await response.json() as { error: import('../../../src/i18n/ui-message.js').UiMessage; state: typeof state };
-  assert.equal(formatUiMessage(body.error), 'Part Flute (P), measure A: MIDI export cannot render Da capo (D.C.). Export MusicXML to preserve the score.');
+  assert.equal(formatUiMessage(body.error), 'Part Flute (P), measure A, beat offset 0: This Fine duration (3.5) is not yet supported. Export MusicXML to preserve it.');
   assert.equal(body.state.workspace.document.revision, state.workspace.document.revision);
   assert.deepEqual(h.state.snapshot(), state);
 });

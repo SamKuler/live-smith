@@ -11,7 +11,7 @@ export interface GraceTimingNote {
 }
 export interface PlayedNote extends GraceTimingNote, ResolvedPlaybackNote {
   logicalId: string;
-  /** Complete source segments applicable to this pass, including those outside a clipped run. */
+  /** Complete source segments applicable to this occurrence, including those outside a clipped run. */
   sourceNoteIds: ReadonlySet<string>;
   /** Every sounding tie boundary has one complete source connection. */
   sourceComplete: boolean;

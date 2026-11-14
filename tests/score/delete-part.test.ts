@@ -369,3 +369,14 @@ test('an unrelated unplayable grace lane does not gate boundary deletion',()=>{
   const result=createScoreEditor(importScoreDocument(reviewScore(p,q))).apply([{type:'delete-part',partId:'P'}],0).document;
   assert.equal(inspectScoreDocument(result).notes.find(note=>note.id==='unrelated')!.voice,'2');
 });
+
+test('deleting a final played make-time ignores controls beyond an unreachable ending tail', async () => {
+  const forward = '<barline location="left"><repeat direction="forward"/></barline>';
+  const skipped = '<barline location="left"><ending type="start" number="2"/></barline><forward><duration>1</duration></forward><barline><ending type="stop" number="2"/><repeat direction="backward" times="1"/></barline>';
+  const p = reviewMeasure(reviewAttrs + forward + reviewForward(1)) + reviewMeasure(reviewForward(1), 2) + reviewMeasure('<attributes><time><senza-misura/></time></attributes>' + madeGrace, 3) + reviewMeasure(skipped, 4);
+  const q = reviewMeasure(reviewAttrs + reviewNote) + reviewMeasure(reviewForward(1), 2) + reviewMeasure('<attributes><time><senza-misura/></time></attributes>', 3) + reviewMeasure('<sound tempo="90"><offset>10</offset></sound>' + reviewForward(1), 4);
+  const original = importScoreDocument(reviewScore(p, q)), editor = createScoreEditor(original);
+  const before = await exportScoreMidi(original), result = editor.apply([{ type: 'delete-part', partId: 'P' }], 0).document;
+  assert.deepEqual(events(await exportScoreMidi(result)), events(before).filter(value => value.kind === 'tempo' || value.value === 60));
+  assert.equal(editor.undo(1).xml, original.xml);
+});

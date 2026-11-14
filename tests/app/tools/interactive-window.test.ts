@@ -460,7 +460,7 @@ test('tool MIDI HTTP export preserves safe score diagnostics and redacts unknown
   const { importScoreDocument } = await import('../../../src/score/document.js');
   const { formatUiMessage } = await import('../../../src/i18n/ui-message.js');
   const h = await interactiveWindowFixture(t);
-  const document = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><sound dacapo="yes"/></measure></part></score-partwise>');
+  const document = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><sound fine="3.5"/></measure></part></score-partwise>');
   const draft = await createScoreDraft(h.directory, h.session.id, { id: 'export_diagnostic', document, projectKey: 'fixture' });
   const config = JSON.parse((await (await fetch(h.bridge.url)).text()).match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
   const channel = await connect(h.bridge.url, config.instanceId); t.after(() => channel.socket.close()); await channel.call('state');
@@ -470,7 +470,7 @@ test('tool MIDI HTTP export preserves safe score diagnostics and redacts unknown
   const request = () => fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }) });
   const response = await request(); assert.equal(response.status, 400); assert.match(response.headers.get('content-type')!, /application\/json/);
   const body = await response.json() as { error: import('../../../src/i18n/ui-message.js').UiMessage };
-  assert.equal(formatUiMessage(body.error), 'Part Flute (P), measure A: MIDI export cannot render Da capo (D.C.). Export MusicXML to preserve the score.');
+  assert.equal(formatUiMessage(body.error), 'Part Flute (P), measure A, beat offset 0: This Fine duration (3.5) is not yet supported. Export MusicXML to preserve it.');
   const wrong = new URL(url); wrong.searchParams.set('token', 'wrong');
   assert.equal((await fetch(wrong, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }) })).status, 403);
   t.mock.method(h.state.scores, 'exportMidi', async () => { throw new Error('private key=secret /users/private'); });

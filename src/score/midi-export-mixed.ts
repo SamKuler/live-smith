@@ -231,7 +231,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     const on = event(note.start, true), off = event(note.end, false);
     track.events.push(on, off); track.notes.push({ on, off, groupId: `xml:${note.part}`, sourceId: note.logicalId, partId: note.part });
   }
-  const expanded = xml.itinerary.length !== xml.clock.intervals.length || xml.itinerary.some((step, i) => step.intervalIndex !== i || step.pass !== 1);
+  const expanded = xml.runs.length !== 1 || !xml.runs[0]!.start.equals(0) || !xml.runs[0]!.end.equals(xml.clock.scoreEnd) || xml.itinerary.terminal.reason !== 'end';
   const clipGroups = new Set(score.groups.filter(group => group.kind === 'clip').map(group => group.id));
   if (!tracks.size && clipGroups.size) trackFor('clip:silent');
   for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });

@@ -4,40 +4,53 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { playbackPasses } from './global-controls.js';
 import type { indexMusicXml } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
+import { comparePlaybackPoints, playbackContains, type PlaybackPoint, type PlaybackVisit, type PlaybackItinerary } from './playback-itinerary.js';
 
-/** State before a nonsequential occurrence uses the last applicable map for each key. */
-export function restoredPlaybackMaps<T extends { at: Fraction; key: string; pass?: number[] | undefined;intervalIndex?:number }>(maps: readonly T[], start: Fraction, pass: number,intervalIndex=0): Map<string, T> {
-  const restored = new Map<string, T>();
-  for (const map of maps) if ((map.at.compare(start)<0||map.at.equals(start)&&(map.intervalIndex??0)<intervalIndex) && (!map.pass || map.pass.includes(pass))) restored.set(map.key, map);
-  return restored;
+export interface PlaybackRun {
+  start: Fraction; end: Fraction; cursor: Fraction; firstInterval: number; lastInterval: number;
+  from: PlaybackPoint; to: PlaybackPoint; visits: PlaybackVisit[];
 }
-
-/** Coalesce adjacent physical intervals so a continuing note retains its single onset. */
-export function playbackRuns(itinerary: readonly { intervalIndex: number; pass: number }[], intervals: MeasureTimeline['intervals']) {
-  const runs: { start: Fraction; end: Fraction; cursor: Fraction; pass: number; firstInterval:number; lastInterval:number }[] = [];
-  let cursor = new Fraction(0);
-  for (const occurrence of itinerary) {
-    const {start,end}=intervals[occurrence.intervalIndex]!;
-    const last=runs.at(-1);
-    if(last&&last.lastInterval+1===occurrence.intervalIndex&&last.end.equals(start)&&last.pass===occurrence.pass){last.end=end;last.lastInterval=occurrence.intervalIndex;}
-    else runs.push({start,end,cursor,pass:occurrence.pass,firstInterval:occurrence.intervalIndex,lastInterval:occurrence.intervalIndex});
-    cursor=cursor.add(end.sub(start));
+export function playbackContext(run: PlaybackRun, point: PlaybackPoint) {
+  let low = 0, high = run.visits.length;
+  while (low < high) { const middle = (low + high) >>> 1; if (comparePlaybackPoints(run.visits[middle]!.from, point) <= 0) low = middle + 1; else high = middle; }
+  return run.visits[Math.max(0, low - 1)]!.context;
+}
+/** A natural endpoint retains only the tail of the final source segment actually visited. */
+export function playbackHasTail(itinerary: PlaybackItinerary, run: PlaybackRun): boolean {
+  return itinerary.terminal.reason === 'end' && run.visits.at(-1)!.exit === 'end' && comparePlaybackPoints(run.to, itinerary.terminal.point) === 0;
+}
+/** Only an executed transfer breaks a physically continuous sustained event. */
+export function playbackRuns(itinerary: PlaybackItinerary) {
+  const runs: PlaybackRun[] = [];
+  for (const visit of itinerary.visits) {
+    const last = runs.at(-1);
+    if (last && last.visits.at(-1)!.exit === 'next' && comparePlaybackPoints(last.to, visit.from) === 0) {
+      last.to = visit.to; last.end = visit.to.at; last.lastInterval = visit.to.intervalIndex; last.visits.push(visit);
+    } else runs.push({ start: visit.from.at, end: visit.to.at, cursor: visit.cursor, firstInterval: visit.from.intervalIndex, lastInterval: visit.to.intervalIndex, from: visit.from, to: visit.to, visits: [visit] });
   }
   return runs;
 }
-
-/** Each original event is visited once per continuous traversal, including zero-time grace anchors. */
-export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: readonly { intervalIndex: number; pass: number }[]) {
-  const ordinals=new Map<string,number>(),notes=[...index.notes.values()];let count=0;
-  const runs=playbackRuns(itinerary,clock.intervals);
-  return runs.flatMap((run,runIndex)=>notes.flatMap(source=>{
-    const only=playbackPasses(source.element.getAttribute('time-only'));if(only&&!only.includes(run.pass))return [];
-    const measure=clock.measureMap.get(JSON.stringify([source.view.partId,source.view.measureIndex]))!;
-    const at=clock.at(measure,new Fraction(source.view.at)),end=at.add(source.view.duration);
-    const owner=clock.intervalAt(measure,at)!;
-    if(source.view.grace ? owner<run.firstInterval||owner>run.lastInterval : end.compare(run.start)<=0||at.compare(run.end)>=0)return [];
-    if(++count>MAX_STANDARD_MIDI_EVENTS)throw new ScoreError('unsupported-musicxml','Expanded score exceeds the MIDI event processing budget.');
-    const ordinal=ordinals.get(source.view.id)??0;ordinals.set(source.view.id,ordinal+1);
-    return [{source,start:run.cursor.add((at.compare(run.start)<0?run.start:at).sub(run.start)),end:run.cursor.add((end.compare(run.end)>0?run.end:end).sub(run.start)),part:source.view.partId,pass:run.pass,ordinal,runIndex}];
+export function restoredPlaybackMaps<T extends { at: Fraction; key: string; pass?: number[] | undefined; intervalIndex?: number; part: string; measure: number; element?: import('@xmldom/xmldom').Element }>(maps: readonly T[], run: PlaybackRun, itinerary: PlaybackItinerary, clock: MeasureTimeline): T[] {
+  const restored = new Map<string, { point: PlaybackPoint; values: T[] }>();
+  for (const map of maps) {
+    const measure = clock.measureMap.get(JSON.stringify([map.part, map.measure]))!, point = itinerary.point(measure, map.at, map.element);
+    if (comparePlaybackPoints(point, run.from) >= 0 || !itinerary.applies(map.pass, point, playbackContext(run, point))) continue;
+    const prior = restored.get(map.key), later = prior ? point.at.compare(prior.point.at) || point.phase - prior.point.phase : 1;
+    if (later > 0) restored.set(map.key, { point, values: [map] }); else if (later === 0) prior!.values.push(map);
+  }
+  return [...restored.values()].flatMap(value => value.values);
+}
+/** Each source event keeps an ordinal independent of its written tie fragments. */
+export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: PlaybackItinerary) {
+  const ordinals = new Map<string, number>(), notes = [...index.notes.values()]; let count = 0;
+  return playbackRuns(itinerary).flatMap((run, runIndex) => notes.flatMap(source => {
+    const measure = clock.measureMap.get(JSON.stringify([source.view.partId, source.view.measureIndex]))!;
+    const at = clock.at(measure, new Fraction(source.view.at)), end = at.add(source.view.duration), point = itinerary.point(measure, at, source.element);
+    const context = playbackContext(run, point), pass = itinerary.pass(point, context);
+    if (!itinerary.applies(playbackPasses(source.element.getAttribute('time-only')), point, context)) return [];
+    if (source.view.grace ? !playbackContains(run, point) : end.compare(run.start) <= 0 || at.compare(run.end) >= 0) return [];
+    if (++count > MAX_STANDARD_MIDI_EVENTS) throw new ScoreError('unsupported-musicxml', 'Expanded score exceeds the MIDI event processing budget.');
+    const ordinal = ordinals.get(source.view.id) ?? 0; ordinals.set(source.view.id, ordinal + 1);
+    return [{ source, start: run.cursor.add((at.compare(run.start) < 0 ? run.start : at).sub(run.start)), end: run.cursor.add((end.compare(run.end) > 0 ? run.end : end).sub(run.start)), part: source.view.partId, pass, ordinal, runIndex }];
   }));
 }

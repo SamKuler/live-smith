@@ -6,6 +6,7 @@ import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { deriveXmlPlayback } from './midi-export.js';
+import { playbackContext, playbackHasTail } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, playbackPasses } from './global-controls.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
 
@@ -81,12 +82,12 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
     const data = kind === 0xc0 || kind === 0xd0 ? [0] : kind === 0xe0 ? [0, 64] : kind === 0xb0 && [0, 32, 7, 10, 64, 66, 67].includes(event.data[0]!) ? [event.data[0]!, event.data[0] === 7 ? 100 : event.data[0] === 10 ? 64 : 0] : undefined;
     return data ? { ...value, event: { ...event, data } } : undefined;
   };
-  const identity = xml.itinerary.length === xml.clock.intervals.length && xml.itinerary.every((value, index) => value.intervalIndex === index && value.pass === 1);
+  const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
   let count = 0;
   const checkpoint = async () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); if (count % 256 === 0) await yieldToHost(signal); };
   for (const [traversal, run] of xml.runs.entries()) {
     await yieldToHost(signal);
-    const final = traversal === xml.runs.length - 1 && run.end.equals(xml.clock.scoreEnd);
+    const final = playbackHasTail(xml.itinerary, run);
     const contains = (value: PlaybackEvent) => value.at.compare(run.start) >= 0 && (value.at.compare(run.end) < 0 || final && value.at.compare(run.end) >= 0 || run.start.equals(run.end) && value.at.equals(run.start));
     const copy = (value: PlaybackEvent, at = value.at, order = value.order): PlaybackEvent => ({ ...value, event: { ...value.event, id: `${value.event.id}@${traversal}` }, at: xml.mapTime(run.cursor.add(at.sub(run.start)), true), traversal, intervalIndex: run.firstInterval, order });
     if (traversal) {
@@ -98,7 +99,8 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
       }
       // Opaque device messages have no portable inverse or default state.
       const lastRun = xml.runs[traversal - 1]!;
-      if (!lastRun.end.equals(run.start) && chronological.some(value => value.event.kind === 'sysex' && value.at.compare(run.start) >= 0 && value.at.compare(lastRun.end) < 0)) {
+      const lower = lastRun.end.compare(run.start) < 0 ? lastRun.end : run.start, upper = lastRun.end.compare(run.start) > 0 ? lastRun.end : run.start;
+      if (!lastRun.end.equals(run.start) && chronological.some(value => value.event.kind === 'sysex' && value.at.compare(lower) >= 0 && value.at.compare(upper) < 0)) {
         throw new ScoreError('unsupported-musicxml', uiMessage('Source {source}, beat {beat}: a playback jump cannot restore opaque MIDI device state.', { source: track.id, beat: run.start.toFraction() }));
       }
       const immediate = new Set(chronological.filter(value => value.at.equals(run.start)).map(value => playbackStateKey(value.event, value.port)));
@@ -116,7 +118,7 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
     for (const note of track.notes) {
       await checkpoint();
       const bindings = bindingNotes.get(JSON.stringify([note.groupId, note.sourceId])) ?? [];
-      const active = bindings.filter(binding => { const only = playbackPasses(binding.element.getAttribute('time-only')); return !only || only.includes(run.pass); });
+      const active = bindings.filter(binding => { const measure = xml.clock.measureMap.get(JSON.stringify([binding.view.partId, binding.view.measureIndex]))!, point = xml.itinerary.point(measure, xml.clock.at(measure, new Fraction(binding.view.at)), binding.element); return xml.itinerary.applies(playbackPasses(binding.element.getAttribute('time-only')), point, playbackContext(run, point)); });
       if (bindings.length && !active.length) continue;
       if (note.off.at.compare(run.start) <= 0 || !final && note.on.at.compare(run.end) >= 0) continue;
       if (final && note.on.at.compare(run.end) >= 0 && !identity) continue;

@@ -41,9 +41,9 @@ test('MIDI export numeric errors translate nested field labels and retain Englis
 
 test('MIDI export identifies the authored part, measure and musical instruction in both locales', async t => {
   const check = formatter(t);
-  check(await exportError('<sound dacapo="yes"/>'),
-    'Part Piano (P1), measure 1: MIDI export cannot render Da capo (D.C.). Export MusicXML to preserve the score.',
-    '分部 Piano (P1) 的第 1 小节包含当前 MIDI 导出尚未支持的 D.C.（从头反复）。请导出 MusicXML 保存完整乐谱。');
+  check(await exportError('<sound fine="3.5"/>'),
+    'Part Piano (P1), measure 1, beat offset 0: This Fine duration (3.5) is not yet supported. Export MusicXML to preserve it.',
+    '分部 Piano (P1) 第 1 小节内偏移 0 拍：Fine 时值 3.5 暂未支持。请导出 MusicXML 保留原始内容。');
   check(await exportError('<sound pan="0"/>'),
     'Part Piano (P1), measure 1: MIDI export cannot render playback attribute pan. Export MusicXML to preserve the score.',
     '分部 Piano (P1) 的第 1 小节包含当前 MIDI 导出尚未支持的 播放属性 pan。请导出 MusicXML 保存完整乐谱。');
@@ -57,7 +57,7 @@ test('MIDI export grace and repeat failures reach the same localized formatter',
   check(await exportError('<note><grace steal-time-following="100"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note>'),
     'Grace borrowing leaves an adjacent note without positive duration.', '装饰音借时后相邻音符的时值不足，请减少借时比例。');
   check(await exportError('<barline location="left"><repeat direction="forward"/></barline>'),
-    'A forward repeat has no closing backward repeat.', '前反复记号缺少对应的后反复记号，请补全反复范围。');
+    'Part Piano (P1), measure 1, beat offset 0: A forward repeat has no closing backward repeat.', '分部 Piano (P1) 第 1 小节内偏移 0 拍：前反复记号缺少对应的后反复记号，请补全反复范围。');
 });
 
 test('mixed source conflicts, unavailable Clip and invalid bindings reach the localized formatter', async t => {
@@ -109,4 +109,31 @@ test('uncertain complete tie ownership uses the existing localized score error b
     check(error, 'The score contains an ambiguous tie source. Export MIDI to preserve its playback.', '乐谱中的延音来源存在歧义。请导出 MIDI 保留演奏结果。');
     return true;
   });
+});
+
+test('navigation errors show standard musical names in the actual localized DOM message', async t => {
+  const check = formatter(t);
+  for (const [attribute, english, chinese] of [['dalsegno', 'Dal segno (D.S.)', 'D.S.（从记号反复）'], ['tocoda', 'To Coda', 'To Coda（跳至尾声）']] as const) {
+    check(await exportError(`<sound ${attribute}="MISSING"/>`),
+      `Part Piano (P1), measure 1, beat offset 0: Playback jump ${english} has no matching named target MISSING.`,
+      `分部 Piano (P1) 第 1 小节内偏移 0 拍：播放跳转 ${chinese} 缺少匹配的命名目标 MISSING。`);
+  }
+});
+
+test('restored map conflicts identify both authored positions in the actual localized DOM message', async t => {
+  const body = (id: string, tempo: number) => `<part id="${id}"><measure number="A"><attributes><divisions>1</divisions></attributes><forward><duration>1</duration></forward>${id === 'P' ? '<sound tocoda="Z" time-only="1"/>' : ''}</measure><measure number="B"><sound tempo="${tempo}"/><forward><duration>1</duration></forward></measure><measure number="C">${id === 'P' ? '<sound coda="Z"/>' : ''}<forward><duration>1</duration></forward></measure></part>`;
+  const document = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part><score-part id="Q"><part-name>Other</part-name></score-part></part-list>${body('P', 60)}${body('Q', 90)}</score-partwise>`);
+  let captured: ScoreError | undefined;
+  await assert.rejects(exportScoreMidi(document), error => { assert.ok(error instanceof ScoreError); captured = error; return true; });
+  formatter(t)(captured!,
+    'Parts contain conflicting simultaneous tempo or meter changes between Part Piano (P), measure B, beat offset 0 and Part Other (Q), measure B, beat offset 0.',
+    '播放速度或拍号存在冲突：分部 Piano (P) 第 B 小节内偏移 0 拍 与 分部 Other (Q) 第 B 小节内偏移 0 拍。');
+});
+
+test('ambiguous target-phase actions name both actual musical declarations in the localized DOM', async t => {
+  const forward = '<forward><duration>1</duration></forward>', measure = (body: string, index: number) => `<measure number="${index}">${index === 1 ? '<attributes><divisions>1</divisions></attributes>' : ''}${body}</measure>`;
+  const document = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part><score-part id="Q"><part-name>Other</part-name></score-part></part-list><part id="P">${measure(forward + '<sound tocoda="Z" time-only="1"/>', 1)}${measure(forward, 2)}${measure('<sound fine="yes" time-only="1"/>' + forward, 3)}</part><part id="Q">${measure(forward, 1)}${measure(forward, 2)}${measure('<sound coda="Z"/>' + forward, 3)}</part></score-partwise>`);
+  let captured: ScoreError | undefined;
+  await assert.rejects(exportScoreMidi(document), error => { assert.ok(error instanceof ScoreError); captured = error; return true; });
+  formatter(t)(captured!, 'Part Other (Q), measure 3, beat offset 0: The order of Coda (Z) and Fine is ambiguous. Other declaration: part Piano (P), measure 3, beat offset 0.', '分部 Other (Q) 第 3 小节内偏移 0 拍：Coda（尾声）（Z） 与 Fine（终止） 的先后顺序尚不明确。 另一处声明位于分部 Piano (P) 第 3 小节内偏移 0 拍。');
 });

@@ -1294,11 +1294,14 @@ test('clipboard validation errors reach the embedded score in Chinese and a late
   await paste(); await waitForCondition(() => editor.getState().workspace.document.revision === 1);
 });
 
-test('both authored SDK and component menu MIDI exports display the safe localized HTTP diagnostic', async t => {
+for (const [instruction, expected] of [
+  ['fine="3.5"', '分部 Flute (P) 第 A 小节内偏移 0 拍：Fine 时值 3.5 暂未支持。请导出 MusicXML 保留原始内容。'],
+  ['dalsegno="MISSING"', '分部 Flute (P) 第 A 小节内偏移 0 拍：播放跳转 D.S.（从记号反复） 缺少匹配的命名目标 MISSING。'],
+] as const) test(`both authored SDK and component menu MIDI exports display the safe localized HTTP diagnostic: ${instruction}`, async t => {
   const { fixture, dom, errors } = await setup(t, true, 'transform');
   const { createScoreDraft, readScoreDraft } = await import('../../../src/storage/score-drafts.js');
   const { importScoreDocument } = await import('../../../src/score/document.js');
-  const document = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><attributes><divisions>1</divisions></attributes><sound dacapo="yes"/><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>');
+  const document = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Flute</part-name></score-part></part-list><part id="P"><measure number="A"><attributes><divisions>1</divisions></attributes><sound ${instruction}/><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>`);
   const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'export_diagnostic', document, projectKey: 'fixture' });
   const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
   const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
@@ -1310,7 +1313,6 @@ test('both authored SDK and component menu MIDI exports display the safe localiz
     try { const response = await fetch(new URL(url, fixture.bridge.url), { ...init, signal: controller.signal, headers: { ...init.headers, Origin: new URL(fixture.bridge.url).origin } }); responses.push(response.status); return response; }
     finally { init.signal?.removeEventListener('abort', cancel); }
   } });
-  const expected = '分部 Flute (P) 的第 A 小节包含当前 MIDI 导出尚未支持的 D.C.（从头反复）。请导出 MusicXML 保存完整乐谱。';
   await assert.rejects(editor.export('midi', 0), error => { assert.equal((error as Error).message, expected); return true; });
   const component = editor.element as HTMLIFrameElement, view = component.contentDocument!;
   await waitForCondition(() => [...view.querySelectorAll('button')].some(button => button.textContent === 'MIDI'));
