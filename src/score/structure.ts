@@ -7,15 +7,18 @@ import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
+  return edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
 }
 
-type Group = { number: string; start: Element; stop: Element; members: string[]; startOrder: number; stopOrder: number };
-function groups(list: Element): Group[] {
+export type Group = { number: string; start: Element; stop: Element; members: string[]; startOrder: number; stopOrder: number };
+export function groups(list: Element, allowExtensions = false): Group[] {
   const active = new Map<string, Omit<Group, 'stop' | 'stopOrder'>>(), result: Group[] = [];
   for (const [index, node] of childElements(list).entries()) {
     if (node.namespaceURI !== list.namespaceURI && node.localName !== 'part-group') continue;
-    if (node.namespaceURI !== list.namespaceURI || !['score-part', 'part-group'].includes(node.localName!)) fail('The part list contains an unsupported boundary element.');
+    if (node.namespaceURI !== list.namespaceURI || !['score-part', 'part-group'].includes(node.localName!)) {
+      if (allowExtensions) continue;
+      fail('The part list contains an unsupported boundary element.');
+    }
     if (node.localName === 'score-part') {
       for (const group of active.values()) group.members.push(node.getAttribute('id')!);
       continue;
@@ -80,6 +83,7 @@ function reorder(document: Document, ids: string[]): void {
 }
 
 export function applyStructureEdit(document: Document, edit: ScoreStructureEdit): ScorePosition | void {
+  if (edit.type === 'delete-part') throw new Error('Delete part must be coordinated with score sources.');
   if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit); }
   if (edit.type === 'reorder-parts') return reorder(document, edit.partIds);
   const list = child(document.documentElement!, 'part-list')!;

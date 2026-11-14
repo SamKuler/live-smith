@@ -280,6 +280,11 @@ export async function createScoreWindowState(options: {
   async function openCapture(capture: ScoreClipCapture, forceNew: boolean, authority?: () => void) {
     authority?.();
     if (!forceNew) {
+      const currentRecord = await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey });
+      authority?.();
+      if (currentRecord && isDeepStrictEqual(currentRecord.baseline.identity, capture.baseline.identity)) {
+        await live!.attach(summary.id, currentRecord, capture); return;
+      }
       const savedDrafts = await listScoreDrafts(storageDirectory, sessionId);
       const currentDraft = savedDrafts.find(draft => draft.id === summary.id);
       for (const draft of [...(currentDraft ? [currentDraft] : []), ...savedDrafts.filter(draft => draft.id !== summary.id)]) {

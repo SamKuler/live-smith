@@ -285,3 +285,9 @@ test('direction offsets affect playback only with sound=yes and child sound offs
     assert.deepEqual(events.map(event=>event.q),[expected]);
   }
 });
+
+test('simultaneous pedal controls retain source attribute ordering', async () => {
+  const document=score(measure(attributes+'<sound sostenuto-pedal="yes" damper-pedal="no" soft-pedal="50"/>'+note()));
+  const result=decode(await exportScoreMidi(document));
+  assert.deepEqual(result.events.filter(event=>event.type==='controller').map(event=>[event.controllerType,event.value]),[[66,127],[64,0],[67,64]]);
+});

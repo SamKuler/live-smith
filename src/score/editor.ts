@@ -1,3 +1,6 @@
+import { mixedXmlParts } from './mixed-parts.js';
+import { projectedMeterMaps } from './meter-projection.js';
+import { deleteScorePart } from './delete-part.js';
 import { applyStructureEdit, isStructureEdit } from './structure.js';
 import { parseScoreEdits } from './commands.js';
 import { prepareScoreClipboard, selectScoreClipboard } from './clipboard-fragment.js';
@@ -48,13 +51,36 @@ export function createScoreEditor(initial: ScoreDocument) {
           ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next, group.routing === 'part')
           : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
       });
-      const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, new Map(working.defaults.map(value => [value.partId, value.groupId])));
+      const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
+      const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults);
       let hasFeedback = false;
       let annotationSelection: string | undefined;
       const removedNoteIds = new Set<string>();
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of parseScoreEdits(edits)) {
         if (isStructureEdit(edit)) {
+          if (edit.type === 'delete-part') {
+            const baseline = working.meterProjections?.find(value => value.partId === edit.partId);
+            const currentMeters = baseline ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
+            const projectedMeter = !!baseline && !!currentMeters && JSON.stringify(currentMeters.get(edit.partId)) === JSON.stringify(baseline.changes);
+            sourceTransaction.structure(next, bindings => {
+              const bound = working.groups.length ? new Set(bindings.keys()) : new Set<string>();
+              const parts = working.groups.length ? mixedXmlParts(indexMusicXml(next), bindings, working.groups, defaults).parts : undefined;
+              deleteScorePart(next, edit.partId, bound, parts, projectedMeter);
+            });
+            defaults.delete(edit.partId);
+            working.defaults = working.defaults.filter(value => value.partId !== edit.partId);
+            if (working.meterProjections) working.meterProjections = working.meterProjections.filter(value => value.partId !== edit.partId);
+            for (const group of working.groups) if (group.kind === 'midi') {
+              const position = group.parts.findIndex(value => value.partId === edit.partId);
+              if (position >= 0) group.parts.splice(position, 1);
+            }
+            if (effect.cursor?.partId === edit.partId) { const { cursor: _cursor, ...rest } = effect; effect = rest; }
+            const remaining = indexMusicXml(next);
+            effect = { ...effect, selection: effect.selection.filter(id => remaining.notes.has(id)) };
+            if (annotationSelection && !remaining.annotations.annotations.some(value => value.view.id === annotationSelection) && !remaining.annotations.directions.some(value => value.view.id === annotationSelection)) annotationSelection = undefined;
+            continue;
+          }
           const cursor = applyStructureEdit(next, edit);
           if (cursor) { hasFeedback = true; annotationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
           continue;

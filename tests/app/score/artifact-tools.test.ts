@@ -285,7 +285,7 @@ test('model part inspection and edits share structure fields and revision admiss
   assert.equal(stale.failed, true);
 });
 
-test('model can add a writable score part through the existing revision tool', async t => {
+test('model can add and delete score parts through the immutable revision tool', async t => {
   const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
   const before = JSON.parse((await h.inspect(id, 'parts')).content), referencePartId = before.parts[0].partId;
   const edited = await h.save({ revisionOf: id, expectedRevision: 0, edits: [
@@ -293,6 +293,23 @@ test('model can add a writable score part through the existing revision tool', a
     { type: 'insert-event', position: { partId: 'Added', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 3 } }] } },
   ] });
   assert.equal(edited.failed, undefined, edited.content);
-  const inspection = JSON.parse((await h.inspect(edited.artifacts![0]!.id, 'parts')).content);
+  const addedId = edited.artifacts![0]!.id;
+  const prior = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, addedId);
+  const inspection = JSON.parse((await h.inspect(addedId, 'parts')).content);
   assert.equal(inspection.parts[1].partId, 'Added');
+  const deleted = await h.save({ revisionOf: addedId, expectedRevision: prior.document.revision, edits: [{ type: 'delete-part', partId: referencePartId }] });
+  assert.equal(deleted.failed, undefined, deleted.content);
+  const deletedId = deleted.artifacts![0]!.id;
+  const result = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, deletedId);
+  const view = inspectScoreDocument(result.document);
+  assert.deepEqual(view.parts.map(part => part.id), ['Added']);
+  assert.ok(view.notes.some(note => note.partId === 'Added' && note.kind === 'pitched' && note.midiPitch === 48));
+  assert.equal(result.document.revision, prior.document.revision + 1);
+  assert.deepEqual(result.artifact.version, { groupId: id, number: 3, derivedFromId: addedId });
+  assert.deepEqual((await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, addedId)).document, prior.document);
+  const versions = await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId);
+  const rejected = await h.save({ revisionOf: deletedId, expectedRevision: result.document.revision, edits: [{ type: 'delete-part', partId: 'Added' }] });
+  assert.equal(rejected.failed, true);
+  assert.deepEqual(await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId), versions);
+  assert.deepEqual(await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, deletedId), result);
 });

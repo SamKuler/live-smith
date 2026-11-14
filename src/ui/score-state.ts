@@ -48,6 +48,7 @@ export interface ScoreLiveView {
   linked: boolean;
   canChoose: boolean;
   canLink?: boolean;
+  canReadSource?: boolean;
   source?: { clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
   preview?: { token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };

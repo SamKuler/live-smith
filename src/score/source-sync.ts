@@ -12,6 +12,7 @@ export interface SourceOperations<Source> {
   setTarget(source: Source, target: { partId: string; pitch: number }): void;
   reshape(source: Source, before: SourceSpan | undefined, after: SourceSpan): void;
   remove(source: Source): void;
+  rebase(source: Source, before: SourceSpan, after: SourceSpan): void;
 }
 interface SourceHandle { groupId: string; value: unknown }
 export interface SourceBackend<Result> {
@@ -21,6 +22,7 @@ export interface SourceBackend<Result> {
   setTarget(source: SourceHandle, target: { partId: string; pitch: number }): void;
   reshape(source: SourceHandle, before: SourceSpan | undefined, after: SourceSpan): void;
   remove(source: SourceHandle): void;
+  rebase(source: SourceHandle, before: SourceSpan, after: SourceSpan): void;
   finish(bindings: Map<string, SourceHandle>): Result;
 }
 export function sourceBackend<Source, Result>(groupId: string, initial: Map<string, Source[]>, operations: SourceOperations<Source>,
@@ -35,6 +37,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
     setTarget: (source, target) => operations.setTarget(source.value as Source, target),
     reshape: (source, before, after) => operations.reshape(source.value as Source, before, after),
     remove: source => operations.remove(source.value as Source),
+    rebase: (source, before, after) => operations.rebase(source.value as Source, before, after),
     finish: bindings => finish(new Map([...bindings].filter(([, source]) => source.groupId === groupId).map(([id, source]) => [id, [source.value as Source]]))),
   };
 }
@@ -127,6 +130,20 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         }
       }
       prune(); return effect;
+    },
+    structure(document: Document, mutate: (bound: ReadonlyMap<string, string>) => void) {
+      const beforeIndex = indexMusicXml(document);
+      const ids = new Map([...active].map((source, i) => [source, String(i)]));
+      const sourceBindings = () => [...bindings].map(([noteId, source]) => ({ noteId, sourceIds: [ids.get(source)!] }));
+      const before = sourceSpans(sourceBindings(), beforeIndex);
+      mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])));
+      const afterIndex = reconcile(document); prune(); pitchIdentity = undefined;
+      const after = sourceSpans(sourceBindings(), afterIndex);
+      for (const source of active) {
+        const id = ids.get(source)!;
+        const old = before.get(id), next = after.get(id);
+        if (old && next) byGroup.get(source.groupId)!.rebase(source, old, next);
+      }
     },
     finish() { return backends.map(backend => backend.finish(bindings)); },
   };

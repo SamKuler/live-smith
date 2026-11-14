@@ -7,6 +7,7 @@ import { throwIfAborted } from '../runtime/host.js';
 import { exportClipMidi } from './clip-midi-export.js';
 import { indexMusicXml } from './index.js';
 import { exportXmlScoreMidi, type MixedXmlContext } from './midi-export.js';
+import { mixedXmlParts } from './mixed-parts.js';
 import { midiTickGrid } from './midi-tick-grid.js';
 import { parseMidiPerformance, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -22,15 +23,7 @@ export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: {
   const validated = snapshotScoreDocument(document);
   if (validated.version !== 2) return fail('Mixed MIDI export requires a grouped score.');
   const targetXml = parseMusicXml(validated.xml), index = indexMusicXml(targetXml), excluded = new Set(validated.bindings.map(value => value.noteId));
-  const unboundParts = new Set([...index.notes.values()].filter(note => !excluded.has(note.view.id) && note.view.kind !== 'rest').map(note => note.view.partId));
-  const xmlParts = new Set(unboundParts);
-  for (const binding of validated.bindings) {
-    const group = validated.groups.find(value => value.id === binding.source.groupId);
-    if (!group?.routing) continue;
-    const part = index.notes.get(binding.noteId)!.view.partId, defaultId = validated.defaults.find(value => value.partId === part)?.groupId;
-    const owner = validated.groups.find(value => value.id === defaultId);
-    if (!(owner?.kind === 'midi' && !owner.routing)) xmlParts.add(part);
-  }
+  const { parts: xmlParts, unboundParts } = mixedXmlParts(index, new Map(validated.bindings.map(value => [value.noteId, value.source.groupId])), validated.groups, new Map(validated.defaults.map(value => [value.partId, value.groupId])));
   const mixed: MixedXmlContext = { excluded, parts: xmlParts };
   const xmlBytes = await exportXmlScoreMidi(validated, options, mixed);
   const xmlState = parseMidiPerformance(xmlBytes, options), maps: MapValue[] = [], tracks: Timed[][] = [];

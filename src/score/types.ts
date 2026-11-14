@@ -98,6 +98,7 @@ export interface ScoreEventTransform {
   pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
 }
 export type ScoreStructureEdit =
+  | { type: 'delete-part'; partId: string }
   | { type: 'add-part'; partId: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; referencePartId: string }
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }

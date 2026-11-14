@@ -57,10 +57,17 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   let status: ScoreLiveView['status'] = 'offline', error: UiMessage | undefined;
   let preparing: AbortController | undefined;
   let preview: { token: string; revision: number; previews: AgentActionPreview[]; assertCurrent(): void } | undefined;
-  let latest: { draftId: string; document: ScoreDocument; grant: { assertCurrent(): void }; assertCurrent(): void } | undefined;
+  let latest: { draftId: string; document: ScoreDocument; targetPartId: string; grant: { assertCurrent(): void }; assertCurrent(): void } | undefined;
   let active: { controller: AbortController; started: boolean; work: Promise<void> } | undefined;
   const choices = new Map<string, MidiClip<'1.0.0'>>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
+  const targets = new Map<string, string | null>();
+  let targetPartId: string | undefined;
+  function targetAvailable(document: ScoreDocument): boolean {
+    if (!record || !targetPartId) return false;
+    try { return resolveLinkedPart(document, record.targetGroupId ?? 'legacy-clip', targetPartId) === targetPartId; }
+    catch { return false; }
+  }
   const notify = () => input.changed();
   function stop() {
     grant = undefined; latest = undefined; preview = undefined; preparing?.abort();
@@ -69,7 +76,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     notify();
   }
   function retireSet() {
-    setRetired = true; stop(); binding = undefined; capturedDrafts.clear(); status = 'conflict';
+    setRetired = true; stop(); binding = undefined; capturedDrafts.clear(); targets.clear(); targetPartId = undefined; status = 'conflict';
     error = uiMessage('The Live Set changed. Import the Clip from the current Set again.'); notify();
   }
   function assertBinding() {
@@ -78,14 +85,23 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     try { return readBoundScoreClip(context, binding); }
     catch (reason) { stop(); throw reason; }
   }
-  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return capture.targetGroupId === (saved.targetGroupId ?? 'legacy-clip') && capture.targetPartId === resolveLinkedPart(capture.document, capture.targetGroupId, saved.targetPartId) && isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
+  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
   function view(): ScoreLiveView {
+    const readable = Boolean(binding && !closed && !setRetired && draftId === input.current().draftId);
     return { status, linked: Boolean(grant), canChoose: Boolean(track) && !closed && !setRetired,
-      ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: Boolean(binding) } : {}),
+      ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: readable && targetAvailable(input.current().document()), canReadSource: readable } : {}),
       ...(error ? { error } : {}), ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}) };
   }
   async function attach(id: string, saved: ScoreLiveRecord | undefined, capture?: ScoreClipCapture) {
-    stop(); draftId = id; record = saved; binding = undefined; error = undefined;
+    stop(); draftId = id; record = saved; binding = undefined; error = undefined; targetPartId = undefined;
+    if (saved) {
+      if (!targets.has(id)) {
+        let target = saved.targetPartId;
+        if (!target) { try { target = resolveLinkedPart(input.current().document(), saved.targetGroupId ?? 'legacy-clip'); } catch { /* Historical target is unknown. */ } }
+        targets.set(id, target ?? null);
+      }
+      targetPartId = targets.get(id) ?? undefined;
+    }
     if (!setRetired && !capture && saved) {
       const known = capturedDrafts.get(id);
       if (known) { try { readBoundScoreClip(context, known); binding = known; } catch { /* A new explicit capture can restore this source. */ } }
@@ -139,9 +155,10 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (!authority) { stop(); return; }
     try { authority(); } catch { return; }
     preview = undefined;
-    if (!grant || !binding || !record || draftId !== input.current().draftId) return;
+    if (record && draftId === input.current().draftId && !targetAvailable(document)) { stop(); return; }
+    if (!grant || !binding || !record || !targetPartId || draftId !== input.current().draftId) return;
     grant.assertCurrent();
-    latest = { draftId, document, grant, assertCurrent: authority };
+    latest = { draftId, document, targetPartId, grant, assertCurrent: authority };
     if (active && !active.started) active.controller.abort();
     status = 'pending'; error = undefined; notify(); pump();
   }
@@ -165,7 +182,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         readBoundScoreClip(context, ownedBinding);
       };
       assertCurrent();
-      const candidateSources = await projectLinkedClip(candidate.document, saved.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidate.document, saved.targetGroupId ?? 'legacy-clip', saved.targetPartId), controller.signal);
+      const candidateSources = await projectLinkedClip(candidate.document, saved.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidate.document, saved.targetGroupId ?? 'legacy-clip', candidate.targetPartId), controller.signal);
       assertCurrent();
       const action = deriveScoreClipEditAction('score-window', saved.baseline.sourceRevision, saved.baseline.sources, candidateSources);
       if (!action.changes.length) {
@@ -246,10 +263,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (active) throw problem('Wait for the current Live score operation to finish.');
     const current = input.current();
     if (!current.saved || !record || !binding || record.pending || record.receipts.some(receipt => !receipt.eventRecorded)) throw problem('Check the previous Live score operation before syncing again.');
+    if (!targetAvailable(current.document())) throw problem('The linked score part cannot be identified. Capture the Clip again.');
     const observed = assertBinding();
     if (!scoreClipSnapshotMatches(observed, record.baseline.snapshot, record.baseline.sources)) { status = 'conflict'; notify(); throw problem('The source Clip notes changed in Live. Reconcile the draft with Live before applying it.'); }
     const candidateDocument = current.document(), savedRecord = record, owned = binding;
-    const candidateSources = await projectLinkedClip(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', savedRecord.targetPartId));
+    const candidateSources = await projectLinkedClip(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', targetPartId));
     await session(); authority();
     if (record !== savedRecord || binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
     const latestObserved = assertBinding();

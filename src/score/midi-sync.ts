@@ -59,6 +59,11 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
         endTick: roundTick(new Fraction(after.end).mul(ppq).add(source.endResidual)) };
     },
     remove(source) { source.current = undefined; },
+    rebase(source, before, after) {
+      const ppq = backing.performance.ticksPerQuarterNote;
+      source.startResidual = source.startResidual.add(new Fraction(before.start).sub(after.start).mul(ppq));
+      source.endResidual = source.endResidual.add(new Fraction(before.end).sub(after.end).mul(ppq));
+    },
   };
   return sourceBackend(groupId, bindings, operations, (finalBindings): MidiScoreBacking => {
       const edits: MidiPerformanceEdit[] = [], inserted: SourceNote[] = [];

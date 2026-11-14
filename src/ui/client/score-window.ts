@@ -109,15 +109,15 @@ function updateControls() {
   published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
-  liveActions.hidden = !live?.canChoose && !live?.canLink;
-  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canLink;
+  liveActions.hidden = !live?.canChoose && !live?.canReadSource;
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource;
   linkLive.hidden = !live?.source; linkLive.disabled = !connected || !live?.canLink || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
   const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
   liveState.hidden = !live?.source;
   liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : '';
   liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
-  checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !live?.canLink || closing;
+  checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !live?.canReadSource || closing;
   liveReview.hidden = !live?.preview;
   if (live?.preview && live.preview.token !== previewToken) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));

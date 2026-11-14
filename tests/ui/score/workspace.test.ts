@@ -17,7 +17,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
-  let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
+  let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const view = factory({ initial: snapshot(), actions: {
@@ -27,6 +27,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
         if (failure) throw new Error('Rejected');
         const result = editor.apply(JSON.parse(JSON.stringify(edits)), revision);
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
+        await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
         return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}) } } : {}) };
       } catch (reason) { throw new dom.window.Error((reason as Error).message); }
@@ -58,7 +59,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, snapshot, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, snapshot, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -1381,4 +1382,100 @@ test('cancelled transform gesture accepts its document without selecting its cop
   transform.commit(ticket, { partId: 'P1', measureIndex: 1, offset: '2', staff: 1, pitchIntent: 'preserve' }); h.view.cancelDraft();
   const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus(); release(); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 1); assert.deepEqual([...h.view.selection()], before); assert.equal(h.dom.window.document.activeElement, outside);
+});
+
+test('delete part preserves surviving selection and supports one undo and redo', async t => {
+  const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: '', clef: 'treble' }, { id: 'P2', name: '', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, doc); await h.view.whenIdle();
+  const notes = inspectScoreDocument(doc).notes; await h.clickNote(notes[0]!.id);
+  h.control('Delete part…').click();
+  const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!;
+  assert.equal(select.value, 'P1'); assert.notEqual(select.options[1]!.textContent, select.options[2]!.textContent);
+  select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  select.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  assert.equal(h.calls.length, 0);
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'delete-part', partId: 'P2' }]);
+  assert.deepEqual([...h.view.selection()], [notes[0]!.id]); assert.equal(h.control('Delete part…').disabled, true);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 2);
+  h.control('Redo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 1);
+});
+
+test('delete part stale reload retains a present target and closes for an absent target', async t => {
+  const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }, { id: 'P3', name: 'C', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
+  const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!;
+  assert.equal(select.value, ''); select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.editor.apply([{ type: 'delete-part', partId: 'P3' }], h.editor.documentView().revision); h.view.update(h.snapshot());
+  assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
+  h.control('Reload part fields').click(); assert.equal(select.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, false);
+  h.editor.apply([{ type: 'delete-part', partId: 'P2' }], h.editor.documentView().revision); h.view.update(h.snapshot());
+  h.control('Reload part fields').click(); assert.equal(h.view.element.querySelector('select[name=delete-part]'), null); assert.equal(h.calls.length, 0);
+});
+
+for (const mode of ['cancel', 'readonly', 'dispose'] as const) test(`late delete part result after ${mode} retains canonical state and external focus`, async t => {
+  const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes[0]!; await h.clickNote(note.id);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  h.control('Delete part…').click(); const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click();
+  const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus();
+  if (mode === 'cancel') h.view.cancelDraft(); else if (mode === 'readonly') h.view.setReadOnly(true); else h.view.dispose();
+  release(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 1); assert.equal(h.dom.window.document.activeElement, outside);
+  assert.equal(h.view.element.querySelector('select[name=delete-part]'), null);
+  if (mode !== 'dispose') assert.deepEqual([...h.view.selection()], [note.id]);
+});
+
+test('delete part rejection retains target and language changes preserve the draft', async t => {
+  const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, doc); await h.view.whenIdle(); h.control('Delete part…').click();
+  const select = h.view.element.querySelector<HTMLSelectElement>('select[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); h.view.update(h.snapshot()); assert.equal(select.value, 'P2');
+  h.reject(); h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click(); await h.view.whenIdle();
+  assert.equal(select.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, false);
+});
+
+test('workspace distinguishes absent feedback from an explicit empty selection', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  h.view.update(h.snapshot()); assert.deepEqual([...h.view.selection()], [note.id]);
+  h.view.update({ ...h.snapshot(), edit: { selection: [] } }); assert.deepEqual([...h.view.selection()], []);
+});
+
+test('deleting a tempo owning part retains the migrated annotation selection', async t => {
+  const base = createScoreDocument({ title: 'Tempo', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const doc = importScoreDocument(base.xml.replace('</attributes>', '</attributes><direction><direction-type><metronome id="tempo-migrate"><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type></direction>'));
+  const h = harness(t, doc); await h.view.whenIdle(); await chooseAnnotation(h, 'tempo-migrate');
+  assert.equal(h.decoration().annotationId, 'tempo-migrate'); h.control('Delete part…').click();
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=delete-part]')!.value, 'P1');
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).annotations.find(value => value.id === 'tempo-migrate')?.position.partId, 'P2');
+  assert.equal(h.decoration().annotationId, 'tempo-migrate');
+});
+
+test('same revision replacement requires reload for present and absent delete targets', async t => {
+  const base = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }, { id: 'P3', name: 'C', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, base); await h.view.whenIdle(); h.control('Delete part…').click();
+  const select = h.view.element.querySelector<HTMLSelectElement>('[name=delete-part]')!; select.value = 'P2'; select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  const changed = { ...h.snapshot(), document: { ...base, xml: base.xml.replace('<part-name>A</part-name>', '<part-name>Changed</part-name>') } };
+  h.view.update(changed); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
+  h.control('Reload part fields').click(); assert.equal(select.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, false);
+  const external = createScoreEditor(changed.document); external.apply([{ type: 'delete-part', partId: 'P2' }], changed.document.revision);
+  h.view.update({ ...changed, document: { ...external.documentView(), revision: changed.document.revision } });
+  assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.disabled, true);
+  h.control('Reload part fields').click(); assert.equal(h.view.element.querySelector('[name=delete-part]'), null); assert.equal(h.calls.length, 0);
+});
+
+test('broadcast before a cancelled delete reply clears invalid selection and cursor without stealing focus', async t => {
+  const doc = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'A', clef: 'treble' }, { id: 'P2', name: 'B', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, doc); await h.view.whenIdle(); const note = inspectScoreDocument(doc).notes.find(value => value.partId === 'P2')!; await h.clickNote(note.id);
+  const reply = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.pushBeforeReply(); h.control('Delete part…').click();
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=delete-part]')!.click();
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+  assert.equal(h.editor.snapshot().revision, 1); assert.deepEqual([...h.view.selection()], []);
+  assert.equal(h.view.element.querySelector<HTMLDetailsElement>('.score-position')!.hidden, true);
+  h.view.cancelDraft(); const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus(); reply.resolve(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('[name=delete-part]'), null); assert.deepEqual([...h.view.selection()], []);
+  assert.equal(h.view.element.querySelector<HTMLDetailsElement>('.score-position')!.hidden, true); assert.equal(h.dom.window.document.activeElement, outside);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual([...h.view.selection()], [note.id]);
 });

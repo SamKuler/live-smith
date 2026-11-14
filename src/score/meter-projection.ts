@@ -2,6 +2,7 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
 import { indexMusicXml } from './index.js';
+import { measureTimeline } from './measure-timeline.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 
 export interface MeterChange { at: string; numerator: number; denominator: number }
@@ -25,10 +26,7 @@ export function scoreMeterEvent(time: Element): MidiEvent | undefined {
 /** Undefined means the score's meter could not be represented by the MIDI map. */
 export function projectedMeterMaps(xml: string): Map<string, MeterChange[]> | undefined {
   try {
-    const index = indexMusicXml(parseMusicXml(xml)), spans = Array.from({ length: Math.max(...index.view.parts.map(part => part.measures.length)) }, () => new Fraction(0));
-    for (const measure of index.measures) if (measure.span.compare(spans[measure.measureIndex]!) > 0) spans[measure.measureIndex] = measure.span;
-    const starts: Fraction[] = []; let cursor = new Fraction(0);
-    for (const span of spans) { starts.push(cursor); cursor = cursor.add(span); }
+    const index = indexMusicXml(parseMusicXml(xml)), { sourceStarts: starts } = measureTimeline(index);
     const result = new Map(index.view.parts.map(part => [part.id, [] as MeterChange[]]));
     for (const measure of index.measures) for (const entry of measure.entries) {
       if (entry.node.nodeType !== 1) continue;

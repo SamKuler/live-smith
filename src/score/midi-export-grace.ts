@@ -5,23 +5,41 @@ import { ScoreError, type NoteValue } from './types.js';
 import type { IndexedScoreNote } from './index.js';
 import { throwIfAborted } from '../runtime/host.js';
 
-export interface PlayedNote {
-  source: IndexedScoreNote; start: Fraction; end: Fraction; part: string; pass: number;
-  pitch: number | undefined; port: number; channel: number; velocity: number; release: number;
+export interface GraceTimingNote {
+  source: IndexedScoreNote; start: Fraction; end: Fraction; part: string;
+}
+export interface PlayedNote extends GraceTimingNote {
+  pass: number; pitch: number | undefined; port: number; channel: number; velocity: number; release: number;
 }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
-interface Insertion { at: Fraction; duration: Fraction }
-/** Grace timing works in score beats before one shared make-time transformation. */
-export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
-  const lanes = new Map<string, PlayedNote[]>();
+export interface Insertion { at: Fraction; duration: Fraction }
+/** Shared make-time insertions for the actual played note occurrences. */
+export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source' | 'start' | 'part'>[], signal?: AbortSignal): Insertion[] {
+  const result = new Map<string, Insertion>();
+  for (const note of notes) {
+    throwIfAborted(signal);
+    if (!note.source.view.grace) continue;
+    const grace = child(note.source.element, 'grace')!;
+    if (!grace.hasAttribute('make-time')) continue;
+    const duration = new Fraction(grace.getAttribute('make-time')!).div(note.source.divisions);
+    if (duration.compare(0) < 0) fail('Grace playback timing must be nonnegative.');
+    const key = note.start.toFraction(), existing = result.get(key);
+    if (existing && !existing.duration.equals(duration)) fail('Simultaneous grace groups request conflicting make-time durations.');
+    if (!existing) result.set(key, { at: note.start, duration });
+  }
+  return [...result.values()].sort((a, b) => a.at.compare(b.at));
+}
+/** Resolve borrowing and grace durations before applying the shared make-time clock. */
+export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal) {
+  const lanes = new Map<string, GraceTimingNote[]>();
   for (const note of notes) {
     const key = JSON.stringify([note.part, note.source.view.voice, note.source.view.staff]);
     const lane = lanes.get(key) ?? []; lane.push(note); lanes.set(key, lane);
   }
-  const insertions: Insertion[] = [], made = new Map<PlayedNote, Fraction>();
+  const insertions = makeTimeInsertions(notes, signal), made = new Map<GraceTimingNote, Fraction>();
   for (const lane of lanes.values()) {
     lane.sort((a, b) => a.start.compare(b.start));
-    const starts = new Map<string, PlayedNote[]>(), ends = new Map<string, PlayedNote[]>();
+    const starts = new Map<string, GraceTimingNote[]>(), ends = new Map<string, GraceTimingNote[]>();
     for (const note of lane) if (!note.source.view.grace) for (const [map, at] of [[starts, note.start], [ends, note.end]] as const) {
       const key = at.toFraction(), values = map.get(key) ?? []; values.push(note); map.set(key, values);
     }
@@ -47,7 +65,7 @@ export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at
       };
       const make = attribute('make-time'), before = attribute('steal-time-previous'), after = attribute('steal-time-following');
       if (make && (before || after)) fail('A grace group combines make-time and stolen-time playback.');
-      const mainDuration = (values: PlayedNote[]): Fraction => {
+      const mainDuration = (values: GraceTimingNote[]): Fraction => {
         if (!values.length) fail('Grace playback has no adjacent note from which to borrow time.');
         return values.reduce((minimum, value) => value.end.sub(value.start).compare(minimum) < 0 ? value.end.sub(value.start) : minimum, values[0]!.end.sub(values[0]!.start));
       };
@@ -62,7 +80,7 @@ export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at
       for (const note of previous) if (before) note.end = note.end.sub(previousTime);
       for (const note of following) if (!make) note.start = note.start.add(followingTime);
       for (const note of [...previous, ...following]) if (note.end.compare(note.start) <= 0) fail('Grace borrowing leaves an adjacent note without positive duration.');
-      const segments: PlayedNote[][] = [];
+      const segments: GraceTimingNote[][] = [];
       for (const note of group) {
         if (note.source.view.chord && segments.length) segments.at(-1)!.push(note);
         else segments.push([note]);
@@ -78,15 +96,15 @@ export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at
         for (const note of segments[index]!) { note.start = cursor; note.end = cursor.add(length); if (make) made.set(note, at); }
         cursor = cursor.add(length);
       }
-      if (make) {
-        const existing = insertions.find(value => value.at.equals(at));
-        if (existing && !existing.duration.equals(make)) fail('Simultaneous grace groups request conflicting make-time durations.');
-        if (!existing) insertions.push({ at, duration: make });
-      }
       first = last - 1;
     }
   }
-  insertions.sort((a, b) => a.at.compare(b.at));
+  return { insertions, made };
+}
+
+/** Grace timing works in score beats before one shared make-time transformation. */
+export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
+  const { insertions, made } = prepareGraceTiming(notes, signal);
   const shifts: Fraction[] = [new Fraction(0)];
   for (const insertion of insertions) shifts.push(shifts.at(-1)!.add(insertion.duration));
   const shiftAt = (at: Fraction, endpoint = false): Fraction => {

@@ -20,6 +20,7 @@ const position: Schema = { type: 'object', additionalProperties: false, required
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
 const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'delete-part': { partId: noteId },
   'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },

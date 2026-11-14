@@ -430,6 +430,20 @@ test('Link reviews existing edits, sends exact confirmation and turns off while 
   h.reply(off, h.state({ live: { status: 'offline', linked: false, canChoose: true, canLink: true, source } })); h.reply(edit);
 });
 
+test('a readable source with a missing target permits checking and rereading while Link is disabled', async t => {
+  const h = await harness(t);
+  const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
+  const live = { status: 'unconfirmed' as const, linked: false, canChoose: true, canLink: false, canReadSource: true, source };
+  h.socket.receive({ state: h.state({ live }) });
+  assert.equal(h.button('Linked editing').disabled, true);
+  assert.equal(h.button('Check Live result').disabled, false);
+  h.button('Check Live result').click(); const check = await h.next('live_recheck');
+  assert.deepEqual(check.params, { draftId: 'first' }); h.reply(check, h.state({ live: { ...live, status: 'offline' } }));
+  h.button('File').click(); assert.equal(h.button('Read Clip again').hidden, false);
+  h.button('Read Clip again').click(); const reload = await h.next('live_reload');
+  assert.deepEqual(reload.params, { draftId: 'first' }); h.reply(reload);
+});
+
 test('Live picker distinguishes identical names by location and follows Chinese controls', async t => {
   const h = await harness(t);
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }) });

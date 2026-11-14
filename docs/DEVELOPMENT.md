@@ -198,6 +198,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `set-part-name` 与 `set-part-abbreviation` 使用分部 ID 编辑普通文字，后者接受 `null` 删除缩写；
 目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
 `reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
+`delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
 返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。

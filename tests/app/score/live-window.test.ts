@@ -16,6 +16,7 @@ import { publishSessionEditScopesChange } from '../../../src/app/session/session
 import { createSession, updateSession } from '../../../src/storage/sessions.js';
 import { listScoreDrafts, readScoreDraft } from '../../../src/storage/score-drafts.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
+import { writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
 import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
@@ -42,6 +43,100 @@ async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 't
     settled: () => waitForScore(() => ['conflict', 'unconfirmed'].includes(state.snapshot().live!.status), JSON.stringify(state.snapshot().live)),
   };
 }
+async function addOtherPart(h: Awaited<ReturnType<typeof fixture>>) {
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'add-part', partId: 'other', name: 'Other', clef: 'treble', referencePartId: h.options.initialClip.targetPartId }] });
+}
+async function deletePart(h: Awaited<ReturnType<typeof fixture>>, partId: string) {
+  return h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-part', partId }] });
+}
+test('deleting the linked part revokes Link after save and undo requires explicit enable', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable();
+  await deletePart(h, h.options.initialClip.targetPartId);
+  assert.equal(h.state.snapshot().live?.linked, false); assert.equal(h.state.snapshot().live?.canLink, false);
+  assert.equal(h.state.snapshot().live?.canReadSource, true); assert.equal(h.writes(), 0);
+  await assert.rejects(h.enable());
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
+  assert.equal(h.state.snapshot().live?.canLink, true); assert.equal(h.state.snapshot().live?.linked, false);
+  await h.enable(); assert.equal(h.state.snapshot().live?.linked, true);
+});
+test('deleting another part keeps Link and deleting the target cancels queued candidates', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable();
+  await deletePart(h, 'other'); await h.synced(); assert.equal(h.state.snapshot().live?.linked, true);
+  await addOtherPart(h); await h.synced();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release)); await h.edit('D'); await deletePart(h, h.options.initialClip.targetPartId);
+  release(); await held; await h.state.close(); assert.equal(h.writes(), 0);
+});
+test('deleted target can restore an explicit old draft binding and settle its original pending result', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable();
+  h.setWrite(notes => { h.clipData.notes = notes; throw new Error('lost setter reply'); });
+  await h.edit('D'); await h.settled(); const id = h.input().draftId, pending = (await h.liveRecord())!.pending!;
+  await deletePart(h, h.options.initialClip.targetPartId); await h.state.close();
+  const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => reopened.close());
+  await reopened.trustedOperate('open', { draftId: id });
+  await reopened.openClip(h.clip);
+  assert.equal(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canLink, false);
+  assert.equal(reopened.snapshot().live?.canReadSource, true);
+  await reopened.trustedOperate('live_recheck', { draftId: id });
+  const result = await readScoreLiveRecord(h.directory, h.session.id, id);
+  assert.equal(result!.pending, undefined); assert.equal(result!.receipts.find(r => r.operationId === pending.operationId)?.eventRecorded, true);
+  assert.equal(h.writes(), 1); assert.equal(reopened.snapshot().live?.linked, false);
+});
+for (const phase of ['before', 'after'] as const) test(`delete target save ${phase} commit retains grant until retry confirms`, async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable(); let failed = false;
+  const restore = interceptStoredWrites(t, phase === 'before' ? { beforeWrite(write) {
+    if (!failed && write.key.includes('/drafts/')) { failed = true; throw new Error('save failed'); }
+  } } : { afterCommit(writes) {
+    if (!failed && writes.some(write => write.key.includes('/drafts/'))) { failed = true; throw new Error('save acknowledgement lost'); }
+  } });
+  await assert.rejects(deletePart(h, h.options.initialClip.targetPartId));
+  assert.equal(h.state.snapshot().live?.linked, true); assert.equal(h.state.snapshot().saveState, 'unsaved');
+  restore(); await h.state.trustedOperate('save', h.input());
+  assert.equal(h.state.snapshot().live?.linked, false); assert.equal(h.state.snapshot().live?.canLink, false); assert.equal(h.writes(), 0);
+});
+test('legacy target identity is retained across deletion and is not guessed after reopening', async t => {
+  const h = await fixture(t); await addOtherPart(h); const id = h.input().draftId;
+  await h.state.close();
+  const legacy = (await h.liveRecord())!; delete legacy.targetPartId;
+  await writeStoredBytes(h.directory, `live-smith-score-drafts/${h.session.id}/live/${id}.json`, Buffer.from(JSON.stringify(legacy)), { storage: 'file' });
+  const state = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => state.close());
+  const input = () => ({ draftId: id, expectedRevision: state.snapshot().workspace.document.revision });
+  await state.trustedOperate('live_enable', input());
+  await state.trustedOperate('edit', { ...input(), edits: [{ type: 'delete-part', partId: h.options.initialClip.targetPartId }] });
+  assert.equal(state.snapshot().live?.canLink, false); assert.equal(state.snapshot().live?.linked, false);
+  await state.trustedOperate('history', { ...input(), direction: 'undo' }); assert.equal(state.snapshot().live?.canLink, true);
+  await state.trustedOperate('history', { ...input(), direction: 'redo' }); await state.close();
+  const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => reopened.close());
+  await reopened.trustedOperate('open', { draftId: id });
+  const list = await reopened.trustedOperate('live_list', {});
+  await reopened.trustedOperate('live_import', { token: list.liveClips![0]!.token });
+  assert.equal(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canReadSource, true); assert.equal(reopened.snapshot().live?.canLink, false);
+  await assert.rejects(reopened.trustedOperate('live_enable', { draftId: id, expectedRevision: reopened.snapshot().workspace.document.revision }));
+  await reopened.trustedOperate('live_reload', { draftId: id });
+  assert.notEqual(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canLink, true);
+});
+test('an already started write settles its original receipt when the target is deleted', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable();
+  let deletion: Promise<unknown> | undefined;
+  h.setWrite(notes => { h.clipData.notes = notes; deletion = deletePart(h, h.options.initialClip.targetPartId); });
+  await h.edit('D'); await waitForScore(() => Boolean(deletion)); await deletion;
+  await h.state.close();
+  const saved = (await h.liveRecord())!;
+  assert.equal(saved.pending, undefined); assert.equal(saved.receipts.length, 1); assert.equal(saved.receipts[0]!.eventRecorded, true);
+  assert.equal(saved.receipts[0]!.status, 'applied'); assert.equal(h.writes(), 1); assert.equal(h.state.snapshot().live?.linked, false);
+});
+test('a different Clip identity cannot restore the selected old draft', async t => {
+  const h = await fixture(t); await addOtherPart(h); const id = h.input().draftId;
+  await deletePart(h, h.options.initialClip.targetPartId); await h.state.close();
+  const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => reopened.close());
+  await reopened.trustedOperate('open', { draftId: id });
+  const secondData = { ...h.clipData, handle: { id: 55n }, notes: [...h.clipData.notes] };
+  const second = h.object(Object.getPrototypeOf(h.clip), secondData) as typeof h.clip; h.trackData.arrangementClips.push(second);
+  const list = await reopened.trustedOperate('live_list', {});
+  await reopened.trustedOperate('live_import', { token: list.liveClips![1]!.token });
+  assert.notEqual(reopened.snapshot().draft.id, id);
+  assert.equal((await readScoreLiveRecord(h.directory, h.session.id, id))!.baseline.identity.clip, String(h.clip.handle.id));
+});
 for (const kind of ['arrangement', 'session', 'take-lane'] as const) test(`${kind} direct capture has one complete draft and links only after explicit enable`, async t => {
   const h = await fixture(t, kind);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 1);

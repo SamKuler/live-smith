@@ -33,6 +33,10 @@ export function createClipScoreTransaction(groupId: string, backing: ClipScoreBa
       source.current = { ...source.current!, ...(startChanged ? { startTime: clipFractionNumber(start) } : {}), duration: clipFractionNumber(end.sub(start)) };
     },
     remove(source) { source.current = undefined; },
+    rebase(source, before, after) {
+      source.startResidual = source.startResidual.add(new Fraction(before.start).sub(after.start));
+      source.endResidual = source.endResidual.add(new Fraction(before.end).sub(after.end));
+    },
   };
   return sourceBackend(groupId, bindings, operations, (finalBindings): ClipScoreBacking => {
       return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),
