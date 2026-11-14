@@ -10,14 +10,14 @@ import { UiMessageError, uiMessage, type UiMessageDescriptor } from '../i18n/ui-
 
 interface EventPosition { id: string; tick: number }
 export type MidiPerformanceEvent = EventPosition & (
-  | { kind: 'channel'; status: number; data: number[] }
+  | { kind: 'channel'; status: number; data: number[]; notePort?: number }
   | { kind: 'meta'; metaType: number; dataBase64: string }
   | { kind: 'sysex'; status: 0xf0 | 0xf7; dataBase64: string }
 );
 export interface MidiPerformanceTrack { id: string; events: MidiPerformanceEvent[] }
 /** Event array order resolves equal ticks; IDs remain stable when events move. */
 export interface MidiPerformanceState {
-  version: 1;
+  version: 1 | 2;
   format: 0 | 1;
   ticksPerQuarterNote: number;
   nextNoteId: number;
@@ -29,6 +29,7 @@ export interface MidiPerformanceNote {
   onEventId: string;
   offEventId: string;
   channel: number;
+  port: number;
   pitch: number;
   startTick: number;
   endTick: number;
@@ -53,6 +54,48 @@ const isOn = (event: MidiPerformanceEvent): boolean =>
   event.kind === 'channel' && (event.status & 0xf0) === 0x90 && event.data[1]! > 0;
 const isOff = (event: MidiPerformanceEvent): boolean =>
   event.kind === 'channel' && ((event.status & 0xf0) === 0x80 || (event.status & 0xf0) === 0x90 && event.data[1] === 0);
+
+/** The target route follows original controls, including every prefix at the onset tick. */
+export function midiTrackPortAt(events: readonly MidiPerformanceEvent[], tick: number): number {
+  let port = 0;
+  for (const event of events) {
+    if (event.tick > tick) break;
+    if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
+  }
+  return port;
+}
+
+/** Endpoint overrides affect only that event; the original control timeline continues unchanged. */
+export function eventPorts(events: readonly MidiPerformanceEvent[]): Map<string, number> {
+  let port = 0;
+  return new Map(events.map(event => {
+    if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
+    return [event.id, event.kind === 'channel' ? event.notePort ?? port : port];
+  }));
+}
+
+/** Materialize one ordered output stream; temporary routes end with the event that consumes them. */
+export function materializeMidiPorts(values: readonly { event: MidiPerformanceEvent; port: number }[]): MidiPerformanceEvent[] {
+  const events: MidiPerformanceEvent[] = [];
+  let originalPort = 0, sentPort = 0;
+  const route = (port: number, tick: number) => {
+    if (sentPort === port) return;
+    events.push({ id: `port-${randomUUID()}`, tick, kind: 'meta', metaType: 0x21, dataBase64: Buffer.from([port]).toString('base64') });
+    sentPort = port;
+  };
+  for (const { event, port } of values) {
+    if (event.kind === 'meta' && event.metaType === 0x21) {
+      originalPort = Buffer.from(event.dataBase64, 'base64')[0]!;
+      sentPort = originalPort;
+    } else route(event.kind === 'channel' || event.kind === 'sysex' ? port : originalPort, event.tick);
+    if (event.kind === 'channel') {
+      const { notePort: _notePort, ...raw } = event;
+      events.push(raw);
+    } else events.push(event);
+    route(originalPort, event.tick);
+  }
+  return events;
+}
 
 function sourceEvent(trackIndex: number, event: RawStandardMidiEvent): MidiPerformanceEvent {
   const position = { id: `track-${trackIndex}-event-${event.index}`, tick: event.tick };
@@ -79,10 +122,10 @@ export function performanceNotes(state: MidiPerformanceState): MidiPerformanceNo
   const notes: MidiPerformanceNote[] = [];
   for (const track of state.tracks) {
     const active = new Map<number, { events: (MidiPerformanceEvent & { kind: 'channel' })[]; head: number }>();
-    let port = 0;
+    const ports = eventPorts(track.events);
     for (const event of track.events) {
-      if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
       if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
+      const port = ports.get(event.id)!;
       const channel = (event.status & 15) + 1, pitch = event.data[0]!;
       const key = port * 2048 + (channel - 1) * 128 + pitch;
       if (isOn(event)) {
@@ -94,7 +137,7 @@ export function performanceNotes(state: MidiPerformanceState): MidiPerformanceNo
         if (!on) continue;
         if (event.tick <= on.tick) throw new MidiPerformanceError('MIDI notes must have a positive duration.');
         notes.push({ id: on.id, trackId: track.id, onEventId: on.id, offEventId: event.id,
-          channel, pitch, startTick: on.tick, endTick: event.tick, velocity: on.data[1]!,
+          channel, port, pitch, startTick: on.tick, endTick: event.tick, velocity: on.data[1]!,
           releaseVelocity: (event.status & 0xf0) === 0x90 ? 64 : event.data[1]! });
         if (queue!.head === queue!.events.length) active.delete(key);
       }
@@ -122,7 +165,7 @@ export function validateMidiPerformanceState(value: unknown): asserts value is M
     known.add(value);
   }
   const state = record(value);
-  if (state.version !== 1 || state.format !== 0 && state.format !== 1) throw new MidiPerformanceError('Unsupported MIDI performance state version or format.');
+  if (state.version !== 1 && state.version !== 2 || state.format !== 0 && state.format !== 1) throw new MidiPerformanceError('Unsupported MIDI performance state version or format.');
   const ppq = integer(state.ticksPerQuarterNote as number, 1, 0x7fff, 'MIDI ticks per quarter note');
   integer(state.nextNoteId as number, 1, Number.MAX_SAFE_INTEGER, 'MIDI note identity counter');
   if (!Array.isArray(state.tracks) || state.tracks.length < 1 || state.tracks.length > 32 || state.format === 0 && state.tracks.length !== 1) {
@@ -139,6 +182,12 @@ export function validateMidiPerformanceState(value: unknown): asserts value is M
     for (const rawEvent of track.events) {
       const event = record(rawEvent); identity(event.id, eventIds);
       previousTick = integer(event.tick as number, previousTick, MAX_BEATS * ppq, 'MIDI event tick');
+      if ('notePort' in event) {
+        if (state.version !== 2 || event.kind !== 'channel' || ![0x80, 0x90].includes((event.status as number) & 0xf0)) {
+          throw new MidiPerformanceError('MIDI endpoint routing requires version 2 note events.');
+        }
+        integer(event.notePort as number, 0, 255, 'MIDI port');
+      }
       if (event.kind === 'channel') {
         const status = integer(event.status as number, 0x80, 0xef, 'MIDI channel status');
         const length = (status & 0xf0) === 0xc0 || (status & 0xf0) === 0xd0 ? 1 : 2;
@@ -155,26 +204,30 @@ export function validateMidiPerformanceState(value: unknown): asserts value is M
   }
   // The file adapter owns meta payload rules, terminal events, note pairing and file limits.
   parseMidiPerformance(writeMidiPerformance(value as MidiPerformanceState));
+  const pairs = new Set(performanceNotes(value as MidiPerformanceState).flatMap(note => [note.onEventId, note.offEventId]));
+  if ((value as MidiPerformanceState).tracks.some(track => track.events.some(event => event.kind === 'channel' && event.notePort !== undefined && !pairs.has(event.id)))) {
+    throw new MidiPerformanceError('MIDI endpoint routing requires paired note events.');
+  }
 }
 function copyEvent(event: MidiPerformanceEvent): MidiPerformanceEvent {
   return event.kind === 'channel' ? { ...event, data: [...event.data] } : { ...event };
 }
-function insertEvent(events: MidiPerformanceEvent[], event: MidiPerformanceEvent): void {
+function insertEvent(events: MidiPerformanceEvent[], event: MidiPerformanceEvent, ports: ReadonlyMap<string, number>): void {
   let index = events.findIndex(peer => peer.tick > event.tick || peer.tick === event.tick && isEnd(peer));
   if (index < 0) index = events.length;
   if (event.kind === 'channel' && isOff(event)) {
     const retrigger = events.findIndex(peer => peer.kind === 'channel' && peer.tick === event.tick && isOn(peer)
-      && (peer.status & 15) === (event.status & 15) && peer.data[0] === event.data[0]);
+      && (peer.status & 15) === (event.status & 15) && peer.data[0] === event.data[0] && ports.get(peer.id) === ports.get(event.id));
     if (retrigger >= 0) index = Math.min(index, retrigger);
   }
   events.splice(index, 0, event);
 }
-function orderTrack(track: MidiPerformanceTrack, relocated: ReadonlySet<string>): void {
+function orderTrack(track: MidiPerformanceTrack, relocated: ReadonlySet<string>, ports: ReadonlyMap<string, number>): void {
   const moved = track.events.filter(event => relocated.has(event.id));
   const original = track.events.filter(event => !relocated.has(event.id));
   original.sort((a, b) => a.tick - b.tick);
   moved.sort((a, b) => a.tick - b.tick);
-  for (const event of moved) insertEvent(original, event);
+  for (const event of moved) insertEvent(original, event, ports);
   const end = original.find(isEnd)!;
   end.tick = original.reduce((maximum, event) => Math.max(maximum, event.tick), end.tick);
   track.events = [...original.filter(event => event !== end), end];
@@ -186,15 +239,22 @@ export function applyMidiPerformanceEdits(state: MidiPerformanceState, edits: re
 }
 
 /** Inserted identities follow insert-command order and are available only after the whole batch validates. */
-export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState, edits: readonly MidiPerformanceEdit[], preserveSimultaneousOrder = false): {
+export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState, edits: readonly MidiPerformanceEdit[], timing?: {
+  /** Entry pairs with structurally shifted endpoints; controls move ahead of the final note batch. */
+  originalNotes: readonly MidiPerformanceNote[];
+}): {
   state: MidiPerformanceState; insertedNoteIds: string[];
 } {
   const insertedNoteIds: string[] = [];
-  if (!edits.length && !preserveSimultaneousOrder) return { state, insertedNoteIds };
+  if (!edits.length && !timing) return { state, insertedNoteIds };
   const next: MidiPerformanceState = { ...state, tracks: state.tracks.map(track => ({ ...track, events: track.events.map(copyEvent) })) };
   const tracks = new Map(next.tracks.map(track => [track.id, track]));
   const eventIndex = new Map(next.tracks.flatMap(track => track.events.map(event => [event.id, event] as const)));
-  const pairs = new Map(performanceNotes(state).map(note => [note.id, { note, on: eventIndex.get(note.onEventId)!, off: eventIndex.get(note.offEventId)! }]));
+  const originalNotes = new Map((timing?.originalNotes ?? performanceNotes(state)).map(note => [note.id, note]));
+  const pairs = new Map([...originalNotes.values()].map(note => {
+    const on = eventIndex.get(note.onEventId)!, off = eventIndex.get(note.offEventId)!;
+    return [note.id, { note: { ...note, startTick: on.tick, endTick: off.tick }, on, off }];
+  }));
   const relocated = new Set<string>();
   const maxTick = MAX_BEATS * state.ticksPerQuarterNote;
   let changed = false;
@@ -222,7 +282,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
       track.events.push(on, off); relocated.add(on.id); relocated.add(off.id);
       insertedNoteIds.push(on.id);
       pairs.set(on.id, { note: { id: on.id, onEventId: on.id, offEventId: off.id, trackId: track.id,
-        pitch, channel: channel + 1, startTick, endTick, velocity, releaseVelocity: release }, on, off });
+        pitch, channel: channel + 1, port: 0, startTick, endTick, velocity, releaseVelocity: release }, on, off });
       changed = true; continue;
     }
     const pair = pairs.get(edit.id);
@@ -253,17 +313,34 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     if (pair.on.kind === 'channel' && pair.on.data[1] !== velocity) { pair.on.data[1] = velocity; changed = true; }
     pair.note = { ...pair.note, pitch, channel, startTick, endTick, velocity };
   }
-  if (!changed && !preserveSimultaneousOrder) return { state, insertedNoteIds };
+  if (!changed && !timing) return { state, insertedNoteIds };
   if (pairs.size > MAX_NOTES) throw new MidiPerformanceError('MIDI performance may contain at most 4096 notes.');
   if (next.tracks.reduce((count, track) => count + track.events.length, 0) > MAX_STANDARD_MIDI_EVENTS) {
     throw new MidiPerformanceError('MIDI performance may contain at most 200000 events.');
   }
+  const ports = new Map(state.tracks.flatMap(track => [...eventPorts(track.events)]));
+  const prefixes = new Map(next.tracks.map(track => [track.id, track.events.filter(event => event.kind === 'meta' && event.metaType === 0x21)]));
+  if (timing) relocated.clear();
+  for (const { note, on, off } of pairs.values()) {
+    const original = originalNotes.get(note.id);
+    const port = !original || original.trackId !== note.trackId || original.startTick !== note.startTick
+      ? midiTrackPortAt(prefixes.get(note.trackId)!, note.startTick) : original.port;
+    ports.set(on.id, port); ports.set(off.id, port);
+    if (timing) {
+      if (!original || original.trackId !== note.trackId || original.startTick !== note.startTick) relocated.add(on.id);
+      if (!original || original.trackId !== note.trackId || original.endTick !== note.endTick) relocated.add(off.id);
+    }
+  }
   for (const track of next.tracks) {
-    if (preserveSimultaneousOrder) {
-      const end=track.events.find(isEnd)!;
-      end.tick=track.events.reduce((maximum,event)=>Math.max(maximum,event.tick),end.tick);
-      track.events=track.events.filter(event=>event!==end).sort((a,b)=>a.tick-b.tick);track.events.push(end);
-    } else orderTrack(track, relocated);
+    orderTrack(track, relocated, ports);
+    let originalPort = 0;
+    for (const event of track.events) {
+      if (event.kind === 'meta' && event.metaType === 0x21) originalPort = Buffer.from(event.dataBase64, 'base64')[0]!;
+      if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
+      const port = ports.get(event.id)!;
+      if (port === originalPort) delete event.notePort;
+      else { event.notePort = port; next.version = 2; }
+    }
   }
   const actual = performanceNotes(next);
   if (actual.length !== pairs.size || actual.some(note => pairs.get(note.id)?.off.id !== note.offEventId)) {
@@ -273,9 +350,9 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
 }
 
 /** Move non-note events once; the source transaction supplies the note endpoints before final validation. */
-export function insertMidiPerformanceTime(state: MidiPerformanceState,effect: { boundaryBeat: string; durationBeats: string; endBeat: string }): MidiPerformanceState {
+export function insertMidiPerformanceTime(state: MidiPerformanceState,effect: { boundaryBeat: string; durationBeats: string; endBeat: string }, notes: readonly MidiPerformanceNote[]): MidiPerformanceState {
   const ppq=state.ticksPerQuarterNote,boundary=new Fraction(effect.boundaryBeat).mul(ppq),delta=roundTick(new Fraction(effect.durationBeats).mul(ppq));
-  const paired=new Set(performanceNotes(state).flatMap(note=>[note.onEventId,note.offEventId]));
+  const paired=new Set(notes.flatMap(note=>[note.onEventId,note.offEventId]));
   const tracks=state.tracks.map(track=>{
     const initial: MidiPerformanceEvent[]=[];
     const events=track.events.map(original=>{
@@ -312,9 +389,14 @@ function encodedEvent(event: MidiPerformanceEvent, deltaTime: number): MidiEvent
 /** Original meta payloads use the writer's generic branch, including known meta event types. */
 export function writeMidiPerformance(state: MidiPerformanceState, options: { signal?: AbortSignal } = {}): Uint8Array {
   throwIfAborted(options.signal);
+  let eventCount = 0;
   const tracks = state.tracks.map(track => {
+    const ports = eventPorts(track.events);
+    const events = materializeMidiPorts(track.events.map(event => ({ event, port: ports.get(event.id)! })));
+    eventCount += events.length;
+    if (eventCount > MAX_STANDARD_MIDI_EVENTS) throw new MidiPerformanceError('MIDI performance may contain at most 200000 events.');
     let previous = 0;
-    return track.events.map(event => {
+    return events.map(event => {
       throwIfAborted(options.signal);
       const delta = integer(event.tick - previous, 0, 0x0fffffff, 'MIDI event delta');
       previous = event.tick;

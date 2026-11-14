@@ -6,7 +6,8 @@ import { parseStandardMidi, parseStandardMidiWithEvents } from '../../src/attach
 import { cloneJsonValue } from '../../src/model/json-clone.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { applyMidiPerformanceEdits, MidiPerformanceError, parseMidiPerformance, performanceNotes,
-  writeMidiPerformance, type MidiPerformanceState } from '../../src/score/midi-performance.js';
+  validateMidiPerformanceState, writeMidiPerformance, type MidiPerformanceState } from '../../src/score/midi-performance.js';
+import { noteValues, portSourceBytes, routedEvents } from './support/port-source.js';
 import { endTrack, event, meta, midiBytes, midiText, noteTrack } from '../attachments/support/midi-test-helpers.js';
 
 function expressiveSource(): Uint8Array {
@@ -43,6 +44,107 @@ function nonNotes(state: MidiPerformanceState) {
 }
 const endTick = (state: MidiPerformanceState, index = 0) => state.tracks[index]!.events.find(entry => entry.kind === 'meta' && entry.metaType === 0x2f)!.tick;
 
+test('endpoint routing upgrades only when needed, survives JSON and preserves release encoding and source controls', () => {
+  const original = parseMidiPerformance(portSourceBytes()), note = performanceNotes(original)[0]!;
+  const moved = applyMidiPerformanceEdits(original, [{ type: 'update-note', id: note.id, startTick: 840, endTick: 1080 }]);
+  assert.equal(original.version, 1); assert.equal(moved.version, 2);
+  assert.deepEqual(nonNotes(moved), nonNotes(original));
+  const saved = cloneJsonValue(moved); validateMidiPerformanceState(saved);
+  assert.deepEqual(saved, moved);
+  const actual = parseMidiPerformance(writeMidiPerformance(saved));
+  assert.deepEqual(noteValues(actual), noteValues(moved));
+  assert.deepEqual(noteValues(actual).find(value => value.pitch === 60), { trackId: 'track-0', channel: 1, port: 3, pitch: 60, startTick: 840, endTick: 1080, velocity: 91, releaseVelocity: 37 });
+  const shortened = applyMidiPerformanceEdits(moved, [{ type: 'update-note', id: note.id, endTick: 900, pitch: 62, velocity: 77 }]);
+  assert.equal(shortened.version, 2);
+  assert.deepEqual(performanceNotes(shortened).map(value => [value.pitch, value.port, value.velocity]), [[62, 3, 77], [67, 4, 82]]);
+  assert.ok(shortened.tracks[0]!.events.every(value => value.kind !== 'channel' || value.notePort === undefined));
+  const inserted = applyMidiPerformanceEdits(original, [{ type: 'insert-note', trackId: 'track-0', channel: 1, pitch: 62,
+    startTick: 840, endTick: 1080, velocity: 70, noteOffEncoding: 'note-on-zero' }]);
+  const bytes = writeMidiPerformance(inserted), decoded = parseMidiPerformance(bytes);
+  assert.deepEqual(noteValues(decoded), noteValues(inserted));
+  assert.ok(parseMidi(bytes).tracks[0]!.some(event => event.type === 'noteOff' && event.noteNumber === 62 && event.byte9));
+  assert.deepEqual(eventsWithoutIdentity(parseMidiPerformance(writeMidiPerformance(original))), eventsWithoutIdentity(original));
+});
+
+test('endpoint routing is computed from final batch positions and future edits see only original port controls', () => {
+  const initial = parseMidiPerformance(portSourceBytes()), id = performanceNotes(initial)[0]!.id;
+  const whole = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, startTick: 1440, endTick: 1680 }]);
+  assert.equal(whole.version, 1); assert.equal(performanceNotes(whole).find(note => note.id === id)!.port, 4);
+  const batch = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, startTick: 1440, endTick: 1680 },
+    { type: 'update-note', id, startTick: 0, endTick: 1080 }]);
+  assert.equal(performanceNotes(batch).find(note => note.id === id)!.port, 3);
+  let current = batch;
+  for (let i = 0; i < 3; i++) {
+    current = applyMidiPerformanceEdits(current, [{ type: 'update-note', id, startTick: 1440, endTick: 1680 }]);
+    assert.equal(performanceNotes(current).find(note => note.id === id)!.port, 4);
+    current = applyMidiPerformanceEdits(current, [{ type: 'update-note', id, startTick: 840, endTick: 1080 }]);
+    assert.equal(performanceNotes(current).find(note => note.id === id)!.port, 3);
+    assert.deepEqual(nonNotes(current), nonNotes(initial));
+    assert.equal(current.tracks[0]!.events.length, initial.tracks[0]!.events.length);
+  }
+  const deleted = applyMidiPerformanceEdits(current, [{ type: 'delete-note', id }]);
+  assert.deepEqual(nonNotes(deleted), nonNotes(initial));
+  assert.deepEqual(noteValues(parseMidiPerformance(writeMidiPerformance(deleted))), noteValues(initial).filter(note => note.pitch !== 60));
+});
+
+test('retrigger ordering distinguishes ports and restores the original route before same-tick controls and SysEx', () => {
+  const initial = parseMidiPerformance(midiBytes({ tracks: [[
+    ...meta(0, 0x21, [3]), ...event(0, 0x90, 60, 90), ...event(240, 0x80, 60, 37),
+    ...meta(720, 0x21, [4]), ...event(0, 0x90, 60, 80), ...event(120, 0x80, 60, 40),
+    ...event(0, 0xb1, 7, 91), ...event(0, 0xf0, 3, 1, 2, 247), ...meta(0, 0x21, [255]), ...endTrack(0),
+  ]] }));
+  const [first, second] = performanceNotes(initial);
+  const moved = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id: first!.id, endTick: 960 }]);
+  const events = moved.tracks[0]!.events;
+  assert.ok(events.findIndex(event => event.id === second!.onEventId) < events.findIndex(event => event.id === first!.offEventId));
+  assert.deepEqual(noteValues(parseMidiPerformance(writeMidiPerformance(moved))), noteValues(moved));
+  const longer = applyMidiPerformanceEdits(moved, [{ type: 'update-note', id: first!.id, endTick: 1080 }]);
+  const controls = (state: MidiPerformanceState) => routedEvents(state)[0]!.filter(event => event.kind === 'sysex' || event.kind === 'channel' && (event.status & 0xf0) === 0xb0 || event.kind === 'meta' && event.metaType === 0x2f);
+  assert.deepEqual(controls(parseMidiPerformance(writeMidiPerformance(longer))), controls(initial));
+});
+
+test('versioned admission rejects misplaced, malformed and unpaired endpoint routes while accepting full-byte ports', () => {
+  const initial = parseMidiPerformance(portSourceBytes()), id = performanceNotes(initial)[0]!.id;
+  const good = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id, endTick: 1080 }]);
+  const invalid = [
+    (state: MidiPerformanceState) => { state.version = 1; },
+    ...[-1, 256, 1.5, NaN].map(port => (state: MidiPerformanceState) => { const off = state.tracks[0]!.events.find(event => event.kind === 'channel' && event.notePort !== undefined)!; if (off.kind === 'channel') off.notePort = port; }),
+    (state: MidiPerformanceState) => { Object.assign(state.tracks[0]!.events[0]!, { notePort: 3 }); },
+    (state: MidiPerformanceState) => { Object.assign(state.tracks[0]!.events.find(event => event.kind === 'channel' && event.status === 0xc0)!, { notePort: 3 }); },
+    (state: MidiPerformanceState) => { state.tracks[0]!.events.splice(-1, 0, { id: 'unpaired', kind: 'channel', tick: 2000, status: 0x80, data: [70, 30], notePort: 4 }); },
+  ];
+  for (const corrupt of invalid) { const state = cloneJsonValue(good); corrupt(state); assert.throws(() => validateMidiPerformanceState(state)); }
+  const high = parseMidiPerformance(midiBytes({ tracks: [[...meta(0, 0x21, [255]), ...event(0, 0x90, 60, 90), ...event(240, 0x80, 60, 37), ...meta(240, 0x21, [0]), ...endTrack(480)]] }));
+  const extended = applyMidiPerformanceEdits(high, [{ type: 'update-note', id: performanceNotes(high)[0]!.id, endTick: 720 }]);
+  validateMidiPerformanceState(extended);
+  assert.equal(performanceNotes(parseMidiPerformance(writeMidiPerformance(extended)))[0]!.port, 255);
+});
+
+test('target onsets follow every same-tick prefix while original notes retain their earlier default route', () => {
+  const initial = parseMidiPerformance(midiBytes({ tracks: [[
+    ...event(0, 0x90, 60, 90), ...meta(0, 0x21, [3]), ...event(0, 0xc0, 24),
+    ...meta(240, 0x21, [0]), ...event(0, 0x80, 60, 37), ...meta(0, 0x21, [4]), ...event(0, 0xc0, 40),
+    ...meta(0, 0x21, [7]), ...event(0, 0xf0, 3, 1, 2, 247), ...endTrack(720),
+  ]] }));
+  const note = performanceNotes(initial)[0]!;
+  const insert = (pitch: number, startTick: number, endTick: number) => ({ type: 'insert-note' as const, trackId: 'track-0', channel: 1, pitch, startTick, endTick, velocity: 80 });
+  const added = applyMidiPerformanceEdits(initial, [insert(62, 0, 360), insert(64, 240, 480), { type: 'update-note', id: note.id, pitch: 61 }]);
+  assert.deepEqual(noteValues(parseMidiPerformance(writeMidiPerformance(added))).map(value => [value.pitch, value.startTick, value.endTick, value.port]), [[61, 0, 240, 0], [62, 0, 360, 3], [64, 240, 480, 7]]);
+  const moved = applyMidiPerformanceEdits(initial, [{ type: 'update-note', id: note.id, startTick: 240, endTick: 480 }]);
+  assert.equal(noteValues(parseMidiPerformance(writeMidiPerformance(moved)))[0]!.port, 7);
+  const controls = (state: MidiPerformanceState) => routedEvents(state)[0]!.filter(event => event.kind === 'sysex' || event.kind === 'channel' && event.status === 0xc0);
+  assert.deepEqual(controls(parseMidiPerformance(writeMidiPerformance(added))), controls(initial));
+});
+
+test('temporary output routes restore at the endpoint so reimported files keep the destination route between events', () => {
+  const source = parseMidiPerformance(portSourceBytes()), id = performanceNotes(source)[0]!.id;
+  const moved = applyMidiPerformanceEdits(source, [{ type: 'update-note', id, startTick: 840, endTick: 1080 }]);
+  const imported = parseMidiPerformance(writeMidiPerformance(moved));
+  const continued = applyMidiPerformanceEdits(imported, [{ type: 'insert-note', trackId: 'track-0', channel: 1, pitch: 62, startTick: 1140, endTick: 1180, velocity: 80 }]);
+  assert.equal(noteValues(parseMidiPerformance(writeMidiPerformance(continued))).find(note => note.pitch === 62)!.port, 4);
+  assert.deepEqual(noteValues(imported), noteValues(moved));
+});
+
 test('raw collector keeps every source event, payload and ordinal while preserving the legacy projection', () => {
   const bytes = expressiveSource();
   const collected = parseStandardMidiWithEvents(bytes, { purpose: 'artifact' });
@@ -69,7 +171,7 @@ test('performance state is JSON cloneable and the mature writer preserves comple
   assert.deepEqual(semantics(writeMidiPerformance(state)), semantics(bytes));
   assert.deepEqual(eventsWithoutIdentity(parseMidiPerformance(writeMidiPerformance(state))), eventsWithoutIdentity(state));
   assert.deepEqual(performanceNotes(state), [{ id: 'track-1-event-10', trackId: 'track-1', onEventId: 'track-1-event-10',
-    offEventId: 'track-1-event-11', channel: 2, pitch: 60, startTick: 17, endTick: 479, velocity: 109, releaseVelocity: 64 }]);
+    offEventId: 'track-1-event-11', channel: 2, port: 0, pitch: 60, startTick: 17, endTick: 479, velocity: 109, releaseVelocity: 64 }]);
 });
 
 test('raw meta and SysEx payloads retain independent bytes when a Buffer input is reused', () => {
@@ -110,7 +212,7 @@ test('pitch, precise start/end, velocity, channel and cross-track edits preserve
   assert.equal(encoded.header.numTracks, 3);
   assert.equal(encoded.tracks[2]!.find(entry => entry.type === 'noteOff')?.byte9, true);
   assert.deepEqual(performanceNotes(parseMidiPerformance(writeMidiPerformance(next))).map(({ id: _id, onEventId: _on, offEventId: _off, ...note }) => note),
-    [{ trackId: 'track-2', pitch: 67, channel: 10, startTick: 29, endTick: 1103, velocity: 73, releaseVelocity: 64 }]);
+    [{ trackId: 'track-2', pitch: 67, channel: 10, port: 0, startTick: 29, endTick: 1103, velocity: 73, releaseVelocity: 64 }]);
 });
 
 test('format 0 remains one multi-channel track through batch insertion and deletion, including an empty result', () => {

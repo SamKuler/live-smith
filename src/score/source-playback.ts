@@ -4,7 +4,7 @@ import type { MidiEvent } from 'midi-file';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { deriveXmlPlayback } from './midi-export.js';
 import { playbackContext, playbackHasTail } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, playbackPasses } from './global-controls.js';
@@ -32,13 +32,6 @@ export interface PlaybackNote {
 export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[] }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 export const isEnd = (event: MidiPerformanceEvent) => event.kind === 'meta' && event.metaType === 0x2f;
-export function eventPorts(events: readonly MidiPerformanceEvent[]): Map<string, number> {
-  let port = 0;
-  return new Map(events.map(event => {
-    if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
-    return [event.id, port];
-  }));
-}
 export function playbackStateKey(event: MidiPerformanceEvent, port: number): string | undefined {
   if (event.kind === 'meta') return event.metaType === 0x51 || event.metaType === 0x58 ? `map:${event.metaType}` : undefined;
   if (event.kind !== 'channel') return undefined;

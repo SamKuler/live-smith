@@ -10,14 +10,14 @@ import { validateSharedChannels } from './midi-export-state.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { deriveXmlPlayback, type Instrument, type TimedEvent } from './midi-export.js';
 import { midiTickGrid } from './midi-tick-grid.js';
-import { performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { materializeMidiPorts, midiTrackPortAt, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scorePerformanceView } from './performance-groups.js';
 import type { IndexedScoreNote } from './index.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2 } from './types.js';
-import { authorMidiEvent, comparePlaybackEvents, eventPorts, isEnd, playbackStateKey, projectSourceTrack, rawPlaybackTracks, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
+import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, projectSourceTrack, rawPlaybackTracks, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 type Route = { port: number; channel: number; track: string; owner: string };
@@ -28,7 +28,6 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const score = scorePerformanceView(snapshotScoreDocument(document)), excluded = new Set(score.bindings.map(value => value.noteId));
   const xml = await deriveXmlPlayback(score, options, { excluded }, projection);
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
-  const rawPorts = new Map(score.groups.flatMap(group => group.kind === 'midi' ? group.performance.tracks.map(track => [`${group.id}:${track.id}`, eventPorts(track.events)] as const) : []));
   const tracks = new Map<string, PlaybackTrack>(), used = new Set<string>(), clipRoutes = new Map<string, Route>();
   const bindings = new Map<string, IndexedScoreNote[]>();
   for (const binding of score.bindings) {
@@ -57,11 +56,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const midiRoute = (group: Extract<ScoreDocumentV2['groups'][number], { kind: 'midi' }>, partId: string, at: Fraction): Route | undefined => {
     const part = group.parts.find(value => value.partId === partId); if (!part) return undefined;
     const track = group.performance.tracks.find(value => value.id === part.trackId)!;
-    let port = 0;
-    for (const event of track.events) {
-      if (new Fraction(event.tick, group.performance.ticksPerQuarterNote).compare(at) > 0) break;
-      if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
-    }
+    const port = midiTrackPortAt(track.events, at.mul(group.performance.ticksPerQuarterNote).floor().valueOf());
     return { port, channel: part.channel - 1, track: `${group.id}:${part.trackId}`, owner: group.id };
   };
   const partRoute = (partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument): Route => {
@@ -140,8 +135,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
         const selectedIds = new Set(selected.map(binding => binding.source.sourceId));
         const activeNotes = rawNotes.get(group.id)!.filter(note => selectedIds.has(note.id) && new Fraction(note.startTick, group.performance.ticksPerQuarterNote).compare(at) <= 0 && new Fraction(note.endTick, group.performance.ticksPerQuarterNote).compare(at) > 0);
         for (const note of activeNotes) {
-          const sourceTrack = group.performance.tracks.find(track => track.id === note.trackId)!;
-          const route: Route = { port: rawPorts.get(`${group.id}:${sourceTrack.id}`)!.get(note.onEventId)!, channel: note.channel - 1, track: `${group.id}:${note.trackId}`, owner: group.id };
+          const route: Route = { port: note.port, channel: note.channel - 1, track: `${group.id}:${note.trackId}`, owner: group.id };
           routes.set(JSON.stringify(route), route);
         }
         if (!activeNotes.length) { const route = midiRoute(group, value.part, at); if (route) routes.set(JSON.stringify(route), route); }
@@ -299,22 +293,19 @@ export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: {
       return grid.tick(left.at) - grid.tick(right.at) || left.traversal - right.traversal || left.intervalIndex - right.intervalIndex || priority(left) - priority(right) || a - b;
     };
     const heap = new TinyQueue<number>([], before); pending.forEach((stream, i) => { if (stream.length) heap.push(i); });
-    const events: MidiPerformanceEvent[] = []; let port = 0, ownEnd = 0;
+    const routed: { event: MidiPerformanceEvent; port: number }[] = []; let ownEnd = 0;
     while (heap.length) {
       throwIfAborted(options.signal);
       const i = heap.pop()!, value = pending[i]![cursors[i]!]!, tick = grid.tick(value.at);
       if (value.exact && !value.at.mul(grid.division).equals(tick)) fail('Mixed MIDI export cannot preserve a source event on the available tick grid.');
       ownEnd = Math.max(ownEnd, tick);
       if (!isEnd(value.event)) {
-        if (value.event.kind === 'meta' && value.event.metaType === 0x21) port = Buffer.from(value.event.dataBase64, 'base64')[0]!;
-        else if ((value.event.kind === 'channel' || value.event.kind === 'sysex') && port !== value.port) {
-          events.push({ id: `port:${trackIndex}:${events.length}`, tick, kind: 'meta', metaType: 0x21, dataBase64: Buffer.from([value.port]).toString('base64') }); port = value.port;
-        }
-        events.push({ ...value.event, id: ids.get(value)!, tick });
+        routed.push({ event: { ...value.event, id: ids.get(value)!, tick }, port: value.port });
       }
       cursors[i]!++; if (cursors[i]! < pending[i]!.length) heap.push(i);
     }
-    events.push({ id: `end:${trackIndex}`, tick: ownEnd, kind: 'meta', metaType: 0x2f, dataBase64: '' });
+    routed.push({ event: { id: `end:${trackIndex}`, tick: ownEnd, kind: 'meta', metaType: 0x2f, dataBase64: '' }, port: 0 });
+    const events = materializeMidiPorts(routed);
     output.push({ id: `mixed:${trackIndex}`, events });
   }
   const state: MidiPerformanceState = { version: 1, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };

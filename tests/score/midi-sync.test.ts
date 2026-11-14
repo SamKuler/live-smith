@@ -297,7 +297,7 @@ test('the editor rejects malformed document headers before accepting an editable
 test('the editor rejects malformed MIDI state and broken source references at admission', async () => {
   const initial = await held();
   const mutations: Array<(score: ScoreDocument) => void> = [
-    score => { midiBacking(score).performance.version = 2 as 1; },
+    score => { midiBacking(score).performance.version = 3 as 1; },
     score => { midiBacking(score).performance.ticksPerQuarterNote = 0; },
     score => { midiBacking(score).performance.nextNoteId = 0; },
     score => { midiBacking(score).performance.tracks[0]!.events[1]!.id = midiBacking(score).performance.tracks[0]!.events[0]!.id; },

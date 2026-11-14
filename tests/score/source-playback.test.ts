@@ -15,6 +15,7 @@ import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { parseMusicXml, serializeMusicXml, child, childElements, appendElement } from '../../src/score/xml.js';
 import type { ScoreDocument } from '../../src/score/types.js';
+import { noteValues, portSourceBytes } from './support/port-source.js';
 
 const midi = (events: MidiEvent[], ppq = 480) => Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: ppq }, tracks: [events] }));
 const sourceBytes = (prefix: MidiEvent[] = []) => midi([...prefix, { type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 90 }, { type: 'noteOff', deltaTime: 480, channel: 0, noteNumber: 60, velocity: 40 }, { type: 'endOfTrack', deltaTime: 1440 }]);
@@ -92,6 +93,17 @@ test('raw note pairing uses the effective port even for overlapping same-pitch m
   assert.deepEqual(notes(bytes), [[60, 0.01, 0.02, 90, 40], [60, 0, 0.03, 70, 30]]);
   const score = (await importMidiScore(bytes, { title: 'Ports', grid: '1/16' })).document;
   assert.deepEqual(await exportScoreMidi(score), bytes);
+});
+test('repeat traversal preserves v2 endpoint routes through source projection and actual MIDI encoding', async () => {
+  const initial = (await importMidiScore(portSourceBytes(), { title: 'Ports', grid: '1/16' })).document;
+  const note = inspectScoreDocument(initial).notes.find(value => value.midiPitch === 60)!;
+  const moved = createScoreEditor(initial).apply([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '7/4' } }], 0).document;
+  const output = parseMidiPerformance(await exportScoreMidi(repeat(moved, 0, 0)));
+  assert.deepEqual(noteValues(output).map(value => [value.pitch, value.startTick, value.endTick, value.port, value.velocity, value.releaseVelocity]), [
+    [60, 840, 1080, 3, 91, 37], [67, 1200, 1320, 4, 82, 44],
+    [60, 2760, 3000, 3, 91, 37], [67, 3120, 3240, 4, 82, 44],
+  ]);
 });
 test('unknown device state passes unchanged in order and rejects an actual backward-state restoration', async () => {
   const bytes = sourceBytes([{ type: 'sysEx', deltaTime: 0, data: [0x7d, 1, 0xf7] }]), score = (await importMidiScore(bytes, { title: 'Opaque' })).document;

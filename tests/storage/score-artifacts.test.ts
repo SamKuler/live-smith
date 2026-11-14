@@ -7,6 +7,12 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createScoreDocument } from '../../src/score/document.js';
 import { importMidiScore } from '../../src/score/midi.js';
+import { createScoreEditor } from '../../src/score/editor.js';
+import { inspectScoreDocument } from '../../src/score/document.js';
+import { parseScoreEdits } from '../../src/score/commands.js';
+import { exportScoreMidi } from '../../src/score/midi-export.js';
+import { parseMidiPerformance } from '../../src/score/midi-performance.js';
+import { midiPerformance, noteValues, portSourceBytes } from '../score/support/port-source.js';
 import { createSession, deleteSession, setSessionArchived } from '../../src/storage/sessions.js';
 import { createScoreDraft, readScoreDraft, saveScoreDraft } from '../../src/storage/score-drafts.js';
 import { saveScoreArtifact, readScoreArtifact, listScoreArtifacts, publishScoreDraftVersion, reconcileScoreDraftPublication, openScoreArtifactDraft, readScoreArtifactOriginal } from '../../src/storage/score-artifacts.js';
@@ -25,6 +31,33 @@ async function setup(t: test.TestContext) {
 }
 const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const editorSource = { kind: 'editor' } as const;
+
+test('versioned endpoint routes survive draft publication, artifact reopening and further edits while retaining original MIDI bytes', async t => {
+  const h = await setup(t), bytes = portSourceBytes();
+  const initial = (await importMidiScore(bytes, { title: 'Port routes', grid: '1/16' })).document;
+  const note = inspectScoreDocument(initial).notes.find(value => value.midiPitch === 60)!;
+  const editor = createScoreEditor(initial);
+  await createScoreDraft(h.directory, h.sessionId, { id: 'ports', document: initial, original: { name: 'ports.mid', mediaType: 'audio/midi', bytes } });
+  const moved = editor.apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '7/4' } }]), 0).document;
+  assert.equal(midiPerformance(moved).version, 2);
+  await saveScoreDraft(h.directory, h.sessionId, 'ports', { expectedRevision: 0, document: moved });
+  assert.deepEqual((await readScoreDraft(h.directory, h.sessionId, 'ports')).document, moved);
+  const artifact = await publishScoreDraftVersion(h.directory, h.sessionId, 'ports', { expectedRevision: 1, label: 'Across port boundary' });
+  const material = await readScoreArtifact(h.directory, h.sessionId, artifact.id);
+  assert.deepEqual(material.document, moved);
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory, h.sessionId, artifact.id))!.bytes, Buffer.from(bytes));
+  const decoded = parseMidiPerformance(await exportScoreMidi(material.document));
+  assert.deepEqual(noteValues(decoded).find(value => value.pitch === 60), { trackId: 'track-0', channel: 1, port: 3, pitch: 60, startTick: 840, endTick: 1080, velocity: 91, releaseVelocity: 37 });
+  const reopened = await openScoreArtifactDraft(h.directory, h.sessionId, artifact.id);
+  const continued = createScoreEditor(reopened.document).apply(parseScoreEdits([{ type: 'transform-events', mode: 'move', noteIds: [note.id], anchorNoteId: note.id,
+    target: { partId: note.partId, sharedAt: '3' } }]), reopened.document.revision).document;
+  await saveScoreDraft(h.directory, h.sessionId, reopened.summary.id, { expectedRevision: reopened.document.revision, document: continued });
+  const latest = (await readScoreDraft(h.directory, h.sessionId, reopened.summary.id)).document;
+  assert.equal(midiPerformance(latest).version, 2);
+  assert.equal(noteValues(parseMidiPerformance(await exportScoreMidi(latest))).find(value => value.pitch === 60)!.port, 4);
+  assert.deepEqual((await readScoreArtifact(h.directory, h.sessionId, artifact.id)).document, moved);
+});
 
 test('immutable artifacts retain complete MIDI backing and originals with exact retry identity', async t => {
   const h = await setup(t), bytes = midiBytes({ tracks: [noteTrack({ pitch: 60 })] });

@@ -9,7 +9,7 @@ import { applyMidiPerformanceEditsWithResult, insertMidiPerformanceTime, perform
 import { ScoreError, type MidiScoreBacking } from './types.js';
 
 type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'type'>;
-interface SourceNote { original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction }
+interface SourceNote { original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction; structuralStartShift: number; structuralEndShift: number }
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
 export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document, partRouted = false) {
@@ -18,7 +18,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   const sources: SourceNote[] = performanceNotes(backing.performance).map((note): SourceNote => {
     const off = events.get(note.offEventId)!;
-    return { original: note, current: { ...note, noteOffEncoding: off.kind === 'channel' && off.status >> 4 === 9 ? 'note-on-zero' : 'note-off' },
+    return { original: note, current: { ...note, noteOffEncoding: off.kind === 'channel' && off.status >> 4 === 9 ? 'note-on-zero' : 'note-off' }, structuralStartShift: 0, structuralEndShift: 0,
       startResidual: new Fraction(residuals.get(note.id)!.startTicks), endResidual: new Fraction(residuals.get(note.id)!.endTicks) };
   });
   const originals = new Map(sources.map(source => [source.original!.id, source]));
@@ -43,7 +43,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
       startTick: inherit?.current?.startTick ?? roundTick(new Fraction(note.at).mul(ppq)),
       endTick: inherit?.current?.endTick ?? roundTick(new Fraction(note.at).add(note.duration).mul(ppq)),
       velocity: inherit?.current?.velocity ?? 80, releaseVelocity: inherit?.current?.releaseVelocity ?? 64, ...(inherit?.current?.noteOffEncoding ? { noteOffEncoding: inherit.current.noteOffEncoding } : {}) },
-      startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0) };
+      startResidual: inherit?.startResidual ?? new Fraction(0), endResidual: inherit?.endResidual ?? new Fraction(0), structuralStartShift: 0, structuralEndShift: 0 };
     sources.push(source); return source;
   }
   const operations: SourceOperations<SourceNote> = {
@@ -68,6 +68,8 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
     shiftEndpoints(source,delta,before,after) {
       const ppq=backing.performance.ticksPerQuarterNote,start=roundTick(new Fraction(delta.start).mul(ppq)),end=roundTick(new Fraction(delta.end).mul(ppq));
       source.current={...source.current!,startTick:source.current!.startTick+start,endTick:source.current!.endTick+end};
+      source.structuralStartShift += start;
+      source.structuralEndShift += end;
       source.startResidual=source.startResidual.add(start).add(new Fraction(before.start).sub(after.start).mul(ppq));
       source.endResidual=source.endResidual.add(end).add(new Fraction(before.end).sub(after.end).mul(ppq));
     },
@@ -82,11 +84,13 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
           else if (source.current.pitch !== source.original.pitch || source.current.startTick !== source.original.startTick || source.current.endTick !== source.original.endTick || source.current.trackId !== source.original.trackId || source.current.channel !== source.original.channel) edits.push({ type: 'update-note', id: source.original.id, pitch: source.current.pitch, startTick: source.current.startTick, endTick: source.current.endTick, trackId: source.current.trackId, channel: source.current.channel });
         } else if (source.current) { edits.push({ type: 'insert-note', ...source.current }); inserted.push(source); }
       }
-      const result = applyMidiPerformanceEditsWithResult(backing.performance, edits, insertedTime);
+      const result = applyMidiPerformanceEditsWithResult(backing.performance, edits, insertedTime ? {
+        originalNotes: sources.flatMap(source => source.original ? [{ ...source.original, startTick: source.original.startTick + source.structuralStartShift, endTick: source.original.endTick + source.structuralEndShift }] : []),
+      } : undefined);
       inserted.forEach((source, index) => identities.set(source, result.insertedNoteIds[index]!));
       const finalResiduals = new Map(sources.filter(source => source.current).map(source => [identities.get(source)!, { sourceId: identities.get(source)!, startTicks: source.startResidual.toFraction(), endTicks: source.endResidual.toFraction() }]));
       return { ...backing, performance: result.state,
         endpointResiduals: performanceNotes(result.state).map(note => finalResiduals.get(note.id)!),
         bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => identities.get(source)!) })) };
-    },effect=>{backing.performance=insertMidiPerformanceTime(backing.performance,effect);insertedTime=true;});
+    },effect=>{backing.performance=insertMidiPerformanceTime(backing.performance,effect,[...originals.values()].map(source=>source.original!));insertedTime=true;});
 }
