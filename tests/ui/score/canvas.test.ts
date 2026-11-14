@@ -214,12 +214,20 @@ test('queued XML replacements render the latest document and dispose invalidates
 
 test('resize bursts schedule one frame, replace DOM once and preserve focused note and scroll state', async t => {
   const h = harness(t), document = chord(); await h.canvas.update(document, []);
+  Object.defineProperty(h.dom.window.document, 'hasFocus', { value: () => true });
   const old = h.head('lower'); old.focus(); h.canvas.element.scrollTop = 80; h.canvas.element.scrollLeft = 12;
   h.resize(700); h.resize(650); h.resize(620); assert.equal(h.frames(), 1); h.flushFrames(); await h.canvas.update(document, ['lower']);
   assert.equal(h.globals.scoreLoads, 1); assert.equal(h.globals.scoreRenders, 2);
   assert.equal(old.isConnected, false); assert.notEqual(h.head('lower'), old); assert.equal(h.dom.window.document.activeElement, h.head('lower'));
   assert.equal(h.canvas.element.scrollTop, 80); assert.equal(h.canvas.element.scrollLeft, 12);
   assert.equal(h.head('lower').getAttribute('aria-pressed'), 'true');
+});
+
+test('redraw leaves focus outside an inactive score document', async t => {
+  const h = harness(t), document = chord(); await h.canvas.update(document, []);
+  h.head('lower').focus(); Object.defineProperty(h.dom.window.document, 'hasFocus', { value: () => false });
+  h.resize(700); h.flushFrames(); await h.canvas.update(document, ['lower']);
+  assert.notEqual(h.dom.window.document.activeElement, h.head('lower'));
 });
 
 test('dragging freezes the bound identity, previews without writes and commits one semantic target on release', async t => {
@@ -535,4 +543,12 @@ for (const clef of ['G', 'F', 'C', 'octave', 'TAB', '8va'] as const) test(`produ
   if (clef === 'TAB' || clef === '8va') { assert.equal(drops.at(-1)!.pitchIntent, 'preserve'); assert.equal(drops.at(-1)!.writtenPitch, undefined); }
   else { assert.equal(drops.at(-1)!.writtenPitch!.step, 'D'); assert.equal(drops.at(-1)!.writtenPitch!.octave, clef === 'octave' ? 5 : 4); }
   h.pointer('start', 'pointercancel', x + 10, y - 5);
+});
+
+test('focusing an unresolved note leaves focus on the canvas rather than an unrelated note', async t => {
+  const h = harness(t); await h.canvas.update(chord(), []);
+  h.canvas.element.scrollTop = 42; h.canvas.element.scrollLeft = 17;
+  h.canvas.focusNote?.('missing-note');
+  assert.equal(h.dom.window.document.activeElement, h.canvas.element);
+  assert.equal(h.canvas.element.scrollTop, 42); assert.equal(h.canvas.element.scrollLeft, 17);
 });

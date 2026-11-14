@@ -1,4 +1,5 @@
-import { TOOL_RPC_BYTES, toolOperationJson, toolScoreMethods, type ToolScoreState } from '../../tools/score-contract.js';
+import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
+import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, type ToolScoreState } from '../../tools/score-contract.js';
 import { exportToolEditor, isToolEditorExportRequest } from './tool-editor-export.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 import type { ToolDocumentConfiguration } from '../interactive-tool-document.js';
@@ -21,6 +22,69 @@ let scoreExportController: AbortController | undefined;
 let scoreExportRequestId: number | undefined;
 let frameReady: Promise<unknown> = Promise.resolve();
 const scoreBindings = new Map<string, ToolScoreState>();
+type ComponentView = { editorId: string; generation: number; nonce: string; url: string; port?: MessagePort; ready: Promise<ToolScoreState>; resolve(value: ToolScoreState): void; reject(reason: Error): void; closed: boolean; timer: number; exports: Map<number, { controller: AbortController; handedOff: boolean }>; controls: Map<string, { resolve(): void; reject(reason: Error): void }> };
+const componentViews = new Map<string, ComponentView>();
+function closeComponent(view: ComponentView) { if (view.closed) return; view.closed = true; window.clearTimeout(view.timer); for (const task of view.exports.values()) if (!task.handedOff) task.controller.abort(); for (const control of view.controls.values()) control.reject(new Error('The score editor has disconnected. Reopen it to continue.')); view.controls.clear(); const handedOff = [...view.exports].filter(([, task]) => task.handedOff).map(([id]) => id); view.port?.postMessage({ type: 'disconnected', handedOff }); if (!handedOff.length) view.port?.close(); void call('scoreComponentRetire', { url: view.url }).catch(() => {}); view.reject(new Error('The score editor has disconnected. Reopen it to continue.')); }
+function closeComponents() { for (const view of componentViews.values()) closeComponent(view); componentViews.clear(); }
+function publishScore(next: ToolScoreState) {
+  const previous = scoreBindings.get(next.editorId); if (previous && previous.sequence >= next.sequence) return;
+  scoreBindings.set(next.editorId, next);
+  for (const view of componentViews.values()) if (!view.closed && view.editorId === next.editorId) view.port?.postMessage({ type: 'state', state: next });
+  post({ jsonrpc: '2.0', method: 'tool/scoreState', params: next });
+}
+window.addEventListener('message', event => {
+  if (event.origin !== 'null' || event.data?.type !== 'score-component-register' || typeof event.data.nonce !== 'string' || event.ports.length !== 1) return;
+  const view = [...componentViews.values()].find(item => !item.closed && !item.port && item.nonce === event.data.nonce && item.generation === frameGeneration);
+  if (!view || !scoreBindings.has(view.editorId)) { event.ports[0]?.close(); return; }
+  view.nonce = ''; const port = view.port = event.ports[0]!;
+  port.onmessage = event => {
+    const message = event.data;
+    if (message?.type === 'dispose') { closeComponent(view); return; }
+    if (message?.type === 'cancel') { const task = view.exports.get(message.id); if (task && !task.handedOff) task.controller.abort(); return; }
+    if (message?.type === 'cancelDraftDone') { const control = view.controls.get(message.id); if (control) { view.controls.delete(message.id); control.resolve(); } return; }
+    if (view.closed || view.generation !== frameGeneration || !message || !Number.isSafeInteger(message.id) || typeof message.method !== 'string') return;
+    const reply = (result?: unknown, reason?: unknown) => { if (!view.closed || view.exports.get(message.id)?.handedOff) port.postMessage(reason ? { id: message.id, error: reason instanceof Error ? reason.message : 'The score operation could not finish.' } : { id: message.id, result }); };
+    const scope = scoreScope(), generation = view.generation;
+    const params = { ...message.params, editorId: view.editorId };
+    const operation = (method: string, input: unknown) => {
+      const envelope = { scope, method, params: input };
+      const encoder = new TextEncoder();
+      if (encoder.encode(toolOperationJson(method, input)).byteLength > TOOL_RPC_BYTES || encoder.encode(JSON.stringify({ id: String(serial + 1), instanceId: config.instanceId, method: 'scoreClipboard', params: envelope })).byteLength > TOOL_RPC_BYTES + TOOL_RPC_ENVELOPE_BYTES) return Promise.reject(new Error('The score clipboard fragment exceeds the 1 MiB request limit.'));
+      return call('scoreClipboard', envelope);
+    };
+    let task: Promise<unknown>;
+    if (message.method === 'clipboard_write') {
+      task = writeScoreClipboard(async () => (await operation('clipboard_prepare', params) as { text: string }).text).then(() => null);
+    } else if (message.method === 'clipboard_cut') {
+      if (scoreBindings.get(view.editorId)?.workspace.document.revision !== params.expectedRevision) task = Promise.reject(new Error('Copied, but the score changed before it could be cut.'));
+      else task = operation('clipboard_cut', params).then(result => { publishScore(result as ToolScoreState); return result; }, reason => {
+        const failed = reason as Error & { scoreState?: ToolScoreState };
+        if (failed.scoreState) publishScore(failed.scoreState);
+        throw new Error('Copied, but the cut result could not be confirmed. Check the score before trying again.');
+      });
+    } else if (message.method === 'clipboard_read') task = readScoreClipboard();
+    else if (['clipboard_inspect', 'clipboard_paste'].includes(message.method)) task = operation(message.method, params).then(result => { if (message.method === 'clipboard_paste') publishScore(result as ToolScoreState); return result; });
+    else if (['scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion'].includes(message.method)) task = call('score', { scope, method: message.method, params }).then(result => { publishScore(result as ToolScoreState); return result; });
+    else if (message.method === 'scoreExport' && isToolEditorExportRequest(params)) {
+      const request = params, controller = new window.AbortController(), { format: _format, ...exportParams } = request;
+      const exportTask = { controller, handedOff: false }; view.exports.set(message.id, exportTask);
+      task = exportToolEditor(request, { signal: controller.signal, handoff() { exportTask.handedOff = true; },
+        async state() { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call<ToolScoreState>('scoreExportState', { scope, params: exportParams }); },
+        async midi(signal) { const response = await window.fetch(`/export/midi?token=${encodeURIComponent(config.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params: exportParams }), signal }); if (!response.ok) throw new Error('The score operation could not finish. Try again.'); return new Uint8Array(await response.arrayBuffer()); },
+      });
+    }
+    else { reply(undefined, new Error('Unknown score operation.')); return; }
+    void task.then(value => reply(value), reason => { const failed = reason as Error & { scoreState?: ToolScoreState }; if (failed.scoreState && !view.closed) publishScore(failed.scoreState); reply(undefined, reason); }).finally(() => {
+      view.exports.delete(message.id);
+      if (view.closed && ![...view.exports.values()].some(value => value.handedOff)) port.close();
+    });
+  };
+  void call<ToolScoreState>('score', { scope: scoreScope(), method: 'scoreState', params: { editorId: view.editorId } }).then(next => {
+    if (view.closed || view.generation !== frameGeneration) return;
+    publishScore(next); const latest = scoreBindings.get(view.editorId)!; port.postMessage({ type: 'init', state: latest, locale: localization.locale }); window.clearTimeout(view.timer); view.resolve(latest);
+  }, () => { closeComponent(view); });
+});
+
 const editorExports = new Map<number, { controller: AbortController; handedOff: boolean }>();
 function cancelEditorExports() { for (const task of editorExports.values()) if (!task.handedOff) task.controller.abort(); }
 const scoreScope = () => ({ generation: frameGeneration, toolArtifactId: frameToolId! });
@@ -71,6 +135,7 @@ function render(next: InteractiveToolState) {
   if (state?.status === 'running' && next.status === 'idle') ++runRequest;
   if (state && state.tool.id !== next.tool.id) closePresetOptions();
   localization.configure(page?.uiLanguage ?? next.locale);
+  for (const view of componentViews.values()) if (!view.closed) view.port?.postMessage({ type: 'locale', locale: localization.locale });
   next.locale = localization.locale as 'en' | 'zh-CN'; state = next; host?.refreshLocale(); host?.updateDocumentTitle(next.tool.name); browser.LiveSmithNativeDrag?.refreshLocale();
   for (const element of document.querySelectorAll<HTMLElement>('[data-text]')) element.textContent = t(element.dataset.text!);
   if (document.activeElement !== seedField) seedField.value = String(next.seed);
@@ -194,7 +259,7 @@ function loadPage(value: Page, reload: boolean) {
 }
 function reloadFrame() {
   embeddedMidiPreview = false; renderPreview();
-  scoreExportController?.abort(); cancelEditorExports(); scoreBindings.clear(); ++frameGeneration; frameToolId = page?.state.tool.id; get('uiError').textContent = ''; get('uiStatus').hidden = true;
+  scoreExportController?.abort(); cancelEditorExports(); closeComponents(); scoreBindings.clear(); ++frameGeneration; frameToolId = page?.state.tool.id; get('uiError').textContent = ''; get('uiStatus').hidden = true;
   const replacement = frame.cloneNode(false) as HTMLIFrameElement; frame.replaceWith(replacement); frame = replacement; frame.style.height = '240px';
   frameReady = call('scoreFrame', scoreScope()); void frameReady.catch(error);
   frame.src = config.sandboxUrl;
@@ -225,7 +290,7 @@ window.addEventListener('message', event => {
     return;
   }
   if (message.method === 'tool/size') {
-    if (message.params && Object.keys(message.params).join(',') === 'height' && Number.isInteger(message.params.height) && message.params.height >= 1 && message.params.height <= 1600) frame.style.height = `${message.params.height}px`;
+    if (message.params && Object.keys(message.params).join(',') === 'height' && Number.isInteger(message.params.height) && message.params.height >= 1 && message.params.height <= 100000) frame.style.height = `${message.params.height}px`;
     return;
   }
   if (message.method === 'tool/error') {
@@ -238,6 +303,31 @@ window.addEventListener('message', event => {
   const generation = frameGeneration;
   if (new TextEncoder().encode(toolOperationJson(method, message.params)).byteLength > TOOL_RPC_BYTES) {
     post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: t('The tool operation exceeds the 1 MiB request limit.') } }); return;
+  }
+  if (method === 'scoreComponentIssue') {
+    const editorId = message.params?.editorId;
+    if (!scoreBindings.has(editorId)) { post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Choose a valid score operation.' } }); return; }
+    void call<{ url: string; nonce: string }>('scoreComponentIssue').then(issued => {
+      if (generation !== frameGeneration || !scoreBindings.has(editorId)) { void call('scoreComponentRetire', { url: issued.url }).catch(() => {}); return; }
+      const key = window.crypto.randomUUID(); let resolve!: (value: ToolScoreState) => void, reject!: (reason: Error) => void;
+      const ready = new Promise<ToolScoreState>((yes, no) => { resolve = yes; reject = no; }); void ready.catch(() => {});
+      const view: ComponentView = { editorId, generation, nonce: issued.nonce, url: issued.url, ready, resolve, reject, closed: false, timer: 0, exports: new Map(), controls: new Map() };
+      view.timer = window.setTimeout(() => { closeComponent(view); componentViews.delete(key); }, 30000);
+      componentViews.set(key, view);
+      post({ jsonrpc: '2.0', id: message.id, result: { url: issued.url, view: key } });
+    }, reason => post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message } })); return;
+  }
+  if (method === 'scoreComponentReady' || method === 'scoreComponentDispose' || method === 'scoreComponentCancelDraft') {
+    const view = componentViews.get(message.params?.view);
+    if (!view || view.generation !== generation) { post({ jsonrpc: '2.0', id: message.id, error: { code: -32602, message: 'Choose a valid score operation.' } }); return; }
+    if (method === 'scoreComponentDispose') { closeComponent(view); componentViews.delete(message.params.view); post({ jsonrpc: '2.0', id: message.id, result: null }); }
+    else if (method === 'scoreComponentCancelDraft') {
+      const id = window.crypto.randomUUID();
+      const done = new Promise<void>((resolve, reject) => { view.controls.set(id, { resolve, reject }); view.port!.postMessage({ type: 'cancelDraft', id }); });
+      void done.then(() => post({ jsonrpc: '2.0', id: message.id, result: null }), reason => post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message } }));
+    }
+    else void view.ready.then(result => post({ jsonrpc: '2.0', id: message.id, result }), reason => post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message } }));
+    return;
   }
   if ((toolScoreMethods as readonly string[]).includes(method)) {
     const scope = scoreScope();
@@ -300,7 +390,7 @@ socket.addEventListener('message', event => {
   const message = JSON.parse(String(event.data));
   if (message.scoreState && !message.id) {
     const next = message.scoreState as ToolScoreState;
-    if (scoreBindings.has(next.editorId)) { scoreBindings.set(next.editorId, next); post({ jsonrpc: '2.0', method: 'tool/scoreState', params: next }); }
+    if (scoreBindings.has(next.editorId)) publishScore(next);
     return;
   }
   if (message.state) {
@@ -317,6 +407,7 @@ socket.addEventListener('message', event => {
   } else entry.resolve(message.result);
 });
 socket.addEventListener('close', () => {
+  closeComponents();
   ++runRequest;
   const message = 'This tool window has disconnected. Reopen it from the artifact library.';
   for (const entry of pending.values()) entry.reject(new Error(message));

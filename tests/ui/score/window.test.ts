@@ -27,7 +27,7 @@ const wait = async (condition: () => boolean) => {
 };
 type Request = { id: string; instanceId: string; method: string; params: Record<string, unknown> };
 
-async function harness(t: test.TestContext, trackPositioning = false) {
+async function harness(t: test.TestContext, trackPositioning = false, trustedKeyboard = false) {
   const requests: Request[] = [], native: Array<{ method: string; params: unknown[] }> = [], files: Array<{ id: string; base64: string; name: string }> = [], errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   let socket!: { open(): void; receive(value: unknown): void; disconnect(): void; readyState: number };
@@ -38,6 +38,13 @@ async function harness(t: test.TestContext, trackPositioning = false) {
   const dom = new JSDOM(render({ token: 'token</script>', instanceId: 'instance', sessionId: 'session', native: true }), {
     url: 'http://127.0.0.1:43123/score', runScripts: 'dangerously', virtualConsole: console,
     beforeParse(window) {
+      if (trustedKeyboard) {
+        const add = window.EventTarget.prototype.addEventListener;
+        window.EventTarget.prototype.addEventListener = function (type, listener, options) {
+          if (type !== 'keydown' || typeof listener !== 'function') return add.call(this, type, listener, options);
+          return add.call(this, type, event => listener.call(this, new Proxy(event, { get(target, key) { if (key === 'isTrusted') return true; const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value; } })), options);
+        };
+      }
       if (trackPositioning) Object.defineProperty(window, 'ResizeObserver', { value: class {
         record = { targets: new Set<Element>(), active: true };
         constructor() { observers.push(this.record); }
@@ -475,4 +482,34 @@ test('the trusted score menu copies through one RPC, waits for its receipt and u
   assert.notEqual(result.selection[0], 'bass'); assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === 'bass'));
   h.button('Undo').click(); const undo = await h.next('history'); h.editor.undo(1); h.reply(undo);
   await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');
+});
+
+test('score clipboard errors follow locale through the window bridge and allow a later paste', async t => {
+  const h = await harness(t, false, true);
+  const { scoreWindowError } = await import('../../../src/app/score/window-state.js');
+  const { ScoreError } = await import('../../../src/score/types.js');
+  const { inspectScoreClipboard } = await import('../../../src/score/clipboard-inspect.js');
+  const source = createScoreEditor(importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>'));
+  const valid = source.prepareClipboard(['a'], 'a', 0).text, prefix = 'LiveSmith-Score-Clipboard/1;deflate-base64\n';
+  let clipboard = prefix + 'A'.repeat(1024 * 1024 - prefix.length);
+  const native = (h.dom.window as unknown as { webkit: { messageHandlers: Record<string, { postMessage(value: unknown): void }> }; LiveSmithScoreClipboard: { receive(value: unknown): void } });
+  native.webkit.messageHandlers.scoreClipboard = { postMessage(value) { const request = value as { id: string }; native.LiveSmithScoreClipboard.receive({ id: request.id, status: 'ok', text: clipboard }); } };
+  h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) }); await wait(() => h.dom.window.document.documentElement.lang === 'zh-CN');
+  async function startPaste() { const list = h.dom.window.document.querySelector<HTMLSelectElement>('[name=note-selection]')!; await wait(() => [...list.options].some(option => option.value === 'rest')); list.value = 'rest'; list.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); const canvas = h.dom.window.document.querySelector<HTMLElement>('.score-canvas-scroll')!; canvas.focus(); canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true })); }
+  async function paste() { await startPaste(); return h.next('clipboard_inspect'); }
+  const requestCount = h.requests.length; await startPaste();
+  await wait(() => [...h.dom.window.document.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(node => node.textContent?.includes('超过 1 MiB')));
+  await wait(() => h.dom.window.document.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  assert.equal(h.requests.length, requestCount); clipboard = prefix + 'private-invalid-payload';
+  const invalid = await paste(); h.socket.receive({ id: invalid.id, error: scoreWindowError(new ScoreError('invalid-edit', 'The score clipboard fragment is invalid or too large.')), state: h.state({ uiLanguage: 'zh-CN' }) });
+  await wait(() => [...h.dom.window.document.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(node => node.textContent?.includes('乐谱剪贴板内容无效')));
+  assert.ok(!h.dom.window.document.body.textContent?.includes('private-invalid-payload')); assert.equal(h.editor.documentView().revision, 0);
+  h.socket.receive({ state: h.state({ uiLanguage: 'en' }) }); await wait(() => h.dom.window.document.documentElement.lang === 'en');
+  const english = await paste(); h.socket.receive({ id: english.id, error: scoreWindowError(new ScoreError('invalid-edit', 'The score clipboard fragment is invalid or too large.')), state: h.state() });
+  await wait(() => [...h.dom.window.document.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(node => node.textContent?.includes('The score clipboard fragment is invalid')));
+  clipboard = valid; const inspect = await paste();
+  h.socket.receive({ id: inspect.id, result: inspectScoreClipboard(h.editor.snapshot(), valid, inspect.params.target as import('../../../src/score/types.js').ScorePosition) });
+  const request = await h.next('clipboard_paste'); const result = h.editor.pasteClipboard(valid, request.params.target as import('../../../src/score/types.js').ScorePosition, undefined, 0);
+  h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
+  await wait(() => h.editor.documentView().revision === 1 && h.button('Undo').disabled === false);
 });

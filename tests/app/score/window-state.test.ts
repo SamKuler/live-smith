@@ -314,3 +314,41 @@ test('annotation command feedback forwards one persistent selection while backgr
   assert.deepEqual(result.edit,{selection:[],annotationSelection:annotation.id});assert.equal('edit' in h.state.snapshot(),false);
   const saved=await readScoreDraft(h.directory,h.session.id,result.draft.id);assert.equal(inspectScoreDocument(saved.document).annotations[0]!.id,annotation.id);
 });
+
+test('clipboard operations bind revision, preserve history and save one paste', async t => {
+  const h = await harness(t); await h.edit('C');
+  const noteId = h.firstId(), fixed = h.input();
+  const prepared = await h.state.trustedOperate('clipboard_prepare', { ...fixed, noteIds: [noteId], anchorNoteId: noteId });
+  assert.ok(prepared.clipboard && 'text' in prepared.clipboard);
+  const text = (prepared.clipboard as { text: string }).text;
+  const target = { partId: 'P1', measureIndex: 1, offset: '0', voice: '1', staff: 1 };
+  const inspected = await h.state.trustedOperate('clipboard_inspect', { ...fixed, text, target });
+  assert.ok(inspected.clipboard && 'anchorLane' in inspected.clipboard);
+  const result = await h.state.trustedOperate('clipboard_paste', { ...fixed, text, target });
+  assert.equal(result.saveState, 'saved'); assert.equal(result.edit!.selection.length, 1);
+  assert.equal(inspectScoreDocument(result.workspace.document).notes.filter(note => note.kind === 'pitched').length, 2);
+  await assert.rejects(h.state.trustedOperate('clipboard_cut', { ...fixed, noteIds: [noteId], anchorNoteId: noteId }), /revision changed/i);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
+  assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.filter(note => note.kind === 'pitched').length, 1);
+});
+
+test('clipboard intent checks connection at execution and drains accepted saves', async t => {
+  const h = await harness(t); await h.edit('C');
+  const noteId = h.firstId(), input = h.input();
+  const selected = { ...input, noteIds: [noteId], anchorNoteId: noteId };
+  const ready = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const held = withStorageTransaction(h.directory, async () => { ready.resolve(); await release.promise; }); await ready.promise;
+  const earlier = h.state.operate('state', {});
+  let connected = true;
+  const pending = h.state.clipboardOperate('clipboard_cut', selected, () => { if (!connected) throw new Error('disconnected'); });
+  connected = false; release.resolve(); await held; await earlier;
+  await assert.rejects(pending, /disconnected/);
+  assert.equal(h.state.snapshot().workspace.document.revision, input.expectedRevision);
+  connected = true;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) { if (write.key.endsWith(`${input.draftId}.jsonl`)) connected = false; } });
+  try {
+    const cut = await h.state.clipboardOperate('clipboard_cut', selected, () => { if (!connected) throw new Error('disconnected'); });
+    assert.equal(cut.saveState, 'saved'); assert.equal(connected, false);
+    assert.equal(inspectScoreDocument((await readScoreDraft(h.directory, h.session.id, input.draftId)).document).notes.filter(note => note.kind === 'pitched').length, 0);
+  } finally { restore(); }
+});

@@ -1,0 +1,66 @@
+import { Buffer } from 'node:buffer';
+import Fraction from 'fraction.js';
+import { snapshotScoreDocument } from './snapshot.js';
+import { scorePerformanceView } from './performance-groups.js';
+import { indexMusicXml } from './index.js';
+import { parseMusicXml } from './xml.js';
+import { performanceNotes } from './midi-performance.js';
+import { clipFractionNumber, clipNumberFraction, clipRational } from './clip-time.js';
+import { projectXmlPlayback } from './midi-export.js';
+import { ScoreError, type ScoreDocument, type ClipScoreSource } from './types.js';
+
+const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
+const identity = (kind: string, value: unknown) => `ls-score-${kind}-v1:${Buffer.from(JSON.stringify(value), 'utf8').toString('base64url')}`;
+
+export async function projectLinkedClip(document: ScoreDocument, groupId: string, partId: string, signal?: AbortSignal): Promise<ClipScoreSource[]> {
+  const score = scorePerformanceView(snapshotScoreDocument(document));
+  const index = indexMusicXml(parseMusicXml(score.xml));
+  const target = score.groups.find(group => group.id === groupId);
+  if (!target || target.kind !== 'clip') return fail('The linked Clip source group is unavailable.');
+  if (!index.view.parts.some(part => part.id === partId)) return fail('The linked score part is unavailable. Capture the Clip again.');
+  const origin = clipRational(target.sourceOrigin), selected = new Map<string, Set<string>>();
+  for (const group of score.groups) {
+    const bindings = score.bindings.filter(binding => binding.source.groupId === group.id);
+    selected.set(group.id, new Set(bindings.filter(binding => index.notes.get(binding.noteId)!.view.partId === partId).map(binding => binding.source.sourceId)));
+  }
+  const result: ClipScoreSource[] = [], owners = new Set(target.sources.map(source => source.id));
+  const add = (source: ClipScoreSource) => {
+    if (owners.has(source.id)) fail('A linked Clip source identity conflicts with a projected note.');
+    owners.add(source.id); result.push(source);
+  };
+  result.push(...target.sources.filter(source => selected.get(groupId)!.has(source.id)));
+  for (const group of score.groups) {
+    if (group.id === groupId) continue;
+    const wanted = selected.get(group.id)!;
+    if (group.kind === 'clip') {
+      for (const source of group.sources) if (wanted.has(source.id)) {
+        const { id, selected: _selected, ...fields } = source;
+        add({ ...fields, id: identity('ref', [group.id, id]), startTime: clipFractionNumber(clipNumberFraction(source.startTime).sub(clipRational(group.sourceOrigin)).add(origin)), selected: false });
+      }
+    } else {
+      const ppq = group.performance.ticksPerQuarterNote;
+      for (const source of performanceNotes(group.performance)) if (wanted.has(source.id)) add({
+        id: identity('ref', [group.id, source.id]), pitch: source.pitch,
+        startTime: clipFractionNumber(new Fraction(source.startTick, ppq).add(origin)), duration: clipFractionNumber(new Fraction(source.endTick - source.startTick, ppq)),
+        velocity: source.velocity, releaseVelocity: source.releaseVelocity, selected: false,
+      });
+    }
+  }
+  const bound = new Set(score.bindings.map(binding => binding.noteId));
+  for (const note of await projectXmlPlayback(score, partId, bound, signal)) add({
+    id: identity('xml', note.source.view.id), pitch: note.pitch!, startTime: clipFractionNumber(note.start.add(origin)),
+    duration: clipFractionNumber(note.end.sub(note.start)), velocity: note.velocity, releaseVelocity: note.release, selected: false,
+  });
+  return result;
+}
+
+export function resolveLinkedPart(document: ScoreDocument, groupId: string, recorded?: string): string {
+  const score = scorePerformanceView(document);
+  const candidates = recorded ? [recorded] : document.version === 1 && groupId === 'legacy-clip' && document.clipSource
+    ? [document.clipSource.partId] : score.defaults.filter(value => value.groupId === groupId).map(value => value.partId);
+  const parts = [...new Set(candidates)];
+  if (parts.length !== 1 || !indexMusicXml(parseMusicXml(score.xml)).view.parts.some(part => part.id === parts[0])) {
+    return fail('The linked score part cannot be identified. Capture the Clip again.');
+  }
+  return parts[0]!;
+}

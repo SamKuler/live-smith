@@ -1,4 +1,4 @@
-import { projectLinkedClip } from '../../../src/score/performance-groups.js';
+import { projectLinkedClip } from '../../../src/score/linked-clip-projection.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { StatementSync, DatabaseSync } from 'node:sqlite';
 import assert from 'node:assert/strict';
@@ -178,7 +178,7 @@ test('explicit reread preserves the edited draft and creates a fresh offline cap
   await h.state.trustedOperate('live_reload', { draftId: originalId });
   assert.notEqual(h.input().draftId, originalId); assert.equal(h.state.snapshot().live?.linked, false);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
-  assert.equal(projectLinkedClip((await readScoreDraft(h.directory, h.session.id, originalId)).document, 'legacy-clip')[0]!.pitch, 62);
+  assert.equal((await projectLinkedClip((await readScoreDraft(h.directory, h.session.id, originalId)).document, 'legacy-clip', 'P1'))[0]!.pitch, 62);
 });
 
 test('metadata listing does not read note arrays and selection captures the exact chosen same-name Clip', async t => {
@@ -287,7 +287,7 @@ test('duration, deletion and completed note input write each accepted source rev
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-duration', noteIds, duration: { value: 'half', dots: 0 } }] });
   await h.synced(); assert.equal(h.writes(), 1);
   const changed = await readScoreDraft(h.directory, h.session.id, h.input().draftId);
-  assert.equal(h.clipData.notes[0]!.duration, projectLinkedClip(changed.document, 'legacy-clip')[0]!.duration);
+  assert.equal(h.clipData.notes[0]!.duration, (await projectLinkedClip(changed.document, 'legacy-clip', 'P1'))[0]!.duration);
   const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-note', noteId }] }); await h.synced();
   assert.equal(h.writes(), 2); assert.equal(h.clipData.notes.length, 0);
@@ -327,4 +327,115 @@ for (const reopen of [false, true]) test(`pending original draft keeps its recov
     assert.equal(h.writes(), 1); assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
     assert.equal((await readScoreDraft(h.directory, h.session.id, newerId)).document.revision, 0);
   } finally { if (state !== h.state) await state.close(); }
+});
+
+for (const kind of ['clip', 'midi', 'xml'] as const) test(`linked ${kind} clipboard paste projects one complete gesture and survives undo`, async t => {
+  const h = await fixture(t);
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const { importClipScore } = await import('../../../src/score/clip-source.js');
+  const { importMidiScore } = await import('../../../src/score/midi.js');
+  const { writeStandardMidi } = await import('../../../src/attachments/midi-writer.js');
+  const { createScoreDocument } = await import('../../../src/score/document.js');
+  let source;
+  if (kind === 'clip') source = (await importClipScore([{ pitch: 67, startTime: 0, duration: 1, velocity: 73, probability: 0.4, releaseVelocity: 23 }], { title: 'source' })).document;
+  else if (kind === 'midi') source = (await importMidiScore(writeStandardMidi({ tracks: [{ name: 'source', channel: 1, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 73 }] }], durationBeats: 4 }), { title: 'source' })).document;
+  else {
+    const editor = createScoreEditor(createScoreDocument({ title: 'source', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+    const rest = inspectScoreDocument(editor.snapshot()).notes[0]!;
+    source = editor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0).document;
+  }
+  const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
+  const text = createScoreEditor(source).prepareClipboard([note.id], note.id, source.revision).text;
+  await h.enable();
+  await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '0', voice: '2', staff: 1 } });
+  await h.synced();
+  assert.equal(h.writes(), 1); assert.equal(h.clipData.notes.length, 2);
+  assert.equal(h.clipData.notes[1]!.pitch, 67);
+  if (kind !== 'xml') assert.equal(h.clipData.notes[1]!.velocity, 73);
+  if (kind === 'clip') assert.equal(h.clipData.notes[1]!.probability, 0.4);
+  const id = (await h.liveRecord())!.baseline.sources[1]!.id;
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' }); await h.synced();
+  assert.equal(h.clipData.notes.length, 1);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced();
+  assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
+  const reopened = (await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document;
+  assert.equal((await projectLinkedClip(reopened, 'legacy-clip', h.options.initialClip.targetPartId))[1]!.id, id);
+});
+
+test('out-of-range clipboard expression is rejected before the Live setter', async t => {
+  const h = await fixture(t);
+  const { importClipScore } = await import('../../../src/score/clip-source.js');
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const { decodeScoreClipboard, encodeScoreClipboard } = await import('../../../src/score/clipboard-codec.js');
+  const source = (await importClipScore([{ pitch: 67, startTime: 0, duration: 1, probability: 0.5 }], { title: 'source' })).document;
+  const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
+  const text = createScoreEditor(source).prepareClipboard([note.id], note.id, 0).text;
+  const fragment = decodeScoreClipboard(text).value as { groups: Array<{ kind: string; notes: Array<{ probability?: number }> }> };
+  fragment.groups.find(group => group.kind === 'clip')!.notes[0]!.probability = 2;
+  await h.enable();
+  await h.state.trustedOperate('clipboard_paste', { ...h.input(), text: encodeScoreClipboard(fragment).text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '0', voice: '2', staff: 1 } });
+  await h.settled();
+  assert.equal(h.state.snapshot().live!.status, 'conflict');
+  assert.equal(h.writes(), 0);
+  assert.equal(h.clipData.notes.length, 1);
+});
+
+test('mixed clipboard sources survive close, new owner and explicit Clip rebind offline', async t => {
+  const h = await fixture(t);
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const { importClipScore } = await import('../../../src/score/clip-source.js');
+  const { importMidiScore } = await import('../../../src/score/midi.js');
+  const { writeStandardMidi } = await import('../../../src/attachments/midi-writer.js');
+  const { createScoreDocument } = await import('../../../src/score/document.js');
+  const clip = (await importClipScore([{ pitch: 65, startTime: 0, duration: 1, velocity: 71, probability: 0.5 }], { title: 'clip' })).document;
+  const midi = (await importMidiScore(writeStandardMidi({ tracks: [{ name: 'midi', channel: 1, notes: [{ pitch: 67, startTime: 0, duration: 1, velocity: 73 }] }], durationBeats: 4 }), { title: 'midi' })).document;
+  const xmlEditor = createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const rest = inspectScoreDocument(xmlEditor.snapshot()).notes[0]!;
+  const xml = xmlEditor.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'A', octave: 4 } }], 0).document;
+  await h.enable();
+  for (const [index, source] of [clip, midi, xml].entries()) {
+    const note = inspectScoreDocument(source).notes.find(value => value.kind === 'pitched')!;
+    const text = createScoreEditor(source).prepareClipboard([note.id], note.id, source.revision).text;
+    await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: String(index), voice: '2', staff: 1 } });
+    await h.synced();
+  }
+  const draftId = h.input().draftId, before = (await h.liveRecord())!.baseline.sources.map(source => source.id), writes = h.writes();
+  await h.state.close();
+  const { initialClip: _capture, ...options } = h.options;
+  const reopened = await createScoreWindowState({ ...options, source: { kind: 'draft', id: draftId } });
+  t.after(() => reopened.close());
+  assert.equal(reopened.snapshot().live!.linked, false);
+  await reopened.openClip(h.clip);
+  assert.equal(reopened.snapshot().draft.id, draftId);
+  assert.equal(reopened.snapshot().live!.linked, false);
+  await reopened.trustedOperate('live_enable', { draftId, expectedRevision: reopened.snapshot().workspace.document.revision });
+  assert.equal(reopened.snapshot().live!.status, 'synced');
+  assert.equal(h.writes(), writes);
+  assert.deepEqual((await readScoreLiveRecord(h.directory, h.session.id, draftId))!.baseline.sources.map(source => source.id), before);
+});
+
+test('XML sustain split retains identity without a setter; extending across a bar writes once', async t => {
+  const h = await fixture(t);
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const { createScoreDocument } = await import('../../../src/score/document.js');
+  const source = createScoreEditor(createScoreDocument({ title: 'xml', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
+  const rest = inspectScoreDocument(source.snapshot()).notes[0]!;
+  const doc = source.apply([{ type: 'set-pitch', noteId: rest.id, pitch: { step: 'G', octave: 4 } }], 0).document;
+  const note = inspectScoreDocument(doc).notes.find(value => value.kind === 'pitched')!;
+  const text = createScoreEditor(doc).prepareClipboard([note.id], note.id, doc.revision).text;
+  await h.enable();
+  const pasted = await h.state.trustedOperate('clipboard_paste', { ...h.input(), text, target: { partId: h.options.initialClip.targetPartId, measureIndex: 1, offset: '3', voice: '2', staff: 1 } });
+  await h.synced();
+  const id = (await h.liveRecord())!.baseline.sources[1]!.id, root = pasted.edit!.selection[0]!;
+  const afterPaste = h.writes();
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'split-event', noteId: root, offset: '1/2' }] }); await h.synced();
+  assert.equal(h.writes(), afterPaste); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' }); await h.synced(); assert.equal(h.writes(), afterPaste);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced(); assert.equal(h.writes(), afterPaste);
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-duration', noteIds: [root], duration: { value: 'half', dots: 0 } }] }); await h.synced();
+  assert.equal(h.writes(), afterPaste + 1); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' }); await h.synced();
+  assert.equal(h.writes(), afterPaste + 2); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced();
+  assert.equal(h.writes(), afterPaste + 3); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
 });

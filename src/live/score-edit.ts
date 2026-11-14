@@ -1,5 +1,5 @@
 import type { ExtensionContext, NoteDescription } from '@ableton-extensions/sdk';
-import { parseAgentAction, type AgentAction, type ScoreNoteChange } from '../agent/action-schema.js';
+import { parseAgentAction, validateScoreNoteExpression, type AgentAction, type ScoreNoteChange } from '../agent/action-schema.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
 import { captureClipNote } from '../score/clip-validation.js';
@@ -58,11 +58,11 @@ export class ScoreClipEditError extends UiMessageError {
   }
 }
 
-const editableFields = ['pitch', 'startTime', 'duration'] as const;
-const musicalFields = [...editableFields, 'velocity', 'muted', 'probability', 'velocityDeviation', 'releaseVelocity'] as const;
+const editableFields = ['pitch', 'startTime', 'duration', 'velocity', 'muted', 'probability', 'velocityDeviation', 'releaseVelocity'] as const;
+const musicalFields = editableFields;
 const geometryFields = ['startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'] as const;
 
-/** Compare validated Clip backings. Existing expression fields remain owned by Live. */
+/** Compare validated Clip backings, preserving fields that do not change. */
 export function deriveScoreClipEditAction(
   bindingId: string, expectedSourceRevision: number,
   before: readonly ClipScoreSource[], after: readonly ClipScoreSource[],
@@ -73,11 +73,17 @@ export function deriveScoreClipEditAction(
     const next = candidate.get(source.id);
     if (!next) { changes.push({ type: 'delete', sourceId: source.id }); continue; }
     const update: Extract<ScoreNoteChange, { type: 'update' }> = { type: 'update', sourceId: source.id };
-    for (const field of editableFields) if (source[field] !== next[field]) update[field] = next[field];
+    for (const field of editableFields) if (source[field] !== next[field]) {
+      if (next[field] === undefined) throw new ScoreClipEditError('invalid-changes');
+      Object.assign(update, { [field]: next[field] });
+    }
     if (musicalKey({ ...source, ...noteFields(update) }) !== musicalKey(next)) throw new ScoreClipEditError('invalid-changes');
     if (Object.keys(update).length > 2) changes.push(update);
   }
-  for (const source of after) if (!previous.has(source.id)) changes.push({ type: 'insert', sourceId: source.id });
+  for (const source of after) if (!previous.has(source.id)) {
+    try { validateScoreNoteExpression(source); } catch { throw new ScoreClipEditError('invalid-changes'); }
+    changes.push({ type: 'insert', sourceId: source.id });
+  }
   return parseAgentAction({ type: 'edit_midi_clip_notes', bindingId, expectedSourceRevision, changes }) as ScoreClipEditAction;
 }
 
@@ -177,7 +183,7 @@ function sourceMap(sources: readonly ClipScoreSource[]): Map<string, ClipScoreSo
 }
 function noteFields(change: Extract<ScoreNoteChange, { type: 'update' }>): Partial<NoteDescription> {
   const result: Partial<NoteDescription> = {};
-  for (const key of editableFields) if (change[key] !== undefined) result[key] = change[key];
+  for (const key of editableFields) if (change[key] !== undefined) Object.assign(result, { [key]: change[key] });
   return result;
 }
 function validNotes(notes: readonly NoteDescription[]): boolean {

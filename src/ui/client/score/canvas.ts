@@ -246,7 +246,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           loadedXml = current.xml;
         }
         restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
-        if (savedFocus && (document.activeElement === document.body || element.contains(document.activeElement))) {
+        if (savedFocus && document.hasFocus() && (document.activeElement === document.body || element.contains(document.activeElement))) {
           setRoving(savedFocus); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
         }
         element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left; reveal();
@@ -275,7 +275,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     cancelInteraction: cancelDrag,
-    focusNote(id) { setRoving(id ? `note:${id}` : undefined); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true }); },
+    focusNote(id) {
+      const key = id ? `note:${id}` : undefined;
+      if (key && !focusTargets.some(target => target.key === key)) { element.focus({ preventScroll: true }); return; }
+      setRoving(key); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
+    },
     unresolvedNotes: () => unresolved,
     annotationBindings: () => annotationBindings,
     dispose() {

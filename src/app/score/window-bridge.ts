@@ -122,7 +122,10 @@ export async function startScoreWindowBridge(options: {
         track((async () => {
           try {
             const result = await options.state.trustedOperate(request.method, request.params, assertConnection);
-            if (client.readyState === 1) client.send(JSON.stringify({ id, result }));
+            const response = request.method === 'clipboard_prepare' || request.method === 'clipboard_inspect' ? result.clipboard : result;
+            const serialized = JSON.stringify({ id, result: response });
+            if (request.method === 'clipboard_prepare' && Buffer.byteLength(serialized) > 1024 * 1024) throw new UiMessageError(uiMessage('The score clipboard fragment exceeds the 1 MiB request limit.'));
+            if (client.readyState === 1) client.send(serialized);
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error), state: options.state.snapshot() }));

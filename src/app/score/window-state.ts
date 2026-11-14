@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { MidiClip } from '@ableton-extensions/sdk';
 import { captureWindowScoreClip, createScoreLiveWindow, type ScoreClipCapture, type ScoreLiveDependencies, type ScoreLiveWindow } from './live-window.js';
 import { captureScoreLiveBaseline, readScoreLiveRecord } from '../../storage/score-live.js';
+import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { mutateMaterialLibrary } from '../session/material-library-events.js';
 import { Buffer } from 'node:buffer';
 import { extname, basename } from 'node:path';
@@ -12,6 +13,9 @@ import { cloneJsonValue } from '../../model/json-clone.js';
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from '../../runtime/host.js';
 import { createScoreDocument, inspectScoreDocument } from '../../score/document.js';
 import { parseScoreEdits } from '../../score/commands.js';
+import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
+import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
+import type { ScorePosition } from '../../score/types.js';
 import { createScoreEditor } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
@@ -37,6 +41,19 @@ const invalid = () => new UiMessageError(uiMessage('Choose a valid score operati
 function record(value: unknown, keys: string[]): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key))) throw invalid();
   return value as Record<string, unknown>;
+}
+function clipboardTarget(value: unknown, laneValues: unknown) {
+  const target = record(value, ['partId', 'measureIndex', 'offset', 'voice', 'staff']);
+  if (typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || typeof target.offset !== 'string' || !Number.isSafeInteger(target.measureIndex) || (target.measureIndex as number) < 0 || !Number.isSafeInteger(target.staff) || (target.staff as number) < 1) throw invalid();
+  if (laneValues !== undefined) {
+    if (!Array.isArray(laneValues)) throw invalid();
+    for (const lane of laneValues) {
+      const entry = record(lane, ['lane', 'to']);
+      if (typeof entry.lane !== 'string' || !entry.to || typeof entry.to !== 'object') throw invalid();
+      const to = record(entry.to, ['partId', 'voice', 'staff', ...(Object.hasOwn(entry.to, 'instrumentId') ? ['instrumentId'] : [])]);
+      if (typeof to.partId !== 'string' || typeof to.voice !== 'string' || !to.voice.trim() || !Number.isSafeInteger(to.staff) || (to.staff as number) < 1 || (Object.hasOwn(to, 'instrumentId') && typeof to.instrumentId !== 'string')) throw invalid();
+    }
+  }
 }
 function createDocument(input: NewScoreOptions, language: UiLanguage): ScoreDocument {
   const names = language === 'zh-CN' ? { piano: '钢琴', guitar: '吉他', bass: '贝斯' } : { piano: 'Piano', guitar: 'Guitar', bass: 'Bass' };
@@ -66,7 +83,10 @@ export async function createScoreWindowState(options: {
   if (options.initialClip && !sourceId) {
     for (const draft of drafts) {
       const source = await readScoreLiveRecord(storageDirectory, sessionId, draft.id, { projectKey });
-      if (source && isDeepStrictEqual(source.baseline.identity, options.initialClip.baseline.identity)) { sourceId = draft.id; break; }
+      if (source && isDeepStrictEqual(source.baseline.identity, options.initialClip.baseline.identity)) {
+        const loaded = await readScoreDraft(storageDirectory, sessionId, draft.id);
+        try { if ((source.targetGroupId ?? 'legacy-clip') === options.initialClip.targetGroupId && resolveLinkedPart(loaded.document, source.targetGroupId ?? 'legacy-clip', source.targetPartId) === options.initialClip.targetPartId) { sourceId = draft.id; break; } } catch { /* Ambiguous historical binding cannot be reused. */ }
+      }
     }
   }
   let id = sourceId ?? (options.initialClip ? undefined : drafts[0]?.id);
@@ -158,21 +178,41 @@ export async function createScoreWindowState(options: {
     await save();
     await live?.attach(summary.id, undefined);
   }
-  function operate(method: string, value: unknown, authority?: () => void): Promise<ScoreWindowCommandResult> {
+  function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
       let params: unknown;
       let edit: ScoreWindowCommandResult['edit'];
       let favoriteId: string | undefined;
+      let clipboard: ScoreWindowCommandResult['clipboard'];
       let candidate: ScoreDocument | undefined;
-      if (!authority && (method === 'edit' || method === 'history')) live?.stop();
+      if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'clipboard_cut')) live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
+        assertConnection?.();
+        if (method.startsWith('clipboard_')) authority?.();
         switch (method) {
           case 'state': record(params, []); live?.refresh(); drafts = await listScoreDrafts(storageDirectory, sessionId); return;
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits']); selected(input);
             const result = editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number);
             edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
+            await save(); candidate = editor.snapshot(); return;
+          }
+          case 'clipboard_prepare': case 'clipboard_cut': {
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId']); selected(input);
+            if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
+            if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number).text }; return; }
+            const result = editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number);
+            edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
+            await save(); candidate = editor.snapshot(); return;
+          }
+          case 'clipboard_inspect': case 'clipboard_paste': {
+            const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : [])]); selected(input);
+            if (typeof input.text !== 'string') throw invalid();
+            clipboardTarget(input.target, input.lanes);
+            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.snapshot(), input.text, input.target as ScorePosition, input.lanes as ClipboardLaneMapping[] | undefined); return; }
+            const result = editor.pasteClipboard(input.text, input.target as ScorePosition, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number);
+            edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }
           case 'history': {
@@ -234,7 +274,7 @@ export async function createScoreWindowState(options: {
         }
       }).then(state => {
         if (candidate) live?.accepted(candidate, authority);
-        return { ...state, ...(live ? { live: live.view(), sequence } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}) };
+        return { ...state, ...(live ? { live: live.view(), sequence } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}), ...(clipboard ? { clipboard } : {}) };
       });
     }
   async function openCapture(capture: ScoreClipCapture, forceNew: boolean, authority?: () => void) {
@@ -246,6 +286,8 @@ export async function createScoreWindowState(options: {
         const saved = await readScoreLiveRecord(storageDirectory, sessionId, draft.id, { projectKey });
         authority?.();
         if (!saved || (saved.targetGroupId ?? 'legacy-clip') !== capture.targetGroupId || !isDeepStrictEqual(saved.baseline.identity, capture.baseline.identity)) continue;
+        const savedDocument = summary.id === draft.id ? editor.snapshot() : (await readScoreDraft(storageDirectory, sessionId, draft.id)).document;
+        try { if (resolveLinkedPart(savedDocument, capture.targetGroupId, saved.targetPartId) !== capture.targetPartId) continue; } catch { continue; }
         if (summary.id !== draft.id) {
           const loaded = await readScoreDraft(storageDirectory, sessionId, draft.id);
           authority?.();
@@ -256,11 +298,11 @@ export async function createScoreWindowState(options: {
     }
     authority?.(); await replace(capture.document);
     authority?.();
-    const saved = await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, capture.baseline, { projectKey, targetGroupId: capture.targetGroupId });
+    const saved = await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, capture.baseline, { projectKey, targetGroupId: capture.targetGroupId, targetPartId: capture.targetPartId });
     authority?.(); await live!.attach(summary.id, saved, capture);
   }
   await save();
-  if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey, targetGroupId: options.initialClip.targetGroupId });
+  if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey, targetGroupId: options.initialClip.targetGroupId, targetPartId: options.initialClip.targetPartId });
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
       current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.snapshot(), saved: savedRevision === editor.documentView().revision }),
@@ -325,6 +367,7 @@ export async function createScoreWindowState(options: {
       return exportScoreMidi(editor.snapshot(), { signal });
     },
     operate(method: string, value: unknown) { return operate(method, value); },
+    clipboardOperate(method: string, value: unknown, assertConnection: () => void) { return operate(method, value, undefined, assertConnection); },
     importFile(name: string, input: Uint8Array): Promise<ScoreWindowSnapshot> {
       if (typeof name !== 'string' || !name || !(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
       const bytes = Buffer.from(input);

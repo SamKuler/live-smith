@@ -1,4 +1,4 @@
-import { UiMessageError } from '../../i18n/ui-message.js';
+import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
 import { ToolScoreOperationError } from './interactive-scores.js';
 import { scoreWindowError } from '../score/window-state.js';
 import { createHostAbortController } from '../../runtime/host.js';
@@ -17,6 +17,11 @@ import { readMidiArtifact, midiArtifactFileName } from '../../storage/midi-artif
 import { renderInteractiveToolDocument } from '../../ui/interactive-tool-document.js';
 import { isSafeStorageId } from '../../storage/id.js';
 import { authenticatedWindowUrl, parseWindowRpcRequest } from '../window-rpc.js';
+import { serializeUiI18nData } from '../../ui/i18n/messages.js';
+
+declare const __LIVE_SMITH_SCORE_COMPONENT_SCRIPT__: string;
+declare const __LIVE_SMITH_TOOL_I18N_SCRIPT__: string;
+declare const __LIVE_SMITH_TOOL_AUTHOR_STYLES__: string;
 
 /** Draft owners survive authenticated reconnects and failed final saves. */
 export async function startInteractiveWindowBridge(options: {
@@ -27,6 +32,7 @@ export async function startInteractiveWindowBridge(options: {
   const token = randomUUID();
   const instanceId = randomUUID();
   let origin = '', socket: WebSocket | undefined, closing: Promise<void> | undefined;
+  const components = new Map<string, string>();
   let sandbox: Awaited<ReturnType<typeof startPluginAppSandbox>>;
   let registration: ReturnType<typeof sandbox.register>;
   let resolveReady!: () => void, rejectReady!: (error: Error) => void;
@@ -38,6 +44,15 @@ export async function startInteractiveWindowBridge(options: {
   const closed = new Promise<void>(resolve => { resolveClosed = resolve; });
   const server = createServer((request, response) => {
     void (async () => {
+      const componentUrl = new URL(request.url ?? '/', origin);
+      if (!closing && request.headers.host === new URL(origin).host && request.method === 'GET' && !componentUrl.search && componentUrl.pathname.startsWith('/score-component/')) {
+        const nonce = components.get(componentUrl.pathname);
+        if (!nonce) { response.writeHead(404).end(); return; }
+        const i18n = __LIVE_SMITH_TOOL_I18N_SCRIPT__.replace('__UI_I18N__', serializeUiI18nData());
+        const config = JSON.stringify({ nonce, origin }).replaceAll('<', '\\u003c');
+        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'" });
+        response.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${__LIVE_SMITH_TOOL_AUTHOR_STYLES__}</style><body><script>window.__SCORE_COMPONENT__=${config};${i18n}</script><script>${__LIVE_SMITH_SCORE_COMPONENT_SCRIPT__}</script></body>`); return;
+      }
       const url = authenticatedWindowUrl(request, origin, token, request.method !== 'GET');
       if (closing || !url) { response.writeHead(403).end(); return; }
       const headers = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' };
@@ -74,7 +89,7 @@ export async function startInteractiveWindowBridge(options: {
   const close = () => closing ??= (async () => {
     await options.state.close();
     clearTimeout(deadline); rejectReady(new Error('Tool window closed.'));
-    socket?.terminate(); registration?.dispose();
+    components.clear(); socket?.terminate(); registration?.dispose();
     await Promise.allSettled([...pending]);
     await sandbox?.close(); sockets.close();
     await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }); resolveClosed();
@@ -86,8 +101,8 @@ export async function startInteractiveWindowBridge(options: {
     if (closing || url?.pathname !== '/channel') { stream.destroy(); return; }
     clearTimeout(deadline);
     sockets.handleUpgrade(request, stream, head, client => {
-      options.state.scores.retire(); socket?.terminate(); socket = client;
-      client.on('close', () => { if (socket === client) { socket = undefined; options.state.scores.retire(); if (!closing) { if (options.state.scores.hasOwners) armDeadline(15_000); else void close().catch(() => {}); } } });
+      components.clear(); options.state.scores.retire(); socket?.terminate(); socket = client;
+      client.on('close', () => { if (socket === client) { socket = undefined; components.clear(); options.state.scores.retire(); if (!closing) { if (options.state.scores.hasOwners) armDeadline(15_000); else void close().catch(() => {}); } } });
       client.on('error', () => { client.terminate(); });
       const reply = (value: unknown) => { if (socket === client && client.readyState === 1) client.send(JSON.stringify(value)); };
       const inFlight = new Set<string>();
@@ -98,9 +113,15 @@ export async function startInteractiveWindowBridge(options: {
           if (!request) { client.close(1008); return; }
           const id = request.id; inFlight.add(id);
           try {
-            const value = request.method === 'revise' && options.revise && request.params && typeof request.params === 'object' && Object.keys(request.params).length === 0
+            const value = request.method === 'scoreComponentRetire' && request.params && typeof request.params === 'object' && Object.keys(request.params).join(',') === 'url'
+              ? (() => { const value = (request.params as { url: unknown }).url; if (typeof value === 'string' && value.startsWith(`${origin}/score-component/`)) components.delete(new URL(value).pathname); return null; })()
+              : request.method === 'scoreComponentIssue' && request.params && typeof request.params === 'object' && Object.keys(request.params).length === 0
+              ? (() => { const ticket = randomUUID(), nonce = randomUUID(), pathname = `/score-component/${ticket}`; components.set(pathname, nonce); return { url: `${origin}${pathname}`, nonce }; })()
+              : request.method === 'revise' && options.revise && request.params && typeof request.params === 'object' && Object.keys(request.params).length === 0
               ? await options.revise() : await options.state.operate(request.method, request.params);
-            reply({ id, result: value ?? null });
+            const response = { id, result: value ?? null };
+            if (request.method === 'scoreClipboard' && request.params && typeof request.params === 'object' && (request.params as { method?: unknown }).method === 'clipboard_prepare' && Buffer.byteLength(JSON.stringify(response)) > TOOL_RPC_BYTES) throw new UiMessageError(uiMessage('The score clipboard fragment exceeds the 1 MiB request limit.'));
+            reply(response);
             if (request.method === 'state') resolveReady();
           } catch (error) {
             if (error instanceof InteractiveSaveUnknownError) {
@@ -122,7 +143,7 @@ export async function startInteractiveWindowBridge(options: {
   await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', () => { server.off('error', reject); resolve(); }); });
   const address = server.address(); if (!address || typeof address === 'string') throw new Error('Tool window unavailable.');
   origin = `http://127.0.0.1:${address.port}`;
-  try { sandbox = await startPluginAppSandbox(origin); registration = sandbox.register(); }
+  try { sandbox = await startPluginAppSandbox(origin); registration = sandbox.register(undefined, `${origin}/score-component/`); }
   catch (error) { await close(); throw error; }
   armDeadline(30_000);
   return { url: `${origin}/tool?token=${token}`, ready, closed, close,

@@ -1,12 +1,15 @@
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
-import { noteValueLabel } from './labels.js';
+import { noteValueLabel, scorePartLabel } from './labels.js';
 import { createAnnotationProperties, annotationLabel, type AnnotationCategory, type AnnotationTarget } from './annotation-properties.js';
 import { createScoreActionMenu } from './action-menu.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import Fraction from 'fraction.js';
+import { isScoreClipboard } from './clipboard-adapter.js';
+import type { ScoreClipboardInspection } from '../../../score/clipboard-inspect.js';
+import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js';
-import { parseMusicXml } from '../../../score/xml.js';
+import { parseMusicXml, child, childElements, childText } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
@@ -38,6 +41,13 @@ export interface ScoreCanvas {
 export interface ScoreWorkspaceActions {
   edit(edits: readonly ScoreEdit[], revision: number): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
+  clipboard?: {
+    write(input: { revision: number; noteIds: string[]; anchorNoteId: string }): Promise<void>;
+    cut(input: { revision: number; noteIds: string[]; anchorNoteId: string }): Promise<ScoreWorkspaceUpdate>;
+    read(): Promise<string | undefined>;
+    inspect(text: string, target: ScorePosition, revision: number, lanes?: ClipboardLaneMapping[]): Promise<ScoreClipboardInspection>;
+    paste(text: string, target: ScorePosition, revision: number, lanes?: ClipboardLaneMapping[]): Promise<ScoreWorkspaceUpdate>;
+  };
 }
 export type ScoreWorkspaceUpdate = ScoreWorkspaceState & { edit?: ScoreEditFeedback };
 
@@ -93,7 +103,8 @@ export function createScoreWorkspace(options: {
   toolbar.append(heading);
   if (options.toolbar) toolbar.append(options.toolbar);
   const move = button('Move…'), copy = button('Copy to…');
-  const editMenu = createScoreActionMenu('Edit', [move, copy, addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
+  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -174,13 +185,13 @@ export function createScoreWorkspace(options: {
     undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    const annotationsActive = !!annotationForm || !annotationPicker.hidden || !!transformDraft;
+    const annotationsActive = !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
     properties.hidden = !annotationsActive && !entering && !notes.length;
     position.hidden = !cursor;
     const annotation = selectedTarget();
     remove.dataset.label = annotation ? !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; remove.textContent = t(remove.dataset.label);
     remove.disabled = busy || readOnly || (selection.kind === 'annotation' ? !selectedTarget() || selectedTarget()!.diagnostics.some(value => value.code === 'duplicate-id') : !notes.some(note => note.kind !== 'rest'));
-    selectedLabel.textContent = notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
+    selectedLabel.textContent = clipboardFeedback ? t(clipboardFeedback) : notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
     const disabled = (busy && !inserting) || !!historyPending || readOnly || (entering ? !cursor : !notes.length || notes.some(note => note.kind === 'unpitched'));
     for (const node of notePropertyNodes) for (const control of [node, ...node.querySelectorAll('input,select,button')]) if (control instanceof HTMLInputElement || control instanceof HTMLSelectElement || control instanceof HTMLButtonElement) control.disabled = disabled || annotationsActive;
     const entries = entering && cursor ? [positionContext(indexed, cursor)].filter(entry => entry !== undefined) : notes.map(note => indexed.notes.get(note.id)!);
@@ -222,8 +233,10 @@ export function createScoreWorkspace(options: {
     apply.disabled ||= !entering && !pitchChanged(notes) && !durationChanged(notes);
     if (transformDraft) { addChord.disabled = true; split.disabled = true; remove.disabled = true; }
     addAnnotation.disabled = busy || readOnly || !inputPosition(); chooseAnnotation.disabled = busy || !annotationTargets().length;
+    cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
+    pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
-    editMenu.button.disabled = !busy && ![move, copy, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
@@ -503,7 +516,7 @@ export function createScoreWorkspace(options: {
     const advanced = next.document.revision !== state.document.revision;
     const replaced = !advanced && next.document.xml !== state.document.xml;
     if (advanced || replaced) {
-      cancelInteractions(); if (!transformSubmitting) closeTransform();
+      closeClipboard(); cancelInteractions(); if (!transformSubmitting) closeTransform();
       // State broadcasts can precede the RPC result for this operation.
       const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
@@ -598,6 +611,148 @@ export function createScoreWorkspace(options: {
     if (target) edit([!('kind' in target) ? { type: 'delete-direction', directionId: target.id } : target.kind === 'endpoint' ? { type: 'delete-annotation-endpoint', endpointId: target.id } : { type: 'delete-annotation', annotationId: target.id }]);
     else edit(selectedNotes().filter(note => note.kind !== 'rest').map(note => ({ type: 'delete-note', noteId: note.id })));
   };
+  let clipboardIntent = 0, clipboardForm: HTMLElement | undefined, clipboardFeedback = '', clipboardFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  function closeClipboard() { clipboardIntent++; clipboardForm?.remove(); clipboardForm = undefined; }
+  async function whenIdle() { let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); }
+  function pasteFocus(origin: HTMLElement | undefined) {
+    const focused = document.activeElement;
+    let eligible = document.hasFocus() && Boolean(focused && (canvas.element.contains(focused) || editMenu.element.contains(focused) || origin?.contains(focused)));
+    const moved = (event: FocusEvent) => { if (event.target !== document.body && event.target !== focused && !(event.target instanceof Node && canvas.element.contains(event.target))) eligible = false; };
+    const blurred = () => { eligible = false; };
+    document.addEventListener('focusin', moved); window.addEventListener('blur', blurred);
+    const dispose = () => { document.removeEventListener('focusin', moved); window.removeEventListener('blur', blurred); };
+    return {
+      dispose,
+      restore(revision: number, anchor: string) {
+        void (async () => {
+          await whenIdle();
+          const active = document.activeElement;
+          if (eligible && !disposed && !readOnly && document.hasFocus() && state.document.revision === revision && selectedAnchor() === anchor &&
+              (active === document.body || active === focused || Boolean(active && canvas.element.contains(active)))) canvas.focusNote?.(anchor);
+        })().finally(dispose);
+      },
+    };
+  }
+  async function commitPaste(operation: () => Promise<ScoreWorkspaceUpdate>, focus: ReturnType<typeof pasteFocus>) {
+    let result: ScoreWorkspaceUpdate | undefined;
+    const accepted = await run(async () => { result = await operation(); return result; });
+    const anchor = selectedAnchor();
+    if (accepted && result?.edit && anchor && result.edit.selection.includes(anchor) && state.document.revision === result.document.revision) focus.restore(result.document.revision, anchor);
+    else focus.dispose();
+  }
+  async function copyOrCut(cut: boolean) {
+    const clipboard = options.actions.clipboard, anchor = selectedAnchor();
+    if (!clipboard || !anchor || busy || readOnly || disposed || historyPending) return;
+    const ticket = { revision: state.document.revision, noteIds: [...selectedIds()], anchorNoteId: anchor };
+    const intent = ++clipboardIntent;
+    if (cut) {
+      await run(async () => {
+        await clipboard.write(ticket);
+        if (state.document.revision !== ticket.revision) throw new Error('Copied, but the score changed before it could be cut.');
+        if (disposed || readOnly || intent !== clipboardIntent) throw new Error('Copied, but the score was not cut.');
+        return clipboard.cut(ticket);
+      });
+    } else {
+      busy = true; error.hidden = true; refreshControls();
+      const task = (async () => { try { await clipboard.write(ticket); if (!disposed && intent === clipboardIntent) { clipboardFeedback = 'Copied'; clearTimeout(clipboardFeedbackTimer); clipboardFeedbackTimer = setTimeout(() => { clipboardFeedback = ''; if (!disposed) refreshControls(); }, 1800); } } catch (reason) { if (!disposed && intent === clipboardIntent) showError(reason); } finally { if (!disposed) { busy = false; render(); } } })();
+      work = task; await task;
+    }
+  }
+  function acceptPaste(read: Promise<string | undefined>) {
+    const clipboard = options.actions.clipboard;
+    if (!clipboard || busy || readOnly || disposed || historyPending) return;
+    const intent = ++clipboardIntent, revision = state.document.revision, destination = cursor ? { ...cursor } : undefined, focus = pasteFocus(undefined);
+    let submitted = false;
+    busy = true; refreshControls();
+    const task = (async () => {
+      try {
+        const text = await read;
+        if (!text || !isScoreClipboard(text) || disposed || readOnly || intent !== clipboardIntent || state.document.revision !== revision) return;
+        if (!destination) { busy = false; showClipboardForm(text, revision, undefined); return; }
+        const summary = await clipboard.inspect(text, destination, revision);
+        if (disposed || readOnly || intent !== clipboardIntent || state.document.revision !== revision) return;
+        busy = false; refreshControls();
+        if (summary.lanes.length === 1 && summary.lanes[0]!.instrumentRequired === false) { submitted = true; await commitPaste(() => clipboard.paste(text, destination, revision), focus); return; }
+        showClipboardForm(text, revision, destination, summary);
+      } catch (reason) { if (!disposed && intent === clipboardIntent) showError(reason); }
+      finally { if (!submitted) focus.dispose(); if (!disposed) { busy = false; render(); } }
+    })(); work = task;
+  }
+  function showClipboardForm(text: string, revision: number, initial?: ScorePosition, inspection?: ScoreClipboardInspection) {
+    closeClipboard(); const intent = clipboardIntent, clipboard = options.actions.clipboard!;
+    const form = document.createElement('div'); clipboardForm = form; form.className = 'score-transform-properties';
+    const group = document.createElement('div'); group.className = 'score-property-group'; form.append(group);
+    const fieldInput = <T extends HTMLInputElement | HTMLSelectElement>(label: string, node: T, container = group) => { const labelNode = field(label, node); container.append(labelNode); return node; };
+    const targetPart = document.createElement('select'); targetPart.required = true; targetPart.name = 'paste-part';
+    const blank = document.createElement('option'); blank.value = ''; blank.textContent = t('Choose a part'); targetPart.append(blank);
+    for (const value of index.parts) { const option = document.createElement('option'); option.value = value.id; option.textContent = scorePartLabel(index.parts, value.id); targetPart.append(option); }
+    targetPart.value = initial?.partId ?? ''; fieldInput('Part', targetPart);
+    const number = (name: string, value: string, label: string, type = 'text') => { const node = document.createElement('input'); node.name = name; node.type = type; node.required = true; node.value = value; return fieldInput(label, node); };
+    const measureInput = number('paste-measure', initial ? String(initial.measureIndex + 1) : '', 'Measure', 'number'); measureInput.min = '1'; measureInput.step = '1';
+    const beatInput = number('paste-beat', initial ? new Fraction(initial.offset).mul(positionBeatType(indexed, initial) ?? 4).div(4).add(1).toFraction() : '', 'Beat');
+    const voiceInput = number('paste-voice', initial?.voice ?? '', 'Voice');
+    const staffInput = number('paste-staff', initial ? String(initial.staff) : '', 'Staff', 'number'); staffInput.min = '1'; staffInput.step = '1';
+    const rows = document.createElement('div'); form.append(rows);
+    const submit = button('Apply'), cancel = button('Cancel'); group.append(submit, cancel); properties.append(form);
+    let summary = inspection, draftVersion = 0;
+    function target(): ScorePosition { const base = { partId: targetPart.value, measureIndex: Number(measureInput.value) - 1, offset: '0', voice: voiceInput.value.trim(), staff: Number(staffInput.value) }; return { ...base, offset: new Fraction(beatInput.value).sub(1).mul(4).div(positionBeatType(indexed, base) ?? 4).toFraction() }; }
+    function renderRows(previous: ClipboardLaneMapping[] = []) {
+      rows.replaceChildren();
+      for (const lane of summary?.lanes ?? []) {
+        const saved = previous.find(item => item.lane === lane.id)?.to;
+        const row = document.createElement('div'); row.className = 'score-property-group'; row.dataset.lane = lane.id; rows.append(row);
+        const label = document.createElement('output'); label.textContent = `${lane.partName} · ${t('Voice')} ${lane.voice} · ${t('Staff')} ${lane.staff}`; row.append(label);
+        const partSelect = document.createElement('select'); partSelect.name = 'lane-part'; partSelect.required = true; partSelect.append(blank.cloneNode(true));
+        for (const item of index.parts) { const option = document.createElement('option'); option.value = item.id; option.textContent = scorePartLabel(index.parts, item.id); partSelect.append(option); }
+        partSelect.value = saved?.partId ?? (lane.id === summary?.anchorLane ? targetPart.value : ''); fieldInput('Part', partSelect, row);
+        const voice = document.createElement('input'); voice.name = 'lane-voice'; voice.required = true; voice.value = saved?.voice ?? (lane.id === summary?.anchorLane ? voiceInput.value : ''); fieldInput('Voice', voice, row);
+        const staff = document.createElement('input'); staff.name = 'lane-staff'; staff.type = 'number'; staff.min = '1'; staff.required = true; staff.value = saved ? String(saved.staff) : lane.id === summary?.anchorLane ? staffInput.value : ''; fieldInput('Staff', staff, row);
+        if (lane.id === summary?.anchorLane) { partSelect.disabled = true; voice.disabled = true; staff.disabled = true; }
+        const instrument = document.createElement('select'); instrument.name = 'lane-instrument'; instrument.required = true;
+        const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose an instrument'); instrument.append(empty);
+        const root = indexed.measures[0]?.element.ownerDocument?.documentElement;
+        const declaration = root ? childElements(child(root, 'part-list')!, 'score-part').find(item => item.getAttribute('id') === partSelect.value) : undefined;
+        for (const item of declaration ? childElements(declaration, 'score-instrument') : []) { const option = document.createElement('option'); option.value = item.getAttribute('id') ?? ''; option.textContent = childText(item, 'instrument-name') || option.value; instrument.append(option); }
+        instrument.value = saved?.instrumentId ?? '';
+        const instrumentField = field('Instrument', instrument); instrumentField.hidden = lane.instrumentRequired !== true; row.append(instrumentField);
+        partSelect.addEventListener('change', () => { instrument.value = ''; instrumentField.hidden = true; });
+      }
+    }
+    function lanes(): ClipboardLaneMapping[] { return [...rows.querySelectorAll<HTMLElement>('[data-lane]')].map(row => { const get = (name: string) => row.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!; const instrument = get('lane-instrument'); return { lane: row.dataset.lane!, to: { partId: get('lane-part').value, voice: get('lane-voice').value.trim(), staff: Number(get('lane-staff').value), ...(!instrument.closest('label')!.hidden && instrument.value ? { instrumentId: instrument.value } : {}) } }; }); }
+    renderRows();
+    for (const control of [targetPart, voiceInput, staffInput]) control.addEventListener('input', () => {
+      const row = [...rows.querySelectorAll<HTMLElement>('[data-lane]')].find(value => value.dataset.lane === summary?.anchorLane);
+      if (!row) return;
+      const name = control === targetPart ? 'lane-part' : control === voiceInput ? 'lane-voice' : 'lane-staff';
+      row.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!.value = control.value;
+      if (control === targetPart) { const instrument = row.querySelector<HTMLSelectElement>('[name="lane-instrument"]')!; instrument.value = ''; instrument.closest('label')!.hidden = true; }
+    });
+    form.addEventListener('input', () => { draftVersion++; }); form.addEventListener('change', () => { draftVersion++; });
+    cancel.addEventListener('click', () => { closeClipboard(); render(); });
+    submit.addEventListener('click', () => { void (async () => {
+      const focus = pasteFocus(form); let submitted = false;
+      try {
+        if (![targetPart, measureInput, beatInput, voiceInput, staffInput].every(node => node.reportValidity())) return;
+        const where = target(), draft = lanes().filter(lane => lane.to.partId && lane.to.voice && lane.to.staff > 0), version = draftVersion;
+        const next = await clipboard.inspect(text, where, revision, draft.length ? draft : undefined);
+        if (disposed || intent !== clipboardIntent || revision !== state.document.revision || version !== draftVersion) return;
+        if (!summary || next.lanes.some(lane => lane.instrumentRequired === true && !draft.find(value => value.lane === lane.id)?.to.instrumentId) || draft.length !== next.lanes.length) {
+          summary = next; renderRows(draft); return;
+        }
+        closeClipboard(); submitted = true; await commitPaste(() => clipboard.paste(text, where, revision, draft), focus);
+      } catch (reason) { showError(reason); }
+      finally { if (!submitted) focus.dispose(); }
+    })(); });
+    render(); targetPart.focus();
+  }
+  cutClipboard.addEventListener('click', event => { if (event.isTrusted) void copyOrCut(true); });
+  copyClipboard.addEventListener('click', event => { if (event.isTrusted) void copyOrCut(false); });
+  pasteClipboard.addEventListener('click', event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); });
+  for (const type of ['copy', 'cut', 'paste'] as const) element.addEventListener(type, event => {
+    if (!event.isTrusted || event.defaultPrevented || !(event.target instanceof Node) || !canvas.element.contains(event.target) || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+    if (type === 'paste') { const text = event.clipboardData?.getData('text/plain') ?? ''; if (!isScoreClipboard(text)) return; event.preventDefault(); acceptPaste(Promise.resolve(text)); }
+    else { event.preventDefault(); void copyOrCut(type === 'cut'); }
+  });
   move.addEventListener('click', () => openTransform('move')); copy.addEventListener('click', () => openTransform('copy'));
   addAnnotation.addEventListener('click', () => { openAnnotation(); annotationForm?.focus(); });
   chooseAnnotation.addEventListener('click', () => chooseAnnotations());
@@ -664,14 +819,14 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (dragTicket || transformDraft)) { event.preventDefault(); event.stopPropagation(); if (dragTicket) cancelInteractions(); else closeTransform(true); render(); return; }
+    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
     if (event.key === 'Enter' && (onCanvas || (event.target instanceof HTMLInputElement && pitchControls.includes(event.target)))) { event.preventDefault(); event.stopPropagation(); submitInput(); }
   }, true);
   element.addEventListener('keydown', event => {
-    if (event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.isComposing) return;
+    if (event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement || event.target instanceof HTMLTextAreaElement || event.target instanceof HTMLElement && event.target.isContentEditable || isImeKeyboardEvent(event)) return;
     const modifier = event.metaKey || event.ctrlKey;
     if (modifier && event.key.toLowerCase() === 'z') {
       event.preventDefault(); const direction = event.shiftKey ? 'redo' : 'undo';
@@ -679,6 +834,13 @@ export function createScoreWorkspace(options: {
       return;
     }
     if (!(event.target instanceof Node) || !canvas.element.contains(event.target)) return;
+    if (event.isTrusted && modifier && !event.altKey && !event.shiftKey && options.actions.clipboard && ['x', 'c', 'v'].includes(event.key.toLowerCase())) {
+      event.preventDefault();
+      if (busy || readOnly || disposed || historyPending) return;
+      if (event.key.toLowerCase() === 'v') acceptPaste(options.actions.clipboard.read());
+      else void copyOrCut(event.key.toLowerCase() === 'x');
+      return;
+    }
     if (!modifier && !event.altKey && event.key.toLowerCase() === 'n') { event.preventDefault(); toggleEntry(); return; }
     if (entering && !modifier && !event.altKey && /^[a-g]$/iu.test(event.key) && inputMode.value === 'pitched') {
       event.preventDefault(); pitch.value = event.key.toUpperCase(); inputDirty = true; inputDraftGeneration++; enqueue(); return;
@@ -699,9 +861,9 @@ export function createScoreWorkspace(options: {
   render();
   return {
     element, update, showError, clearError,
-    cancelAnnotationDraft() { cancelInteractions(); closeTransform(true); closeAnnotation(true); render(); },
-    setReadOnly(value: boolean) { readOnly = value; if (value) { cancelInteractions(); closeTransform(); inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
-    whenIdle: async () => { let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); },
+    cancelAnnotationDraft() { closeClipboard(); cancelInteractions(); closeTransform(true); closeAnnotation(true); render(); },
+    setReadOnly(value: boolean) { readOnly = value; if (value) { closeClipboard(); cancelInteractions(); closeTransform(); inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
+    whenIdle,
     selection: () => [...selectedIds()],
     translate() {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
@@ -710,6 +872,6 @@ export function createScoreWorkspace(options: {
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();
     },
-    dispose() { disposed = true; cancelInteractions(); closeTransform(); closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; clearTimeout(clipboardFeedbackTimer); closeClipboard(); cancelInteractions(); closeTransform(); closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
   };
 }

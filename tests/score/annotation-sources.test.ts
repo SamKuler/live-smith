@@ -28,7 +28,12 @@ test('annotation batches preserve complete MIDI event backing and Clip propertie
   for(const initial of [midi,clip]){
     const originalMidi=await exportScoreMidi(initial),editor=createScoreEditor(initial),result=editor.apply(annotationBatch(initial),0).document;
     assert.deepEqual(scorePerformanceView(result).groups, scorePerformanceView(initial).groups);
-    assert.deepEqual(await exportScoreMidi(result),originalMidi);
+    if (initial.midi) await assert.rejects(exportScoreMidi(result), /conflicting effective tempo or meter/u);
+    else {
+      const rendered = parseMidi(await exportScoreMidi(result));
+      assert.ok(rendered.tracks.flat().some(event => event.type === 'setTempo' && event.microsecondsPerBeat === 833333));
+      assert.notDeepEqual(await exportScoreMidi(result), originalMidi);
+    }
     assert.deepEqual(createScoreEditor(result).snapshot(),result);
     assert.equal(editor.undo(result.revision).xml,initial.xml);assert.equal(editor.redo(editor.snapshot().revision).xml,result.xml);
     const note=inspectScoreDocument(result).notes.find(value=>value.kind==='pitched')!;

@@ -23,6 +23,7 @@ export interface ScoreWindowSnapshot {
 /** Selection belongs to its command reply; background snapshots do not move a view's caret. */
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
+  clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
   favoriteId?: string;
   liveClips?: ScoreLiveClipChoice[];
 }

@@ -266,3 +266,47 @@ test('multiple empty source groups export a valid silent MIDI file', async () =>
   const midi = parseStandardMidi(await exportScoreMidi(score));
   assert.equal(midi.noteCount, 0); assert.ok(midi.trackCount >= 1);
 });
+
+test('single source export retains authored meter and tempo while preserving original MIDI when maps are projected', async () => {
+  const { importClipScore } = await import('../../src/score/clip-source.js');
+  const { importMidiScore } = await import('../../src/score/midi.js');
+  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
+  const { snapshotScoreDocument } = await import('../../src/score/snapshot.js');
+  const { exportScoreMidi } = await import('../../src/score/midi-export.js');
+  const { parseStandardMidiWithEvents } = await import('../../src/attachments/midi.js');
+  const { writeMidi } = await import('midi-file');
+  const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 100 }, tracks: [[
+    { type: 'controller', channel: 0, deltaTime: 0, controllerType: 64, value: 127 },
+    { type: 'noteOn', channel: 0, deltaTime: 0, noteNumber: 60, velocity: 90 },
+    { type: 'noteOff', channel: 0, deltaTime: 100, noteNumber: 60, velocity: 40 },
+    { type: 'endOfTrack', deltaTime: 0 },
+  ]] }));
+  const midi = scorePerformanceView((await importMidiScore(bytes, { title: 'Source' })).document);
+  assert.deepEqual(await exportScoreMidi(snapshotScoreDocument(midi)), bytes);
+  const clip = scorePerformanceView((await importClipScore([{ pitch: 60, startTime: 0, duration: 1 }], { title: 'Source' })).document);
+  for (const score of [midi, clip]) {
+    delete score.meterProjections;
+    score.defaults = [];
+    score.xml = score.xml.replace('<beats>4</beats>', '<beats>3</beats>')
+      .replace('</attributes>', '</attributes><direction><sound tempo="90"/></direction>');
+    const result = parseStandardMidiWithEvents(await exportScoreMidi(snapshotScoreDocument(score)));
+    const events = result.tracks.flat();
+    assert.ok(events.some(event => event.kind === 'meta' && event.metaType === 0x58 && event.data[0] === 3 && event.data[1] === 2));
+    assert.ok(events.some(event => event.kind === 'meta' && event.metaType === 0x51 && Buffer.from(event.data).readUIntBE(0, 3) === 666667));
+  }
+});
+
+test('single imported MIDI group keeps all original tracks without allocating XML channels', async () => {
+  const { importMidiScore } = await import('../../src/score/midi.js');
+  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
+  const { exportScoreMidi } = await import('../../src/score/midi-export.js');
+  const { writeMidi } = await import('midi-file');
+  const tracks = Array.from({ length: 16 }, (_, i) => [
+    { type: 'noteOn' as const, channel: 0, deltaTime: 0, noteNumber: 48 + i, velocity: 90 },
+    { type: 'noteOff' as const, channel: 0, deltaTime: 480, noteNumber: 48 + i, velocity: 64 },
+    { type: 'endOfTrack' as const, deltaTime: 0 },
+  ]);
+  const bytes = Uint8Array.from(writeMidi({ header: { format: 1, numTracks: tracks.length, ticksPerBeat: 480 }, tracks }));
+  const document = (await importMidiScore(bytes, { title: 'Tracks' })).document;
+  assert.deepEqual(await exportScoreMidi(scorePerformanceView(document)), await exportScoreMidi(document));
+});

@@ -59,6 +59,16 @@ test("MCP App sandbox rejects CSP directive injection and unsupported origin sha
   await assert.rejects(startPluginAppSandbox("http://127.0.0.1:31234/chat"), /origin/u);
 });
 
+test("interactive component admission is limited to the host-owned path", async t => {
+  const sandbox = await startPluginAppSandbox(HOST); t.after(() => sandbox.close());
+  const tool = sandbox.register(undefined, `${HOST}/score-component/`), ordinary = sandbox.register();
+  const policy = (await fetch(tool.url)).headers.get('content-security-policy')!;
+  assert.match(policy, /frame-src http:\/\/127\.0\.0\.1:31234\/score-component\//u);
+  assert.match(policy, /connect-src 'none'/u);
+  assert.match((await fetch(ordinary.url)).headers.get('content-security-policy')!, /frame-src 'none'/u);
+  for (const value of [`${HOST}/`, `${HOST}/score-component/other`, 'https://other.test/score-component/']) assert.throws(() => sandbox.register(undefined, value));
+});
+
 test("sandbox proxy accepts only its parent and opaque child and never relays sandbox control messages", async (t) => {
   const sandbox = await startPluginAppSandbox(HOST);
   t.after(() => sandbox.close());

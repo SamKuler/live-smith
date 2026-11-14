@@ -230,3 +230,22 @@ test('host frame identity rejects an old edit whose authorization completes afte
   const current = await scores.operation(h.scope, 'scoreEdit', { ...selected(rebound), edits: pitch(rebound) }) as ToolScoreState;
   assert.equal(current.workspace.document.revision, 1);
 });
+
+test('private clipboard operations respect owner and frame lifetime', async t => {
+  const h = await setup(t);
+  const owner = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  const noteId = inspectScoreDocument(owner.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const params = { ...selected(owner), noteIds: [noteId], anchorNoteId: noteId };
+  await assert.rejects(h.call('clipboard_prepare', params));
+  const privateCall = (method: string, value: unknown) => h.state.operate('scoreClipboard', { scope: h.scope, method, params: value });
+  const result = await privateCall('clipboard_prepare', params) as { text: string };
+  assert.ok(result.text);
+  const target = { partId: inspectScoreDocument(owner.workspace.document).parts[0]!.id, measureIndex: 1, offset: '0', voice: '2', staff: 1 };
+  const inspected = await privateCall('clipboard_inspect', { ...selected(owner), text: result.text, target }) as { anchorLane: string; lanes: Array<{ id: string }> };
+  assert.equal(inspected.lanes[0]!.id, inspected.anchorLane);
+  await assert.rejects(privateCall('clipboard_inspect', { ...selected(owner), text: '🎼'.repeat(262144), target }), /1 MiB/);
+  assert.equal((await h.call('scoreState', { editorId: owner.editorId }) as ToolScoreState).workspace.document.revision, owner.workspace.document.revision);
+  await h.call('scoreDetach', { editorId: owner.editorId });
+  await assert.rejects(privateCall('clipboard_cut', params));
+  await assert.rejects(privateCall('clipboard_prepare', params));
+});

@@ -186,6 +186,26 @@ export function createInteractiveScores(options: {
         } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }
       })());
     },
+    clipboardOperation(scope: ToolScoreScope, method: string, value: unknown): Promise<unknown> {
+      const incarnation = frame;
+      return track((async () => {
+        if (!['clipboard_prepare', 'clipboard_inspect', 'clipboard_paste', 'clipboard_cut'].includes(method)) throw invalid();
+        if (Buffer.byteLength(toolOperationJson(method, value)) > TOOL_RPC_BYTES) throw new UiMessageError(uiMessage('The tool operation exceeds the 1 MiB request limit.'));
+        const params = cloneJsonValue(value) as Record<string, unknown>;
+        if (!params || typeof params !== 'object' || Array.isArray(params)) throw invalid();
+        const owner = bound(scope, params.editorId, incarnation);
+        const assertBound = () => { if (bound(scope, params.editorId, incarnation) !== owner) throw invalid(); };
+        await session(); assertBound();
+        if (method === 'clipboard_paste' || method === 'clipboard_cut') { await admit(scope, incarnation); assertBound(); }
+        const { editorId: _id, ...input } = params;
+        try {
+          const result = await owner.state.clipboardOperate(method, input, assertBound);
+          assertBound();
+          if (method === 'clipboard_prepare' || method === 'clipboard_inspect') return result.clipboard;
+          return { ...view(owner, result), ...(result.edit ? { edit: result.edit } : {}) };
+        } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }
+      })());
+    },
     async exportState(scope: ToolScoreScope, value: unknown) {
       const incarnation = frame;
       const p = record(value, ['editorId', 'draftId', 'expectedRevision']); const owner = bound(scope, p.editorId, incarnation);

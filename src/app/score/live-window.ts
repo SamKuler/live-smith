@@ -11,7 +11,7 @@ import { AgentPlanExecutionError, executeAgentPlanWithProgress } from '../../liv
 import type { LiveInteractionContext } from '../../live/context.js';
 import { importClipScore } from '../../score/clip-source.js';
 import type { ScoreDocument } from '../../score/types.js';
-import { projectLinkedClip } from '../../score/performance-groups.js';
+import { projectLinkedClip, resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { createHostAbortController, throwIfAborted } from '../../runtime/host.js';
 import { createStorageId } from '../../storage/id.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
@@ -28,14 +28,14 @@ import { preflightAgentPlan } from '../agent-request.js';
 import type { LiveMutationQueue } from '../live-mutation-queue.js';
 
 type Api = ExtensionContext<'1.0.0'>;
-export interface ScoreClipCapture { binding: ScoreClipBinding; baseline: ScoreLiveBaseline; document: ScoreDocument; targetGroupId: string }
+export interface ScoreClipCapture { binding: ScoreClipBinding; baseline: ScoreLiveBaseline; document: ScoreDocument; targetGroupId: string; targetPartId: string }
 export async function captureWindowScoreClip(context: Api, clip: MidiClip<'1.0.0'>): Promise<ScoreClipCapture> {
   const { binding, snapshot } = captureScoreClip(context, clip);
   const identity = { song: String(context.application.song.handle.id), track: String(binding.track.handle.id),
     parent: String(binding.clip.parent!.handle.id), clip: String(binding.clip.handle.id) };
   const imported = await importClipScore(snapshot.notes, { title: snapshot.clipName, partName: snapshot.trackName,
     sourceEndBeat: Math.max(snapshot.startMarker, snapshot.endMarker, snapshot.loopStart, snapshot.loopEnd) });
-  return { binding, document: imported.document, targetGroupId: 'legacy-clip', baseline: { identity, sourceRevision: 0, documentRevision: imported.document.revision,
+  return { binding, document: imported.document, targetGroupId: 'legacy-clip', targetPartId: imported.clipSource.partId, baseline: { identity, sourceRevision: 0, documentRevision: imported.document.revision,
     snapshot, sources: imported.clipSource.sources } };
 }
 export interface ScoreLiveDependencies { context: Api; mutationQueue: LiveMutationQueue; interaction: LiveInteractionContext; track?: MidiTrack<'1.0.0'> }
@@ -78,7 +78,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     try { return readBoundScoreClip(context, binding); }
     catch (reason) { stop(); throw reason; }
   }
-  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return capture.targetGroupId === (saved.targetGroupId ?? 'legacy-clip') && isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
+  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return capture.targetGroupId === (saved.targetGroupId ?? 'legacy-clip') && capture.targetPartId === resolveLinkedPart(capture.document, capture.targetGroupId, saved.targetPartId) && isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
   function view(): ScoreLiveView {
     return { status, linked: Boolean(grant), canChoose: Boolean(track) && !closed && !setRetired,
       ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: Boolean(binding) } : {}),
@@ -165,7 +165,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         readBoundScoreClip(context, ownedBinding);
       };
       assertCurrent();
-      const candidateSources = projectLinkedClip(candidate.document, saved.targetGroupId ?? 'legacy-clip');
+      const candidateSources = await projectLinkedClip(candidate.document, saved.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidate.document, saved.targetGroupId ?? 'legacy-clip', saved.targetPartId), controller.signal);
+      assertCurrent();
       const action = deriveScoreClipEditAction('score-window', saved.baseline.sourceRevision, saved.baseline.sources, candidateSources);
       if (!action.changes.length) {
         const observed = readBoundScoreClip(context, ownedBinding!);
@@ -247,7 +248,12 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (!current.saved || !record || !binding || record.pending || record.receipts.some(receipt => !receipt.eventRecorded)) throw problem('Check the previous Live score operation before syncing again.');
     const observed = assertBinding();
     if (!scoreClipSnapshotMatches(observed, record.baseline.snapshot, record.baseline.sources)) { status = 'conflict'; notify(); throw problem('The source Clip notes changed in Live. Reconcile the draft with Live before applying it.'); }
-    const candidateSources = projectLinkedClip(current.document(), record.targetGroupId ?? 'legacy-clip');
+    const candidateDocument = current.document(), savedRecord = record, owned = binding;
+    const candidateSources = await projectLinkedClip(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', savedRecord.targetPartId));
+    await session(); authority();
+    if (record !== savedRecord || binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
+    const latestObserved = assertBinding();
+    if (!scoreClipSnapshotMatches(latestObserved, savedRecord.baseline.snapshot, savedRecord.baseline.sources)) throw new ScoreClipEditError('source-conflict', false, latestObserved);
     const action = deriveScoreClipEditAction('score-window', record.baseline.sourceRevision, record.baseline.sources, candidateSources);
     if (!action.changes.length) { authority(); grant = { assertCurrent: authority }; status = 'synced'; error = undefined; notify(); return; }
     const controller = createHostAbortController();

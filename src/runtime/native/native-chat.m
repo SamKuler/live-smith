@@ -85,6 +85,7 @@ static NSDictionary *readMessage(void) {
   [configuration.userContentController addScriptMessageHandler:self name:@"live"];
   [configuration.userContentController addScriptMessageHandler:self name:@"nativeDrag"];
   [configuration.userContentController addScriptMessageHandler:self name:@"scoreFile"];
+  [configuration.userContentController addScriptMessageHandler:self name:@"scoreClipboard"];
   self.webView = [[WKWebView alloc] initWithFrame:self.window.contentView.bounds configuration:configuration];
   self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   self.webView.navigationDelegate = self; self.webView.UIDelegate = self;
@@ -267,6 +268,30 @@ static NSDictionary *readMessage(void) {
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
   if (!message.frameInfo.mainFrame || ![self allowedDocument:message.frameInfo.request.URL] || ![self allowedDocument:self.webView.URL] || ![message.body isKindOfClass:NSDictionary.class]) return;
   NSDictionary *body = message.body;
+  if ([message.name isEqualToString:@"scoreClipboard"]) {
+    if (![@[@"tool", @"score"] containsObject:self.documentRole] || self.allowClose) return;
+    id identifier = body[@"id"], type = body[@"type"], value = body[@"text"];
+    if (![identifier isKindOfClass:NSString.class] || ![identifier length] || [identifier length] > 128 ||
+        [identifier rangeOfCharacterFromSet:NSCharacterSet.controlCharacterSet].location != NSNotFound) return;
+    NSSet *keys = [NSSet setWithArray:body.allKeys];
+    NSString *prefix = @"LiveSmith-Score-Clipboard/1;deflate-base64\n";
+    NSString *status = @"error", *text = nil;
+    if ([type isEqual:@"write"] && [keys isEqualToSet:[NSSet setWithArray:@[@"id", @"type", @"text"]]] &&
+        [value isKindOfClass:NSString.class] && [value hasPrefix:prefix] && [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 1024 * 1024) {
+      NSPasteboard *board = NSPasteboard.generalPasteboard;
+      [board clearContents]; status = [board setString:value forType:NSPasteboardTypeString] ? @"ok" : @"error";
+    } else if ([type isEqual:@"read"] && [keys isEqualToSet:[NSSet setWithArray:@[@"id", @"type"]]]) {
+      NSString *candidate = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+      if ([candidate hasPrefix:prefix] && [candidate lengthOfBytesUsingEncoding:NSUTF8StringEncoding] <= 1024 * 1024) { status = @"ok"; text = candidate; }
+      else status = @"unsupported";
+    }
+    NSMutableDictionary *reply = [@{@"id":identifier, @"status":status} mutableCopy];
+    if (text) reply[@"text"] = text;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:reply options:0 error:nil];
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (json && [self allowedDocument:self.webView.URL]) [self.webView evaluateJavaScript:[NSString stringWithFormat:@"window.LiveSmithScoreClipboard?.receive(%@)", json] completionHandler:nil];
+    return;
+  }
   if ([message.name isEqualToString:@"scoreFile"]) { [self saveScoreFile:body]; return; }
   if ([message.name isEqualToString:@"live"]) {
     if ([body[@"method"] isEqual:@"close_and_send"]) [self terminate];

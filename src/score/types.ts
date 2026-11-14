@@ -38,8 +38,8 @@ export interface ScoreDocumentV1 {
   clipSource?: ClipScoreBacking;
 }
 export type ScorePerformanceGroup =
-  | { id: string; kind: 'midi'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
-  | { id: string; kind: 'clip'; sources: ClipScoreSource[]; sourceOrigin: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
+  | { id: string; kind: 'midi'; routing?: 'part'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
+  | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
 export interface ScoreDocumentV2 {
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];

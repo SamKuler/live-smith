@@ -147,6 +147,11 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
         const envelope = params as { scope: unknown; method: string; params: unknown };
         return scores.operation(scoreScope(envelope.scope), envelope.method, envelope.params);
       }
+      if (method === 'scoreClipboard') {
+        if (!params || typeof params !== 'object' || Array.isArray(params) || !hasExactKeys(params as Record<string, unknown>, ['scope', 'method', 'params'])) throw new Error('Invalid score request.');
+        const envelope = params as { scope: unknown; method: string; params: unknown };
+        return scores.clipboardOperation(scoreScope(envelope.scope), envelope.method, envelope.params);
+      }
       if (method === 'scoreExportState') {
         if (!params || typeof params !== 'object' || Array.isArray(params) || !hasExactKeys(params as Record<string, unknown>, ['scope', 'params'])) throw new Error('Invalid score request.');
         const envelope = params as { scope: unknown; params: unknown };

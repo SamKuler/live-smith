@@ -15,20 +15,28 @@ export function transformedSource(change: Change, at: Fraction): IndexedScoreNot
   const sourceAt = at.sub(change.after.start).add(change.before!.start);
   return [...change.originals].reverse().find(n => new Fraction(n.view.at).compare(sourceAt) <= 0) ?? change.originals[0];
 }
+export function transformInstrument(instruments: readonly string[], refs: readonly string[], sourcePart: string, targetPart: string, preserve: boolean, requested?: string, rest = false): { instrument?: string; required: boolean } {
+  if (requested && !instruments.includes(requested)) transformError('Choose an instrument declared by the destination part.');
+  if (rest && refs.length === 0) return { required: false };
+  const preserved = preserve && !requested && refs.length > 0 && refs.every(ref => instruments.includes(ref));
+  if (sourcePart !== targetPart && !requested && !preserved) {
+    if (instruments.length > 1 || refs.length > 0 && instruments.length !== 1) return { required: true };
+    return instruments[0] ? { instrument: instruments[0], required: false } : { required: false };
+  }
+  return requested ? { instrument: requested, required: false } : { required: false };
+}
+
 export function writeTransformTarget(element: Element, change: Change, original: IndexedScoreNote, context: ReturnType<typeof contextAt>, index: ReturnType<typeof indexMusicXml>): number | undefined {
   const transform = change.transform!, root = transform.root, lane = transform.lanes.get(original.view.id)!;
   (child(element, 'voice') ?? appendOrderedNoteChild(element, 'voice')).textContent = lane.voice;
   (child(element, 'staff') ?? appendOrderedNoteChild(element, 'staff')).textContent = String(lane.staff);
-  const part = childElements(child(element.ownerDocument!.documentElement!, 'part-list')!, 'score-part').find(p => p.getAttribute('id') === lane.partId)!;
+  const part = childElements(child(index.measures[0]!.element.ownerDocument!.documentElement!, 'part-list')!, 'score-part').find(p => p.getAttribute('id') === lane.partId)!;
   const instruments = childElements(part, 'score-instrument').map(n => n.getAttribute('id')!);
-  let instrument = lane.instrumentId;
-  if (instrument && !instruments.includes(instrument)) transformError('Choose an instrument declared by the destination part.');
-  if ((lane.partId !== original.view.partId || instrument) && new Set(childElements(element, 'instrument').map(e => e.getAttribute('id'))).size > 1) transformError('These notes use multiple instruments. Keep their part, or select notes assigned to one instrument.');
+  if (!transform.preserveInstruments && (lane.partId !== original.view.partId || lane.instrumentId) && new Set(childElements(element, 'instrument').map(e => e.getAttribute('id'))).size > 1) transformError('These notes use multiple instruments. Keep their part, or select notes assigned to one instrument.');
   const refs = childElements(element, 'instrument').concat(childElements(element, 'play').filter(n => n.hasAttribute('id')));
-  if (lane.partId !== original.view.partId && !instrument) {
-    if (instruments.length > 1 || refs.length && instruments.length !== 1) transformError('Choose a destination instrument in the lane fields.');
-    instrument = instruments[0];
-  }
+  const decision = transformInstrument(instruments, refs.map(ref => ref.getAttribute('id')!), original.view.partId, lane.partId, !!transform.preserveInstruments, lane.instrumentId, original.view.kind === 'rest');
+  if (decision.required) transformError('Choose a destination instrument in the lane fields.');
+  const instrument = decision.instrument;
   if (instrument) {
     if (!child(element, 'instrument')) appendOrderedNoteChild(element, 'instrument').setAttribute('id', instrument);
     for (const ref of refs) ref.setAttribute('id', instrument);

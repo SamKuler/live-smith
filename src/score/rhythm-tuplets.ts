@@ -6,7 +6,7 @@ import { durationBeats } from './rhythm-time.js';
 import { ScoreError, type WrittenDuration } from './types.js';
 import type { Change } from './rhythm-edit.js';
 import { uiMessage } from '../i18n/ui-message.js';
-export interface RhythmTuplet { start: Fraction; end: Fraction; template: Element }
+export interface RhythmTuplet { start: Fraction; end: Fraction; template: Element; complete?: boolean }
 const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
 export function tupletAt(notes: IndexedScoreNote[], partId: string, voice: string, at: Fraction): RhythmTuplet | undefined {
   const events = notes.filter(note => note.view.partId === partId && note.view.voice === voice && !note.view.chord && !note.view.grace).sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
@@ -41,7 +41,7 @@ export function ratioFor(tuplet: RhythmTuplet | undefined): Fraction {
 }
 
 export interface TupletTransform { source: RhythmTuplet; partId: string; voice: string; changes: Change[]; complete: boolean; target: RhythmTuplet; targetPartId: string; targetVoice: string; reuseTarget: boolean }
-export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[]): TupletTransform[] {
+export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], sourceNotes: IndexedScoreNote[] = notes): TupletTransform[] {
   const selected = new Set(changes.flatMap(c => c.originals.map(n => n.view.id))), groups = new Map<string, { source: RhythmTuplet; changes: Change[] }>();
   for (const change of changes) {
     if (!change.tuplet) continue;
@@ -49,8 +49,8 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
     const group = groups.get(key) ?? { source: change.tuplet, changes: [] }; group.changes.push(change); groups.set(key, group);
   }
   return [...groups.values()].map(({ source, changes: members }) => {
-    const root = members[0]!.originals[0]!, all = notes.filter(n => n.view.partId === root.view.partId && n.view.voice === root.view.voice && !n.view.grace && new Fraction(n.view.at).compare(source.start) >= 0 && endOf(n).compare(source.end) <= 0);
-    const complete = all.every(n => selected.has(n.view.id)), first = members[0]!, delta = first.after.start.sub(first.before!.start);
+    const root = members[0]!.originals[0]!, all = sourceNotes.filter(n => n.view.partId === root.view.partId && n.view.voice === root.view.voice && !n.view.grace && new Fraction(n.view.at).compare(source.start) >= 0 && endOf(n).compare(source.end) <= 0);
+    const complete = source.complete ?? all.every(n => selected.has(n.view.id)), first = members[0]!, delta = first.after.start.sub(first.before!.start);
     let target: RhythmTuplet, reuseTarget = false;
     if (complete) {
       if (members.some(c => c.partId !== first.partId || c.voice !== first.voice || !c.after.start.sub(c.before!.start).equals(delta))) throw new ScoreError('invalid-edit', uiMessage('Keep the complete tuplet in one destination voice.'));

@@ -1,8 +1,9 @@
+import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
 import { ScoreError, type ScoreSourceEdit, type WrittenPitch } from './types.js';
-import { tiedNotes } from './ties.js';
+import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
 
@@ -76,7 +77,6 @@ export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
-  const note = entry.element;
   const peers = () => sourcePeerIds
     ? sourcePeerIds.map(id => {
       const peer = index.notes.get(id);
@@ -106,10 +106,11 @@ export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit
       return { removedNoteIds: [], insertedNoteIds };
     }
     case 'delete-note': {
-      if (entry.view.kind === 'unpitched' && (childElements(note, 'tie').length || notationChildren(note, 'tied').length)) {
-        throw new ScoreError('unsupported-musicxml', 'Tied unpitched percussion requires a percussion note-identity edit.');
-      }
       const removed = peers();
+      if (entry.view.kind === 'unpitched') {
+        try { assertCompleteSourceTies(removed.sort((a, b) => new Fraction(a.view.at).compare(b.view.at))); }
+        catch { throw new ScoreError('unsupported-musicxml', 'Unpitched percussion needs complete ties before deletion.'); }
+      }
       for (const peer of removed) deleteNote(peer, index.notes.values());
       return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }

@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { URL } from "node:url";
 
 export interface PluginAppSandbox {
-  register(csp?: McpUiResourceCsp): { url: string; dispose(): void };
+  register(csp?: McpUiResourceCsp, componentPath?: string): { url: string; dispose(): void };
   close(): Promise<void>;
 }
 
@@ -58,9 +58,10 @@ export async function startPluginAppSandbox(hostOrigin: string): Promise<PluginA
     });
   });
   return {
-    register(csp) {
+    register(csp, componentPath) {
       if (closed) throw new Error("MCP App sandbox is closed.");
-      const policy = contentSecurityPolicy(csp);
+      if (componentPath !== undefined && componentPath !== `${normalizedHost}/score-component/`) throw new Error('Invalid component path.');
+      const policy = contentSecurityPolicy(csp, componentPath);
       const pathname = `/apps/${randomUUID()}`;
       policies.set(pathname, policy);
       return { url: `${origin}${pathname}`, dispose: () => { policies.delete(pathname); } };
@@ -95,7 +96,7 @@ function allowedOrigin(value: string): string {
   return url.origin;
 }
 
-function contentSecurityPolicy(csp?: McpUiResourceCsp): string {
+function contentSecurityPolicy(csp?: McpUiResourceCsp, componentPath?: string): string {
   const domains: Record<(typeof CSP_FIELDS)[number], string[]> = {
     connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [],
   };
@@ -119,7 +120,7 @@ function contentSecurityPolicy(csp?: McpUiResourceCsp): string {
     `media-src data: blob: ${resources}`,
     `font-src data: blob: ${resources}`,
     `connect-src ${domains.connectDomains.join(" ") || "'none'"}`,
-    `frame-src ${domains.frameDomains.join(" ") || "'none'"}`,
+    `frame-src ${[...domains.frameDomains, ...(componentPath ? [componentPath] : [])].join(" ") || "'none'"}`,
     `base-uri ${domains.baseUriDomains.join(" ") || "'none'"}`,
     "object-src 'none'",
     "worker-src 'none'",

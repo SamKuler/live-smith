@@ -30,6 +30,7 @@ const bridgeContractsScript = await buildClientScript("src/ui/client/bridge-cont
 const toolWindowScript = await buildClientScript("src/ui/client/interactive-tool-window.ts", production);
 const scoreWindowScript = await buildClientScript("src/ui/client/score-window.ts", production);
 const toolSdkScript = await buildClientScript("src/ui/client/interactive-tool-sdk.ts", production);
+const scoreComponentScript = await buildClientScript("src/ui/client/score-component.ts", production);
 const toolStyles = await compileUiStyles("src/ui/styles/tool.css", production);
 const scoreStyles = await compileUiStyles("src/ui/styles/score-window.css", production);
 const toolAuthorStyles = await compileUiStyles("src/ui/styles/tool-author.css", production);
@@ -66,6 +67,7 @@ const buildResult = await esbuild.build({
     __LIVE_SMITH_SCORE_WINDOW_SCRIPT__: JSON.stringify(scoreWindowScript),
     __LIVE_SMITH_SCORE_STYLES__: JSON.stringify(scoreStyles),
     __LIVE_SMITH_TOOL_SDK_SCRIPT__: JSON.stringify(toolSdkScript),
+    __LIVE_SMITH_SCORE_COMPONENT_SCRIPT__: JSON.stringify(scoreComponentScript),
     __LIVE_SMITH_TOOL_STYLES__: JSON.stringify(toolStyles),
     __LIVE_SMITH_TOOL_AUTHOR_STYLES__: JSON.stringify(toolAuthorStyles),
     __LIVE_SMITH_TOOL_RUNNER_SCRIPT__: JSON.stringify(toolRunnerScript),

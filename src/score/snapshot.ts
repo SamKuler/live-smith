@@ -94,14 +94,20 @@ function snapshotV2(input: Record<string, unknown>, index: ReturnType<typeof ind
   }
   for (const value of input.groups) {
     const group = object(value), id = group.id as string;
+    if (group.routing !== undefined && group.routing !== 'part') invalid('invalid group routing.');
+    const routing = group.routing === 'part' ? { routing: 'part' as const } : {};
     const local = bindings.filter(binding => binding.source.groupId === id).map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
     if (group.kind === 'midi') {
       if (!Array.isArray(group.endpointResiduals)) invalid('MIDI residuals are required.');
       const backing = snapshotMidiBacking({ ...group, bindings: local }, index, true);
-      groups.push({ id, kind: 'midi', performance: backing.performance, parts: backing.parts, endpointResiduals: backing.endpointResiduals! });
+      if (group.routing === 'part') {
+        const pairs = performanceNotes(backing.performance), noteEvents = new Set(pairs.flatMap(note => [note.onEventId, note.offEventId]));
+        if (backing.performance.tracks.some(track => track.events.some(event => event.kind === 'channel' ? !noteEvents.has(event.id) : event.kind !== 'meta' || event.metaType !== 0x2f))) invalid('part-routed MIDI contains non-note events.');
+      }
+      groups.push({ id, kind: 'midi', ...routing, performance: backing.performance, parts: backing.parts, endpointResiduals: backing.endpointResiduals! });
     } else {
       const backing = snapshotClipBacking({ ...group, partId: '', bindings: local }, index, true);
-      groups.push({ id, kind: 'clip', sources: backing.sources, sourceOrigin: backing.sourceOrigin, endpointResiduals: backing.endpointResiduals });
+      groups.push({ id, kind: 'clip', ...routing, sources: backing.sources, sourceOrigin: backing.sourceOrigin, endpointResiduals: backing.endpointResiduals });
     }
   }
   const partIds = new Set(index.view.parts.map(part => part.id)), defaultParts = new Set<string>();

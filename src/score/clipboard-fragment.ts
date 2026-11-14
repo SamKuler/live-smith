@@ -1,0 +1,135 @@
+import Fraction from 'fraction.js';
+import { XMLSerializer, type Element } from '@xmldom/xmldom';
+import { prepareTransformXml } from './event-transform-xml.js';
+import { resolveTransformSelection } from './event-transform-plan.js';
+import { indexMusicXml } from './index.js';
+import { scorePerformanceView } from './performance-groups.js';
+import { performanceNotes } from './midi-performance.js';
+import { snapshotScoreDocument } from './snapshot.js';
+import { child, childElements, parseMusicXml } from './xml.js';
+import { appendOrderedNoteChild } from './operations.js';
+import { encodeScoreClipboard } from './clipboard-codec.js';
+import { tupletAt } from './rhythm-tuplets.js';
+import { ScoreError, type ScoreDocument } from './types.js';
+
+/** Expand logical events against the same source identities used for edits. */
+export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
+  if (!Array.isArray(noteIds) || !noteIds.length || noteIds.length > 4096 || noteIds.some(id => typeof id !== 'string' || !id) || typeof anchorNoteId !== 'string' || !anchorNoteId) throw new ScoreError('invalid-edit', 'Choose up to 4096 score events.');
+  const source = scorePerformanceView(snapshotScoreDocument(document));
+  const xml = parseMusicXml(source.xml), index = indexMusicXml(xml);
+  const bound = new Map(source.bindings.map(binding => [binding.noteId, binding.source]));
+  const peers = (id: string) => {
+    const value = bound.get(id);
+    return value ? source.bindings.filter(binding => binding.source.groupId === value.groupId && binding.source.sourceId === value.sourceId).map(binding => binding.noteId) : undefined;
+  };
+  const selection = resolveTransformSelection(index, noteIds, anchorNoteId, peers);
+  if (selection.selected.size > 4096) throw new ScoreError('invalid-edit', 'The selection contains too many score segments.');
+  return { source, xml, index, selection, bound };
+}
+
+/** Capture only selected logical events and the source data they consume. */
+export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
+  const { source, xml, index, selection, bound } = selectScoreClipboard(document, noteIds, anchorNoteId);
+  const prepared = prepareTransformXml(xml, index, selection.selected, 'copy');
+  const serializer = new XMLSerializer();
+  const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
+  const parts: { id: string; name: string; instruments: string[]; players: string[] }[] = [];
+  const partIds = new Map<string, string>();
+  for (const sourcePart of new Set([...selection.selected].map(id => index.notes.get(id)!.view.partId))) {
+    const id = `part-${parts.length + 1}`; partIds.set(sourcePart, id);
+    const declaration = childElements(child(xml.documentElement!, 'part-list')!, 'score-part').find(value => value.getAttribute('id') === sourcePart)!;
+    const instrumentDefs = childElements(declaration).filter(value => ['score-instrument', 'midi-instrument'].includes(value.localName!));
+    const playerDefs = childElements(declaration, 'player');
+    const instrumentIds = new Map<string, string>(), playerIds = new Map<string, string>();
+    const selected = [...selection.selected].map(noteId => index.notes.get(noteId)!).filter(note => note.view.partId === sourcePart);
+    const instrument = (original: string) => { let mapped = instrumentIds.get(original); if (!mapped) { mapped = `instrument-${parts.length + 1}-${instrumentIds.size + 1}`; instrumentIds.set(original, mapped); } return mapped; };
+    const player = (original: string) => { let mapped = playerIds.get(original); if (!mapped) { mapped = `player-${parts.length + 1}-${playerIds.size + 1}`; playerIds.set(original, mapped); } return mapped; };
+    for (const note of selected) {
+      const clone = prepared.noteCopies.get(note.view.id)!;
+      const explicit = childElements(clone, 'instrument');
+      if (!explicit.length && note.view.kind === 'unpitched') {
+        const defaults = childElements(declaration, 'score-instrument');
+        if (defaults.length === 1) appendOrderedNoteChild(clone, 'instrument').setAttribute('id', defaults[0]!.getAttribute('id')!);
+        else if (defaults.length > 1) throw new ScoreError('invalid-edit', 'Choose an explicitly assigned percussion instrument before copying.');
+      }
+      for (const element of walk(clone)) {
+        for (const attr of Array.from(element.attributes)) if ((attr.namespaceURI || element.namespaceURI) && /(?:ref|refs|href)$/iu.test(attr.localName ?? attr.name)) throw new ScoreError('unsupported-musicxml', 'This selection contains an opaque XML reference.');
+        if (!element.namespaceURI && ['instrument', 'play'].includes(element.localName!) && element.hasAttribute('id')) element.setAttribute('id', instrument(element.getAttribute('id')!));
+        if (!element.namespaceURI && ['assess', 'wait', 'other-listen'].includes(element.localName!) && element.hasAttribute('player')) element.setAttribute('player', player(element.getAttribute('player')!));
+      }
+    }
+    const instruments = instrumentDefs.filter(definition => instrumentIds.has(definition.getAttribute('id')!)).map(definition => {
+      const clone = definition.cloneNode(true) as Element; clone.setAttribute('id', instrumentIds.get(definition.getAttribute('id')!)!); return serializer.serializeToString(clone);
+    });
+    const players = playerDefs.filter(definition => playerIds.has(definition.getAttribute('id')!)).map(definition => {
+      const clone = definition.cloneNode(true) as Element; clone.setAttribute('id', playerIds.get(definition.getAttribute('id')!)!); return serializer.serializeToString(clone);
+    });
+    if ([...instrumentIds.keys()].some(key => !instrumentDefs.some(value => value.getAttribute('id') === key)) || [...playerIds.keys()].some(key => !playerDefs.some(value => value.getAttribute('id') === key))) throw new ScoreError('invalid-edit', 'The selected note refers to an undeclared instrument or player.');
+    parts.push({ id, name: index.view.parts.find(value => value.id === sourcePart)!.name, instruments, players });
+  }
+  const laneIds = new Map<string, string>(), lanes: { id: string; part: string; voice: string; staff: number }[] = [];
+  const lane = (part: string, voice: string, staff: number) => {
+    const key = JSON.stringify([part, voice, staff]);
+    let id = laneIds.get(key);
+    if (!id) { id = `lane-${laneIds.size + 1}`; laneIds.set(key, id); lanes.push({ id, part: partIds.get(part)!, voice, staff }); }
+    return id;
+  };
+  const chords = new Map<string, string>(), groupIds = new Map<string, string>();
+  const groups: ({ id: string; kind: 'midi'; ppq: number; notes: { id: string; velocity: number; releaseVelocity: number; off: 'note-off' | 'note-on-zero'; startResidualTicks: string; endResidualTicks: string; route: string }[]; routes: { id: string; channel: number }[] } | { id: string; kind: 'clip'; notes: { id: string; velocity?: number; releaseVelocity?: number; muted?: boolean; probability?: number; velocityDeviation?: number; startResidualBeats: string; endResidualBeats: string }[] })[] = [];
+  const localSources = new Map<string, { group: string; note: string }>();
+  const midiLookup = new Map<string, { notes: Map<string, ReturnType<typeof performanceNotes>[number]>; events: Map<string, Extract<typeof source.groups[number], { kind: 'midi' }>['performance']['tracks'][number]['events'][number]>; residuals: Map<string, Extract<typeof source.groups[number], { kind: 'midi' }>['endpointResiduals'][number]> }>();
+  const sourceFor = (groupId: string, sourceId: string) => {
+    const key = JSON.stringify([groupId, sourceId]), existing = localSources.get(key); if (existing) return existing;
+    const group = source.groups.find(value => value.id === groupId)!;
+    let groupName = groupIds.get(groupId);
+    if (!groupName) {
+      groupName = `group-${groups.length + 1}`; groupIds.set(groupId, groupName);
+      groups.push(group.kind === 'midi' ? { id: groupName, kind: 'midi', ppq: group.performance.ticksPerQuarterNote, notes: [], routes: [] } : { id: groupName, kind: 'clip', notes: [] });
+    }
+    const out = groups.find(value => value.id === groupName)!;
+    const noteName = `source-${out.notes.length + 1}`;
+    if (group.kind === 'midi' && out.kind === 'midi') {
+      let lookup = midiLookup.get(group.id);
+      if (!lookup) {
+        lookup = { notes: new Map(performanceNotes(group.performance).map(value => [value.id, value])), events: new Map(group.performance.tracks.flatMap(track => track.events.map(event => [event.id, event] as const))), residuals: new Map(group.endpointResiduals.map(value => [value.sourceId, value])) };
+        midiLookup.set(group.id, lookup);
+      }
+      const note = lookup.notes.get(sourceId)!, off = lookup.events.get(note.offEventId)!, residual = lookup.residuals.get(sourceId)!;
+      let route = out.routes.find(value => value.id === JSON.stringify([note.trackId, note.channel]));
+      if (!route) { route = { id: JSON.stringify([note.trackId, note.channel]), channel: note.channel }; out.routes.push(route); }
+      out.notes.push({ id: noteName, velocity: note.velocity, releaseVelocity: note.releaseVelocity, off: off.kind === 'channel' && off.status >> 4 === 9 ? 'note-on-zero' : 'note-off', startResidualTicks: residual.startTicks, endResidualTicks: residual.endTicks, route: route.id });
+    } else if (group.kind === 'clip' && out.kind === 'clip') {
+      const note = group.sources.find(value => value.id === sourceId)!;
+      const residual = group.endpointResiduals.find(value => value.sourceId === sourceId)!;
+      const { velocity, releaseVelocity, muted, probability, velocityDeviation } = note;
+      out.notes.push({ id: noteName, ...(velocity !== undefined ? { velocity } : {}), ...(releaseVelocity !== undefined ? { releaseVelocity } : {}), ...(muted !== undefined ? { muted } : {}), ...(probability !== undefined ? { probability } : {}), ...(velocityDeviation !== undefined ? { velocityDeviation } : {}), startResidualBeats: residual.startBeats, endResidualBeats: residual.endBeats });
+    } else throw new ScoreError('invalid-edit', 'The selected source group is invalid.');
+    const result = { group: groupName, note: noteName }; localSources.set(key, result); return result;
+  };
+  const anchor = new Fraction(selection.anchor.view.at);
+  const events = selection.events.map((notes, i) => {
+    const root = notes[0]!, key = JSON.stringify([root.view.partId, root.chordLeaderId]);
+    let chord = chords.get(key); if (!chord) { chord = `chord-${chords.size + 1}`; chords.set(key, chord); }
+    const binding = bound.get(root.view.id);
+    const tuplet = tupletAt([...index.notes.values()], root.view.partId, root.view.voice, new Fraction(root.view.at));
+    const members = tuplet ? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
+    const segments = notes.map(note => {
+      const clone = prepared.noteCopies.get(note.view.id)!;
+      return { id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: new Fraction(note.view.at).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
+    });
+    return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { start: tuplet.start.sub(anchor).toFraction(), end: tuplet.end.sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
+  });
+  // Replace source track identities with fragment-local route identities.
+  for (const group of groups) if (group.kind === 'midi') group.routes.forEach((route, i) => {
+    const old = route.id; route.id = `route-${i + 1}`;
+    for (const note of group.notes) if (note.route === old) note.route = route.id;
+  });
+  const anchorClone = prepared.noteCopies.get(anchorNoteId)!;
+  const fixedRelations = prepared.fixedRelations.map(relation => ({ endpoints: relation.endpoints.map(id => prepared.noteCopies.get(id)!.getAttribute('id')!), fixed: relation.fixed.map(value => ({ at: value.at.sub(anchor).toFraction(), xml: serializer.serializeToString(value.element) })) }));
+  return { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations };
+}
+
+export type ScoreClipboardFragment = ReturnType<typeof captureScoreClipboardFragment>;
+export function prepareScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
+  return encodeScoreClipboard(captureScoreClipboardFragment(document, noteIds, anchorNoteId));
+}

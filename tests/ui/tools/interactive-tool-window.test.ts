@@ -9,6 +9,7 @@ import { TextEncoder } from 'node:util';
 import { Buffer } from 'node:buffer';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { WebSocket } from 'ws';
+import { MessageChannel } from 'node:worker_threads';
 import { interactiveWindowFixture } from '../../app/tools/support/window-fixture.js';
 import { waitForCondition as wait } from '../support/chat-dialog.test-harness.js';
 import type { InteractiveToolUiSdk } from '../../../src/tools/author-contract.js';
@@ -251,7 +252,7 @@ test('generated SDK requests reach only its current frame, preserves snapshots, 
   assert.equal(fixture.state.snapshot().status, 'idle');
 });
 
-async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awaited<ReturnType<typeof interactiveWindowFixture>>) {
+async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awaited<ReturnType<typeof interactiveWindowFixture>>, trustedKeyboard = false) {
   const document = dom.window.document;
   const frame = document.getElementById('generated') as HTMLIFrameElement;
   const sourceWindow = frame.contentWindow!;
@@ -259,20 +260,60 @@ async function connectAuthoredSdk(t: test.TestContext, dom: JSDOM, fixture: Awai
   const errors: Error[] = [];
   const virtualConsole = new VirtualConsole(); virtualConsole.on('jsdomError', error => errors.push(error));
   const ui = new JSDOM('<div id="first"></div><div id="second"></div>', { runScripts: 'outside-only', url: 'about:blank', virtualConsole });
+  const channels = new Map<HTMLIFrameElement, MessageChannel>();
+  const registrations: Array<{ type: string; nonce: string }> = [];
+  let disconnectObserver = () => {};
   t.after(async () => {
-    ui.window.dispatchEvent(new ui.window.Event('pagehide')); ui.window.close();
+    disconnectObserver(); ui.window.dispatchEvent(new ui.window.Event('pagehide')); ui.window.close();
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(errors, []);
   });
   const proxy = { postMessage(data: unknown) { dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: sourceWindow, origin, data })); } };
   Object.defineProperty(ui.window, 'TextEncoder', { value: TextEncoder });
   Object.defineProperty(ui.window, 'parent', { value: proxy });
+  const removeElement = ui.window.Element.prototype.remove;
+  ui.window.Element.prototype.remove = function () {
+    if (this instanceof ui.window.HTMLIFrameElement && this.contentWindow) this.contentWindow.dispatchEvent(new ui.window.Event('pagehide'));
+    removeElement.call(this);
+  };
+  ui.window.postMessage = ((data: unknown, _target: string, ports?: Transferable[]) => {
+    if ((data as { type?: string })?.type === 'score-component-register') registrations.push(data as { type: string; nonce: string });
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: sourceWindow, origin: 'null', data, ports: ports as unknown as MessagePort[] }));
+  }) as typeof ui.window.postMessage;
+  const hydrated = new WeakSet<HTMLIFrameElement>();
+  const observer = new ui.window.MutationObserver(() => {
+    for (const element of ui.window.document.querySelectorAll<HTMLIFrameElement>('iframe[src]')) {
+      if (hydrated.has(element)) continue; hydrated.add(element);
+      void (async () => {
+        const response = await fetch(element.src), html = await response.text();
+        const child = element.contentWindow! as unknown as typeof ui.window;
+        child.document.open(); child.document.write('<!doctype html><html><head></head><body></body></html>'); child.document.close();
+        Object.defineProperty(child, 'TextEncoder', { value: TextEncoder });
+        Object.defineProperty(child, 'MessageChannel', { value: class extends MessageChannel { constructor() { super(); channels.set(element, this); } } });
+        if (trustedKeyboard) {
+          Object.defineProperty(child.document, 'hasFocus', { value: () => true });
+          const add = child.EventTarget.prototype.addEventListener;
+          child.EventTarget.prototype.addEventListener = function (type, listener, options) {
+            if (type !== 'keydown' || typeof listener !== 'function') return add.call(this, type, listener, options);
+            return add.call(this, type, event => listener.call(this, new Proxy(event, { get(target, key) { if (key === 'isTrusted') return true; const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value; } })), options);
+          };
+        }
+        installNotationDom(child);
+        const parsed = new ui.window.DOMParser().parseFromString(html, 'text/html');
+        for (const script of parsed.querySelectorAll('script')) child.eval(script.textContent!);
+      })().catch(error => { errors.push(error); });
+    }
+  });
+  observer.observe(ui.window.document, { childList: true, subtree: true, attributes: true, attributeFilter: ['src'] });
+  disconnectObserver = () => observer.disconnect();
   sourceWindow.postMessage = (data: unknown) => { ui.window.dispatchEvent(new ui.window.MessageEvent('message', { source: proxy as unknown as Window, origin: 'null', data })); };
   const config = (dom.window as unknown as { __LIVE_SMITH_TOOL__: { i18n: string } }).__LIVE_SMITH_TOOL__;
   ui.window.eval(config.i18n); ui.window.eval(fixture.document.sdk);
   const sdk = (ui.window as unknown as { LiveSmithTool: InteractiveToolUiSdk }).LiveSmithTool;
-  return { ui, sdk, proxy };
+  return { ui, sdk, proxy, channels, registrations };
 }
+
+function scoreDoc(element: HTMLElement): Document { return (element as HTMLIFrameElement).contentDocument!; }
 
 test('disposing an embedded preview cancels its parent export before saving and releases the export for a new component', async t => {
   const { fixture, dom } = await setup(t, true, 'transform');
@@ -752,27 +793,30 @@ test('embedded score workspace edits shared host drafts with independent selecti
   const second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
   const [a, b] = await Promise.all([first.ready(), second.ready()]);
   assert.equal(a.editorId, b.editorId);
-  await waitForCondition(() => first.element.querySelectorAll('[data-note-id]').length >= 3 && second.element.querySelectorAll('[data-note-id]').length >= 3);
-  const heads = [...first.element.querySelectorAll<SVGElement>('[data-note-id]')];
+  fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => first.element.title === '乐谱编辑器' && second.element.title === '乐谱编辑器');
+  fixture.state.updateLanguage('en'); await waitForCondition(() => first.element.title === 'Score editor' && second.element.title === 'Score editor');
+  await waitForCondition(() => scoreDoc(first.element).querySelectorAll('[data-note-id]').length >= 3 && scoreDoc(second.element).querySelectorAll('[data-note-id]').length >= 3);
+  const heads = [...scoreDoc(first.element).querySelectorAll<SVGElement>('[data-note-id]')];
   heads[0]!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
-  const otherHead = second.element.querySelector<SVGElement>(`[data-note-id="${heads[1]!.dataset.noteId}"]`)!;
+  const otherHead = scoreDoc(second.element).querySelector<SVGElement>(`[data-note-id="${heads[1]!.dataset.noteId}"]`)!;
   otherHead.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   const noteId = heads[0]!.dataset.noteId!;
-  const pitchControl = first.element.querySelector<HTMLSelectElement>('select[name="pitch"]')!;
+  const pitchControl = scoreDoc(first.element).querySelector<HTMLSelectElement>('select[name="pitch"]')!;
   pitchControl.value = 'D'; pitchControl.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
-  first.element.querySelector<HTMLButtonElement>('button[data-label="Apply"]')!.click();
+  scoreDoc(first.element).querySelector<HTMLButtonElement>('button[data-label="Apply"]')!.click();
   await waitForCondition(() => first.getState().workspace.document.revision === 1 && second.getState().workspace.document.revision === 1);
   const changed = first.getState();
-  assert.equal(first.element.querySelector(`[data-note-id="${noteId}"]`)?.getAttribute('aria-pressed'), 'true');
-  assert.equal(second.element.querySelector(`[data-note-id="${otherHead.dataset.noteId}"]`)?.getAttribute('aria-pressed'), 'true');
+  assert.equal(scoreDoc(first.element).querySelector(`[data-note-id="${noteId}"]`)?.getAttribute('aria-pressed'), 'true');
+  assert.equal(scoreDoc(second.element).querySelector(`[data-note-id="${otherHead.dataset.noteId}"]`)?.getAttribute('aria-pressed'), 'true');
   assert.equal(first.getState().saveState, 'saved');
   await second.history('undo', changed.workspace.document.revision);
   await waitForCondition(() => first.getState().workspace.document.revision === 2);
-  const fileButton = [...first.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('File'))!;
-  const publication = first.element.querySelector<HTMLButtonElement>('button[data-label="Save version"]')!;
+  await waitForCondition(() => scoreDoc(first.element).querySelector(`[data-note-id="${noteId}"]`)?.getAttribute('aria-label')?.includes('C4') === true);
+  const fileButton = [...scoreDoc(first.element).querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('File'))!;
+  const publication = scoreDoc(first.element).querySelector<HTMLButtonElement>('button[data-label="Save version"]')!;
   assert.equal(publication.closest<HTMLElement>('[role=menu]')!.hidden, true);
   fileButton.click(); assert.equal(publication.closest<HTMLElement>('[role=menu]')!.hidden, false); publication.click();
-  assert.equal(ui.window.document.activeElement, fileButton); assert.equal(ui.window.document.activeElement!.closest('[hidden]'), null);
+  assert.equal(scoreDoc(first.element).activeElement, fileButton); assert.equal(scoreDoc(first.element).activeElement!.closest('[hidden]'), null);
   await waitForCondition(() => first.getState().published?.documentRevision === 2);
   assert.ok(first.getState().published!.artifactRef);
   const exported: Array<{ id: string; name: string; base64: string }> = [];
@@ -844,11 +888,11 @@ test('score editor specimen consumes the real SDK and restores its persisted dra
   choice.value = choice.querySelector<HTMLOptionElement>('option[value^="result:"]')!.value;
   choice.dispatchEvent(new first.ui.window.Event('change'));
   first.ui.window.document.getElementById('open')!.click();
-  await waitForCondition(() => Boolean(first.ui.window.document.querySelector('.score-workspace')));
+  await waitForCondition(() => Boolean(first.ui.window.document.querySelector('iframe')?.contentDocument?.querySelector('.score-workspace')));
   const list = await first.sdk.ui.listScoreDrafts(); assert.equal(list.length, 1);
   first.ui.window.dispatchEvent(new first.ui.window.Event('pagehide')); button('reload').click();
   const next = await authored();
-  await waitForCondition(() => Boolean(next.ui.window.document.querySelector('.score-workspace')));
+  await waitForCondition(() => Boolean(next.ui.window.document.querySelector('iframe')?.contentDocument?.querySelector('.score-workspace')));
   await waitForCondition(() => (next.ui.window.document.getElementById('source') as HTMLSelectElement).value === `draft:${list[0]!.draftId}` && !(next.ui.window.document.getElementById('open') as HTMLButtonElement).disabled);
   assert.equal((await next.sdk.ui.listScoreDrafts()).length, 1);
   const currentSource = next.ui.window.document.getElementById('source') as HTMLSelectElement;
@@ -889,30 +933,31 @@ test('two real SDK score views retain independent annotation selection and publi
   const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
   await Promise.all([first.ready(), second.ready()]);
   t.after(() => { first.dispose(); second.dispose(); });
-  await waitForCondition(() => Boolean(first.element.querySelector('[data-note-id]')) && Boolean(second.element.querySelector('[data-note-id]')));
-  const other = second.element.querySelector<SVGElement>('[data-note-id]')!; const otherId = other.dataset.noteId!;
+  await waitForCondition(() => Boolean(scoreDoc(first.element).querySelector('[data-note-id]')) && Boolean(scoreDoc(second.element).querySelector('[data-note-id]')));
+  const other = scoreDoc(second.element).querySelector<SVGElement>('[data-note-id]')!; const otherId = other.dataset.noteId!;
   other.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
-  const viewport = second.element.querySelector<HTMLElement>('.score-canvas-scroll')!; viewport.scrollTop = 42; viewport.scrollLeft = 17;
+  const viewport = scoreDoc(second.element).querySelector<HTMLElement>('.score-canvas-scroll')!; viewport.scrollTop = 42; viewport.scrollLeft = 17;
   const published = await first.saveVersion(0); assert.equal(published.documentRevision, 0);
-  const status = () => first.element.querySelector<HTMLOutputElement>('.score-file-controls > output')!.textContent!;
+  const status = () => scoreDoc(first.element).querySelector<HTMLOutputElement>('.score-file-controls > output')!.textContent!;
+  await waitForCondition(() => status().includes(`v${published.version.number}`));
   assert.match(status(), new RegExp(`v${published.version.number}`));
-  const button = (label: string) => label === 'Apply annotation' ? first.element.querySelector<HTMLButtonElement>('[data-score-action=apply-annotation]')! : first.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const button = (label: string) => label === 'Apply annotation' ? scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-score-action=apply-annotation]')! : scoreDoc(first.element).querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
   button('Add annotation…').click();
-  const text = first.element.querySelector<HTMLInputElement>('[name=annotation-text]')!; text.value = 'cantabile'; text.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
-  await waitForCondition(() => first.getState().workspace.document.revision === 1 && second.getState().workspace.document.revision === 1 && Boolean(first.element.querySelector('[data-annotation-id][aria-pressed=true]')));
-  const selected = first.element.querySelector<SVGElement>('[data-annotation-id][aria-pressed=true]')!.dataset.annotationId!;
-  assert.equal(first.element.querySelector('[data-note-id][aria-pressed=true]'), null);
-  assert.equal(second.element.querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
-  assert.equal(second.element.querySelector('[data-annotation-id][aria-pressed=true]'), null);
+  const text = scoreDoc(first.element).querySelector<HTMLInputElement>('[name=annotation-text]')!; text.value = 'cantabile'; text.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 1 && second.getState().workspace.document.revision === 1 && Boolean(scoreDoc(first.element).querySelector('[data-annotation-id][aria-pressed=true]')));
+  const selected = scoreDoc(first.element).querySelector<SVGElement>('[data-annotation-id][aria-pressed=true]')!.dataset.annotationId!;
+  assert.equal(scoreDoc(first.element).querySelector('[data-note-id][aria-pressed=true]'), null);
+  assert.equal(scoreDoc(second.element).querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
+  assert.equal(scoreDoc(second.element).querySelector('[data-annotation-id][aria-pressed=true]'), null);
   assert.equal(viewport.scrollTop, 42); assert.equal(viewport.scrollLeft, 17); assert.equal(status(), '');
-  const next = await first.saveVersion(1); assert.equal(next.documentRevision, 1); assert.notEqual(next.artifactRef, published.artifactRef); assert.match(status(), new RegExp(`v${next.version.number}`));
-  const changed = first.element.querySelector<HTMLInputElement>('[name=annotation-text]')!; changed.value = 'dolce'; changed.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
+  const next = await first.saveVersion(1); assert.equal(next.documentRevision, 1); assert.notEqual(next.artifactRef, published.artifactRef); await waitForCondition(() => status().includes(`v${next.version.number}`)); assert.match(status(), new RegExp(`v${next.version.number}`));
+  const changed = scoreDoc(first.element).querySelector<HTMLInputElement>('[name=annotation-text]')!; changed.value = 'dolce'; changed.dispatchEvent(new ui.window.Event('input', { bubbles: true })); button('Apply annotation').click();
   await waitForCondition(() => first.getState().workspace.document.revision === 2 && second.getState().workspace.document.revision === 2 && !button('Add annotation…').disabled);
-  assert.equal(first.element.querySelector(`[data-annotation-id="${selected}"]`)!.getAttribute('aria-pressed'), 'true');
-  assert.equal(second.element.querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
+  assert.equal(scoreDoc(first.element).querySelector(`[data-annotation-id="${selected}"]`)!.getAttribute('aria-pressed'), 'true');
+  assert.equal(scoreDoc(second.element).querySelector(`[data-note-id="${otherId}"]`)!.getAttribute('aria-pressed'), 'true');
   button('Add annotation…').click();
-  const category = first.element.querySelector<HTMLSelectElement>('[name=annotation-type]')!; category.value = 'slur'; category.dispatchEvent(new ui.window.Event('change', { bubbles: true })); button('Pick end').click();
-  await first.reload(); assert.equal(first.element.querySelector('[name=annotation-type]'), null);
+  const category = scoreDoc(first.element).querySelector<HTMLSelectElement>('[name=annotation-type]')!; category.value = 'slur'; category.dispatchEvent(new ui.window.Event('change', { bubbles: true })); button('Pick end').click();
+  await first.reload(); assert.equal(scoreDoc(first.element).querySelector('[name=annotation-type]'), null);
   assert.deepEqual(errors, []);
 });
 
@@ -925,23 +970,313 @@ test('the mounted SDK score menu copies into a new measure and keeps its sibling
   const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
   const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
   await Promise.all([first.ready(), second.ready()]);
-  await waitForCondition(() => first.element.querySelectorAll('[data-note-id]').length >= 3 && second.element.querySelectorAll('[data-note-id]').length >= 3);
-  const heads = [...first.element.querySelectorAll<SVGElement>('[data-note-id]')], originalId = heads[0]!.dataset.noteId!, siblingId = heads[1]!.dataset.noteId!;
+  await waitForCondition(() => scoreDoc(first.element).querySelectorAll('[data-note-id]').length >= 3 && scoreDoc(second.element).querySelectorAll('[data-note-id]').length >= 3);
+  const heads = [...scoreDoc(first.element).querySelectorAll<SVGElement>('[data-note-id]')], originalId = heads[0]!.dataset.noteId!, siblingId = heads[1]!.dataset.noteId!;
   heads[0]!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
-  second.element.querySelector(`[data-note-id="${siblingId}"]`)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  scoreDoc(second.element).querySelector(`[data-note-id="${siblingId}"]`)!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
   const initial = inspectScoreDocument(first.getState().workspace.document), part = initial.parts.find(part => part.id === initial.notes.find(note => note.id === originalId)!.partId)!;
-  const menu = [...first.element.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!; menu.click();
-  const copy = first.element.querySelector<HTMLButtonElement>('[data-label="Copy to…"]')!; assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
-  first.element.querySelector<HTMLInputElement>('[name=transform-measure]')!.value = String(part.measures.length + 1);
-  first.element.querySelector<HTMLInputElement>('[name=transform-beat]')!.value = '1';
-  first.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
-  await waitForCondition(() => first.getState().workspace.document.revision === 1 && !first.element.querySelector('.score-transform-properties'));
-  await waitForCondition(() => Boolean(first.element.querySelector('[data-note-id][aria-pressed=true]')));
-  const selected = first.element.querySelector<SVGElement>('[data-note-id][aria-pressed=true]')!.dataset.noteId!;
+  const menu = [...scoreDoc(first.element).querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Edit'))!; menu.click();
+  const copy = scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-label="Copy to…"]')!; assert.equal(copy.closest<HTMLElement>('[role=menu]')!.hidden, false); copy.click();
+  scoreDoc(first.element).querySelector<HTMLInputElement>('[name=transform-measure]')!.value = String(part.measures.length + 1);
+  scoreDoc(first.element).querySelector<HTMLInputElement>('[name=transform-beat]')!.value = '1';
+  scoreDoc(first.element).querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 1 && !scoreDoc(first.element).querySelector('.score-transform-properties'));
+  await waitForCondition(() => Boolean(scoreDoc(first.element).querySelector('[data-note-id][aria-pressed=true]')));
+  const selected = scoreDoc(first.element).querySelector<SVGElement>('[data-note-id][aria-pressed=true]')!.dataset.noteId!;
   assert.notEqual(selected, originalId); assert.ok(inspectScoreDocument(first.getState().workspace.document).notes.some(note => note.id === originalId));
-  await waitForCondition(() => second.element.querySelector(`[data-note-id="${siblingId}"]`)?.getAttribute('aria-pressed') === 'true');
-  const undo = first.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!; await waitForCondition(() => !undo.disabled); undo.click();
-  await waitForCondition(() => first.getState().workspace.document.revision === 2 && !first.element.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.disabled);
-  await waitForCondition(() => first.element.querySelector(`[data-note-id="${originalId}"]`)?.getAttribute('aria-pressed') === 'true');
+  await waitForCondition(() => scoreDoc(second.element).querySelector(`[data-note-id="${siblingId}"]`)?.getAttribute('aria-pressed') === 'true');
+  const undo = scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!; await waitForCondition(() => !undo.disabled); undo.click();
+  await waitForCondition(() => first.getState().workspace.document.revision === 2 && !scoreDoc(first.element).querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.disabled);
+  await waitForCondition(() => scoreDoc(first.element).querySelector(`[data-note-id="${originalId}"]`)?.getAttribute('aria-pressed') === 'true');
   first.dispose(); second.dispose(); assert.deepEqual(errors, []);
+});
+
+test('child cut waits for write and reports stale or unknown outcomes without retry', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!, doc = scoreDoc(editor.element);
+  class Item { constructor(readonly items: Record<string, Promise<Blob>>) {} }
+  Object.defineProperty(dom.window, 'ClipboardItem', { value: Item });
+  let mode: 'fail' | 'hold' | 'ok' = 'fail', started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async write(items: Item[]) {
+    await items[0]!.items['text/plain']; started.resolve(); if (mode === 'fail') throw new Error('denied'); if (mode === 'hold') await release.promise;
+  } } });
+  const error = () => [...doc.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].map(node => node.textContent).join(' ');
+  async function startCut() {
+    await waitForCondition(() => doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false' && Boolean(doc.querySelector(`[data-note-id="${note.id}"]`)));
+    const head = doc.querySelector<SVGElement>(`[data-note-id="${note.id}"]`)!; head.focus(); head.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+    await waitForCondition(() => head.getAttribute('aria-pressed') === 'true');
+    head.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true }));
+  }
+  await startCut(); await waitForCondition(() => error().includes('clipboard could not be accessed')); assert.equal(editor.getState().workspace.document.revision, 0);
+  mode = 'hold'; started = Promise.withResolvers(); release = Promise.withResolvers(); await startCut(); await started.promise;
+  await editor.edit([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0);
+  await waitForCondition(() => doc.querySelector(`[data-note-id="${note.id}"]`)?.getAttribute('aria-label')?.includes('D4') === true);
+  release.resolve(); await waitForCondition(() => error().includes('Copied, but the score changed'));
+  assert.equal(editor.getState().workspace.document.revision, 1); assert.ok(inspectScoreDocument(editor.getState().workspace.document).notes.some(value => value.id === note.id));
+  const { ToolScoreOperationError } = await import('../../../src/app/tools/interactive-scores.js');
+  const operation = fixture.state.scores.clipboardOperation.bind(fixture.state.scores); let attempts = 0, failure: 'before' | 'after' = 'before';
+  t.mock.method(fixture.state.scores, 'clipboardOperation', (...args: Parameters<typeof fixture.state.scores.clipboardOperation>) => { const [scope, method, params] = args;
+    if (method === 'clipboard_cut') { attempts++; if (failure === 'before') return Promise.reject(new ToolScoreOperationError(new Error('lost reply'), editor.getState())); return operation(scope, method, params).then(value => { throw new ToolScoreOperationError(new Error('lost reply'), value as import('../../../src/tools/score-contract.js').ToolScoreState); }); }
+    return operation(scope, method, params);
+  });
+  mode = 'ok'; await startCut(); await waitForCondition(() => error().includes('cut result could not be confirmed')); assert.equal(attempts, 1);
+  failure = 'after'; await startCut(); await waitForCondition(() => attempts === 2 && editor.getState().workspace.document.revision === 2);
+  await waitForCondition(() => error().includes('cut result could not be confirmed'));
+  assert.ok(!inspectScoreDocument(editor.getState().workspace.document).notes.some(value => value.id === note.id && value.kind === 'pitched'));
+});
+test('private component consumes its nonce once and rejects forged public clipboard requests', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, proxy, registrations } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  await editor.ready(); t.after(() => editor.dispose());
+  assert.equal(registrations.length, 1);
+  for (const nonce of [registrations[0]!.nonce, 'wrong-nonce']) {
+    const forged = new MessageChannel(), closed = new Promise<void>(resolve => forged.port1.once('close', resolve));
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { origin: 'null', data: { type: 'score-component-register', nonce }, ports: [forged.port2 as unknown as MessagePort] }));
+    await closed; forged.port1.close();
+  }
+  const reply = new Promise<{ error: { message: string } }>(resolve => ui.window.addEventListener('message', event => { if (event.data?.id === 987654) resolve(event.data); }));
+  proxy.postMessage({ jsonrpc: '2.0', id: 987654, method: 'tool/clipboard_read', params: {} });
+  assert.match((await reply).error.message, /Unknown tool operation/);
+});
+
+test('disposing one score view before clipboard write finishes prevents cut and keeps its sibling owner', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, channels, proxy } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  const [opened] = await Promise.all([first.ready(), second.ready()]); t.after(() => { first.dispose(); second.dispose(); });
+  const note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!, doc = scoreDoc(first.element);
+  class Item { constructor(readonly items: Record<string, Promise<Blob>>) {} }
+  Object.defineProperty(dom.window, 'ClipboardItem', { value: Item });
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), finished = Promise.withResolvers<void>();
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async write(items: Item[]) { await items[0]!.items['text/plain']; started.resolve(); await release.promise; finished.resolve(); } } });
+  const original = fixture.state.scores.clipboardOperation.bind(fixture.state.scores); let cuts = 0;
+  t.mock.method(fixture.state.scores, 'clipboardOperation', (...args: Parameters<typeof fixture.state.scores.clipboardOperation>) => { const [scope, method, params] = args; if (method === 'clipboard_cut') cuts++; return original(scope, method, params); });
+  await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${note.id}"]`)));
+  const head = doc.querySelector<SVGElement>(`[data-note-id="${note.id}"]`)!; head.focus(); head.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  await waitForCondition(() => head.getAttribute('aria-pressed') === 'true');
+  head.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true })); await started.promise;
+  const port = channels.get(first.element as HTMLIFrameElement)!.port1, sendPort = port.postMessage.bind(port), sendProxy = proxy.postMessage.bind(proxy);
+  let childDisposeHeld = false; const held: unknown[] = [];
+  port.postMessage = ((value: unknown) => { if ((value as { type?: string })?.type === 'dispose') { childDisposeHeld = true; return; } sendPort(value); }) as typeof port.postMessage;
+  proxy.postMessage = value => { if ((value as { method?: string })?.method === 'tool/scoreComponentDispose') held.push(value); else sendProxy(value); };
+  const localClosed = new Promise<void>(resolve => port.once('close', resolve));
+  first.dispose(); release.resolve(); await finished.promise; await localClosed;
+  await second.edit([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0);
+  assert.equal(childDisposeHeld, true); assert.equal(held.length, 1); assert.equal(cuts, 0); assert.equal(second.getState().workspace.document.revision, 1);
+  for (const value of held) sendProxy(value);
+});
+test('private clipboard inspection and multi-lane paste preserve the anchor and one-step undo', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, channels } = await connectAuthoredSdk(t, dom, fixture); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const { importScoreDocument } = await import('../../../src/score/document.js');
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const source = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
+  const text = createScoreEditor(source).prepareClipboard(['a', 'b'], 'b', 0).text;
+  const destination = inspectScoreDocument(opened.workspace.document).parts[0]!.id;
+  const target = { partId: destination, measureIndex: 0, offset: '3', voice: '1', staff: 1 };
+  type Reply = { id?: number; error?: string; result: import('../../../src/tools/score-contract.js').ToolScoreUpdate & import('../../../src/score/clipboard-inspect.js').ScoreClipboardInspection };
+  const send = (id: number, method: string, params: unknown) => new Promise<Reply>(resolve => {
+    const port = channels.get(editor.element as HTMLIFrameElement)!.port1, listener = (value: Reply) => { if (value.id === id) { port.off('message', listener); resolve(value); } };
+    port.on('message', listener); port.postMessage({ id, method, params });
+  });
+  const params = { draftId: opened.draftId, expectedRevision: 0, text, target };
+  const inspection = (await send(701, 'clipboard_inspect', params)).result;
+  assert.equal(inspection.lanes.length, 2);
+  const lanes = inspection.lanes.map((lane: { id: string }) => ({ lane: lane.id, to: { partId: destination, voice: lane.id === inspection.anchorLane ? '1' : '2', staff: 1 } }));
+  const pasted = await send(702, 'clipboard_paste', { ...params, lanes });
+  assert.equal(pasted.error, undefined); assert.equal(pasted.result.workspace.document.revision, 1);
+  assert.equal(inspectScoreDocument(pasted.result.workspace.document).notes.find(value => value.id === pasted.result.edit!.selection[0])!.midiPitch, 67);
+  const undone = await editor.history('undo', 1); assert.equal(undone.workspace.document.revision, 2);
+  assert.deepEqual(inspectScoreDocument(undone.workspace.document).notes.map(note => note.midiPitch), inspectScoreDocument(opened.workspace.document).notes.map(note => note.midiPitch));
+});
+
+test('embedded score keyboard paste focuses the new anchor after its rendered state arrives', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const sourceId = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  const text = createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document))).prepareClipboard([sourceId], sourceId, 0).text;
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return text; } } });
+  const rest = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'rest')!;
+  const doc = scoreDoc(editor.element); await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${rest.id}"]`)));
+  const target = doc.querySelector<SVGElement>(`[data-note-id="${rest.id}"]`)!; target.focus(); target.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  await waitForCondition(() => target.getAttribute('aria-pressed') === 'true');
+  target.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true }));
+  await waitForCondition(() => editor.getState().workspace.document.revision === 1);
+  await waitForCondition(() => doc.activeElement?.getAttribute('data-note-id') !== null && doc.activeElement?.getAttribute('aria-pressed') === 'true');
+  const selected = doc.activeElement!.getAttribute('data-note-id'); assert.notEqual(selected, rest.id);
+  await editor.history('undo', 1); await waitForCondition(() => editor.getState().workspace.document.revision === 2);
+});
+
+test('public score export cancels before handoff on dispose and rejects concurrent or later exports', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  await Promise.all([first.ready(), second.ready()]); t.after(() => { first.dispose(); second.dispose(); });
+  const started = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
+  Object.defineProperty(dom.window, 'fetch', { value: (_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+    started.resolve(); init.signal!.addEventListener('abort', () => { aborted.resolve(); reject(new Error('aborted')); }, { once: true });
+  }) });
+  const exporting = first.export('midi', 0); await started.promise;
+  await assert.rejects(first.export('musicxml', 0), /already in progress/);
+  first.dispose(); await aborted.promise; assert.equal(await exporting, 'cancelled');
+  await assert.rejects(first.export('musicxml', 0), /disposed/);
+  assert.equal(second.getState().workspace.document.revision, 0);
+});
+
+test('a throwing score subscriber is reported without interrupting commands or sibling updates', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  const opened = await first.ready(); await second.ready(); t.after(() => { first.dispose(); second.dispose(); });
+  let notified = 0, sameHandle = 0; first.onStateChange(() => { throw new ui.window.Error('subscriber boom'); }); first.onStateChange(() => { sameHandle++; }); second.onStateChange(() => { notified++; });
+  const note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!;
+  const changed = await first.edit([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }], 0);
+  assert.equal(changed.workspace.document.revision, 1); await waitForCondition(() => second.getState().workspace.document.revision === 1);
+  assert.ok(notified > 0); assert.ok(sameHandle > 0); assert.match(dom.window.document.getElementById('uiError')!.textContent!, /subscriber boom/);
+});
+
+test('parent disconnect settles pending clipboard work and disables the remaining child view', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<string>();
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { readText() { started.resolve(); return release.promise; } } });
+  const rest = inspectScoreDocument(opened.workspace.document).notes.find(note => note.kind === 'rest')!;
+  const doc = scoreDoc(editor.element); await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${rest.id}"]`)));
+  const target = doc.querySelector<SVGElement>(`[data-note-id="${rest.id}"]`)!; target.focus(); target.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  target.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true })); await started.promise;
+  await fixture.bridge.close();
+  await waitForCondition(() => doc.querySelector<HTMLElement>('.score-workspace')?.inert === true && doc.querySelector<HTMLElement>('.score-error:not([hidden])')?.textContent?.includes('disconnected') === true);
+  await waitForCondition(() => doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  release.resolve('LiveSmith-Score-Clipboard/1;deflate-base64\ninvalid'); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(editor.getState().workspace.document.revision, 0);
+});
+
+test('disconnect reports an in-flight child mutation as unknown and releases workspace busy state', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  await editor.ready(); t.after(() => editor.dispose());
+  const operation = fixture.state.scores.operation.bind(fixture.state.scores), started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  t.mock.method(fixture.state.scores, 'operation', async (...args: Parameters<typeof fixture.state.scores.operation>) => {
+    if (args[1] === 'scoreEdit') { started.resolve(); await release.promise; }
+    return operation(...args);
+  });
+  const doc = scoreDoc(editor.element); await waitForCondition(() => Boolean(doc.querySelector('[data-note-id]')));
+  const note = doc.querySelector<SVGElement>('[data-note-id]')!; note.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const pitch = doc.querySelector<HTMLSelectElement>('[name="pitch"]')!; pitch.value = 'D'; pitch.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+  doc.querySelector<HTMLButtonElement>('button[data-label="Apply"]')!.click(); await started.promise;
+  const channel = new URL(fixture.bridge.url); channel.pathname = '/channel'; channel.protocol = 'ws:';
+  const replacement = new WebSocket(channel, { origin: new URL(fixture.bridge.url).origin });
+  await new Promise<void>((resolve, reject) => { replacement.once('open', resolve); replacement.once('error', reject); });
+  t.after(() => replacement.terminate());
+  await waitForCondition(() => doc.querySelector<HTMLElement>('.score-workspace')?.inert === true && doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  assert.match([...doc.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].map(node => node.textContent).join(' '), /result could not be confirmed/);
+  release.resolve();
+});
+
+test('a child export handed to the system receives its actual result after parent disconnect', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, channels } = await connectAuthoredSdk(t, dom, fixture); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  await editor.ready(); t.after(() => editor.dispose());
+  let save: { id: string } | undefined;
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string }) { save = value; } } } } });
+  const doc = scoreDoc(editor.element); await waitForCondition(() => [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].some(node => node.textContent?.includes('Export score')));
+  const menu = [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find(node => node.textContent?.includes('Export score'))!;
+  menu.click(); [...doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(node => node.textContent === 'MusicXML')!.click();
+  await waitForCondition(() => Boolean(save));
+  const result = new Promise<{ result?: string }>(resolve => { const listener = (value: { result?: string }) => { if (value.result === 'saved') { channels.get(editor.element as HTMLIFrameElement)!.port1.off('message', listener); resolve(value); } }; channels.get(editor.element as HTMLIFrameElement)!.port1.on('message', listener); });
+  const channel = new URL(fixture.bridge.url); channel.pathname = '/channel'; channel.protocol = 'ws:';
+  const replacement = new WebSocket(channel, { origin: new URL(fixture.bridge.url).origin });
+  await new Promise<void>((resolve, reject) => { replacement.once('open', resolve); replacement.once('error', reject); }); t.after(() => replacement.terminate());
+  await waitForCondition(() => doc.querySelector<HTMLElement>('.score-workspace')?.inert === true);
+  (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: save!.id, status: 'saved' });
+  assert.equal((await result).result, 'saved');
+});
+
+test('public reload cancels a child cut still waiting for clipboard write', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const doc = scoreDoc(editor.element), note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!;
+  class Item { constructor(readonly items: Record<string, Promise<Blob>>) {} }
+  Object.defineProperty(dom.window, 'ClipboardItem', { value: Item });
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(); let writes = 0, cuts = 0;
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async write(items: Item[]) { writes++; await items[0]!.items['text/plain']; started.resolve(); await release.promise; } } });
+  const original = fixture.state.scores.clipboardOperation.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'clipboardOperation', (...args: Parameters<typeof fixture.state.scores.clipboardOperation>) => { if (args[1] === 'clipboard_cut') cuts++; return original(...args); });
+  await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${note.id}"]`)));
+  const head = doc.querySelector<SVGElement>(`[data-note-id="${note.id}"]`)!; head.focus(); head.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  await waitForCondition(() => head.getAttribute('aria-pressed') === 'true');
+  head.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true })); await started.promise;
+  await editor.reload(); release.resolve(); await waitForCondition(() => doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  assert.equal(writes, 1); assert.equal(cuts, 0); assert.equal(editor.getState().workspace.document.revision, 0);
+});
+
+test('clipboard validation errors reach the embedded score in Chinese and a later paste recovers', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture, true); await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const doc = scoreDoc(editor.element), note = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'pitched')!, rest = inspectScoreDocument(opened.workspace.document).notes.find(value => value.kind === 'rest')!;
+  const { createScoreEditor } = await import('../../../src/score/editor.js');
+  const valid = createScoreEditor(JSON.parse(JSON.stringify(opened.workspace.document))).prepareClipboard([note.id], note.id, 0).text;
+  let clipboard = 'LiveSmith-Score-Clipboard/1;deflate-base64\nprivate-invalid-payload';
+  Object.defineProperty(dom.window.navigator, 'clipboard', { value: { async readText() { return clipboard; } } });
+  fixture.state.updateLanguage('zh-CN'); await waitForCondition(() => doc.documentElement.lang === 'zh-CN');
+  async function paste() {
+    await waitForCondition(() => Boolean(doc.querySelector(`[data-note-id="${rest.id}"]`)) && doc.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+    const head = doc.querySelector<SVGElement>(`[data-note-id="${rest.id}"]`)!; head.focus(); head.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+    await waitForCondition(() => head.getAttribute('aria-pressed') === 'true');
+    head.dispatchEvent(new ui.window.KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true }));
+  }
+  await paste(); await waitForCondition(() => [...doc.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(value => value.textContent?.includes('乐谱剪贴板内容无效')));
+  assert.ok(!doc.body.textContent?.includes('private-invalid-payload')); assert.equal(editor.getState().workspace.document.revision, 0);
+  fixture.state.updateLanguage('en'); await waitForCondition(() => doc.documentElement.lang === 'en');
+  await paste(); await waitForCondition(() => [...doc.querySelectorAll<HTMLElement>('.score-error:not([hidden])')].some(value => value.textContent?.includes('The score clipboard fragment is invalid')));
+  assert.ok(!doc.body.textContent?.includes('private-invalid-payload')); clipboard = valid;
+  await paste(); await waitForCondition(() => editor.getState().workspace.document.revision === 1);
 });

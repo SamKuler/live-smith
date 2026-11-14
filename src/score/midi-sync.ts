@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
@@ -11,7 +12,7 @@ type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'ty
 interface SourceNote { original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction }
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
-export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document) {
+export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document, partRouted = false) {
   const residuals = new Map(endpointResiduals(backing, indexMusicXml(document)).map(value => [value.sourceId, value]));
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   const sources: SourceNote[] = performanceNotes(backing.performance).map((note): SourceNote => {
@@ -23,8 +24,18 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
   const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => {
     const source = originals.get(id); if (!source) throw new ScoreError('invalid-edit', 'The bound source MIDI note is missing.'); return source;
   })]));
+  function route(partId: string) {
+    let part = backing.parts.find(value => value.partId === partId);
+    if (!part && partRouted) {
+      const trackId = `fragment-track-${randomUUID()}`;
+      backing.performance.tracks.push({ id: trackId, events: [{ id: `${trackId}-end`, tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] });
+      backing.performance.format = 1;
+      part = { partId, trackId, channel: 1 }; backing.parts.push(part);
+    }
+    return part;
+  }
   function newSource(note: { partId: string; midiPitch?: number; at: string; duration: string }, inherit?: SourceNote): SourceNote {
-    const part = backing.parts.find(part => part.partId === note.partId);
+    const part = route(note.partId);
     if (!part) throw new ScoreError('invalid-edit', 'The score part has no destination MIDI track and channel.');
     const ppq = backing.performance.ticksPerQuarterNote;
     const source: SourceNote = { current: { trackId: part.trackId, channel: part.channel, pitch: note.midiPitch!,
@@ -37,7 +48,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
   const operations: SourceOperations<SourceNote> = {
     create: newSource,
     setTarget(source, { partId, pitch }) {
-      const part = backing.parts.find(value => value.partId === partId);
+      const part = route(partId);
       if (!part) throw new ScoreError('invalid-edit', 'The score part has no destination MIDI track and channel.');
       source.current = { ...source.current!, pitch, trackId: part.trackId, channel: part.channel };
     },

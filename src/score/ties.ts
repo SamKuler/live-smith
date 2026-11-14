@@ -12,6 +12,12 @@ function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified
   return declared.length <= 1 ? declared : { unspecified: note.view.id };
 }
 
+/** Musical identity shared by tie indexing and fragment admission. */
+export function tiePitchIdentity(note: IndexedScoreNote): unknown {
+  const unpitched = child(note.element, 'unpitched');
+  return unpitched ? [childText(unpitched, 'display-step'), childText(unpitched, 'display-octave'), percussionInstruments(note)] : note.view.midiPitch;
+}
+
 function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | undefined {
   const sound = childElements(note.element, 'tie').some(tie => tie.getAttribute('type') === type);
   const marks = childElements(note.element, 'notations').flatMap(notation => childElements(notation, 'tied'));
@@ -48,8 +54,7 @@ export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex
       const number = tieNumber(note, type);
       if (number === undefined) continue;
       const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
-      const unpitched = child(note.element, 'unpitched');
-      const pitch = unpitched ? [childText(unpitched, 'display-step'), childText(unpitched, 'display-octave'), percussionInstruments(note)] : note.view.midiPitch;
+      const pitch = tiePitchIdentity(note);
       const key = JSON.stringify([note.view.partId, note.view.voice, note.view.kind, pitch, time, number]);
       const boundary = boundaries.get(key) ?? { starts: [], stops: [] };
       boundary[type === 'start' ? 'starts' : 'stops'].push(note); boundaries.set(key, boundary);

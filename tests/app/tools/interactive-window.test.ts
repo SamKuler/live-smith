@@ -5,6 +5,7 @@ import { midiBytes, meta, endTrack, noteTrack } from "../../attachments/support/
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import { listToolRunReceipts } from "../../../src/storage/tool-artifacts.js";
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { WebSocket } from 'ws';
@@ -405,4 +406,36 @@ test('persistent score bridge retains authenticated recovery after failed close 
   await call('scoreSave', selected);
   await h.bridge.close();
   assert.equal((await readScoreDraft(h.directory, h.session.id, first.draftId)).summary.revision, 1);
+});
+
+test('interactive socket bounds private clipboard envelopes and keeps normal large responses', async t => {
+  const h = await interactiveWindowFixture(t, 'transform');
+  const page = await h.state.page(); await h.state.operate('input', { id: page.inputs[0]!.id });
+  const config = JSON.parse((await (await fetch(h.bridge.url)).text()).match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  const channel = await connect(h.bridge.url, config.instanceId); t.after(() => channel.socket.terminate());
+  await channel.call('state');
+  const scope = { generation: 1, toolArtifactId: h.tool.id }; await channel.call('scoreFrame', scope);
+  const score = await channel.call('score', { scope, method: 'scoreOpen', params: { source: { kind: 'midi-input', artifactRef: page.inputs[0]!.id } } });
+  const { inspectScoreDocument } = await import('../../../src/score/document.js');
+  const note = inspectScoreDocument(score.workspace.document).notes.find(value => value.kind === 'pitched')!;
+  const selected = { editorId: score.editorId, draftId: score.draftId, expectedRevision: score.workspace.document.revision };
+  const call = (method: string, params: unknown) => channel.call('scoreClipboard', { scope, method, params });
+  const base = h.state.operate.bind(h.state);
+  let text = 'x'.repeat(1024 * 1024 - 1024);
+  const hook = t.mock.method(h.state, 'operate', (method: string, params: unknown) => method === 'scoreClipboard' && (params as { method?: string }).method === 'clipboard_prepare' ? Promise.resolve({ text }) : base(method, params));
+  const args = { ...selected, noteIds: [note.id], anchorNoteId: note.id };
+  assert.equal((await call('clipboard_prepare', args)).text.length, text.length);
+  text = 'x'.repeat(1024 * 1024);
+  await assert.rejects(call('clipboard_prepare', args)); hook.mock.restore();
+  const target = { partId: note.partId, measureIndex: 0, offset: '0', voice: '1', staff: 1 };
+  for (const method of ['clipboard_inspect', 'clipboard_paste']) {
+    const params = { ...selected, text: '🎼'.repeat(262144), target };
+    const outer = Buffer.byteLength(JSON.stringify({ id: '999', instanceId: config.instanceId, method: 'scoreClipboard', params: { scope, method, params } }));
+    assert.ok(outer > 1024 * 1024 && outer < 1024 * 1024 + 4096);
+    await assert.rejects(call(method, params));
+    assert.equal((await channel.call('score', { scope, method: 'scoreState', params: { editorId: score.editorId } })).workspace.document.revision, selected.expectedRevision);
+  }
+  const mock = t.mock.method(h.state, 'operate', (method: string, params: unknown) => method === 'state' ? Promise.resolve({ payload: 'x'.repeat(1024 * 1024 + 1) }) : base(method, params));
+  assert.equal((await channel.call('state')).payload.length, 1024 * 1024 + 1); mock.mock.restore();
+  assert.equal((await channel.call('score', { scope, method: 'scoreState', params: { editorId: score.editorId } })).workspace.document.revision, selected.expectedRevision);
 });

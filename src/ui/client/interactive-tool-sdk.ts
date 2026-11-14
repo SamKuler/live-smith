@@ -1,4 +1,3 @@
-import { createToolScoreEditor } from './tool-score-editor.js';
 import { TOOL_RPC_BYTES, toolOperationJson, type ToolScoreEditor, type ToolScoreState, type ToolScoreMountOptions } from '../../tools/score-contract.js';
 import type { InteractiveToolState, InteractiveToolUiSdk, ToolMidiView } from '../../tools/author-contract.js';
 import { createToolMidiPreview } from './tool-midi-preview.js';
@@ -53,7 +52,7 @@ const midiComponents = new Set<{ element: HTMLElement; dispose(): void }>();
 const scoreListeners = new Map<string, Set<(state: ToolScoreState) => void>>();
 const detachedScores = new Set<string>();
 let openingScores = 0;
-function scoreUpdate(value: ToolScoreState) { for (const listener of scoreListeners.get(value.editorId) ?? []) listener(clone(value)); }
+function scoreUpdate(value: ToolScoreState) { for (const listener of scoreListeners.get(value.editorId) ?? []) { try { listener(clone(value)); } catch (error) { report(error); } } }
 function releaseScores() { if (openingScores) return; for (const id of detachedScores) { detachedScores.delete(id); if (!scoreListeners.get(id)?.size) void call('scoreDetach', { editorId: id }).catch(() => {}); } }
 function watchComponents() {
   if (componentObserver) return;
@@ -62,19 +61,54 @@ function watchComponents() {
 }
 function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): ToolScoreEditor {
   if (!(target instanceof HTMLElement) || target.getRootNode() !== document) throw new Error("Mount the score editor in a connected element in this tool document's light DOM.");
-  const captured = clone(options);
-  openingScores++;
-  const component = createToolScoreEditor({ source: captured, call,
-    subscribe(id, listener) { let entries = scoreListeners.get(id); if (!entries) { entries = new Set(); scoreListeners.set(id, entries); } entries.add(listener);
-      return () => { entries!.delete(listener); if (!entries!.size) scoreListeners.delete(id); }; },
-    opened() { openingScores--; releaseScores(); },
-    release(id) { detachedScores.add(id); releaseScores(); },
-  });
-  const translate = () => component.translate(); listeners.add(translate);
-  const handle = Object.freeze({ ...component.handle, dispose() { if (!components.delete(handle)) return; listeners.delete(translate); component.handle.dispose();
-    if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; } } });
-  target.append(handle.element); components.add(handle); watchComponents(); return handle;
+  const element = document.createElement('iframe'); element.style.width = '100%'; element.style.border = '0';
+  const translate = () => { element.title = window.LiveSmithI18n?.t('Score editor') ?? 'Score editor'; };
+  listeners.add(translate); translate();
+  let handle!: ToolScoreEditor;
+  let current: ToolScoreState | undefined, disposed = false, view = '', unsubscribe: (() => void) | undefined, exporting: AbortController | undefined;
+  const subscribers = new Set<(state: ToolScoreState) => void>();
+  function apply(next: ToolScoreState) { if (disposed || current && next.sequence <= current.sequence) return; current = clone(next); for (const fn of subscribers) { try { fn(clone(next)); } catch (error) { report(error); } } }
+  const size = (event: MessageEvent) => { if (event.source === element.contentWindow && event.data?.type === 'score-component-size' && Number.isSafeInteger(event.data.height) && event.data.height > 0 && event.data.height <= 100000) element.style.height = `${event.data.height}px`; };
+  window.addEventListener('message', size); openingScores++;
+  const ready = (async () => {
+    try {
+      const opened = await call('scoreOpen', clone(options)) as ToolScoreState;
+      if (disposed) { detachedScores.add(opened.editorId); throw new Error('The score editor has been disposed.'); }
+      let entries = scoreListeners.get(opened.editorId); if (!entries) { entries = new Set(); scoreListeners.set(opened.editorId, entries); } entries.add(apply);
+      unsubscribe = () => { entries!.delete(apply); if (!entries!.size) scoreListeners.delete(opened.editorId); };
+      apply(opened);
+      const issued = await call('scoreComponentIssue', { editorId: opened.editorId }) as { url: string; view: string };
+      view = issued.view;
+      if (disposed) { void call('scoreComponentDispose', { view }).catch(() => {}); throw new Error('The score editor has been disposed.'); }
+      element.src = issued.url;
+      const latest = await call('scoreComponentReady', { view }) as ToolScoreState;
+      if (disposed) throw new Error('The score editor has been disposed.');
+      apply(latest); return clone(current!);
+    } catch (reason) { if (!disposed) handle.dispose(); throw reason; }
+    finally { openingScores--; releaseScores(); }
+  })();
+  async function command(method: string, params: Record<string, unknown>) { await ready; if (disposed) throw new Error('The score editor has been disposed.'); const result = await call(method, { editorId: current!.editorId, draftId: current!.draftId, ...params }) as ToolScoreState; apply(result); return clone(result); }
+  handle = {
+    element, ready: () => ready.then(clone), getState() { if (!current) throw new Error('Await the score editor ready() first.'); return clone(current); },
+    onStateChange(fn) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
+    edit: (edits, expectedRevision) => command('scoreEdit', { edits, expectedRevision }), history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
+    save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },
+    async saveVersion(expectedRevision) { const result = await command('scoreSaveVersion', { expectedRevision }); if (!result.published) throw new Error('The score version could not be saved.'); return result.published; },
+    async export(format, expectedRevision, extra) {
+      await ready;
+      if (disposed) throw new Error('The score editor has been disposed.');
+      if (exporting) throw new Error('A score export is already in progress.');
+      const controller = new window.AbortController(); exporting = controller;
+      const abort = () => controller.abort(extra?.signal?.reason); extra?.signal?.addEventListener('abort', abort, { once: true });
+      if (extra?.signal?.aborted) abort();
+      try { return await call('scoreExport', { editorId: current!.editorId, draftId: current!.draftId, expectedRevision, format }, controller.signal) as Awaited<ReturnType<ToolScoreEditor['export']>>; }
+      finally { extra?.signal?.removeEventListener('abort', abort); exporting = undefined; }
+    },
+    dispose() { if (disposed) return; disposed = true; exporting?.abort(); components.delete(handle); listeners.delete(translate); window.removeEventListener('message', size); unsubscribe?.(); subscribers.clear(); if (view) void call('scoreComponentDispose', { view }).catch(() => {}); if (current) { detachedScores.add(current.editorId); releaseScores(); } element.remove(); if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; } },
+  };
+  target.append(element); components.add(handle); watchComponents(); void ready.catch(() => {}); return Object.freeze(handle);
 }
+
 let componentSerial = 0, announcedPreview = false;
 let componentObserver: MutationObserver | undefined;
 function notifyComponents() {
@@ -129,7 +163,7 @@ function watchSize() {
   const measure = () => {
     const body = document.body;
     const style = window.getComputedStyle(body);
-    const height = Math.max(1, Math.min(1600, Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0))));
+    const height = Math.max(1, Math.min(100000, Math.ceil(Math.max(body.scrollHeight, body.offsetHeight) + (parseFloat(style.marginTop) || 0) + (parseFloat(style.marginBottom) || 0))));
     if (height !== lastHeight) { lastHeight = height; parent.postMessage({ jsonrpc: '2.0', method: 'tool/size', params: { height } }, '*'); }
   };
   measure();

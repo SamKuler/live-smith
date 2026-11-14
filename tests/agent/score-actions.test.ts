@@ -18,6 +18,15 @@ test('canonical score action parser accepts exact negative-time source edits and
   assert.equal(summarizeActionPlan(insertion).includes('owned-binding'), false);
 });
 
+test('score action parser preserves expression-only updates with fractional, zero and false values', () => {
+  const expressionAction = { ...action, changes: [
+    { type: 'update', sourceId: 'source-0', velocity: 127, muted: false, probability: 0, velocityDeviation: -12.25, releaseVelocity: 0 },
+    { type: 'update', sourceId: 'source-1', velocity: 75.5, probability: 0.375, velocityDeviation: 0, releaseVelocity: 31.25 },
+  ] };
+  assert.deepEqual(parseAgentAction(expressionAction), expressionAction);
+  assert.equal(requiresExplicitConfirmation(validateAgentPlan({ message: 'Edit expression', actions: [expressionAction] })), true);
+});
+
 test('ordinary apply tool validation rejects host score actions while retaining neighboring MIDI actions', () => {
   const tool = liveSmithTools().find(tool => tool.function.name === 'apply_live_actions')!;
   const validator = new Validator(tool.function.parameters as never);
@@ -33,7 +42,7 @@ for (const invalid of [
   { ...action, expectedSourceRevision: -1 }, { ...action, expectedSourceRevision: 1.5 },
   { ...action, changes: [{ type: 'insert', sourceId: 'new', pitch: 60 }] },
   { ...action, changes: [{ type: 'update', sourceId: 'source-0', selected: false }] },
-  { ...action, changes: [{ type: 'update', sourceId: 'source-0', velocity: 127 }] },
+  { ...action, changes: [{ type: 'update', sourceId: 'source-0', velocity: 128 }] },
   { ...action, changes: [{ type: 'update', sourceId: 'source-0' }] },
   { ...action, changes: [{ type: 'update', sourceId: 'source-0', duration: 0 }] },
   { ...action, changes: [{ type: 'update', sourceId: 'source-0', pitch: 128 }] },

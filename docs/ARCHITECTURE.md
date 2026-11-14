@@ -59,6 +59,18 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 不透明 payload 沿用原值。移动与复制共用来源 effect，前者保持来源身份，后者继承演奏属性
 并分配新身份。返回选择以锚点对应的结果片段开头，游标使用该片段的目标位置。
 
+`clipboard-fragment.ts` 从固定修订与选区提取独立片段，包含完整持续音、显式休止符、
+必要的连音组与可完整解析的关系，锚点保留点击的记谱段。声明和引用在片段内重新定位，
+演奏来源只携带所选音符。`clipboard-codec.ts` 使用版本前缀、DEFLATE 与 Base64 文本；
+fflate 负责编码，pako 以有界输出检查流结束、截断和尾随数据。接纳同时检查文本预算、
+解压后大小、结构与音乐语义。
+
+`clipboard-paste.ts` 分别索引源与目标，复用节奏、音高、六线谱和关系处理。
+`clipboard-declarations.ts` 为全部目标映射建立一次声明计划，保留目标原有的隐式乐器含义。
+粘贴分配新身份并一次提交；仅含音符的演奏组采用 `routing: 'part'`，使用目标分部的演奏
+上下文。纯 MusicXML 音符继续由当前文档生成演奏。剪切、粘贴与普通编辑共用修订、保存
+队列和撤销历史。
+
 `midi.ts` 将 MIDI 投影为多声部 MusicXML，并为每个记谱片段保留精确来源身份。
 `midi-performance.ts` 复用现有 SMF 解析循环保存完整原始事件，使用 midi-file 写出；
 源 meta 与 SysEx 保留 payload，时间保持源 PPQN 的整数 tick。显示量化与演奏时间分别保存。
@@ -240,8 +252,12 @@ baseline、固定 pending candidate 和紧凑回执。大正文使用既有 file
 存储串行边界覆盖各次记录修改；跨记录提交由持久身份协调。未知结果保留未解决 Apply，
 聊天和 MCP 共用既有恢复阻挡。显式重新检查只读取新鲜且明确选择的 binding，比较固定候选
 或原 baseline，并补齐同一 operationId 的结果；存档名称、索引和身份用于比较。
-记录中的可选 `targetGroupId` 确定本地 Clip 来源组，旧记录解析为 `legacy-clip`。
-`projectLinkedClip` 只生成该组的候选，组 ID 与 Live grant 各自持有独立职责。
+记录中的 `targetGroupId` 与 `targetPartId` 分别确定原 Clip 来源组和完整目标分部。
+旧记录通过唯一的默认来源映射或 `legacy-clip` 关联恢复目标分部。
+`linked-clip-projection.ts` 为该分部合并原 Clip、外来 Clip、MIDI 与 XML 音符；
+其他分部保持独立。原组音符保留身份及表达，外来音符使用稳定的来源身份，并按各自
+精确时间换算到目标 Clip。新增或修改的表达参数通过共享动作校验，未修改的观察值保留。
+来源身份与 Live grant 各自持有独立职责。
 pending 期间本地编辑和保存继续进行；文档升级保持已有 intent、baseline 与 digest，
 恢复完成后由原队列从当前修订生成后续候选。Clip 的播放和循环范围继续参与漂移检查。
 
@@ -332,8 +348,8 @@ Live 时钟同步和实时 MIDI 流在当前合同之外。
 `LiveSmithTool.ui.mountScoreEditor` 接受乐谱产物、草稿、当前 MIDI 输入或当前运行结果。
 `tools/score-contract.ts` 统一来源、状态、handle 和 UTF-8 请求预算；作者合同复用
 `SCORE_EDITS_SCHEMA`。`app/tools/interactive-scores.ts` 在工具窗口内按草稿 ID 管理
-`createScoreWindowState`，所有组件命令调用普通 `operate`。可信独立窗口的手势授权与
-Live 联动入口保持独立。
+`createScoreWindowState`，公开组件命令调用普通 `operate`。剪贴板使用同一所有者队列的
+私有入口，可信独立窗口的手势授权与 Live 联动入口保持独立。
 
 MIDI 捕获读取完整来源并经过 `importMidiScore`，宿主持有演奏数据和原件；作者组件
 获得 MusicXML 文档视图。`storage/score-drafts.ts` 的可选 `toolSource` 记录工具作品组、
@@ -347,6 +363,19 @@ MIDI 捕获读取完整来源并经过 `importMidiScore`，宿主持有演奏数
 再释放窗口资源；保存失败保留可重试的连接与草稿。
 
 `tool-score-editor.ts` 复用 `score/workspace.ts`、OSMD 画布、主题和翻译。
+SDK 的公开 handle 在原位挂载可信子 iframe，作者通过 handle 操作文档视图。
+组件继承 opaque sandbox，通过正文中的一次性 nonce 向可信顶层交付 MessagePort；
+注册绑定工具代际、编辑器和视图。组件 URL 可见，主窗口令牌与私有 port 保留在可信边界内。
+状态订阅先于初始读取建立，并按序列对齐；组件高度由经过来源校验的尺寸消息更新。
+同稿视图共享草稿所有者，最后一个视图释放后才解除关联。
+
+`score/clipboard-adapter.ts` 在可信操作中立即发起浏览器剪贴板请求，写入内容由准备结果
+提供。原生适配器使用限定文档角色及主 frame 来源的 `scoreClipboard` 消息处理器，
+只返回有界的乐谱片段。原始剪贴板文本、片段和私有 port 均不进入作者协议。
+剪切由工作区等待写入成功，再复核本地生命周期、操作意图与修订，单独请求删除。
+可信顶层负责剪贴板写入与私有命令转发。发送前失效的意图停止，已发送操作的失败回执
+保留结果未知语义。页面销毁撤销尚未接纳的意图，宿主继续完成已接纳的保存。
+
 `tool-editor-export.ts` 在可信父文档取得宿主当前完整文档，生成 MusicXML/PDF/SVG；
 MIDI 通过认证 HTTP 出口调用 owner 的 `exportMidi`。SDK、可信父页与宿主统一计量
 `{ method, params }` 的 1 MiB UTF-8 请求预算，路由封装另留 4 KiB。取消在系统保存

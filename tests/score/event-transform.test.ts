@@ -317,3 +317,81 @@ test('incompatible target ratios and conflicting tuplet-boundary ownership rejec
     assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
   }
 });
+
+test('copying a complete wavy line maps its barline continuation or fails atomically', () => {
+  const start = '<notations><ornaments><wavy-line type="start" number="1"/></ornaments></notations>';
+  const stop = '<notations><ornaments><wavy-line type="stop" number="1"/></ornaments></notations>';
+  const bar = '<barline location="right"><wavy-line type="continue" number="1"/></barline>';
+  const initial = score([attributes + rest('lead', 3) + note('a', 1, start) + bar,
+    note('b', 1, stop) + rest('r1', 3), rest('r2') + '<barline location="right"/>', rest('r3')]);
+  const editor = createScoreEditor(initial);
+  const result = editor.apply([transform('copy', ['a', 'b'], 'a', 2, '3')], 0);
+  const xml = parseMusicXml(result.document.xml);
+  const bars = Array.from(xml.getElementsByTagName('barline'));
+  assert.equal(bars[0]!.getElementsByTagName('wavy-line').length, 1);
+  assert.equal(bars[1]!.getElementsByTagName('wavy-line').length, 1);
+  assert.equal(pitched(result.document).filter(n => result.selection.includes(n.id)).length, 2);
+  const failed = createScoreEditor(initial);
+  assert.throws(() => failed.apply([transform('copy', ['a', 'b'], 'a', 2, '2')], 0), /matching destination barline/u);
+  assert.deepEqual(failed.snapshot(), initial);
+  assert.equal(failed.canUndo, false);
+});
+
+test('transform planning resolves source identities and destination positions in separate indexes', async () => {
+  const { indexMusicXml } = await import('../../src/score/index.js');
+  const { planEventTransform } = await import('../../src/score/event-transform-plan.js');
+  const source = score([attributes + note('a', 1) + rest('source-rest', 3)]);
+  const target = score([attributes + rest('a'), rest('target-rest')]);
+  const from = indexMusicXml(parseMusicXml(source.xml)), to = indexMusicXml(parseMusicXml(target.xml));
+  const edit = transform('copy', ['a'], 'a', 1, '1');
+  if (edit.type !== 'transform-events') throw new Error('Expected transform.');
+  const [plan] = planEventTransform(from, to, edit);
+  assert.equal(plan!.originals[0]!.view.kind, 'pitched');
+  assert.equal(plan!.after.start.toFraction(), '5');
+  assert.equal(plan!.after.end.toFraction(), '6');
+});
+
+test('copy relation preparation reserves markings in the destination document', async () => {
+  const { indexMusicXml } = await import('../../src/score/index.js');
+  const { prepareTransformXml } = await import('../../src/score/event-transform-xml.js');
+  const source = parseMusicXml(score([attributes + note('a', 1, '<notations><slur id="source-start" type="start" number="1"/></notations>') + note('b', 1, '<notations><slur id="source-stop" type="stop" number="1"/></notations>') + rest('source-rest', 2)]).xml);
+  const target = parseMusicXml(score([attributes + note('x', 1, '<notations><slur id="target-start" type="start" number="1"/></notations>') + note('y', 1, '<notations><slur id="target-stop" type="stop" number="1"/></notations>') + rest('r', 2)]).xml);
+  const prepared = prepareTransformXml(source, indexMusicXml(source), new Set(['a', 'b']), 'copy', target);
+  const r = target.getElementById('r')!, parent = r.parentNode!;
+  parent.insertBefore(prepared.noteCopies.get('a')!, r);
+  parent.insertBefore(prepared.noteCopies.get('b')!, r);
+  parent.removeChild(r);
+  prepared.finish();
+  const annotations = indexMusicXml(target).view.annotations.filter(value => value.kind === 'slur');
+  assert.equal(annotations.length, 2);
+  assert.equal(indexMusicXml(source).view.annotations.filter(value => value.kind === 'slur').length, 1);
+});
+
+test('rhythm copy keeps separate source and destination scores with colliding IDs', async () => {
+  const { indexMusicXml } = await import('../../src/score/index.js');
+  const { applyRhythmEdit } = await import('../../src/score/rhythm-edit.js');
+  const source = parseMusicXml(score([attributes + note('a', 1) + rest('source-rest', 3)]).xml);
+  const target = parseMusicXml(score([attributes + rest('a')]).xml);
+  const edit = transform('copy', ['a'], 'a', 0, '1');
+  if (edit.type !== 'transform-events') throw new Error('Expected transform.');
+  const result = applyRhythmEdit(target, edit, undefined, { document: source, index: indexMusicXml(source) });
+  const pasted = indexMusicXml(target).notes.get(result.selection[0]!)!;
+  assert.equal(pasted.view.kind, 'pitched');
+  assert.equal(pasted.view.at, '1');
+  assert.equal(indexMusicXml(source).notes.get('a')!.view.kind, 'pitched');
+});
+
+test('cross-document rhythm copy retains a complete tuplet and its structural rest', async () => {
+  const { indexMusicXml } = await import('../../src/score/index.js');
+  const { applyRhythmEdit } = await import('../../src/score/rhythm-edit.js');
+  const restTuplet = `<note id="tr"><rest/><duration>4</duration><voice>1</voice><type>eighth</type>${tm}</note>`;
+  const source = parseMusicXml(score([attributes + tupleNote('a', 'start') + restTuplet + tupleNote('c', 'stop') + rest('r', 3)]).xml);
+  const target = parseMusicXml(score([attributes + rest('target')]).xml);
+  const edit = transform('copy', ['a', 'c'], 'a', 0, '0');
+  if (edit.type !== 'transform-events') throw new Error('Expected transform.');
+  const result = applyRhythmEdit(target, edit, undefined, { document: source, index: indexMusicXml(source) });
+  const notes = [...indexMusicXml(target).notes.values()].filter(n => result.selection.includes(n.view.id));
+  assert.equal(notes.length, 3);
+  assert.equal(notes.filter(n => n.view.kind === 'rest').length, 1);
+  assert.equal(notes.flatMap(n => Array.from(n.element.getElementsByTagName('tuplet'))).length, 2);
+});

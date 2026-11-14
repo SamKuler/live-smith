@@ -59,7 +59,8 @@ test('MIDI export grace and repeat failures reach the same localized formatter',
 
 test('mixed source conflicts, unavailable Clip and invalid bindings reach the localized formatter', async t => {
   const check = formatter(t);
-  const { scorePerformanceView, projectLinkedClip } = await import('../../../src/score/performance-groups.js');
+  const { scorePerformanceView } = await import('../../../src/score/performance-groups.js');
+  const { projectLinkedClip } = await import('../../../src/score/linked-clip-projection.js');
   const { snapshotScoreDocument } = await import('../../../src/score/snapshot.js');
   const xml = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note></measure></part></score-partwise>');
   const score = scorePerformanceView(xml);
@@ -69,7 +70,7 @@ test('mixed source conflicts, unavailable Clip and invalid bindings reach the lo
   let conflict: ScoreError | undefined;
   await assert.rejects(exportScoreMidi(score), error => { assert.ok(error instanceof ScoreError); conflict = error; return true; });
   check(conflict!, 'Mixed sources have conflicting effective tempo or meter.', '不同来源的播放速度或拍号存在冲突，请先统一后再导出。');
-  assert.throws(() => projectLinkedClip(score, 'missing'), error => {
+  await assert.rejects(projectLinkedClip(score, 'missing', 'P1'), error => {
     assert.ok(error instanceof ScoreError);
     check(error, 'The linked Clip source group is unavailable.', '已关联的 Clip 来源不可用，请重新选择 Clip。'); return true;
   });

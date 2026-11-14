@@ -3,6 +3,8 @@ import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandRes
 import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
+import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
+import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 import { createMusicXmlScoreFile } from './notation/export.js';
 import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
 import { readOriginalScoreFile } from './score/read-original.js';
@@ -27,7 +29,7 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-const pending = new Map<string, { resolve(value: ScoreWindowCommandResult): void; reject(reason: Error): void }>();
+const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -144,6 +146,23 @@ function apply(next: ScoreWindowSnapshot) {
       actions: {
         async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
+        clipboard: {
+          async write(ticket) {
+            const draftId = next.draft.id;
+            const params = { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId };
+            await writeScoreClipboard(async () => (await request('clipboard_prepare', params) as unknown as { text: string }).text);
+          },
+          async cut(ticket) {
+            const draftId = next.draft.id, params = { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId };
+            if (!connected || closing || snapshot?.draft.id !== draftId) throw new Error('Copied, but the score was not cut.');
+            if (snapshot.workspace.document.revision !== ticket.revision) throw new Error('Copied, but the score changed before it could be cut.');
+            try { return await mutate('clipboard_cut', params); }
+            catch { throw new Error('Copied, but the cut result could not be confirmed. Check the score before trying again.'); }
+          },
+          read: readScoreClipboard,
+          async inspect(text, target, expectedRevision, lanes) { return await request('clipboard_inspect', { draftId: next.draft.id, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as unknown as ScoreClipboardInspection; },
+          paste(text, target, expectedRevision, lanes) { return mutate('clipboard_paste', { draftId: next.draft.id, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }); },
+        },
       },
     });
     root.replaceChildren(workspace.element);
@@ -156,8 +175,10 @@ function request(method: string, params: unknown = {}): Promise<ScoreWindowComma
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
-    try { socket.send(JSON.stringify({ id, instanceId: configuration.instanceId, method, params })); }
+    const wire = JSON.stringify({ id, instanceId: configuration.instanceId, method, params });
+    if (method.startsWith('clipboard_') && new TextEncoder().encode(wire).byteLength > 1024 * 1024) { reject(new Error(t('The score clipboard fragment exceeds the 1 MiB request limit.'))); return; }
+    pending.set(id, { method, resolve, reject });
+    try { socket.send(wire); }
     catch (reason) { pending.delete(id); reject(reason); }
   });
 }
@@ -338,7 +359,7 @@ socket.addEventListener('message', event => {
     const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result) apply(reply.result);
+    if (reply.result && waiter?.method !== 'clipboard_prepare' && waiter?.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);
       if (reply.error !== undefined) waiter.reject(new Error(localization.format(reply.error)));

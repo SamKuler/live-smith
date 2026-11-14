@@ -55,8 +55,9 @@ function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unre
 }
 
 /** Copy only standard identities; foreign id/ref pairs remain opaque, intact payloads. */
-export function prepareTransformXml(document: Document, index: ReturnType<typeof indexMusicXml>, selected: ReadonlySet<string>, mode: 'move' | 'copy') {
-  const relations = spansIn(index), copies = new Map<Element, Element>(), noteCopies = new Map<string, Element>();
+export function prepareTransformXml(document: Document, index: ReturnType<typeof indexMusicXml>, selected: ReadonlySet<string>, mode: 'move' | 'copy', destination: Document = document) {
+  if (destination !== document && mode !== 'copy') transformError('Cross-document transforms must copy their source.');
+  const relations = spansIn(index), destinationRelations = destination === document ? relations : spansIn(indexMusicXml(destination)), copies = new Map<Element, Element>(), noteCopies = new Map<string, Element>();
   const selectedEndpoint = (endpoint: Endpoint) => selected.has(endpoint.note.view.id);
   const unresolved = relations.unresolved.filter(selectedEndpoint);
   if (unresolved.length) transformError('Select notes with complete, paired marking endpoints.');
@@ -69,9 +70,15 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
   for (const span of relations.spans) {
     const involved = span.endpoints.filter(selectedEndpoint);
     if (!involved.length) continue;
-    if (mode === 'copy' && (involved.length !== span.endpoints.length || span.fixed?.length)) {
+    if (mode === 'copy' && involved.length !== span.endpoints.length) {
       for (const endpoint of involved) { const copy = copies.get(endpoint.element)!; copy.parentNode!.removeChild(copy); }
-    } else complete.push(span);
+    } else {
+      complete.push(span);
+      if (mode === 'copy') for (const fixed of span.fixed ?? []) {
+        const clone = fixed.element.cloneNode(true) as Element;
+        walk(fixed.element).forEach((element, i) => copies.set(element, walk(clone)[i]!));
+      }
+    }
   }
   if (mode === 'copy') {
     const originalDefinitions = new Map<string, Set<Element>>(), newIds = new Map<string, string>();
@@ -82,24 +89,48 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
       if (originalDefinitions.get(id)?.size !== 1) transformError('This score contains duplicate notation identifiers. Correct them in the source MusicXML before copying.');
       if (!newIds.has(id)) newIds.set(id, uid()); return newIds.get(id)!;
     };
-    for (const clone of noteCopies.values()) for (const e of walk(clone)) {
+    for (const clone of [...noteCopies.values(), ...complete.flatMap(span => (span.fixed ?? []).map(fixed => copies.get(fixed.element)!))]) for (const e of walk(clone)) {
       if (definesStandardXmlId(e) && e.hasAttribute('id')) e.setAttribute('id', copiedId(e.getAttribute('id')!));
       if (e.hasAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')) e.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:id', copiedId(e.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')!));
     }
   }
   return {
     noteCopies, elementCopies: copies,
+    fixedRelations: mode === 'copy' ? complete.filter(span => span.fixed?.length).map(span => ({
+      endpoints: span.endpoints.map(endpoint => endpoint.note.view.id),
+      fixed: span.fixed!.map(item => ({ at: item.at, partId: item.partId, element: copies.get(item.element)! })),
+    })) : [],
     finish() {
-      const after = indexMusicXml(document), owning = new Map<Element, IndexedScoreNote>();
+      const after = indexMusicXml(destination), owning = new Map<Element, IndexedScoreNote>();
       for (const note of after.notes.values()) for (const element of walk(note.element)) owning.set(element, note);
-      const originalSpans = relations.spans.filter(s => !complete.includes(s));
+      const copiedFixed = new Map<Span, Element[]>();
+      if (mode === 'copy') for (const span of complete) if (span.fixed?.length) {
+        const first = span.endpoints[0]!, target = owning.get(copies.get(first.element)!);
+        if (!target) transformError('Keep each marking endpoint on a selected note.');
+        const delta = new Fraction(target!.view.at).sub(first.note.view.at);
+        const elements = span.fixed.map(fixed => {
+          const at = fixed.at.add(delta);
+          const candidates = after.measures.filter(m => m.partId === target!.view.partId).flatMap(measure => measure.entries.flatMap(entry => {
+            if (entry.node.nodeType !== 1 || (entry.node as Element).localName !== 'barline') return [];
+            const barline = entry.node as Element;
+            const position = measure.start.add(barline.getAttribute('location') === 'left' ? 0 : barline.getAttribute('location') === 'middle' ? entry.before : measure.span);
+            return position.equals(at) ? [barline] : [];
+          }));
+          if (candidates.length !== 1) transformError('The copied continuation needs a matching destination barline.');
+          const copy = copies.get(fixed.element)!;
+          candidates[0]!.appendChild(copy);
+          return copy;
+        });
+        copiedFixed.set(span, elements);
+      }
+      const originalSpans = destinationRelations.spans.filter(s => !complete.includes(s));
       const occupied = new Map<string, { first: number; last: number; number: number }[]>();
-      const xmlOrder = new Map(walk(document.documentElement!).map((e, i) => [e, i]));
+      const xmlOrder = new Map(walk(destination.documentElement!).map((e, i) => [e, i]));
       const register = (kind: string, endpoints: Element[], number: number) => {
         const first = Math.min(...endpoints.map(e => xmlOrder.get(e)!)), last = Math.max(...endpoints.map(e => xmlOrder.get(e)!));
         const key = `${owning.get(endpoints[0]!)!.view.partId}:${kind}`, values = occupied.get(key) ?? []; values.push({ first, last, number }); occupied.set(key, values);
       };
-      for (const span of mode === 'copy' ? relations.spans : originalSpans) register(span.kind, span.endpoints.map(e => e.element), Number(span.endpoints[0]!.element.getAttribute('number') ?? 1));
+      for (const span of mode === 'copy' ? destinationRelations.spans : originalSpans) register(span.kind, span.endpoints.map(e => e.element), Number(span.endpoints[0]!.element.getAttribute('number') ?? 1));
       for (const span of complete) {
         const elements = span.endpoints.map(e => mode === 'copy' ? copies.get(e.element)! : e.element);
         const owners = elements.map(e => owning.get(e));
@@ -108,19 +139,19 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
         if (owners.some(n => n!.view.partId !== first.view.partId) || new Fraction(first.view.at).compare(end.view.at) > 0 || owners.some(n => new Fraction(n!.view.at).compare(first.view.at) < 0 || new Fraction(n!.view.at).compare(end.view.at) > 0)) transformError('Keep paired marking endpoints in time order within one part.');
         const orders = elements.map(e => xmlOrder.get(e)!);
         if (new Set(elements.map((element, i) => spanKey({ element, note: owners[i]!, type: span.endpoints[i]!.type, order: 0 }))).size !== 1) transformError('Keep paired note markings in the same voice and lyric verse.');
-        if (span.fixed?.some(e => e.partId !== first.view.partId || e.at.compare(first.view.at) < 0 || e.at.compare(end.view.at) > 0 || xmlOrder.get(e.element)! < Math.min(...orders) || xmlOrder.get(e.element)! > Math.max(...orders))) transformError('Keep continuation markings between their starting and ending notes.');
+        if (mode === 'move' && span.fixed?.some(e => e.partId !== first.view.partId || e.at.compare(first.view.at) < 0 || e.at.compare(end.view.at) > 0 || xmlOrder.get(e.element)! < Math.min(...orders) || xmlOrder.get(e.element)! > Math.max(...orders))) transformError('Keep continuation markings between their starting and ending notes.');
         if (span.endpoints.slice(1, -1).some((_, i) => orders[i + 1]! < Math.min(orders[0]!, orders.at(-1)!) || orders[i + 1]! > Math.max(orders[0]!, orders.at(-1)!))) transformError('Keep paired marking endpoints in their original note order.');
-        if (span.kind === 'slur') assignSpanNumber(document, 'slur', elements[0]!.getAttribute('id')!, elements.at(-1)!.getAttribute('id')!, elements.slice(1, -1).map(e => e.getAttribute('id')!), Number(elements[0]!.getAttribute('number') ?? 1));
+        if (span.kind === 'slur') assignSpanNumber(destination, 'slur', elements[0]!.getAttribute('id')!, elements.at(-1)!.getAttribute('id')!, elements.slice(1, -1).map(e => e.getAttribute('id')!), Number(elements[0]!.getAttribute('number') ?? 1));
         else if (!['extend', 'tremolo'].includes(span.kind)) {
           const low = Math.min(...orders), high = Math.max(...orders), used = new Set((occupied.get(`${first.view.partId}:${span.kind}`) ?? []).filter(v => v.first <= high && v.last >= low).map(v => v.number));
           const preferred = Number(elements[0]!.getAttribute('number') ?? 1), number = !used.has(preferred) ? preferred : Array.from({ length: 16 }, (_, i) => i + 1).find(n => !used.has(n));
           if (!number) transformError('This interval has too many overlapping markings. Choose another destination.');
-          for (const e of elements) e.setAttribute('number', String(number)); register(span.kind, elements, number);
+          for (const e of [...elements, ...(copiedFixed.get(span) ?? [])]) e.setAttribute('number', String(number)); register(span.kind, elements, number);
         }
       }
       for (const clone of mode === 'copy' ? noteCopies.values() : [...selected].map(id => after.notes.get(id)?.element).filter((e): e is Element => !!e)) for (const e of walk(clone)) {
         if (!e.namespaceURI && ['assess', 'wait', 'other-listen'].includes(e.localName!) && e.hasAttribute('player')) {
-          const player = e.getAttribute('player')!, owner = owning.get(e)!, declaration = childElements(document.documentElement!, 'part-list').flatMap(p => childElements(p, 'score-part')).find(p => p.getAttribute('id') === owner.view.partId);
+          const player = e.getAttribute('player')!, owner = owning.get(e)!, declaration = childElements(destination.documentElement!, 'part-list').flatMap(p => childElements(p, 'score-part')).find(p => p.getAttribute('id') === owner.view.partId);
           if (!declaration || !walk(declaration).some(n => n.localName === 'player' && !n.namespaceURI && n.getAttribute('id') === player)) transformError('Choose a destination part that supports the assigned player.');
         }
       }

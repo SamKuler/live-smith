@@ -5,7 +5,7 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 import type { ClipScoreSource } from '../score/types.js';
 import { captureClipNote } from '../score/clip-validation.js';
-import { projectLinkedClip } from '../score/performance-groups.js';
+import { projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
 import { withStorageTransaction } from './persistence.js';
@@ -38,6 +38,7 @@ export interface ScoreLiveReceipt {
 export interface ScoreLiveRecord {
   version: 1;
   targetGroupId?: string;
+  targetPartId?: string;
   baseline: ScoreLiveBaseline;
   pending?: ScoreLiveIntent;
   receipts: ScoreLiveReceipt[];
@@ -59,7 +60,7 @@ const baselineSchema: Schema = { type: 'object', additionalProperties: false, re
 } };
 const intentProperties: Record<string, Schema> = { operationId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' }, digest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, documentRevision: integer };
 const validator = new Validator({ type: 'object', additionalProperties: false, required: ['version', 'baseline', 'receipts'], properties: {
-  version: { const: 1 }, targetGroupId: { type: 'string', minLength: 1 }, baseline: baselineSchema,
+  version: { const: 1 }, targetGroupId: { type: 'string', minLength: 1 }, targetPartId: { type: 'string', minLength: 1 }, baseline: baselineSchema,
   pending: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'baseline', 'sources'], properties: { ...intentProperties, baseline: baselineSchema, sources: sourcesSchema, observed: snapshotSchema } },
   receipts: { type: 'array', items: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'status', 'eventRecorded'], properties: { ...intentProperties, status: { enum: ['applied', 'cancelled'] }, eventRecorded: { type: 'boolean' } } } },
 } });
@@ -103,16 +104,18 @@ export async function readScoreLiveRecord(directory: string, sessionId: string, 
     return read(directory, sessionId, draftId);
   });
 }
-export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string } = {}) {
+export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string; targetPartId?: string } = {}) {
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
     const existing = await read(directory, sessionId, draftId), targetGroupId = options.targetGroupId ?? 'legacy-clip';
+    const targetPartId = resolveLinkedPart(draft.document, targetGroupId, options.targetPartId);
     if (existing) {
-      if ((existing.targetGroupId ?? 'legacy-clip') !== targetGroupId || !isDeepStrictEqual(existing.baseline, baseline)) throw new ScoreDraftRevisionError();
+      if ((existing.targetGroupId ?? 'legacy-clip') !== targetGroupId || resolveLinkedPart(draft.document, targetGroupId, existing.targetPartId) !== targetPartId || !isDeepStrictEqual(existing.baseline, baseline)) throw new ScoreDraftRevisionError();
       return existing;
     }
-    if (draft.document.revision !== baseline.documentRevision || !isDeepStrictEqual(projectLinkedClip(draft.document, targetGroupId), baseline.sources)) throw new ScoreDraftRevisionError();
-    return write(directory, sessionId, draftId, { version: 1, targetGroupId, baseline, receipts: [] }, options);
+    if (draft.document.revision !== baseline.documentRevision || !isDeepStrictEqual(await projectLinkedClip(draft.document, targetGroupId, targetPartId), baseline.sources)) throw new ScoreDraftRevisionError();
+    options.assertCurrent?.();
+    return write(directory, sessionId, draftId, { version: 1, targetGroupId, targetPartId, baseline, receipts: [] }, options);
   });
 }
 export async function beginScoreLiveIntent(directory: string, sessionId: string, draftId: string, intent: ScoreLiveIntent, options: ScoreDraftMutation = {}) {
@@ -126,7 +129,8 @@ export async function beginScoreLiveIntent(directory: string, sessionId: string,
       return record;
     }
     if (record.pending || record.receipts.some(receipt => !receipt.eventRecorded) || !isDeepStrictEqual(record.baseline, intent.baseline) ||
-      draft.document.revision !== intent.documentRevision || !isDeepStrictEqual(projectLinkedClip(draft.document, record.targetGroupId ?? 'legacy-clip'), intent.sources)) throw new ScoreDraftRevisionError();
+      draft.document.revision !== intent.documentRevision || !isDeepStrictEqual(await projectLinkedClip(draft.document, record.targetGroupId ?? 'legacy-clip', resolveLinkedPart(draft.document, record.targetGroupId ?? 'legacy-clip', record.targetPartId)), intent.sources)) throw new ScoreDraftRevisionError();
+    options.assertCurrent?.();
     return write(directory, sessionId, draftId, { ...record, pending: intent }, options);
   });
 }

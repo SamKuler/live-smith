@@ -1,4 +1,6 @@
 import { parseScoreEdits } from './commands.js';
+import { prepareScoreClipboard, selectScoreClipboard } from './clipboard-fragment.js';
+import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
 import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
 import { createClipScoreTransaction } from './clip-sync.js';
@@ -11,7 +13,7 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { scoreDocumentView } from './document.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScorePosition } from './types.js';
 
 /** Each accepted command batch is one reversible edit with a monotonic revision. */
 export function createScoreEditor(initial: ScoreDocument) {
@@ -34,13 +36,7 @@ export function createScoreEditor(initial: ScoreDocument) {
     }
     return snapshot();
   }
-  return {
-    snapshot,
-    documentView: () => scoreDocumentView(score),
-    get canUndo() { return history.length > 0; },
-    get canRedo() { return future.length > 0; },
-    apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
-      current(expectedRevision);
+  function applyEdits(edits: readonly ScoreEdit[]): ScoreEditResult {
       if (!edits.length) return { document: snapshot(), selection: [] };
       const next = parseMusicXml(score.xml);
       const working = scorePerformanceView(score);
@@ -48,7 +44,7 @@ export function createScoreEditor(initial: ScoreDocument) {
         const bindings = working.bindings.filter(binding => binding.source.groupId === group.id)
           .map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
         return group.kind === 'midi'
-          ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next)
+          ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next, group.routing === 'part')
           : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
       });
       const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, new Map(working.defaults.map(value => [value.partId, value.groupId])));
@@ -73,10 +69,10 @@ export function createScoreEditor(initial: ScoreDocument) {
         const result = results[i]!;
         if (group.kind === 'midi') {
           const midi = result as import('./types.js').MidiScoreBacking;
-          return { id: group.id, kind: 'midi' as const, performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
+          return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
         }
         const clip = result as import('./types.js').ClipScoreBacking;
-        return { id: group.id, kind: 'clip' as const, sources: clip.sources, sourceOrigin: clip.sourceOrigin, endpointResiduals: clip.endpointResiduals };
+        return { id: group.id, kind: 'clip' as const, ...(group.routing ? { routing: group.routing } : {}), sources: clip.sources, sourceOrigin: clip.sourceOrigin, endpointResiduals: clip.endpointResiduals };
       });
       const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
       const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
@@ -87,6 +83,35 @@ export function createScoreEditor(initial: ScoreDocument) {
         score = { ...candidate, revision };
       }
       return { document: snapshot(), selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) };
+  }
+  return {
+    snapshot,
+    documentView: () => scoreDocumentView(score),
+    get canUndo() { return history.length > 0; },
+    get canRedo() { return future.length > 0; },
+    prepareClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number) {
+      current(expectedRevision);
+      return prepareScoreClipboard(score, noteIds, anchorNoteId);
+    },
+    pasteClipboard(text: string, target: ScorePosition, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResult {
+      current(expectedRevision);
+      const next = parseMusicXml(score.xml), working = scorePerformanceView(score);
+      const feedback = pasteScoreFragment(next, working, text, target, lanes);
+      const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) });
+      const revision = nextRevision();
+      history.push(score); future.length = 0; score = { ...candidate, revision };
+      return { document: snapshot(), ...feedback };
+    },
+    cutClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number): ScoreEditResult {
+      current(expectedRevision);
+      const { selection } = selectScoreClipboard(score, noteIds, anchorNoteId);
+      const edits: ScoreEdit[] = selection.events.filter(event => event[0]!.view.kind !== 'rest' || noteIds.includes(event[0]!.view.id)).map(event => ({ type: 'delete-note', noteId: event[0]!.view.id }));
+      const result = applyEdits(edits);
+      return { ...result, selection: [] };
+    },
+    apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
+      current(expectedRevision);
+      return applyEdits(edits);
     },
     undo: (expectedRevision: number) => restore(history, future, expectedRevision),
     redo: (expectedRevision: number) => restore(future, history, expectedRevision),

@@ -3,6 +3,7 @@ import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreExportMenu } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreFormat, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
+import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 export function createToolScoreEditor(options: {
@@ -11,6 +12,7 @@ export function createToolScoreEditor(options: {
   subscribe(editorId: string, listener: (state: ToolScoreState) => void): () => void;
   opened(): void;
   release(editorId: string): void;
+  clipboard?: boolean;
 }) {
   const element = document.createElement('div'); element.className = 'tool-score-editor';
   const controls = document.createElement('div'); controls.className = 'score-file-controls';
@@ -20,7 +22,7 @@ export function createToolScoreEditor(options: {
   const publish = button('Save version'), save = button('Retry save'), reload = button('Reload saved score'), cancel = button('Cancel export');
   const status = document.createElement('output');
   let state: ToolScoreState | undefined, workspace: ReturnType<typeof createScoreWorkspace> | undefined;
-  let disposed = false, unsubscribe: (() => void) | undefined, exporting: AbortController | undefined, busy = false;
+  let disposed = false, disconnected = false, unsubscribe: (() => void) | undefined, exporting: AbortController | undefined, busy = false;
   const listeners = new Set<(state: ToolScoreState) => void>();
   const showError = (reason: unknown) => { if (!disposed) { error.hidden = false; error.textContent = t(reason instanceof Error ? reason.message : String(reason)); } };
   const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); });
@@ -38,16 +40,35 @@ export function createToolScoreEditor(options: {
     status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published?.documentRevision === state?.workspace.document.revision && state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
   }
   function apply(next: ToolScoreState) {
-    if (disposed || state && next.sequence <= state.sequence) return;
+    if (disposed || disconnected || state && next.sequence <= state.sequence) return;
     const rebuild = !workspace || state && next.workspace.document.revision < state.workspace.document.revision;
     state = clone(next);
     if (rebuild) {
       workspace?.dispose();
+      const draftId = state.draftId;
       workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls,
         actions: {
           async edit(edits, revision) { const next = await handle.edit(edits, revision); return { ...state!.workspace,
             ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
           async history(direction, revision) { await handle.history(direction, revision); return state!.workspace; },
+          ...(options.clipboard ? { clipboard: {
+            async write(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
+              await options.call('clipboard_write', { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId });
+            },
+            async cut(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
+              if (disposed || disconnected) throw new Error('Copied, but the score was not cut.');
+              const next = await options.call('clipboard_cut', { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId }) as ToolScoreUpdate;
+              apply(next); return { ...state!.workspace, ...(next.edit ? { edit: next.edit } : {}) };
+            },
+            async read() { return await options.call('clipboard_read', {}) as string | undefined; },
+            async inspect(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
+              return await options.call('clipboard_inspect', { draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
+            },
+            async paste(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
+              const next = await options.call('clipboard_paste', { draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
+              apply(next); return { ...state!.workspace, ...(next.edit ? { edit: next.edit } : {}) };
+            },
+          } } : {}),
         } });
       element.replaceChildren(workspace.element, error);
     } else workspace!.update(state.workspace);
@@ -97,5 +118,9 @@ export function createToolScoreEditor(options: {
   publish.addEventListener('click', () => action(() => handle.saveVersion(state!.workspace.document.revision)));
   save.addEventListener('click', () => action(() => handle.save(state!.workspace.document.revision)));
   reload.addEventListener('click', () => action(() => handle.reload())); cancel.addEventListener('click', () => exporting?.abort());
-  return { handle: Object.freeze(handle), translate };
+  return { handle: Object.freeze(handle), translate, cancelDraft() { workspace?.cancelAnnotationDraft(); }, disconnect() {
+    if (disposed || disconnected) return; disconnected = true; exporting?.abort(); controls.inert = true;
+    workspace?.setReadOnly(true); if (workspace) workspace.element.inert = true;
+    showError(new Error('The score editor has disconnected. Reopen it to continue.'));
+  } };
 }

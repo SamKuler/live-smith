@@ -44,14 +44,15 @@ test('reordering distinguishable notes maps complete musical values and keeps ne
 test('one accepted batch inserts, updates, deletes and preserves hidden notes without clamping inherited properties', () => {
   const f = scoreEditFixture();
   f.entry.candidateSources = [f.entry.candidateSources[0]!, f.entry.sources[2]!,
-    { ...f.entry.sources[0]!, id: 'new-source', pitch: 64, startTime: -3, selected: true }];
+    { id: 'new-source', pitch: 64, startTime: -3, duration: 1, velocity: 75.5, probability: 0.5, selected: true }];
   const action = f.action();
   const result = executeScoreClipEdit(f.context, action, bindScoreClipEdit(f.context, action, f.resolver));
   assert.equal(f.writes(), 1);
   assert.deepEqual(result.sources.map(source => source.id), ['source-0', 'source-2', 'new-source']);
   assert.equal(f.clipData.notes[2]!.selected, false);
   assert.equal(f.clipData.notes[2]!.startTime, -3);
-  assert.equal(f.clipData.notes[2]!.velocity, 171.25);
+  assert.equal(f.clipData.notes[2]!.velocity, 75.5);
+  assert.equal(f.clipData.notes[0]!.velocity, 171.25);
   assert.equal(f.clipData.notes[1]!.startTime, 18);
 });
 
@@ -141,9 +142,26 @@ test('invalid batches and mismatched accepted candidate fail with zero setters',
     [{ type: 'update', sourceId: 'source-0', pitch: 63 }],
     [{ type: 'update', sourceId: 'source-0', pitch: 62 }, { type: 'delete', sourceId: 'source-0' }],
   ]) assert.throws(() => bindScoreClipEdit(f.context, { ...f.action(), changes } as never, f.resolver));
-  assert.throws(() => deriveScoreClipEditAction('owned-binding', 4, f.entry.sources, f.entry.sources.map(source => ({ ...source, velocity: 55 }))), isCode('invalid-changes'));
+
   assert.throws(() => deriveScoreClipEditAction('owned-binding', 4, f.entry.sources, [f.entry.sources[0]!, f.entry.sources[0]!]), isCode('invalid-changes'));
   assert.equal(f.writes(), 0);
+});
+
+test('explicit expression updates retain other attributes and reject external expression drift', () => {
+  const f = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1, velocity: 80, releaseVelocity: 20, probability: 0.5, selected: true }]);
+  f.entry.candidateSources = f.entry.sources.map(source => ({ ...source, velocity: 55, releaseVelocity: 30 }));
+  const action = f.action();
+  assert.deepEqual(action.changes, [{ type: 'update', sourceId: 'source-0', velocity: 55, releaseVelocity: 30 }]);
+  const bound = bindScoreClipEdit(f.context, action, f.resolver);
+  executeScoreClipEdit(f.context, action, bound);
+  assert.deepEqual(f.clipData.notes, [{ pitch: 60, startTime: 0, duration: 1, velocity: 55, releaseVelocity: 30, probability: 0.5, selected: true }]);
+  assert.equal(f.writes(), 1);
+  const drift = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }]);
+  drift.entry.candidateSources = drift.entry.sources.map(source => ({ ...source, velocity: 55 }));
+  const next = drift.action(), held = bindScoreClipEdit(drift.context, next, drift.resolver);
+  drift.clipData.notes[0]!.velocity = 70;
+  assert.throws(() => executeScoreClipEdit(drift.context, next, held), isCode('source-conflict'));
+  assert.equal(drift.writes(), 0);
 });
 
 test('cancellation and final host boundary stop a write; renames refresh labels and keep exact identity', () => {

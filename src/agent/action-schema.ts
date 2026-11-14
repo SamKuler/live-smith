@@ -81,7 +81,7 @@ interface ActionDescriptor<Type extends string, Fields extends ActionFields> {
 
 export type ScoreNoteChange =
   | { type: "insert"; sourceId: string }
-  | { type: "update"; sourceId: string; pitch?: number; startTime?: number; duration?: number }
+  | { type: "update"; sourceId: string; pitch?: number; startTime?: number; duration?: number; velocity?: number; muted?: boolean; probability?: number; velocityDeviation?: number; releaseVelocity?: number }
   | { type: "delete"; sourceId: string };
 
 const actionDescriptors = {
@@ -1441,19 +1441,30 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function scoreExpressionFields() { return {
+  velocity: optionalNumberInRange(1, 127), muted: optionalBoolean(), probability: optionalNumberInRange(0, 1),
+  velocityDeviation: optionalNumberInRange(-127, 127), releaseVelocity: optionalNumberInRange(0, 127),
+}; }
+
+/** Validate newly written expression while allowing captured Live values to remain unchanged. */
+export function validateScoreNoteExpression(value: { velocity?: number; muted?: boolean; probability?: number; velocityDeviation?: number; releaseVelocity?: number }): void {
+  const fields = scoreExpressionFields();
+  for (const key of Object.keys(fields) as (keyof typeof fields)[]) fields[key].parse(value[key], key);
+}
+
 /** This payload describes host-derived score edits; insert records stay in the host context. */
 function requiredScoreNoteChanges(): ActionField<ScoreNoteChange[], true> {
   const insert = defineAction("insert", { sourceId: requiredString() }, { type: "insert", sourceId: "note-1" });
   const remove = defineAction("delete", { sourceId: requiredString() }, { type: "delete", sourceId: "note-1" });
-  const update = defineAction("update", { sourceId: requiredString(), pitch: optionalIntegerInRange(0, 127), startTime: optionalNumber(), duration: optionalPositiveNumber() }, { type: "update", sourceId: "note-1", pitch: 60 });
-  update.schema.anyOf = ["pitch", "startTime", "duration"].map(key => ({ required: [key] }));
+  const update = defineAction("update", { sourceId: requiredString(), pitch: optionalIntegerInRange(0, 127), startTime: optionalNumber(), duration: optionalPositiveNumber(), ...scoreExpressionFields() }, { type: "update", sourceId: "note-1", pitch: 60 });
+  update.schema.anyOf = ["pitch", "startTime", "duration", "velocity", "muted", "probability", "velocityDeviation", "releaseVelocity"].map(key => ({ required: [key] }));
   return requiredField({ type: "array", items: { oneOf: [insert.schema, remove.schema, update.schema] } }, (value) => {
     if (!Array.isArray(value)) throw new Error("Score note changes must be an array.");
     const ids = new Set<string>();
     return value.map((entry): ScoreNoteChange => {
       if (!isRecord(entry)) throw new Error("Invalid score note change.");
       const change = entry.type === "insert" ? insert.parse(entry) : entry.type === "delete" ? remove.parse(entry) : entry.type === "update" ? update.parse(entry) : undefined;
-      if (!change || change.type === "update" && change.pitch === undefined && change.startTime === undefined && change.duration === undefined) throw new Error("Invalid or empty score note change.");
+      if (!change || change.type === "update" && ["pitch", "startTime", "duration", "velocity", "muted", "probability", "velocityDeviation", "releaseVelocity"].every(key => change[key as keyof typeof change] === undefined)) throw new Error("Invalid or empty score note change.");
       if (ids.has(change.sourceId)) throw new Error("Score note changes must have unique source IDs.");
       ids.add(change.sourceId);
       return change;

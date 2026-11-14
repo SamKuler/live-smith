@@ -107,7 +107,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         assertUnambiguousTie(pitchIdentity, edit.noteId); const group = pitchIdentity.groups.get(edit.noteId); peers = group ? [...group] : undefined;
       } else if (edit.type === 'add-chord-note' || edit.type === 'delete-note') {
         pitchIdentity = undefined;
-        if (!source && selected.view.kind === 'pitched') {
+        if (!source && selected.view.kind !== 'rest') {
           const ties = indexScoreTies([...before.notes.values()].filter(note => !bindings.has(note.view.id)));
           assertUnambiguousTie(ties, edit.noteId); peers = ties.groups.get(edit.noteId)?.map(note => note.view.id);
         }

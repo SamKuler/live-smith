@@ -144,7 +144,17 @@ export function transferRhythmMarks(source: Element, successor: Element): void {
 }
 
 export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): void {
-  if (source.view.kind === 'rest') return;
+  if (source.view.kind === 'rest') {
+    const note = source.element;
+    for (const element of childElements(note)) {
+      if (element.namespaceURI || !['rest', 'duration', 'voice', 'type', 'dot', 'time-modification', 'staff', 'beam', 'notations'].includes(element.localName!)) note.removeChild(element);
+      else if (element.localName === 'notations') {
+        for (const value of childElements(element)) if (value.namespaceURI || value.localName !== 'tuplet') element.removeChild(value);
+        if (!childElements(element).length) note.removeChild(element);
+      } else if (element.localName === 'rest') for (const value of childElements(element)) element.removeChild(value);
+    }
+    return;
+  }
   const note = source.element, group = chordGroup(note);
   if (group.length === 1) { replaceWithRest(note); return; }
   const indexed = [...notes];

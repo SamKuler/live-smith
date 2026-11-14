@@ -321,3 +321,38 @@ test('connection retirement after the setter starts preserves its exact durable 
     assert.equal(source.writes(), 1); assert.equal(source.clipData.notes[0]!.pitch, 62);
   } finally { release.resolve(); await held; next?.socket.terminate(); old.socket.terminate(); }
 });
+
+test('score socket bounds clipboard frames and preserves large ordinary responses', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  t.after(() => channel.socket.terminate());
+  const initial = await channel.call('state'); await h.bridge.ready;
+  const base = h.state.trustedOperate.bind(h.state);
+  let text = 'x'.repeat(1024 * 1024 - 1024);
+  const mock = t.mock.method(h.state, 'trustedOperate', (method: string, params: unknown, authority?: () => void) => method === 'clipboard_prepare'
+    ? Promise.resolve({ ...h.state.snapshot(), clipboard: { text } }) : base(method, params, authority));
+  const args = { ...selected(initial), noteIds: [firstNote(initial)], anchorNoteId: firstNote(initial) };
+  const near = await channel.request('clipboard_prepare', args);
+  assert.equal((near.result as unknown as { text: string }).text.length, text.length);
+  text = 'x'.repeat(1024 * 1024);
+  const oversized = await channel.request('clipboard_prepare', args);
+  assert.ok(oversized.error);
+  mock.mock.restore();
+  for (const method of ['clipboard_inspect', 'clipboard_paste']) {
+    const params = { ...selected(initial), target: { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, text: '🎼'.repeat(261900) };
+    const wire = Buffer.byteLength(JSON.stringify({ id: '999', instanceId: h.configuration.instanceId, method, params }));
+    assert.ok(wire < 1024 * 1024 && wire > 1024 * 1024 - 2048);
+    assert.ok((await channel.request(method, params)).error);
+    assert.equal((await channel.call('state')).workspace.document.revision, initial.workspace.document.revision);
+  }
+  const large = { ...h.state.snapshot(), workspace: { ...h.state.snapshot().workspace, document: { ...h.state.snapshot().workspace.document, xml: 'x'.repeat(1024 * 1024 + 1) } } };
+  const stateMock = t.mock.method(h.state, 'trustedOperate', (method: string, params: unknown, authority?: () => void) => method === 'state' ? Promise.resolve(large) : base(method, params, authority));
+  assert.equal((await channel.call('state')).workspace.document.xml.length, 1024 * 1024 + 1);
+  stateMock.mock.restore();
+  assert.equal((await channel.call('state')).workspace.document.revision, initial.workspace.document.revision);
+  const closed = once(channel.socket, 'close');
+  channel.socket.send(JSON.stringify({ id: '9999', instanceId: h.configuration.instanceId, method: 'clipboard_paste', params: { ...selected(initial), text: '🎼'.repeat(262144), target: { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 } } }));
+  await closed;
+  const reconnected = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  t.after(() => reconnected.socket.terminate());
+  assert.equal((await reconnected.call('state')).workspace.document.revision, initial.workspace.document.revision);
+});
