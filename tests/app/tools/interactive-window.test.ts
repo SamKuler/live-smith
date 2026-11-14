@@ -439,3 +439,16 @@ test('interactive socket bounds private clipboard envelopes and keeps normal lar
   assert.equal((await channel.call('state')).payload.length, 1024 * 1024 + 1); mock.mock.restore();
   assert.equal((await channel.call('score', { scope, method: 'scoreState', params: { editorId: score.editorId } })).workspace.document.revision, selected.expectedRevision);
 });
+
+test('interactive score SDK accepts add-part through its existing edit entry', async t => {
+  const h = await interactiveWindowFixture(t, 'transform');
+  const page = await h.state.page(); await h.state.operate('input', { id: page.inputs[0]!.id });
+  const config = JSON.parse((await (await fetch(h.bridge.url)).text()).match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  const channel = await connect(h.bridge.url, config.instanceId); t.after(() => channel.socket.terminate());
+  await channel.call('state'); const scope = { generation: 1, toolArtifactId: h.tool.id }; await channel.call('scoreFrame', scope);
+  const score = await channel.call('score', { scope, method: 'scoreOpen', params: { source: { kind: 'midi-input', artifactRef: page.inputs[0]!.id } } });
+  const { inspectScoreDocument } = await import('../../../src/score/document.js');
+  const partId = inspectScoreDocument(score.workspace.document).parts[0]!.id;
+  const result = await channel.call('score', { scope, method: 'scoreEdit', params: { editorId: score.editorId, draftId: score.draftId, expectedRevision: score.workspace.document.revision, edits: [{ type: 'add-part', partId: 'Added', name: 'Added', clef: 'grand', referencePartId: partId }] } });
+  assert.equal(inspectScoreDocument(result.workspace.document).parts[1]!.id, 'Added');
+});

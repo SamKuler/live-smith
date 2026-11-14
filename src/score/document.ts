@@ -1,4 +1,4 @@
-import { DOMImplementation } from '@xmldom/xmldom';
+import { DOMImplementation, type Element } from '@xmldom/xmldom';
 import { appendElement, parseMusicXml, serializeMusicXml } from './xml.js';
 import { indexMusicXml, midiToPitch, STANDARD_GUITAR_TUNING } from './index.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV1, type ScoreDocumentView, type ScoreIndex, type ScoreMeter } from './types.js';
@@ -38,22 +38,7 @@ export function createScoreDocument(options: {
         const attributes = appendElement(measure, 'attributes'); appendElement(attributes, 'divisions', String(options.meter.beatType));
         appendElement(appendElement(attributes, 'key'), 'fifths', '0');
         const time = appendElement(attributes, 'time'); appendElement(time, 'beats', String(options.meter.beats)); appendElement(time, 'beat-type', String(options.meter.beatType));
-        const clefs = part.clef === 'grand' ? ['treble', 'bass'] as const : [part.clef];
-        if (clefs.length > 1) appendElement(attributes, 'staves', String(clefs.length));
-        for (const [index, sign] of clefs.entries()) {
-          const clef = appendElement(attributes, 'clef');
-          if (clefs.length > 1) clef.setAttribute('number', String(index + 1));
-          appendElement(clef, 'sign', sign === 'tab' ? 'TAB' : sign === 'bass' ? 'F' : 'G');
-          appendElement(clef, 'line', sign === 'tab' ? '5' : sign === 'bass' ? '4' : '2');
-        }
-        if (part.clef === 'tab') {
-          const details = appendElement(attributes, 'staff-details'); appendElement(details, 'staff-lines', '6');
-          [...STANDARD_GUITAR_TUNING].reverse().forEach((value, index) => {
-            const pitch = midiToPitch(value), tuning = appendElement(details, 'staff-tuning');
-            tuning.setAttribute('line', String(index + 1));
-            appendElement(tuning, 'tuning-step', pitch.step); appendElement(tuning, 'tuning-octave', String(pitch.octave));
-          });
-        }
+        appendScoreTemplateAttributes(attributes, part.clef);
       }
       for (let staff = 1; staff <= (part.clef === 'grand' ? 2 : 1); staff++) {
         if (staff > 1) appendElement(appendElement(measure, 'backup'), 'duration', String(options.meter.beats * 4));
@@ -64,4 +49,24 @@ export function createScoreDocument(options: {
     }
   }
   return importScoreDocument(serializeMusicXml(document));
+}
+
+/** Shared staff notation and tuning for newly created score parts. */
+export function appendScoreTemplateAttributes(attributes: Element, clefType: 'treble' | 'bass' | 'tab' | 'grand'): void {
+  const clefs = clefType === 'grand' ? ['treble', 'bass'] as const : [clefType];
+  if (clefs.length > 1) appendElement(attributes, 'staves', String(clefs.length));
+  for (const [index, sign] of clefs.entries()) {
+    const clef = appendElement(attributes, 'clef');
+    if (clefs.length > 1) clef.setAttribute('number', String(index + 1));
+    appendElement(clef, 'sign', sign === 'tab' ? 'TAB' : sign === 'bass' ? 'F' : 'G');
+    appendElement(clef, 'line', sign === 'tab' ? '5' : sign === 'bass' ? '4' : '2');
+  }
+  if (clefType === 'tab') {
+    const details = appendElement(attributes, 'staff-details'); appendElement(details, 'staff-lines', '6');
+    [...STANDARD_GUITAR_TUNING].reverse().forEach((value, index) => {
+      const pitch = midiToPitch(value), tuning = appendElement(details, 'staff-tuning');
+      tuning.setAttribute('line', String(index + 1));
+      appendElement(tuning, 'tuning-step', pitch.step); appendElement(tuning, 'tuning-octave', String(pitch.octave));
+    });
+  }
 }

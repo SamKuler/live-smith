@@ -1,18 +1,20 @@
+import { addScorePart } from './add-part.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, directText, orderedChild, replaceText } from './xml.js';
 import { indexMusicXml } from './index.js';
-import { ScoreError, type ScoreEdit, type ScoreStructureEdit } from './types.js';
+import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition } from './types.js';
 
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
+  return edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
 }
 
 type Group = { number: string; start: Element; stop: Element; members: string[]; startOrder: number; stopOrder: number };
 function groups(list: Element): Group[] {
   const active = new Map<string, Omit<Group, 'stop' | 'stopOrder'>>(), result: Group[] = [];
   for (const [index, node] of childElements(list).entries()) {
+    if (node.namespaceURI !== list.namespaceURI && node.localName !== 'part-group') continue;
     if (node.namespaceURI !== list.namespaceURI || !['score-part', 'part-group'].includes(node.localName!)) fail('The part list contains an unsupported boundary element.');
     if (node.localName === 'score-part') {
       for (const group of active.values()) group.members.push(node.getAttribute('id')!);
@@ -49,6 +51,7 @@ function reorder(document: Document, ids: string[]): void {
   if (ids.length !== declarations.length || new Set(ids).size !== ids.length || ids.some(id => !declarationMap.has(id))) fail('Choose every score part exactly once.');
   const same = (nodes: Element[]) => nodes.every((node, i) => node.getAttribute('id') === ids[i]);
   if (same(declarations) && same(bodies)) return;
+  if (childElements(list).some(node => node.namespaceURI !== list.namespaceURI || !['score-part', 'part-group'].includes(node.localName!))) fail('The part list contains an unsupported boundary element.');
   const original = groups(list), positions = new Map(ids.map((id, i) => [id, i]));
   type Marker = { node: Element; number: string; start: boolean; order: number };
   const boundaries: Marker[][] = Array.from({ length: ids.length + 1 }, () => []);
@@ -76,7 +79,8 @@ function reorder(document: Document, ids: string[]): void {
   replaceSlots(root, bodies, ids.map(id => bodyMap.get(id)!));
 }
 
-export function applyStructureEdit(document: Document, edit: ScoreStructureEdit): void {
+export function applyStructureEdit(document: Document, edit: ScoreStructureEdit): ScorePosition | void {
+  if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit); }
   if (edit.type === 'reorder-parts') return reorder(document, edit.partIds);
   const list = child(document.documentElement!, 'part-list')!;
   const declaration = childElements(list, 'score-part').find(part => part.getAttribute('id') === edit.partId);

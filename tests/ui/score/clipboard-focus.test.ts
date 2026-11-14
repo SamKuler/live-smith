@@ -7,13 +7,14 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { inspectScoreClipboard } from '../../../src/score/clipboard-inspect.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import { annotatedScore } from '../../score/support/musicxml.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
 const one = importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
 const two = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
 async function until(condition: () => boolean) { for (let i = 0; i < 100; i++) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 5)); } assert.fail('Condition was not reached'); }
-function harness(t: test.TestContext, multi = false) {
+function harness(t: test.TestContext, multi = false, annotated = false) {
   const dom = new JSDOM('<!doctype html><body><input id="outside"></body>', { runScripts: 'outside-only' });
   const win = dom.window; let documentFocused = true; Object.defineProperty(win, 'TextEncoder', { value: TextEncoder }); Object.defineProperty(win.document, 'hasFocus', { value: () => documentFocused });
   Object.defineProperty(win, 'LiveSmithI18n', { value: { t: (text: string) => text } });
@@ -25,7 +26,7 @@ function harness(t: test.TestContext, multi = false) {
   };
   win.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const create = (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
-  const document = createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const document = annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
   const editor = createScoreEditor(document), source = createScoreEditor(multi ? two : one);
   const text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
@@ -69,25 +70,25 @@ test('direct paste focuses its rendered anchor and Undo restores the original se
 
 test('cancel draft retires mapped paste and pending clipboard read or inspection', async t => {
   const mapped = harness(t, true); await mapped.start(); await until(() => mapped.view.element.querySelectorAll('[data-lane]').length === 2);
-  mapped.view.cancelAnnotationDraft(); assert.equal(mapped.view.element.querySelector('.score-transform-properties'), null);
+  mapped.view.cancelDraft(); assert.equal(mapped.view.element.querySelector('.score-transform-properties'), null);
   const submitting = harness(t, true); await submitting.start(); await until(() => submitting.view.element.querySelectorAll('[data-lane]').length === 2);
   const form = submitting.view.element.querySelector<HTMLElement>('.score-transform-properties')!;
   const row = [...form.querySelectorAll<HTMLElement>('[data-lane]')].find(value => !value.querySelector<HTMLSelectElement>('[name="lane-part"]')!.disabled)!;
   row.querySelector<HTMLSelectElement>('[name="lane-part"]')!.value = 'P1'; row.querySelector<HTMLInputElement>('[name="lane-voice"]')!.value = '2'; row.querySelector<HTMLInputElement>('[name="lane-staff"]')!.value = '1';
   const inspect = submitting.holdInspect(); [...form.querySelectorAll<HTMLButtonElement>('button')].find(node => node.dataset.label === 'Apply')!.click();
-  await until(() => submitting.inspections() === 2); submitting.view.cancelAnnotationDraft(); inspect.resolve();
+  await until(() => submitting.inspections() === 2); submitting.view.cancelDraft(); inspect.resolve();
   await new Promise(resolve => setTimeout(resolve, 0)); assert.equal(submitting.pasteCalls(), 0); assert.equal(submitting.view.element.querySelector('.score-transform-properties'), null);
   for (const stage of ['read', 'inspect'] as const) {
     const h = harness(t), gate = stage === 'read' ? h.holdRead() : h.holdInspect(); await h.start();
     if (stage === 'inspect') await until(() => h.inspections() === 1);
-    h.view.cancelAnnotationDraft(); gate.resolve(); await h.view.whenIdle();
+    h.view.cancelDraft(); gate.resolve(); await h.view.whenIdle();
     assert.equal(h.pasteCalls(), 0); assert.equal(h.snapshot().document.revision, 0);
   }
 });
 
 test('cancel after write resolves but before its continuation prevents cut', async t => {
   const h = harness(t), write = h.holdWrite(); await h.startCut();
-  write.resolve(); h.view.cancelAnnotationDraft(); await h.view.whenIdle();
+  write.resolve(); h.view.cancelDraft(); await h.view.whenIdle();
   assert.equal(h.cutCalls(), 0); assert.equal(h.snapshot().document.revision, 0);
 });
 
@@ -118,4 +119,14 @@ test('paste leaves focus in another iframe or window during rendering', async t 
     gate.wait.resolve(); await h.view.whenIdle(); await until(() => h.snapshot().document.revision === 1);
     if (frame) assert.equal(h.win.document.activeElement, frame); else assert.equal(h.win.document.activeElement, h.win.document.body);
   }
+});
+
+
+test('mapped paste yields to annotation picker and editor, then add-part replaces the editor', async t => {
+  const h = harness(t, true, true); await h.start(); await until(() => h.view.element.querySelectorAll('[data-lane]').length === 2);
+  h.view.element.querySelector<HTMLButtonElement>('[data-label="Select annotation…"]')!.click();
+  assert.equal(h.view.element.querySelector('[data-lane]'), null);
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!; assert.ok(picker.options.length > 1); picker.value = picker.options[1]!.value; picker.dispatchEvent(new h.win.Event('change', { bubbles: true }));
+  assert.equal(h.view.element.querySelector('[data-lane]'), null); assert.ok(h.view.element.querySelector('[data-score-action=cancel-annotation]'));
+  h.view.element.querySelector<HTMLButtonElement>('[data-label="Add part…"]')!.click(); assert.ok(h.view.element.querySelector('[name=add-part-name]')); assert.equal(h.view.element.querySelector('[data-score-action=cancel-annotation]'), null); assert.equal(h.pasteCalls(), 0);
 });

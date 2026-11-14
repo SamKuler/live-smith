@@ -6,7 +6,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreEditor } from '../../../src/score/editor.js';
 import type { ScoreDocument, ScoreEdit } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import type { createScoreWorkspace, ScoreCanvasDecoration } from '../../../src/ui/client/score/workspace.js';
+import type { createScoreWorkspace, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 
@@ -16,7 +16,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
-  let decoration: ScoreCanvasDecoration = {};
+  let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
@@ -32,7 +32,8 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
       } catch (reason) { throw new dom.window.Error((reason as Error).message); }
     },
     async history(direction, revision) { editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
-  }, canvas(onSelect) {
+  }, canvas(onSelect, canvasInteractions) {
+    interactions = canvasInteractions;
     const element = dom.window.document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true';
     let xml = '';
     return { element, async update(document: ScoreDocument, selected: readonly string[], nextDecoration: ScoreCanvasDecoration = {}) {
@@ -45,7 +46,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
         }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
-    }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, dispose() { element.remove(); } };
+    }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);
   t.after(() => { view.dispose(); dom.window.close(); });
@@ -57,7 +58,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, snapshot, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, snapshot, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -1260,7 +1261,7 @@ test('part display resets preserve nullable abbreviation and cancellation preven
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
   assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'set-part-abbreviation', partId: 'P1', abbreviation: null, resetDisplay: true }]);
-  h.view.cancelAnnotationDraft(); release(); await h.view.whenIdle();
+  h.view.cancelDraft(); release(); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('[name=part-properties-part]'), null);
   const result = inspectScoreDocument(h.editor.snapshot()).parts[0]!; assert.equal(result.abbreviation, null); assert.equal(result.nameDisplay, true); assert.equal(result.abbreviationDisplay, false);
 });
@@ -1282,9 +1283,102 @@ for (const cancelled of [false, true]) test(`part submission ${cancelled ? 'afte
   const name = change(h, 'part-properties-name', 'Changed'); name.focus();
   let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
   h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
-  if (cancelled) h.view.cancelAnnotationDraft();
+  if (cancelled) h.view.cancelDraft();
   release(); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 1);
   assert.equal(h.view.element.querySelector('[name=part-properties-name]'), null);
   assert.equal(h.dom.window.document.activeElement, cancelled ? h.dom.window.document.body : h.view.element.querySelector('[data-canvas]'));
+});
+
+test('add part creates each staff form through one edit and places the input cursor with undo and redo', async t => {
+  for (const clef of ['treble', 'bass', 'tab', 'grand'] as const) {
+    const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click();
+    const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, 'P1');
+    const selector = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-clef]')!; selector.value = clef; selector.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+    h.control('Create').click(); await h.view.whenIdle();
+    const command = h.calls[0]!.edits[0]!; assert.equal(command.type, 'add-part'); if (command.type !== 'add-part') throw new Error('expected add-part');
+    assert.equal(command.name, ''); assert.equal(command.clef, clef); assert.equal(command.referencePartId, 'P1'); assert.equal(h.calls.length, 1);
+    h.control('Note input').click(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, command.partId);
+    h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 1);
+    h.control('Redo').click(); await h.view.whenIdle(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, command.partId);
+  }
+});
+
+test('add part reload resolves a committed edit whose reply was lost without another mutation', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.failAfterCommit(); h.control('Add part…').click();
+  change(h, 'add-part-name', 'Viola'); h.control('Create').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type !== 'add-part') throw new Error('expected add-part');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, 'Viola');
+  h.control('Reload part fields').click(); assert.equal(h.calls.length, 1); assert.equal(h.view.element.querySelector('[name=add-part-name]'), null);
+  h.control('Note input').click(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, edit.partId);
+});
+
+test('add part preserves its draft on rejection and creates a new identity after cancellation', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Add part…').click(); change(h, 'add-part-name', 'Same');
+  h.control('Create').click(); await h.view.whenIdle(); h.control('Create').click(); await h.view.whenIdle();
+  assert.deepEqual(h.calls[0]!.edits, h.calls[1]!.edits);
+  h.view.cancelDraft(); h.control('Add part…').click(); h.control('Create').click(); await h.view.whenIdle();
+  const ids = h.calls.map(call => (call.edits[0] as Extract<ScoreEdit, {type: 'add-part'}>).partId); assert.notEqual(ids[1], ids[2]);
+});
+
+test('add part requires an explicit reference for cross-part selection and preserves fields through reload and translation', async t => {
+  const initial = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'Same', clef: 'treble' }, { id: 'P2', name: 'Same', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = harness(t, initial); await h.view.whenIdle(); const notes = inspectScoreDocument(initial).notes;
+  await h.clickNote(notes[0]!.id); await h.clickNote(notes[1]!.id, { ctrlKey: true }); h.control('Add part…').click();
+  const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, ''); assert.equal(h.control('Create').disabled, true);
+  ref.value = 'P2'; ref.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); change(h, 'add-part-name', '  Same  ');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); assert.equal(ref.value, 'P2');
+  h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'New' }], 0); h.view.update(h.snapshot()); assert.equal(h.control('Create').disabled, true);
+  h.control('Reload part fields').click(); assert.equal(ref.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, '  Same  ');
+  h.control('Create').click(); await h.view.whenIdle(); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type === 'add-part') { assert.equal(edit.name, '  Same  '); assert.equal(edit.referencePartId, 'P2'); }
+});
+
+test('add part IME keys retain the form and cancellation rejects a late reply', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click(); const input = h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!;
+  input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true })); assert.equal(h.calls.length, 0); assert.ok(input.isConnected);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.failAfterCommit(); h.control('Create').click(); h.view.cancelDraft(); release(); await h.view.whenIdle();
+  assert.equal(h.calls.length, 1); assert.equal(h.view.element.querySelector('[name=add-part-name]'), null); assert.equal(h.view.element.querySelector('[data-label="Reload part fields"]'), null);
+});
+
+
+for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late annotation receipt after ${end} keeps canonical write without restoring its form or focus`, async t => {
+  const h = harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!; await h.clickNote(note.id);
+  h.control('Add annotation…').click(); const field = change(h, 'annotation-text', 'Delayed'); field.focus();
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.control('Apply annotation').click();
+  if (end === 'cancel') h.view.cancelDraft(); else if (end === 'readonly') h.view.setReadOnly(true); else h.view.dispose();
+  const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus(); release(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1); assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'words' && value.text === 'Delayed'));
+  assert.equal(h.view.element.querySelector('[name=annotation-text]'), null); assert.equal(h.dom.window.document.activeElement, outside);
+  if (end !== 'dispose') { assert.deepEqual([...h.view.selection()], [note.id]); h.view.setReadOnly(false); h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).annotations.some(value => value.kind === 'words' && value.text === 'Delayed'), false); }
+});
+
+for (const end of ['cancel', 'readonly', 'dispose'] as const) test(`late transform receipt after ${end} preserves selection and external focus`, async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
+  h.control('Copy to…').click(); change(h, 'transform-measure', '2'); change(h, 'transform-beat', '3');
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+  if (end === 'cancel') h.view.cancelDraft(); else if (end === 'readonly') h.view.setReadOnly(true); else h.view.dispose();
+  const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus(); release(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1); assert.equal(h.view.element.querySelector('.score-transform-properties'), null); assert.equal(h.dom.window.document.activeElement, outside);
+  if (end !== 'dispose') { assert.deepEqual([...h.view.selection()], before); h.view.setReadOnly(false); h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().revision, 2); }
+});
+
+test('late lyric continuation respects cancel while an accepted normal transform retains focus', async t => {
+  const h = harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('start'); const before = [...h.view.selection()]; h.control('Add annotation…').click(); annotationCategory(h, 'lyric'); change(h, 'annotation-text', '青');
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; })); h.control('Apply and continue').click(); h.view.cancelDraft(); release(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1); assert.equal(h.view.element.querySelector('[name=annotation-verse]'), null); assert.deepEqual([...h.view.selection()], before);
+  const moved = harness(t, transformScore()); await moved.view.whenIdle(); await moved.clickNote('melody'); moved.control('Copy to…').click(); change(moved, 'transform-measure', '2'); change(moved, 'transform-beat', '3');
+  moved.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await moved.view.whenIdle();
+  assert.ok(moved.view.element.querySelector('[data-canvas]')!.contains(moved.dom.window.document.activeElement));
+});
+
+
+test('cancelled transform gesture accepts its document without selecting its copy or moving focus', async t => {
+  const h = harness(t, transformScore()); await h.view.whenIdle(); await h.clickNote('melody'); const before = [...h.view.selection()];
+  const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!; canvas.focus();
+  const transform = h.interactions().transform!, ticket = transform.begin('melody', 'copy')!; assert.ok(ticket);
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  transform.commit(ticket, { partId: 'P1', measureIndex: 1, offset: '2', staff: 1, pitchIntent: 'preserve' }); h.view.cancelDraft();
+  const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus(); release(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1); assert.deepEqual([...h.view.selection()], before); assert.equal(h.dom.window.document.activeElement, outside);
 });

@@ -54,7 +54,11 @@ export function createScoreEditor(initial: ScoreDocument) {
       const removedNoteIds = new Set<string>();
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of parseScoreEdits(edits)) {
-        if (isStructureEdit(edit)) { applyStructureEdit(next, edit); continue; }
+        if (isStructureEdit(edit)) {
+          const cursor = applyStructureEdit(next, edit);
+          if (cursor) { hasFeedback = true; annotationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
+          continue;
+        }
         hasFeedback = true;
         annotationSelection = undefined;
         if (isAnnotationEdit(edit)) {

@@ -325,7 +325,7 @@ form.addEventListener('submit', event => {
 drafts.addEventListener('change', () => { const draftId = drafts.value; if (draftId !== snapshot?.draft.id) void fileOperation(() => request('open', { draftId })); });
 reload.addEventListener('click', () => {
   if (snapshot?.saveState === 'unsaved' && !window.confirm(t('Discard unsaved changes and reload the saved score?'))) return;
-  workspace?.cancelAnnotationDraft();
+  workspace?.cancelDraft();
   void fileOperation(() => request('reload', { draftId: snapshot!.draft.id }));
 });
 importButton.addEventListener('click', () => { closePanel(); upload.click(); });

@@ -50,7 +50,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 `xlsx` 0.20.3 is Copyright (C) 2012-present SheetJS LLC and distributed under
-Apache-2.0. The embedded officeparser distribution also contains PDF.js,
+Apache-2.0. `xml-name-validator` 5.0.0 is authored by Domenic Denicola and
+distributed under Apache-2.0. The embedded officeparser distribution also contains PDF.js,
 Copyright 2012 Mozilla Foundation, under Apache-2.0. The Apache License is
 reproduced in the DOMPurify section below.
 

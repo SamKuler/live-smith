@@ -284,3 +284,15 @@ test('model part inspection and edits share structure fields and revision admiss
   const stale = await h.save({ revisionOf: next, expectedRevision: 0, edits: [{ type: 'set-part-name', partId: part.partId, name: 'Stale' }] });
   assert.equal(stale.failed, true);
 });
+
+test('model can add a writable score part through the existing revision tool', async t => {
+  const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
+  const before = JSON.parse((await h.inspect(id, 'parts')).content), referencePartId = before.parts[0].partId;
+  const edited = await h.save({ revisionOf: id, expectedRevision: 0, edits: [
+    { type: 'add-part', partId: 'Added', name: 'Added', clef: 'bass', referencePartId },
+    { type: 'insert-event', position: { partId: 'Added', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 3 } }] } },
+  ] });
+  assert.equal(edited.failed, undefined, edited.content);
+  const inspection = JSON.parse((await h.inspect(edited.artifacts![0]!.id, 'parts')).content);
+  assert.equal(inspection.parts[1].partId, 'Added');
+});

@@ -32,8 +32,9 @@ export function positionContext(index: Index, position: ScorePosition) {
   return measure ? contextAt(measure, position.measureIndex === measure.measureIndex ? new Fraction(position.offset) : measure.span, position.staff) : undefined;
 }
 
-export function firstWritablePosition(index: Index): ScorePosition | undefined {
+export function firstWritablePosition(index: Index, partId?: string): ScorePosition | undefined {
   for (const measure of index.measures) {
+    if (partId && measure.partId !== partId) continue;
     if (measure.span.compare(0) <= 0) continue;
     const offsets = new Set(measure.contexts.map(context => context.at.toFraction()));
     for (const offset of offsets) {

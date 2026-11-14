@@ -48,7 +48,7 @@ export function createToolScoreEditor(options: {
       const draftId = state.draftId;
       workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls,
         actions: {
-          async edit(edits, revision) { const next = await handle.edit(edits, revision); return { ...state!.workspace,
+          async edit(edits, revision) { const next = await command('scoreEdit', { edits, expectedRevision: revision }); return { ...state!.workspace,
             ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
           async history(direction, revision) { await handle.history(direction, revision); return state!.workspace; },
           ...(options.clipboard ? { clipboard: {
@@ -107,7 +107,7 @@ export function createToolScoreEditor(options: {
       if (!disposed && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...state.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }),
-    reload: () => { workspace?.cancelAnnotationDraft(); return command('scoreReload', {}); },
+    reload: () => { workspace?.cancelDraft(); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const next = await command('scoreSaveVersion', { expectedRevision }); if (!next.published) throw new Error('The score version could not be saved.'); return clone(next.published); },
     export: exportFile,
     dispose() { if (disposed) return; disposed = true; exporting?.abort(); unsubscribe?.(); if (state) options.release(state.editorId);
@@ -118,7 +118,7 @@ export function createToolScoreEditor(options: {
   publish.addEventListener('click', () => action(() => handle.saveVersion(state!.workspace.document.revision)));
   save.addEventListener('click', () => action(() => handle.save(state!.workspace.document.revision)));
   reload.addEventListener('click', () => action(() => handle.reload())); cancel.addEventListener('click', () => exporting?.abort());
-  return { handle: Object.freeze(handle), translate, cancelDraft() { workspace?.cancelAnnotationDraft(); }, disconnect() {
+  return { handle: Object.freeze(handle), translate, cancelDraft() { workspace?.cancelDraft(); }, disconnect() {
     if (disposed || disconnected) return; disconnected = true; exporting?.abort(); controls.inert = true;
     workspace?.setReadOnly(true); if (workspace) workspace.element.inert = true;
     showError(new Error('The score editor has disconnected. Reopen it to continue.'));

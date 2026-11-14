@@ -470,3 +470,15 @@ test('linked mixed music and metadata batch commits only its music change once',
   assert.deepEqual(result.edit?.selection, [noteId]); await h.synced();
   assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 62);
 });
+
+test('adding and writing a separate part preserves the linked target without setters', async t => {
+  const h = await fixture(t); await h.enable();
+  const partId = inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
+  const baseline = await h.liveRecord(), notes = structuredClone(h.clipData.notes);
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [
+    { type: 'add-part', partId: 'Added', name: 'Added', clef: 'treble', referencePartId: partId },
+    { type: 'insert-event', position: { partId: 'Added', measureIndex: 0, offset: '0', voice: '1', staff: 1 }, duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }] } },
+  ] });
+  await h.synced(); assert.equal(h.writes(), 0); assert.deepEqual(h.clipData.notes, notes);
+  assert.equal((await h.liveRecord())!.targetPartId, baseline!.targetPartId);
+});
