@@ -1,6 +1,8 @@
+import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
+import { playbackPasses } from './global-controls.js';
 import { ScoreError } from './types.js';
 
 function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
@@ -18,7 +20,7 @@ export function tiePitchIdentity(note: IndexedScoreNote): unknown {
   return unpitched ? [childText(unpitched, 'display-step'), childText(unpitched, 'display-octave'), percussionInstruments(note)] : note.view.midiPitch;
 }
 
-function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | undefined {
+export function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | undefined {
   const sound = childElements(note.element, 'tie').some(tie => tie.getAttribute('type') === type);
   const marks = childElements(note.element, 'notations').flatMap(notation => childElements(notation, 'tied'));
   const mark = marks.find(tie => tie.getAttribute('type') === type);
@@ -38,30 +40,71 @@ export function assertCompleteSourceTies(notes: readonly IndexedScoreNote[]): vo
 }
 
 export interface ScoreTieIndex {
-  /** Ambiguous components keep each written note independent for selection. */
+  /** Ambiguous components keep each written note identity independent. */
   groups: ReadonlyMap<string, readonly IndexedScoreNote[]>;
   ambiguous: ReadonlySet<string>;
 }
 
 /** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
 export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex {
+  const entries = [...notes];
+  const connections = indexTieConnections(entries, (note, type) => {
+    const number = tieNumber(note, type); if (number === undefined || note.view.kind === 'rest') return undefined;
+    const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
+    return JSON.stringify([note.view.partId, note.view.voice, note.view.kind, tiePitchIdentity(note), time, number]);
+  });
+  const groups = new Map(connections.groups);
+  for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);
+  return { groups, ambiguous: connections.ambiguous };
+}
+
+export interface PlaybackTieIndex {
+  groups: ReadonlyMap<string, readonly IndexedScoreNote[]>;
+  uncertain: ReadonlySet<string>;
+}
+type PlaybackTieNote = PlaybackNoteContext & { start: Fraction; end: Fraction };
+/** Complete source relations retain sounding candidates and uncertainty before navigation. */
+export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, pass: number): PlaybackTieIndex {
+  const applies = (value: string | null) => { const only = playbackPasses(value); return !only || only.includes(pass); };
+  const sounding = new Map([...notes].filter(note => hasPlaybackPitch(note.source) && note.velocity !== 0 && applies(note.source.element.getAttribute('time-only'))).map(note => [note.source, note]));
+  const boundary = (note: PlaybackTieNote, type: 'start' | 'stop') => {
+    const source = note.source;
+    if (!childElements(source.element, 'tie').some(tie => tie.getAttribute('type') === type && applies(tie.getAttribute('time-only')))) return undefined;
+    return JSON.stringify([source.view.partId, source.view.voice, note.port, note.channel, (type === 'start' ? note.end : note.start).toFraction(), tieNumber(source, type)]);
+  };
+  const connections = indexTieConnections(sounding.keys(), (source, type) => {
+    const note = sounding.get(source)!, key = boundary(note, type);
+    return key === undefined ? undefined : JSON.stringify([key, note.pitch]);
+  });
+  const uncertain = new Set([...connections.ambiguous, ...connections.incomplete]);
+  // An unmapped pitch can share a boundary with any pitch on the same route.
+  const unknownPitchBoundaries = new Set<string>();
+  for (const note of sounding.values()) if (note.pitch === undefined) for (const type of ['start', 'stop'] as const) {
+    const key = boundary(note, type); if (key !== undefined) unknownPitchBoundaries.add(key);
+  }
+  for (const note of sounding.values()) {
+    const unknown = note.pitch === undefined || note.velocity === undefined || (['start', 'stop'] as const).some(type => {
+      const key = boundary(note, type); return key !== undefined && unknownPitchBoundaries.has(key);
+    });
+    if (unknown) for (const member of connections.groups.get(note.source.view.id)!) uncertain.add(member.view.id);
+  }
+  return { groups: connections.groups, uncertain };
+}
+
+function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined) {
   const entries = [...notes], boundaries = new Map<string, { starts: IndexedScoreNote[]; stops: IndexedScoreNote[] }>();
   const adjacent = new Map(entries.map(note => [note, new Set<IndexedScoreNote>()]));
-  const ambiguous = new Set<string>();
+  const ambiguous = new Set<string>(), incomplete = new Set<string>();
   for (const note of entries) {
-    if (note.view.kind === 'rest') continue;
     for (const type of ['start', 'stop'] as const) {
-      const number = tieNumber(note, type);
-      if (number === undefined) continue;
-      const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
-      const pitch = tiePitchIdentity(note);
-      const key = JSON.stringify([note.view.partId, note.view.voice, note.view.kind, pitch, time, number]);
+      const key = boundaryFor(note, type);
+      if (key === undefined) continue;
       const boundary = boundaries.get(key) ?? { starts: [], stops: [] };
       boundary[type === 'start' ? 'starts' : 'stops'].push(note); boundaries.set(key, boundary);
     }
   }
   for (const { starts, stops } of boundaries.values()) {
-    if (!starts.length || !stops.length) continue;
+    if (!starts.length || !stops.length) { for (const note of [...starts, ...stops]) incomplete.add(note.view.id); continue; }
     const members = [...starts, ...stops], first = members[0]!;
     for (const note of members) {
       adjacent.get(first)!.add(note); adjacent.get(note)!.add(first);
@@ -75,13 +118,14 @@ export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex
     for (let position = 0; position < group.length; position++) for (const next of adjacent.get(group[position]!)!) {
       if (!visited.has(next)) { visited.add(next); group.push(next); }
     }
-    const uncertain = group.some(note => ambiguous.has(note.view.id));
+    const uncertain = group.some(note => ambiguous.has(note.view.id)), missing = group.some(note => incomplete.has(note.view.id));
     for (const note of group) {
       if (uncertain) ambiguous.add(note.view.id);
-      groups.set(note.view.id, uncertain ? [note] : group);
+      if (missing) incomplete.add(note.view.id);
+      groups.set(note.view.id, group);
     }
   }
-  return { groups, ambiguous };
+  return { groups, ambiguous, incomplete };
 }
 
 export function assertUnambiguousTie(index: Pick<ScoreTieIndex, 'ambiguous'>, noteId: string): void {

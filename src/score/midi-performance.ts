@@ -74,15 +74,17 @@ export function parseMidiPerformance(bytes: Uint8Array, options: { signal?: Abor
   return state;
 }
 
-/** MIDI note-off messages pair FIFO within their source track, channel and pitch. */
+/** MIDI note-off messages pair FIFO within their source track, active MIDI port, channel and pitch. */
 export function performanceNotes(state: MidiPerformanceState): MidiPerformanceNote[] {
   const notes: MidiPerformanceNote[] = [];
   for (const track of state.tracks) {
     const active = new Map<number, { events: (MidiPerformanceEvent & { kind: 'channel' })[]; head: number }>();
+    let port = 0;
     for (const event of track.events) {
+      if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
       if (event.kind !== 'channel' || !isOn(event) && !isOff(event)) continue;
       const channel = (event.status & 15) + 1, pitch = event.data[0]!;
-      const key = (channel - 1) * 128 + pitch;
+      const key = port * 2048 + (channel - 1) * 128 + pitch;
       if (isOn(event)) {
         const queue = active.get(key) ?? { events: [], head: 0 };
         queue.events.push(event); active.set(key, queue);

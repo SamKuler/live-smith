@@ -2,15 +2,22 @@ import Fraction from 'fraction.js';
 import { child, childElements, childText } from './xml.js';
 import { durationBeats } from './rhythm-time.js';
 import { ScoreError, type NoteValue } from './types.js';
+import type { ResolvedPlaybackNote } from './playback-note.js';
 import type { IndexedScoreNote } from './index.js';
 import { throwIfAborted } from '../runtime/host.js';
 
 export interface GraceTimingNote {
   source: IndexedScoreNote; start: Fraction; end: Fraction; part: string;
 }
-export interface PlayedNote extends GraceTimingNote {
+export interface PlayedNote extends GraceTimingNote, ResolvedPlaybackNote {
+  logicalId: string;
+  /** Complete source segments applicable to this pass, including those outside a clipped run. */
+  sourceNoteIds: ReadonlySet<string>;
+  /** Every sounding tie boundary has one complete source connection. */
+  sourceComplete: boolean;
+  sourceAt: Fraction;
   traversal?: number; intervalIndex?:number; endIntervalIndex?:number; tieStart?: boolean; tieStop?: boolean;
-  pass: number; pitch: number | undefined; port: number; channel: number; velocity: number; release: number;
+  pass: number;
 }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 export interface Insertion { at: Fraction; duration: Fraction }

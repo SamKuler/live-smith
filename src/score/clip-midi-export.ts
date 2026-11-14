@@ -13,13 +13,18 @@ function velocity(value: number, attack: boolean): number {
   return Math.round(value);
 }
 
-/** Export the saved performance with an explicit fixed origin and deterministic MIDI 1.0 conversion. */
-export async function exportClipMidi(backing: ClipScoreBacking, signal?: AbortSignal): Promise<Uint8Array> {
+/** Rational source notes shared by score playback and the standalone Clip writer. */
+export function clipPlaybackNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin' | 'sources'>) {
   const origin = clipRational(backing.sourceOrigin);
-  const notes = backing.sources.filter(source => !source.muted).map((source, occurrence) => {
+  return  backing.sources.filter(source => !source.muted).map((source, occurrence) => {
     const start = clipNumberFraction(source.startTime).sub(origin), end = start.add(clipNumberFraction(source.duration));
     return { source, occurrence, start, end, velocity: velocity(source.velocity ?? 100, true), release: velocity(source.releaseVelocity ?? 64, false) };
   }).sort((a, b) => a.start.compare(b.start) || a.end.compare(b.end) || a.occurrence - b.occurrence);
+}
+
+/** Export the saved performance with an explicit fixed origin and deterministic MIDI 1.0 conversion. */
+export async function exportClipMidi(backing: ClipScoreBacking, signal?: AbortSignal): Promise<Uint8Array> {
+  const notes = clipPlaybackNotes(backing);
   if (notes.length * 2 + 1 > MAX_STANDARD_MIDI_EVENTS) fail('MIDI performance may contain at most 200000 events.');
   let end = new Fraction(0);
   for (const note of notes) if (note.end.compare(end) > 0) end = note.end;

@@ -126,7 +126,7 @@ test('chooses exact PPQN where possible, bounds quantization and refuses collaps
 });
 test('rejects unsupported explicit playback commands and actual readback capacities', async () => {
   for (const command of ['<sound dacapo="yes"/>','<sound dalsegno="segno"/>','<sound tocoda="coda"/>','<sound><swing><straight/></swing></sound>']) {
-    await assert.rejects(exportScoreMidi(score(measure(attributes+command+note()))),/explicit sound/u);
+    await assert.rejects(exportScoreMidi(score(measure(attributes+command+note()))),/measure 1: MIDI export cannot render /u);
   }
   await assert.rejects(exportScoreMidi(score(measure(attributes+note('C',1200012)))),/100000/u);
   await assert.rejects(exportScoreMidi(score(measure(attributes+Array.from({length:4097},()=>note()).join('')))),/4096/u);
@@ -290,4 +290,32 @@ test('simultaneous pedal controls retain source attribute ordering', async () =>
   const document=score(measure(attributes+'<sound sostenuto-pedal="yes" damper-pedal="no" soft-pedal="50"/>'+note()));
   const result=decode(await exportScoreMidi(document));
   assert.deepEqual(result.events.filter(event=>event.type==='controller').map(event=>[event.controllerType,event.value]),[[66,127],[64,0],[67,64]]);
+});
+
+test('conditional starts pair with their unique continuation on each playback pass', async () => {
+  const xml = readFileSync(new URL('./support/midi-export/pass-ties.musicxml', import.meta.url), 'utf8');
+  assert.deepEqual(decode(await exportScoreMidi(importScoreDocument(xml))).notes.map(note => [note.pitch, note.start, note.end]), [[60, 0, 2], [60, 2, 4]]);
+  const ambiguous = xml.replace(/ time-only="[12]"/gu, '');
+  await assert.rejects(exportScoreMidi(importScoreDocument(ambiguous)), /missing or ambiguous contiguous note/u);
+  const silentAlternative = ambiguous.replace('<note id="a">', '<note id="a" dynamics="0">');
+  assert.deepEqual(decode(await exportScoreMidi(importScoreDocument(silentAlternative))).notes.map(note => [note.start, note.end]), [[0, 2], [2, 4]]);
+  const conditionalTies = ambiguous.replace('<tie type="start"/>', '<tie type="start" time-only="1"/>').replace('<tie type="start"/>', '<tie type="start" time-only="2"/>');
+  assert.deepEqual(decode(await exportScoreMidi(importScoreDocument(conditionalTies))).notes.map(note => [note.start, note.end]).sort((a, b) => a[0]! - b[0]! || a[1]! - b[1]!), [[0, 1], [0, 2], [2, 3], [2, 4]]);
+});
+
+
+test('playback retains numbered parallel tie identities in one voice', async () => {
+  const tie = (type: string, number: number) => `<tie type="${type}"/><notations><tied type="${type}" number="${number}"/></notations>`;
+  const body = measure(attributes + note('C', 12, tie('start', 1)) + note('C', 12, '<chord/>' + tie('start', 2)) + note('C', 24, tie('stop', 2)) + note('C', 12, '<chord/>' + tie('stop', 1)));
+  const result = decode(await exportScoreMidi(score(body)));
+  assert.deepEqual(result.notes.map(note => [note.start, note.end]).sort((a, b) => a[1]! - b[1]!), [[0, 2], [0, 3]]);
+  assert.equal(new Set(result.notes.map(note => note.channel)).size, 2);
+});
+
+test('silent alternatives preserve audible notes through alternate-ending playback in every source context', async () => {
+  const { sourceContextScore } = await import('./support/playback-source-context.js');
+  for (const mode of ['none', 'note', 'rounded', 'direction', 'conditional-direction', 'pass', 'cue'] as const) {
+    const grouped = sourceContextScore(mode);
+    for (const document of [grouped, importScoreDocument(grouped.xml)]) assert.deepEqual(decode(await exportScoreMidi(document)).notes.map(note => [note.pitch, note.start, note.end, note.velocity]), [[60, 4, 8, 80], [60, 12, 16, 80]], mode);
+  }
 });

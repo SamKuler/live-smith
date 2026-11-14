@@ -10,6 +10,7 @@ import { durationBeats } from './rhythm-time.js';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type NoteValue } from './types.js';
 
+export const DEFAULT_PLAYBACK_TEMPO = 500000;
 export interface GlobalControl { part: string; measure: number; at: Fraction; anchor: Fraction; key: 'tempo' | 'meter'; event: MidiEvent; pass?: number[]; element: Element; owner: Element }
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
 export function playbackPasses(value: string | null): number[] | undefined {

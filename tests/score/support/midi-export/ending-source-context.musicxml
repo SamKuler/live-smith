@@ -1,0 +1,21 @@
+<score-partwise>
+  <part-list><score-part id="P"><part-name>P</part-name></score-part></part-list>
+  <part id="P">
+    <measure number="1"><attributes><divisions>1</divisions></attributes>
+      <barline location="left"><repeat direction="forward"/></barline>
+      <note><rest/><duration>4</duration></note>
+    </measure>
+    <measure number="2">
+      <barline location="left"><ending number="1" type="start"/></barline>
+      <note id="b"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><tie type="start"/><voice>1</voice><type>whole</type></note>
+      <backup><duration>4</duration></backup>
+      <note id="a" dynamics="0"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><tie type="start"/><voice>1</voice><type>whole</type></note>
+      <barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline>
+    </measure>
+    <measure number="3">
+      <barline location="left"><ending number="2" type="start"/></barline>
+      <note id="c"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><tie type="stop"/><voice>1</voice><type>whole</type></note>
+      <barline location="right"><ending number="2" type="stop"/></barline>
+    </measure>
+  </part>
+</score-partwise>

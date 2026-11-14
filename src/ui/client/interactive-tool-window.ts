@@ -1,3 +1,4 @@
+import { isWireRecord, isWireUiMessage } from './wire-contracts/primitives.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, type ToolScoreState } from '../../tools/score-contract.js';
 import { exportToolEditor, isToolEditorExportRequest } from './tool-editor-export.js';
@@ -21,6 +22,15 @@ let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0,
 let scoreExportController: AbortController | undefined;
 let scoreExportRequestId: number | undefined;
 let frameReady: Promise<unknown> = Promise.resolve();
+async function fetchScoreMidi(scope: unknown, params: unknown, signal: AbortSignal): Promise<Uint8Array> {
+  const response = await window.fetch(`/export/midi?token=${encodeURIComponent(config.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }), signal });
+  if (!response.ok) {
+    const result: unknown = await response.json().catch(() => undefined);
+    if (signal.aborted) throw new window.DOMException('The operation was aborted.', 'AbortError');
+    throw new Error(isWireRecord(result) && isWireUiMessage(result.error) ? localization.format(result.error) : localization.t('The score operation could not finish. Try again.'));
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
 const scoreBindings = new Map<string, ToolScoreState>();
 type ComponentView = { editorId: string; generation: number; nonce: string; url: string; port?: MessagePort; ready: Promise<ToolScoreState>; resolve(value: ToolScoreState): void; reject(reason: Error): void; closed: boolean; timer: number; exports: Map<number, { controller: AbortController; handedOff: boolean }>; controls: Map<string, { resolve(): void; reject(reason: Error): void }> };
 const componentViews = new Map<string, ComponentView>();
@@ -70,7 +80,7 @@ window.addEventListener('message', event => {
       const exportTask = { controller, handedOff: false }; view.exports.set(message.id, exportTask);
       task = exportToolEditor(request, { signal: controller.signal, handoff() { exportTask.handedOff = true; },
         async state() { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call<ToolScoreState>('scoreExportState', { scope, params: exportParams }); },
-        async midi(signal) { const response = await window.fetch(`/export/midi?token=${encodeURIComponent(config.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params: exportParams }), signal }); if (!response.ok) throw new Error('The score operation could not finish. Try again.'); return new Uint8Array(await response.arrayBuffer()); },
+        midi: signal => fetchScoreMidi(scope, exportParams, signal),
       });
     }
     else { reply(undefined, new Error('Unknown score operation.')); return; }
@@ -351,9 +361,7 @@ window.addEventListener('message', event => {
       signal: task.controller.signal, handoff() { task.handedOff = true; },
       async state() { if (generation !== frameGeneration || !scoreBindings.has(request.editorId)) throw new Error('The score editor has disconnected. Reopen it to continue.');
         return call<ToolScoreState>('scoreExportState', { scope, params }); },
-      async midi(signal) { const response = await window.fetch(`/export/midi?token=${encodeURIComponent(config.token)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }), signal });
-        if (!response.ok) throw new Error('The score operation could not finish. Try again.'); return new Uint8Array(await response.arrayBuffer()); },
+      midi: signal => fetchScoreMidi(scope, params, signal),
     }).then(result => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, result }); }, reason => {
       if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } });
     }).finally(() => { editorExports.delete(message.id); }); return;

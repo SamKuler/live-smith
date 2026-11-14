@@ -5,8 +5,20 @@ import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { createScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
-import { performanceNotes } from '../../src/score/midi-performance.js';
+import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
+
+function playedPorts(bytes: Uint8Array, pitch: number) {
+  const state = parseMidiPerformance(bytes), result: number[] = [];
+  for (const track of state.tracks) {
+    let port = 0;
+    for (const event of track.events) {
+      if (event.kind === 'meta' && event.metaType === 0x21) port = Buffer.from(event.dataBase64, 'base64')[0]!;
+      if (event.kind === 'channel' && (event.status & 0xf0) === 0x90 && event.data[1]! > 0 && event.data[0] === pitch) result.push(port);
+    }
+  }
+  return result;
+}
 
 const destination = () => createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 2, meter: { beats: 3, beatType: 4 } });
 const target = { partId: 'P1', measureIndex: 0, offset: '1', voice: '1', staff: 1 };
@@ -347,7 +359,7 @@ test('pasting into a sixteen-track MIDI source preserves its original channel st
   assert.equal(notes.length, 17); assert.ok(notes.every(note => note.channel === 1));
 });
 
-test('a real MIDI destination port change still rejects part-routed export', async () => {
+test('part-routed export follows a MIDI destination port change', async () => {
   const { exportScoreMidi } = await import('../../src/score/midi-export.js');
   const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [[
     { type: 'portPrefix', deltaTime: 0, port: 3 }, { type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 90 }, { type: 'noteOff', deltaTime: 480, channel: 0, noteNumber: 60, velocity: 64 },
@@ -356,7 +368,7 @@ test('a real MIDI destination port change still rejects part-routed export', asy
   const dest = (await importMidiScore(bytes, { title: 'Target' })).document, editor = createScoreEditor(dest);
   const source = (await importClipScore([{ pitch: 64, startTime: 0, duration: 0.5 }], { title: 'Source' })).document, id = inspectScoreDocument(source).notes.find(note => note.kind === 'pitched')!.id;
   const pasted = editor.pasteClipboard(createScoreEditor(source).prepareClipboard([id], id, 0).text, { ...target, offset: '1' }, undefined, 0).document;
-  await assert.rejects(exportScoreMidi(pasted), /changes port over time/u);
+  assert.deepEqual(playedPorts(await exportScoreMidi(pasted), 64), [4]);
 });
 
 test('merging a source preserves original MIDI control order before a simultaneous pasted note', async () => {
@@ -375,7 +387,7 @@ test('merging a source preserves original MIDI control order before a simultaneo
   assert.ok(name >= 0 && name < port && port < program && program < pedal && pedal < original && original < pasted);
 });
 
-test('a target track changing ports on another channel, SysEx, or a trailing prefix rejects export', async () => {
+test('pasted notes follow ports changed before another channel, SysEx, or a trailing prefix', async () => {
   const { exportScoreMidi } = await import('../../src/score/midi-export.js');
   const source = (await importClipScore([{ pitch: 64, startTime: 0, duration: 1 }], { title: 'Source' })).document;
   const id = inspectScoreDocument(source).notes.find(note => note.kind === 'pitched')!.id;
@@ -397,7 +409,7 @@ test('a target track changing ports on another channel, SysEx, or a trailing pre
     if (!dest.midi) throw new Error('Expected MIDI source.');
     const partId = dest.midi.parts.find(part => part.channel === 1)!.partId;
     const editor = createScoreEditor(dest), result = editor.pasteClipboard(text, { partId, measureIndex: 0, offset: '2', voice: '1', staff: 1 }, undefined, 0).document;
-    await assert.rejects(exportScoreMidi(result), /changes port over time/u);
+    assert.deepEqual(playedPorts(await exportScoreMidi(result), 64), [4]);
   }
 });
 
@@ -415,7 +427,7 @@ test('port changes before the first source note still protect an earlier pasted 
   const source = (await importClipScore([{ pitch: 64, startTime: 0, duration: 0.5 }], { title: 'Source' })).document;
   const id = inspectScoreDocument(source).notes.find(note => note.kind === 'pitched')!.id, text = createScoreEditor(source).prepareClipboard([id], id, 0).text;
   const result = createScoreEditor(dest).pasteClipboard(text, { ...target, offset: '3/2' }, undefined, 0).document;
-  await assert.rejects(exportScoreMidi(result), /changes port over time/u);
+  assert.deepEqual(playedPorts(await exportScoreMidi(result), 64), [4]);
 });
 
 test('multiple initial port declarations before playback use the final effective port', async () => {
@@ -455,7 +467,7 @@ test('target port reflects the full chronological state including the initial in
     ]] }));
     const dest = (await importMidiScore(bytes, { title: 'Target' })).document;
     const editor = createScoreEditor(dest), result = editor.pasteClipboard(text, { ...target, offset: '1/2' }, undefined, 0).document;
-    await assert.rejects(exportScoreMidi(result), /changes port over time/u);
+    assert.deepEqual(playedPorts(await exportScoreMidi(result), 64), [prefix[0]!.type === 'portPrefix' ? 3 : 0]);
   }
   const stable = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 480 }, tracks: [[
     { type: 'portPrefix', deltaTime: 0, port: 3 }, { type: 'portPrefix', deltaTime: 480, port: 4 }, { type: 'portPrefix', deltaTime: 0, port: 3 },

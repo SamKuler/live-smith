@@ -5,11 +5,13 @@ import type { IndexedScoreNote } from './index.js';
 import type { Instrument, SourceEvent, TimedEvent } from './midi-export.js';
 import { child } from './xml.js';
 import { ScoreError } from './types.js';
+import { uiMessage } from '../i18n/ui-message.js';
 import { yieldToHost } from '../runtime/host.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
+export interface SourceNoteState { instrument: Instrument; velocity: number; explicitVelocity: boolean }
 export interface SourceTimeline {
-  notes: Map<string, { instrument: Instrument; velocity: number }>;
+  notes: Map<string, SourceNoteState>;
   controls: SourceEvent[];
   restore(at: Fraction, intervalIndex?:number): { event: MidiEvent; instrumentId: string }[];
 }
@@ -26,7 +28,7 @@ function initialEvent(key: string): MidiEvent {
 export async function resolveSourceTimeline(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], pass: number,
   applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal?: AbortSignal, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number} = note => ({at:new Fraction(note.view.at),intervalIndex:0})): Promise<SourceTimeline> {
   const current = new Map(declarations.map(value => [value.id, value]));
-  const resolved = new Map<string, { instrument: Instrument; velocity: number }>(), controls: SourceEvent[] = [];
+  const resolved = new Map<string, SourceNoteState>(), controls: SourceEvent[] = [];
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: 80, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
   const applicable = events.filter(event => !event.pass || event.pass.includes(pass));
@@ -56,7 +58,7 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
     const value = id ? current.get(id) : current.values().next().value;
     if (!value) fail('A note references an unknown playback instrument.');
     const local = staffDynamics.get(note.view.staff), dynamic = local && local.sequence > globalDynamic.sequence ? local : globalDynamic;
-    resolved.set(note.view.id, { instrument: value!, velocity: dynamic.value });
+    resolved.set(note.view.id, { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0 });
     if (++work % 256 === 0) await yieldToHost(signal);
   }
   while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal); }
@@ -82,7 +84,7 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
 
 /** Track boundaries do not isolate channel state. Shared routes must express
  * the same effective program and controllers at every playback time. */
-export async function validateSharedChannels(timed: TimedEvent[], declarations: Map<string, Instrument[]>, signal?: AbortSignal): Promise<void> {
+export async function validateSharedChannels(timed: TimedEvent[], declarations: Map<string, Instrument[]>, signal?: AbortSignal, partLabel: (id: string) => string = id => id): Promise<void> {
   const owners = new Map<string, Set<string>>(), ports = new Map<string, number>();
   for (const [part, values] of declarations) {
     ports.set(part, values[0]!.port);
@@ -92,22 +94,22 @@ export async function validateSharedChannels(timed: TimedEvent[], declarations: 
   }
   // Include routes introduced by explicit playback instrument changes.
   for (const value of timed) if ('channel' in value.event && value.instrumentId) {
-    const key = `${ports.get(value.part)}:${value.event.channel}`, parts = owners.get(key) ?? new Set<string>(); parts.add(JSON.stringify([value.part, value.instrumentId])); owners.set(key, parts);
+    const key = `${value.port ?? ports.get(value.part)}:${value.event.channel}`, parts = owners.get(key) ?? new Set<string>(); parts.add(JSON.stringify([value.part, value.instrumentId])); owners.set(key, parts);
   }
   const shared = new Map([...owners].filter(([, parts]) => parts.size > 1));
   if (!shared.size) return;
   const states = new Map<string, Map<string, Map<string, number>>>();
-  const events = timed.filter(value => value.event.type === 'programChange' || value.event.type === 'controller').sort((a, b) => a.at.compare(b.at));
+  const events = timed.filter(value => value.event.type === 'programChange' || value.event.type === 'controller').sort((a, b) => a.at.compare(b.at) || (a.traversal ?? 0) - (b.traversal ?? 0) || (a.phase ?? 0) - (b.phase ?? 0));
   for (const [route, parts] of shared) states.set(route, new Map([...parts].map(part => [part, new Map([['program', 0], ['cc:0', 0], ['cc:32', 0], ['cc:7', 100], ['cc:10', 64], ['cc:64', 0], ['cc:66', 0], ['cc:67', 0]])])));
   let work = 0;
   for (let first = 0; first < events.length;) {
     let last = first;
     const changed = new Set<string>();
     const transitions = new Map<string, Map<string, Map<string, number[]>>>();
-    while (last < events.length && events[last]!.at.equals(events[first]!.at)) {
+    while (last < events.length && events[last]!.at.equals(events[first]!.at) && (events[last]!.traversal ?? 0) === (events[first]!.traversal ?? 0) && (events[last]!.phase ?? 0) === (events[first]!.phase ?? 0)) {
       const value = events[last++]!, event = value.event;
       if (event.type !== 'programChange' && event.type !== 'controller') continue;
-      const route = `${ports.get(value.part)}:${event.channel}`, parts = states.get(route);
+      const route = `${value.port ?? ports.get(value.part)}:${event.channel}`, parts = states.get(route);
       if (parts) {
         const owner = JSON.stringify([value.part, value.instrumentId]);
         const field = event.type === 'programChange' ? 'program' : `cc:${event.controllerType}`, amount = event.type === 'programChange' ? event.programNumber : event.value;
@@ -122,7 +124,10 @@ export async function validateSharedChannels(timed: TimedEvent[], declarations: 
     for (const route of changed) {
       for (const paths of transitions.get(route)!.values()) {
         const signatures = new Set([...paths.values()].map(path => JSON.stringify(path)));
-        if (signatures.size > 1) fail('Playback instruments sharing a MIDI routing have conflicting shared MIDI channel state transitions.');
+        if (signatures.size > 1) throw new ScoreError('unsupported-musicxml', uiMessage('Parts {parts} have conflicting shared MIDI channel state transitions on port {port}, channel {channel}, at beat {beat}.', {
+          parts: [...new Set([...paths.keys()].map(owner => { const [part, instrument] = JSON.parse(owner) as [string, string]; return `${partLabel(part)} (${part}, ${instrument})`; }))].join(', '),
+          port: Number(route.split(':')[0]) + 1, channel: Number(route.split(':')[1]) + 1, beat: events[first]!.at.toFraction(),
+        }));
       }
       const parts = [...states.get(route)!.values()], reference = parts[0]!;
       if (parts.slice(1).some(state => new Set([...reference.keys(), ...state.keys()]).size !== reference.size || [...reference].some(([key, value]) => state.get(key) !== value))) fail('Playback instruments sharing a MIDI routing have conflicting shared MIDI channel state.');

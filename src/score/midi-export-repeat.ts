@@ -1,3 +1,4 @@
+import { unsupportedPlayback } from './playback-diagnostic.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import { childElements, child } from './xml.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
@@ -18,6 +19,7 @@ export function playbackIntervals(timeline: MeasureTimeline, signal?: AbortSigna
     if (!mark) continue;
     const repeat = child(barline, 'repeat'), ending = child(barline, 'ending');
     if (repeat) {
+        if (repeat.hasAttribute('after-jump')) unsupported(unsupportedPlayback(measure, uiMessage('repeats after a jump')));
       const location = barline.getAttribute('location') ?? 'right';
       if (repeat.getAttribute('direction') === 'forward') {
         if (location !== 'left') unsupported('MIDI export requires forward repeats at the start of a measure.');
@@ -27,7 +29,6 @@ export function playbackIntervals(timeline: MeasureTimeline, signal?: AbortSigna
         const times = Number(repeat.getAttribute('times') ?? '2');
         if (!Number.isSafeInteger(times) || times < 1 || times > 100000) unsupported('Repeat count exceeds the MIDI playback duration budget.');
         if (mark.times !== undefined && mark.times !== times) unsupported(uiMessage('Part {part}, measure {measure} has a conflicting repeat count at shared beat {beat}.',{part:measure.partId,measure:measure.measureIndex+1,beat:at.toFraction()}));
-        if (repeat.hasAttribute('after-jump')) unsupported('MIDI export does not yet interpret repeats after a playback jump.');
         mark.times = times;
       }
     }

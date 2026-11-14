@@ -47,8 +47,14 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
     }
   }
   const bound = new Set(score.bindings.map(binding => binding.noteId));
-  for (const note of await projectXmlPlayback(score, partId, bound, signal)) add({
-    id: identity('xml', note.source.view.id), pitch: note.pitch!, startTime: clipFractionNumber(note.start.add(origin)),
+  const projected = await projectXmlPlayback(score, partId, bound, signal), consumedSources = new Set<string>();
+  for (const note of projected) {
+    if (!note.sourceComplete) fail('The score contains an ambiguous tie source. Export MIDI to preserve its playback.');
+    if ([...note.sourceNoteIds].some(id => consumedSources.has(id))) fail('Repeated XML playback has multiple occurrences of one source note. Export MIDI to use the expanded performance.');
+    for (const id of note.sourceNoteIds) consumedSources.add(id);
+  }
+  for (const note of projected) add({
+    id: identity('xml', note.logicalId), pitch: note.pitch!, startTime: clipFractionNumber(note.start.add(origin)),
     duration: clipFractionNumber(note.end.sub(note.start)), velocity: note.velocity, releaseVelocity: note.release, selected: false,
   });
   return result;

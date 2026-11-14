@@ -270,7 +270,7 @@ function* parseTrack(
     index, channels: [], durationTicks: 0, durationBeats: 0,
     eventCount: 0, unmatchedNoteOffCount: 0, unfinishedNoteCount: 0, notes: [], events: [],
   };
-  let tick = 0;
+  let tick = 0, port = 0;
   let activeCount = 0;
   let runningStatus: number | undefined;
   let ended = false;
@@ -303,7 +303,7 @@ function* parseTrack(
         data: type === 0xc0 || type === 0xd0 ? [first] : [first, second] });
       channels.add(channel);
       if (type === 0x80 || type === 0x90) {
-        const key = (channel - 1) * 128 + first;
+        const key = port * 2048 + (channel - 1) * 128 + first;
         if (type === 0x90 && second > 0) {
           if (++state.noteCount > state.noteLimit || ++activeCount > state.noteLimit) throw invalidMidi();
           const note: StandardMidiNote = {
@@ -352,6 +352,7 @@ function* parseTrack(
         break;
       }
       const event = parseMeta(metaType, data, position, state);
+      if (event.type === "midi_port") port = event.port;
       if (event.type === "text" && event.textKind === "track_name" && track.name === undefined) {
         track.name = event.text;
       }

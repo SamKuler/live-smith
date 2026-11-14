@@ -83,7 +83,13 @@ export async function startInteractiveWindowBridge(options: {
         response.end(Buffer.from(file.bytes)); return;
       }
       response.writeHead(404).end();
-    })().catch(() => { if (!response.headersSent) response.writeHead(400); response.end(); });
+    })().catch(error => {
+      if (response.destroyed) return;
+      if (!response.headersSent) {
+        response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        response.end(JSON.stringify({ error: scoreWindowError(error instanceof ToolScoreOperationError ? error.reason : error) }));
+      } else response.end();
+    });
   });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: TOOL_RPC_BYTES + TOOL_RPC_ENVELOPE_BYTES });
   const close = () => closing ??= (async () => {

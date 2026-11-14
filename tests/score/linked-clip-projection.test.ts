@@ -24,3 +24,44 @@ test('target part excludes other parts and rejects actual source ID collisions',
   target.endpointResiduals[0]!.sourceId = encoded;
   await assert.rejects(projectLinkedClip(score, target.id, 'P2'), /identity conflicts/);
 });
+
+test('shared continuation across pass-specific starts has no unique linked source inverse', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { importScoreDocument } = await import('../../src/score/document.js');
+  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
+  const score = scorePerformanceView(importScoreDocument(readFileSync(new URL('./support/midi-export/pass-ties.musicxml', import.meta.url), 'utf8')));
+  score.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] }); score.defaults = [{ partId: 'P', groupId: 'target' }];
+  await assert.rejects(projectLinkedClip(score, 'target', 'P'), /multiple occurrences.*Export MIDI/u);
+});
+test('a tied event in the second ending is written once with its complete identity', async () => {
+  const { importScoreDocument } = await import('../../src/score/document.js');
+  const { scorePerformanceView } = await import('../../src/score/performance-groups.js');
+  const score = scorePerformanceView(importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><barline location="left"><repeat direction="forward"/></barline><note><rest/><duration>1</duration></note></measure><measure number="2"><barline location="left"><ending number="1" type="start"/></barline><note><rest/><duration>1</duration></note><barline location="right"><ending number="1" type="stop"/><repeat direction="backward"/></barline></measure><measure number="3"><barline location="left"><ending number="2" type="start"/></barline><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/></note><note id="tail"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="stop"/></note><barline><ending number="2" type="stop"/></barline></measure></part></score-partwise>'));
+  score.groups.push({ id: 'target', kind: 'clip', sources: [], sourceOrigin: '0', endpointResiduals: [] }); score.defaults = [{ partId: 'P', groupId: 'target' }];
+  const result = await projectLinkedClip(score, 'target', 'P');
+  assert.equal(result.length, 1); assert.deepEqual([result[0]!.pitch, result[0]!.startTime, result[0]!.duration], [60, 3, 2]);
+  assert.equal(result[0]!.id, `ls-score-xml-v1:${Buffer.from(JSON.stringify('head')).toString('base64url')}`);
+});
+
+test('ending jumps keep complete tie sources shared across all effective silent alternatives', async () => {
+  const { sourceContextScore } = await import('./support/playback-source-context.js');
+  for (const mode of ['none', 'note', 'rounded', 'direction', 'pass', 'cue'] as const) await assert.rejects(projectLinkedClip(sourceContextScore(mode), 'target', 'P'), /multiple occurrences.*Export MIDI/u, mode);
+});
+test('linked playback rejects uncertain complete ownership while independent sounding sources remain writable', async () => {
+  const { sourceContextScore } = await import('./support/playback-source-context.js');
+  await assert.rejects(projectLinkedClip(sourceContextScore('conditional-direction'), 'target', 'P'), /ambiguous tie source.*Export MIDI/u);
+  const independent = await projectLinkedClip(sourceContextScore('independent'), 'target', 'P');
+  assert.deepEqual(independent.map(note => [note.pitch, note.startTime, note.duration]), [[60, 4, 4], [60, 12, 4]]);
+  assert.equal(new Set(independent.map(note => note.id)).size, 2);
+});
+
+test('a singleton continuation with a missing source boundary is not a complete linked source', async () => {
+  const { sourceContextScore } = await import('./support/playback-source-context.js');
+  const { parseMusicXml, serializeMusicXml, child } = await import('../../src/score/xml.js');
+  const { projectXmlPlayback } = await import('../../src/score/midi-export.js');
+  const score = sourceContextScore('none'), xml = parseMusicXml(score.xml), head = xml.getElementById('b')!;
+  head.replaceChild(xml.createElement('rest'), child(head, 'pitch')!); head.removeChild(child(head, 'tie')!); score.xml = serializeMusicXml(xml);
+  const played = await projectXmlPlayback(score, 'P', new Set());
+  assert.deepEqual(played.map(note => [note.start.toFraction(), note.end.toFraction(), [...note.sourceNoteIds], note.sourceComplete]), [['12', '16', ['c'], false]]);
+  await assert.rejects(projectLinkedClip(score, 'target', 'P'), /ambiguous tie source.*Export MIDI/u);
+});
