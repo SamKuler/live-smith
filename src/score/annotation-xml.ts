@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
-import type { Document, Element, Node } from '@xmldom/xmldom';
-import { child, childElements, appendElement } from './xml.js';
+import type { Document, Element } from '@xmldom/xmldom';
+import { child, childElements, appendElement, replaceText, orderedChild } from './xml.js';
 import { indexMusicXml, contextAt, type IndexedScoreMeasure } from './index.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { decimalText, rational } from './rhythm-time.js';
@@ -25,34 +25,7 @@ export function newAnnotationId(document: Document): string {
   return id;
 }
 export function identify(element: Element): Element { element.setAttribute('id', newAnnotationId(element.ownerDocument!)); return element; }
-/** Text edits retain comments, processing instructions and foreign payload in the same leaf. */
-export function replaceText(element: Element, value: string): void {
-  const text: Node[] = [];
-  for (let node = element.firstChild; node; node = node.nextSibling)
-    if (node.nodeType === 3 || node.nodeType === 4)
-      text.push(node);
-  if (text.map(node => node.nodeValue ?? '').join('') === value)
-    return;
-  if (text.length) {
-    if (text[0]!.nodeType === 4)
-      element.replaceChild(element.ownerDocument!.createTextNode(value), text[0]!);
-    else text[0]!.nodeValue = value;
-    for (const node of text.slice(1))
-      element.removeChild(node);
-  }
-  else
-    element.insertBefore(element.ownerDocument!.createTextNode(value), element.firstChild);
-}
-export function orderedChild(parent: Element, name: string, order: readonly string[]): Element {
-  const existing = child(parent, name);
-  if (existing)
-    return existing;
-  const before = childElements(parent).find(value => value.namespaceURI === parent.namespaceURI && order.indexOf(value.localName!) > order.indexOf(name));
-  const added = appendElement(parent, name);
-  if (before)
-    parent.insertBefore(added, before);
-  return added;
-}
+export { replaceText, orderedChild } from './xml.js';
 export const directionOrder = ['direction-type', 'offset', 'footnote', 'level', 'voice', 'staff', 'sound', 'listening'];
 export const harmonyOrder = ['root', 'numeral', 'function', 'kind', 'inversion', 'bass', 'degree', 'frame', 'offset', 'footnote', 'level', 'staff'];
 export function setPlacement(element: Element, value: Placement | null): void { if (value === null)

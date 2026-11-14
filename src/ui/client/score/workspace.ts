@@ -1,3 +1,4 @@
+import { createPartProperties } from './part-properties.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
 import { noteValueLabel, scorePartLabel } from './labels.js';
@@ -102,9 +103,9 @@ export function createScoreWorkspace(options: {
   const canvas = options.canvas(select, { transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag } });
   toolbar.append(heading);
   if (options.toolbar) toolbar.append(options.toolbar);
-  const move = button('Move…'), copy = button('Copy to…');
+  const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
-  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -122,6 +123,7 @@ export function createScoreWorkspace(options: {
   let selection: ViewSelection = { kind: 'notes', ids: new Set() };
   const selectedIds = () => selection.kind === 'notes' ? selection.ids : new Set<string>();
   const selectedAnchor = () => selection.kind === 'notes' ? selection.anchor : undefined;
+  let partForm: ReturnType<typeof createPartProperties> | undefined, partRevision = state.document.revision, partIntent = 0, partStale = false;
   let annotationForm: ReturnType<typeof createAnnotationProperties> | undefined, annotationRevision = state.document.revision;
   let annotationIntent = 0, pickingEndpoint = false, annotationStale = false, revealAnnotation: string | undefined;
   let annotationPrior: ViewPosition | undefined, translatePicker: (() => void) | undefined;
@@ -185,7 +187,7 @@ export function createScoreWorkspace(options: {
     undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    const annotationsActive = !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
+    const annotationsActive = !!partForm || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
     properties.hidden = !annotationsActive && !entering && !notes.length;
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -236,11 +238,12 @@ export function createScoreWorkspace(options: {
     cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
-    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    partsButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
+    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
-      if (!positionDirty) syncPositionFields();
+      syncPositionFields(!positionDirty);
       const unit = positionBeatType(indexed, cursor), caption = beatField.querySelector('span')!;
       caption.dataset.label = unit ? 'Beat (1/{unit})' : 'Quarter beat'; caption.textContent = t(caption.dataset.label, { unit: String(unit) });
     }
@@ -251,15 +254,19 @@ export function createScoreWorkspace(options: {
     snap.select.value = snapValue;
     transformDraft?.form.setBusy(busy || readOnly || !!historyPending);
     annotationForm?.setBusy(busy || readOnly || !!historyPending);
+    partForm?.setBusy(busy || readOnly || !!historyPending);
     element.setAttribute('aria-busy', String(busy));
   }
-  function syncPositionFields() {
+  function syncPositionFields(syncValues = true) {
     if (!cursor) return;
+    const previous = part.value;
     const identities = index.parts.map(value => value.id).join('\u0000');
     if (part.dataset.parts !== identities) {
       part.dataset.parts = identities;
       part.replaceChildren(...index.parts.map(value => { const option = document.createElement('option'); option.value = value.id; option.textContent = value.name; return option; }));
     }
+    for (const option of part.options) option.textContent = scorePartLabel(index.parts, option.value);
+    if (!syncValues) { part.value = previous; return; }
     part.value = cursor.partId; measure.value = String(cursor.measureIndex + 1); voice.value = cursor.voice; staff.value = String(cursor.staff);
     staff.max = String(positionContext(indexed, cursor)?.staffCount ?? 0);
     measure.max = String(index.parts.find(value => value.id === cursor!.partId)!.measures.length + 1);
@@ -320,7 +327,7 @@ export function createScoreWorkspace(options: {
   function cancelInteractions() { canvas.cancelInteraction?.(); cancelDrag(); }
   function openTransform(mode: 'move' | 'copy') {
     const ticket = frozenTransform(mode); if (!ticket || !validTicket(ticket)) return;
-    const prior = transformDraft?.prior ?? capturePosition(); cancelInteractions(); closeTransform(); closeAnnotation();
+    const prior = transformDraft?.prior ?? capturePosition(); cancelInteractions(); closeTransform(); closeAnnotation(); closeParts();
     entering = false; entryIntent++; inputs.length = 0;
     const note = indexed.notes.get(ticket.anchorNoteId)!.view, target = notePosition(indexed, note);
     const edit: ScoreEventTransform = { type: 'transform-events', mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target };
@@ -348,7 +355,7 @@ export function createScoreWorkspace(options: {
     try { commitTransform(transformDraft.form.command(), transformDraft.ticket); } catch (reason) { showError(reason); }
   }
   function beginDrag(noteId: string, mode: 'move' | 'copy') {
-    if (entering || annotationForm || !annotationPicker.hidden || transformDraft) return;
+    if (entering || partForm || annotationForm || !annotationPicker.hidden || transformDraft) return;
     const ticket = frozenTransform(mode, noteId); if (!ticket || !validTicket(ticket)) return;
     dragTicket = ticket; dragPrior = capturePosition(); return ticket;
   }
@@ -385,7 +392,7 @@ export function createScoreWorkspace(options: {
     if (restore && previous) restorePosition(previous, false);
   }
   function openAnnotation(category: AnnotationCategory = 'words', target?: AnnotationTarget, preservePrior = false, initialVerse?: string) {
-    cancelInteractions(); closeTransform();
+    cancelInteractions(); closeTransform(); closeParts();
     const previous = preservePrior ? annotationPrior : capturePosition();
     closeAnnotation(); annotationPrior = previous; annotationRevision = state.document.revision;
     if (entering) { entering = false; entryIntent++; inputs.length = 0; }
@@ -410,7 +417,7 @@ export function createScoreWorkspace(options: {
     properties.append(annotationForm.element); render();
   }
   function chooseAnnotations(ids?: readonly string[]) {
-    cancelInteractions(); closeTransform(); closeAnnotation(); annotationPrior = capturePosition(); annotationPicker.hidden = false;
+    cancelInteractions(); closeTransform(); closeAnnotation(); closeParts(); annotationPrior = capturePosition(); annotationPicker.hidden = false;
     const select = document.createElement('select'); select.name = 'annotation-selection'; select.setAttribute('aria-label', t('Select annotation'));
     const prompt = document.createElement('option'); prompt.value = ''; prompt.textContent = t('Select annotation'); select.append(prompt);
     const candidates = annotationTargets().filter(value => !ids || ids.includes(value.id));
@@ -421,6 +428,35 @@ export function createScoreWorkspace(options: {
     translatePicker = () => { select.setAttribute('aria-label', t('Select annotation')); prompt.textContent = t('Select annotation'); for (const option of [...select.options].slice(1)) { const target = candidates[Number(option.value)]!; option.textContent = annotationLabel(target, index) + (visibility?.unrendered.includes(target.id) ? ` · ${t('Not displayed')}` : ''); } };
     select.addEventListener('change', () => { const target = select.value ? candidates[Number(select.value)] : undefined; if (!target) return; revealAnnotation = target.id; openAnnotation('words', target, true); });
     const cancel = button('Cancel'); cancel.dataset.scoreAction = 'cancel-annotation'; cancel.addEventListener('click', () => { closeAnnotation(true); render(); }); annotationPicker.append(select, cancel); render(); select.focus();
+  }
+  function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
+  function openParts(selected?: string) {
+    if (busy || readOnly || historyPending || !index.parts.length) return;
+    const target = selected ?? (selection.kind === 'annotation' ? selectedTarget()?.position.partId : (() => {
+      const ids = new Set(selectedNotes().map(note => note.partId));
+      if (ids.size === 1) return [...ids][0];
+      if (ids.size > 1) return undefined;
+      return cursor?.partId;
+    })()) ?? (index.parts.length === 1 ? index.parts[0]!.id : undefined);
+    cancelInteractions(); closeClipboard(); closeTransform(); closeAnnotation(); closeParts();
+    entering = false; entryIntent++; inputs.length = 0; partRevision = state.document.revision;
+    partForm = createPartProperties({ parts: index.parts, ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
+      onSubmit: submitParts, onCancel: () => { closeParts(); render(); canvas.element.focus({ preventScroll: true }); },
+      onReload: id => { closeParts(); openParts(id && index.parts.some(part => part.id === id) ? id : ''); partForm?.focus(); },
+    });
+    properties.append(partForm.element); render(); partForm.focus();
+  }
+  function submitParts() {
+    if (!partForm || partStale || partRevision !== state.document.revision || busy || readOnly || disposed) return;
+    const edits = partForm.edits(); if (!edits.length) return;
+    const submitted = partForm, intent = partIntent, generation = submitted.generation(), revision = partRevision;
+    const hadFocus = submitted.element.contains(document.activeElement);
+    let closedBySubmission = false;
+    void run(async () => {
+      const next = await options.actions.edit(edits, revision);
+      if (!activeOperation?.invalidated && intent === partIntent && submitted.generation() === generation && (next.document.revision === state.document.revision || next.document.revision === revision + 1)) { closedBySubmission = true; closeParts(); }
+      return next;
+    }).then(accepted => { if (accepted && closedBySubmission && intent + 1 === partIntent && !disposed && !readOnly && hadFocus && document.activeElement === document.body) canvas.element.focus({ preventScroll: true }); });
   }
   function submitAnnotation(): Promise<boolean> {
     if (!annotationForm || annotationStale || annotationRevision !== state.document.revision || busy || readOnly || disposed) return Promise.resolve(false);
@@ -453,7 +489,7 @@ export function createScoreWorkspace(options: {
     }
     if (!indexed.notes.has(hit.noteId)) return;
     if (pickingEndpoint && annotationForm && !annotationStale) { annotationForm.pick(indexed.notes.get(hit.noteId)!.view); render(); return; }
-    closeTransform(); closeAnnotation();
+    closeTransform(); closeAnnotation(); closeParts();
     const selected = new Set(selectedIds()), anchor = selectedAnchor();
     if (hit.range && anchor) {
       const ordered = orderedNotes().map(note => note.id), from = ordered.indexOf(anchor), to = ordered.indexOf(hit.noteId);
@@ -525,6 +561,7 @@ export function createScoreWorkspace(options: {
     state = next;
     if (!activeOperation) historyRevision = state.document.revision;
     if ((advanced || replaced) && !annotationPicker.hidden) { annotationPicker.hidden = true; annotationPicker.replaceChildren(); translatePicker = undefined; annotationPrior = undefined; }
+    if ((advanced || replaced) && partForm) { partStale = true; partForm.invalidate(); }
     if ((advanced || replaced) && annotationForm) { annotationStale = true; pickingEndpoint = false; annotationForm.invalidate(); }
     const keepDraft = annotationForm && annotationSubmission?.form === annotationForm && annotationForm.generation() !== annotationSubmission.generation;
     if (next.edit) {
@@ -572,6 +609,7 @@ export function createScoreWorkspace(options: {
     });
   }
   function toggleEntry(value = !entering) {
+    closeParts();
     if (readOnly || disposed || (value && (busy || historyPending))) return;
     if (value && !inputPosition()) return;
     cancelInteractions(); closeTransform(); closeAnnotation(); entering = value; entryIntent++; inputs.length = 0;
@@ -659,6 +697,7 @@ export function createScoreWorkspace(options: {
     }
   }
   function acceptPaste(read: Promise<string | undefined>) {
+    closeParts();
     const clipboard = options.actions.clipboard;
     if (!clipboard || busy || readOnly || disposed || historyPending) return;
     const intent = ++clipboardIntent, revision = state.document.revision, destination = cursor ? { ...cursor } : undefined, focus = pasteFocus(undefined);
@@ -753,6 +792,7 @@ export function createScoreWorkspace(options: {
     if (type === 'paste') { const text = event.clipboardData?.getData('text/plain') ?? ''; if (!isScoreClipboard(text)) return; event.preventDefault(); acceptPaste(Promise.resolve(text)); }
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
+  partsButton.addEventListener('click', () => openParts());
   move.addEventListener('click', () => openTransform('move')); copy.addEventListener('click', () => openTransform('copy'));
   addAnnotation.addEventListener('click', () => { openAnnotation(); annotationForm?.focus(); });
   chooseAnnotation.addEventListener('click', () => chooseAnnotations());
@@ -769,7 +809,7 @@ export function createScoreWorkspace(options: {
   });
   function history(direction: 'undo' | 'redo') {
     if (historyPending || readOnly || disposed) return;
-    cancelInteractions(); closeTransform(true); closeAnnotation(); inputs.length = 0;
+    closeParts(); cancelInteractions(); closeTransform(true); closeAnnotation(); inputs.length = 0;
     historyPending = (async () => {
       await draining; await mutation;
       if (disposed || readOnly || !(direction === 'undo' ? state.canUndo : state.canRedo)) return;
@@ -779,6 +819,7 @@ export function createScoreWorkspace(options: {
   }
   inputMode.addEventListener('change', () => { preferredMode = inputMode.value as ScoreNoteInput['kind']; refreshControls(); });
   function submitInput() {
+    if (partForm) { submitParts(); return; }
     if (transformDraft) { submitTransform(); return; }
     if (annotationForm) { submitAnnotation(); return; }
     if (apply.disabled || disposed) return;
@@ -819,7 +860,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
+    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (partForm || dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (partForm) { closeParts(); canvas.element.focus({ preventScroll: true }); } else if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
@@ -847,7 +888,7 @@ export function createScoreWorkspace(options: {
     }
     if (busy || readOnly || disposed) return;
     if (modifier && event.key.toLowerCase() === 'a') {
-      event.preventDefault(); closeTransform(); closeAnnotation(); selection = { kind: 'notes', ids: new Set(orderedNotes().map(note => note.id)) }; render();
+      event.preventDefault(); closeParts(); closeTransform(); closeAnnotation(); selection = { kind: 'notes', ids: new Set(orderedNotes().map(note => note.id)) }; render();
     } else if (transformDraft) return;
     else if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); deleteSelection(); }
     else if (event.key === 'Escape') { if (annotationForm || !annotationPicker.hidden) closeAnnotation(true); else selection = { kind: 'notes', ids: new Set() }; render(); }
@@ -861,17 +902,17 @@ export function createScoreWorkspace(options: {
   render();
   return {
     element, update, showError, clearError,
-    cancelAnnotationDraft() { closeClipboard(); cancelInteractions(); closeTransform(true); closeAnnotation(true); render(); },
-    setReadOnly(value: boolean) { readOnly = value; if (value) { closeClipboard(); cancelInteractions(); closeTransform(); inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
+    cancelAnnotationDraft() { closeParts(); closeClipboard(); cancelInteractions(); closeTransform(true); closeAnnotation(true); render(); },
+    setReadOnly(value: boolean) { readOnly = value; if (value) { closeParts(); closeClipboard(); cancelInteractions(); closeTransform(); inputs.length = 0; closeAnnotation(); render(); } else refreshControls(); },
     whenIdle,
     selection: () => [...selectedIds()],
     translate() {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
-      editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); translatePicker?.();
+      editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); partForm?.translate(); translatePicker?.();
       for (const node of [undo, redo]) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.title = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();
     },
-    dispose() { disposed = true; clearTimeout(clipboardFeedbackTimer); closeClipboard(); cancelInteractions(); closeTransform(); closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; clearTimeout(clipboardFeedbackTimer); closeParts(); closeClipboard(); cancelInteractions(); closeTransform(); closeAnnotation(); editMenu.dispose(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
   };
 }

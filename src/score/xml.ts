@@ -27,6 +27,41 @@ export function setChildText(parent: Element, name: string, value: string): void
   ensureElement(parent, name).textContent = value;
 }
 
+/** Text edits retain comments, processing instructions and foreign payload in the same leaf. */
+export function replaceText(element: Element, value: string): void {
+  const text: Node[] = [];
+  for (let node = element.firstChild; node; node = node.nextSibling)
+    if (node.nodeType === 3 || node.nodeType === 4)
+      text.push(node);
+  if (text.map(node => node.nodeValue ?? '').join('') === value)
+    return;
+  if (text.length) {
+    if (text[0]!.nodeType === 4)
+      element.replaceChild(element.ownerDocument!.createTextNode(value), text[0]!);
+    else text[0]!.nodeValue = value;
+    for (const node of text.slice(1))
+      element.removeChild(node);
+  }
+  else
+    element.insertBefore(element.ownerDocument!.createTextNode(value), element.firstChild);
+}
+export function orderedChild(parent: Element, name: string, order: readonly string[]): Element {
+  const existing = child(parent, name);
+  if (existing)
+    return existing;
+  const before = childElements(parent).find(value => value.namespaceURI === parent.namespaceURI && order.indexOf(value.localName!) > order.indexOf(name));
+  const added = appendElement(parent, name);
+  if (before)
+    parent.insertBefore(added, before);
+  return added;
+}
+export function directText(element: Element): string {
+  let value = '';
+  for (let node = element.firstChild; node; node = node.nextSibling)
+    if (node.nodeType === 3 || node.nodeType === 4) value += node.nodeValue ?? '';
+  return value;
+}
+
 const idReferences = new Set(['part', 'instrument', 'midi-device', 'midi-instrument', 'play', 'instrument-change', 'instrument-link']);
 export function definesStandardXmlId(element: Element): boolean { return !element.namespaceURI && !idReferences.has(element.localName!); }
 export function definesXmlId(element: Element): boolean {

@@ -195,7 +195,7 @@ export async function createScoreWindowState(options: {
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits']); selected(input);
             const result = editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number);
-            edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
+            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {

@@ -1,7 +1,7 @@
 import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
-import { child, childElements, childText } from './xml.js';
+import { child, childElements, childText, directText } from './xml.js';
 import { ScoreError, SCORE_ARTICULATIONS, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -113,15 +113,19 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
   const partList = child(root, 'part-list');
   if (!partList) throw new ScoreError('invalid-musicxml', 'MusicXML requires a part list.');
   const declarations = childElements(partList, 'score-part');
-  const declared = new Map(declarations.map(part => [part.getAttribute('id'), childText(part, 'part-name') ?? '']));
+  const declared = new Map(declarations.map(part => [part.getAttribute('id'), part]));
   if (declared.size !== declarations.length || declared.has(null) || declared.has('')) throw new ScoreError('invalid-musicxml', 'MusicXML part IDs must be unique and nonempty.');
   const work = child(root, 'work');
   const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [], annotations: [], directions: [] };
   const indexed = new Map<string, IndexedScoreNote>(), measures: IndexedScoreMeasure[] = [];
+  const seenParts = new Set<string>();
   for (const part of childElements(root, 'part')) {
     const id = part.getAttribute('id');
-    if (!id || !declared.has(id)) throw new ScoreError('invalid-musicxml', 'Each MusicXML part must match its part list entry.');
-    const result: ScoreIndex['parts'][number] = { id, name: declared.get(id)!, measures: [] }; view.parts.push(result);
+    if (!id || !declared.has(id) || seenParts.has(id)) throw new ScoreError('invalid-musicxml', 'Each MusicXML part must match its part list entry.');
+    seenParts.add(id);
+    const declaration = declared.get(id)!;
+    const name = child(declaration, 'part-name'), abbreviation = child(declaration, 'part-abbreviation');
+    const result: ScoreIndex['parts'][number] = { id, name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
     const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, { chromatic: number; diatonic?: number }>();

@@ -1,3 +1,4 @@
+import { applyStructureEdit, isStructureEdit } from './structure.js';
 import { parseScoreEdits } from './commands.js';
 import { prepareScoreClipboard, selectScoreClipboard } from './clipboard-fragment.js';
 import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
@@ -13,7 +14,7 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { scoreDocumentView } from './document.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScorePosition } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreEditResultWithFeedback, type ScorePosition, type ScoreStructureEdit } from './types.js';
 
 /** Each accepted command batch is one reversible edit with a monotonic revision. */
 export function createScoreEditor(initial: ScoreDocument) {
@@ -48,10 +49,13 @@ export function createScoreEditor(initial: ScoreDocument) {
           : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
       });
       const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, new Map(working.defaults.map(value => [value.partId, value.groupId])));
+      let hasFeedback = false;
       let annotationSelection: string | undefined;
       const removedNoteIds = new Set<string>();
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of parseScoreEdits(edits)) {
+        if (isStructureEdit(edit)) { applyStructureEdit(next, edit); continue; }
+        hasFeedback = true;
         annotationSelection = undefined;
         if (isAnnotationEdit(edit)) {
           const feedback = applyAnnotationEdit(next, edit); annotationSelection = feedback.annotationSelection;
@@ -82,7 +86,13 @@ export function createScoreEditor(initial: ScoreDocument) {
         history.push(score); future.length = 0;
         score = { ...candidate, revision };
       }
-      return { document: snapshot(), selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) };
+      return { document: snapshot(), ...(hasFeedback ? { selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+  }
+  function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], expectedRevision: number): ScoreEditResultWithFeedback;
+  function apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult;
+  function apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
+    current(expectedRevision);
+    return applyEdits(edits);
   }
   return {
     snapshot,
@@ -93,7 +103,7 @@ export function createScoreEditor(initial: ScoreDocument) {
       current(expectedRevision);
       return prepareScoreClipboard(score, noteIds, anchorNoteId);
     },
-    pasteClipboard(text: string, target: ScorePosition, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResult {
+    pasteClipboard(text: string, target: ScorePosition, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResultWithFeedback {
       current(expectedRevision);
       const next = parseMusicXml(score.xml), working = scorePerformanceView(score);
       const feedback = pasteScoreFragment(next, working, text, target, lanes);
@@ -102,17 +112,14 @@ export function createScoreEditor(initial: ScoreDocument) {
       history.push(score); future.length = 0; score = { ...candidate, revision };
       return { document: snapshot(), ...feedback };
     },
-    cutClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number): ScoreEditResult {
+    cutClipboard(noteIds: readonly string[], anchorNoteId: string, expectedRevision: number): ScoreEditResultWithFeedback {
       current(expectedRevision);
       const { selection } = selectScoreClipboard(score, noteIds, anchorNoteId);
       const edits: ScoreEdit[] = selection.events.filter(event => event[0]!.view.kind !== 'rest' || noteIds.includes(event[0]!.view.id)).map(event => ({ type: 'delete-note', noteId: event[0]!.view.id }));
       const result = applyEdits(edits);
       return { ...result, selection: [] };
     },
-    apply(edits: readonly ScoreEdit[], expectedRevision: number): ScoreEditResult {
-      current(expectedRevision);
-      return applyEdits(edits);
-    },
+    apply,
     undo: (expectedRevision: number) => restore(history, future, expectedRevision),
     redo: (expectedRevision: number) => restore(future, history, expectedRevision),
   };

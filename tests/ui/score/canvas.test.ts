@@ -552,3 +552,11 @@ test('focusing an unresolved note leaves focus on the canvas rather than an unre
   assert.equal(h.dom.window.document.activeElement, h.canvas.element);
   assert.equal(h.canvas.element.scrollTop, 42); assert.equal(h.canvas.element.scrollLeft, 17);
 });
+
+test('engraving normalizes XML token group identities without changing the score', async t => {
+  const h = harness(t);
+  const original = score(note('one'), note('two'));
+  original.xml = original.xml.replace('<score-part id="P1">', '<part-group type="start" number=" ensemble&#9;A "><group-name>Ensemble</group-name><group-symbol>bracket</group-symbol></part-group><score-part id="P1">').replace('</part-list>', '<part-group type="stop" number="ensemble A"/></part-list>');
+  const xml = original.xml; await h.canvas.update(original, []);
+  assert.ok(h.globals.scoreEngines[0]!.Sheet.InstrumentalGroups.some(group => group.Name === 'Ensemble' && group.PrintName)); assert.equal(original.xml, xml);
+});

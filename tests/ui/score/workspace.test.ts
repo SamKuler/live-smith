@@ -28,7 +28,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
         const result = editor.apply(JSON.parse(JSON.stringify(edits)), revision);
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         if (failureAfterCommit) throw new Error('Reply lost');
-        return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}) } };
+        return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}) } } : {}) };
       } catch (reason) { throw new dom.window.Error((reason as Error).message); }
     },
     async history(direction, revision) { editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
@@ -1221,4 +1221,70 @@ for (const locale of ['en', 'zh-CN'] as const) test(`the complete Instrument cho
     assert.equal(document.getElementById('melody')!.querySelector('instrument')!.getAttribute('id'), 'original-instrument');
     assert.deepEqual([...document.querySelectorAll('score-instrument > instrument-name')].map(node => node.textContent), ['Original', 'Keep instrument references', '保留乐器归属']);
   }
+});
+
+test('part properties retain a multi-part draft and apply it as one undoable batch', async t => {
+  const document = createScoreDocument({ title: 'Parts', parts: [{ id: 'P1', name: 'Same', clef: 'treble' }, { id: 'P2', name: 'Same', clef: 'treble' }, { id: 'P3', name: '', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  document.xml = document.xml.replace('<score-part id="P1">', '<part-group type="start" number="1"/><score-part id="P1">').replace('<score-part id="P2">', '<part-group type="start" number="2"/><score-part id="P2">').replace('<score-part id="P3">', '<part-group type="stop" number="1"/><score-part id="P3">').replace('</part-list>', '<part-group type="stop" number="2"/></part-list>');
+  const h = harness(t, document); await h.view.whenIdle(); h.control('Parts…').click();
+  const part = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-part]')!;
+  assert.equal(part.value, ''); assert.equal(new Set([...part.options].map(option => option.textContent)).size, 4);
+  const choose = (id: string) => { part.value = id; part.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); };
+  const move = (value: string) => { const position = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-position]')!; position.value = value; position.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); };
+  choose('P3'); change(h, 'part-properties-name', 'Third'); move('0'); choose('P2'); change(h, 'part-properties-abbreviation', 'Two'); move('1');
+  choose('P3'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!.value, 'Third');
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'set-part-abbreviation', partId: 'P2', abbreviation: 'Two' }, { type: 'set-part-name', partId: 'P3', name: 'Third' }, { type: 'reorder-parts', partIds: ['P3', 'P2', 'P1'] }]);
+  assert.equal(h.view.element.querySelector('[name=part-properties-part]'), null);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).parts.map(part => part.id), ['P1', 'P2', 'P3']);
+});
+
+test('part properties preserve drafts across translation, invalidate on external revisions, and cancel with Escape', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
+  change(h, 'part-properties-name', 'Draft'); h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!.value, 'Draft');
+  h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'External' }], 0); h.view.update(h.snapshot());
+  assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.disabled, true);
+  h.view.element.querySelector<HTMLButtonElement>('[data-label="Reload part fields"]')!.click();
+  const input = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!; assert.equal(input.value, 'External');
+  input.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(h.view.element.querySelector('[name=part-properties-part]'), null); assert.equal(h.calls.length, 0);
+});
+
+test('part display resets preserve nullable abbreviation and cancellation prevents a late reply reopening fields', async t => {
+  const initial = blankScore(); initial.xml = initial.xml.replace('</part-name>', '</part-name><part-name-display><display-text>Fancy</display-text></part-name-display><part-abbreviation-display><display-text>Short</display-text></part-abbreviation-display>');
+  const h = harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
+  const name = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-name]')!, reset = h.view.element.querySelector<HTMLInputElement>('[name=part-properties-reset-abbreviation]')!;
+  assert.equal(name.readOnly, true); assert.equal(h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.disabled, true);
+  reset.checked = true; reset.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits)), [{ type: 'set-part-abbreviation', partId: 'P1', abbreviation: null, resetDisplay: true }]);
+  h.view.cancelAnnotationDraft(); release(); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector('[name=part-properties-part]'), null);
+  const result = inspectScoreDocument(h.editor.snapshot()).parts[0]!; assert.equal(result.abbreviation, null); assert.equal(result.nameDisplay, true); assert.equal(result.abbreviationDisplay, false);
+});
+
+test('invalid part order keeps the draft and can be corrected before a single accepted edit', async t => {
+  const initial = createScoreDocument({ title: 'Groups', parts: [{ id: 'P1', name: 'One', clef: 'treble' }, { id: 'P2', name: 'Two', clef: 'treble' }, { id: 'P3', name: 'Three', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  initial.xml = initial.xml.replace('<score-part id="P1">', '<part-group type="start" number="1"/><score-part id="P1">').replace('<score-part id="P3">', '<part-group type="stop" number="1"/><score-part id="P3">');
+  const h = harness(t, initial); await h.view.whenIdle(); h.control('Parts…').click();
+  const part = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-part]')!, position = h.view.element.querySelector<HTMLSelectElement>('[name=part-properties-position]')!;
+  part.value = 'P2'; part.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); position.value = '2'; position.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  const apply = h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!; apply.click(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 0); assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.hidden, false); assert.equal(position.value, '2');
+  position.value = '1'; position.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); assert.equal(apply.disabled, true);
+  assert.equal(h.calls.length, 1);
+});
+
+for (const cancelled of [false, true]) test(`part submission ${cancelled ? 'after cancellation leaves focus alone' : 'restores canvas focus on success'}`, async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Parts…').click();
+  const name = change(h, 'part-properties-name', 'Changed'); name.focus();
+  let release!: () => void; h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
+  if (cancelled) h.view.cancelAnnotationDraft();
+  release(); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 1);
+  assert.equal(h.view.element.querySelector('[name=part-properties-name]'), null);
+  assert.equal(h.dom.window.document.activeElement, cancelled ? h.dom.window.document.body : h.view.element.querySelector('[data-canvas]'));
 });

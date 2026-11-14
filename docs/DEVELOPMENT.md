@@ -195,6 +195,10 @@ await editor.saveVersion(state.workspace.document.revision);
 `edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
 编辑采用 `ScoreEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
 `redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
+`set-part-name` 与 `set-part-abbreviation` 使用分部 ID 编辑普通文字，后者接受 `null` 删除缩写；
+目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
+`reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
+纯分部结构操作的回执省略 `edit`，混合批次返回最后一个音乐或标注操作的选择反馈。
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
 返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。

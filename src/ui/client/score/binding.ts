@@ -14,6 +14,13 @@ export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; graphical
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
   const document = parseMusicXml(xml), index = indexMusicXml(document).view;
+  const groups = new Map<string, string>();
+  for (const group of Array.from(document.getElementsByTagName('part-group'))) {
+    const token = (group.getAttribute('number') ?? '1').replace(/[\x20\x09\x0d\x0a]+/g, ' ').replace(/^ | $/g, '');
+    let mapped = groups.get(token);
+    if (mapped === undefined) { mapped = String(groups.size + 1); groups.set(token, mapped); }
+    group.setAttribute('number', mapped);
+  }
   const voices = new Map<string, Map<number, string>>();
   for (const part of childElements(document.documentElement!, 'part')) {
     const forward = new Map<string, number>(), inverse = new Map<number, string>();

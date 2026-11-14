@@ -9,6 +9,8 @@ import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
 import { listScoreDrafts, readScoreDraft, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
+import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
 import { ToolScoreOperationError } from '../../../src/app/tools/interactive-scores.js';
@@ -248,4 +250,29 @@ test('private clipboard operations respect owner and frame lifetime', async t =>
   await h.call('scoreDetach', { editorId: owner.editorId });
   await assert.rejects(privateCall('clipboard_cut', params));
   await assert.rejects(privateCall('clipboard_prepare', params));
+});
+
+
+test('shared score edits preserve source identities and omit feedback for structure-only batches', async t => {
+  const h = await setup(t), source = { kind: 'midi-input', artifactRef: h.midi.id };
+  const first = await h.call('scoreOpen', { source }) as ToolScoreState;
+  const second = await h.call('scoreOpen', { source }) as ToolScoreState;
+  const before = (await readScoreDraft(h.directory, h.session.id, first.draftId)).document;
+  const ids = inspectScoreDocument(before).parts.map(part => part.id);
+  const changed = await h.call('scoreEdit', { ...selected(first), edits: [
+    { type: 'set-part-name', partId: ids[0], name: 'Lead' },
+    { type: 'set-part-abbreviation', partId: ids[0], abbreviation: 'Ld.' },
+    { type: 'reorder-parts', partIds: [...ids].reverse() },
+  ] }) as ToolScoreUpdate;
+  assert.equal(changed.edit, undefined); assert.equal(changed.workspace.document.revision, 1);
+  assert.deepEqual(inspectScoreDocument(changed.workspace.document).parts.map(part => part.id), [...ids].reverse());
+  const after = (await readScoreDraft(h.directory, h.session.id, first.draftId)).document;
+  const { xml: _beforeXml, revision: _beforeRevision, ...beforeSource } = scorePerformanceView(before);
+  const { xml: _afterXml, revision: _afterRevision, ...afterSource } = scorePerformanceView(after);
+  assert.deepEqual(afterSource, beforeSource);
+  assert.deepEqual(await exportScoreMidi(after), await exportScoreMidi(before));
+  assert.ok(h.changes.every(value => !Object.hasOwn(value, 'edit')));
+  await assert.rejects(h.call('scoreEdit', { ...selected(second), edits: [{ type: 'set-part-name', partId: ids[0], name: 'Stale' }] }));
+  const mixed = await h.call('scoreEdit', { ...selected(changed), edits: [...pitch(changed), { type: 'set-part-name', partId: ids[0], name: 'Solo' }] }) as ToolScoreUpdate;
+  assert.ok(mixed.edit?.selection.length);
 });

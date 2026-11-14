@@ -268,3 +268,19 @@ test('model annotation revisions retain original file bytes and every source bac
   assert.equal(saved.failed,undefined,saved.content);const id=saved.artifacts![0]!.id,read=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,id);
   assert.deepEqual(scorePerformanceView(read.document).groups,scorePerformanceView(document).groups);assert.deepEqual(read.artifact.original,source.original);assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory,h.input.sessionId,id))!.bytes,Buffer.from(bytes));
 });
+
+
+test('model part inspection and edits share structure fields and revision admission', async t => {
+  const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
+  const before = JSON.parse((await h.inspect(id, 'parts')).content), part = before.parts[0];
+  assert.equal(part.abbreviation, null); assert.equal(part.nameDisplay, false); assert.equal(part.abbreviationDisplay, false);
+  const edited = await h.save({ revisionOf: id, expectedRevision: 0, edits: [
+    { type: 'set-part-name', partId: part.partId, name: 'Solo' },
+    { type: 'set-part-abbreviation', partId: part.partId, abbreviation: '' },
+  ] });
+  assert.equal(edited.failed, undefined, edited.content);
+  const next = edited.artifacts![0]!.id, inspection = JSON.parse((await h.inspect(next, 'parts')).content);
+  assert.equal(inspection.parts[0].name, 'Solo'); assert.equal(inspection.parts[0].abbreviation, '');
+  const stale = await h.save({ revisionOf: next, expectedRevision: 0, edits: [{ type: 'set-part-name', partId: part.partId, name: 'Stale' }] });
+  assert.equal(stale.failed, true);
+});

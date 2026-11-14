@@ -20,6 +20,9 @@ const position: Schema = { type: 'object', additionalProperties: false, required
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
 const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
+  'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
+  'reorder-parts': { partIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId } },
   'transform-events': {
     mode: { enum: ['move', 'copy'] }, noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, anchorNoteId: noteId,
     target: { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset'], properties: { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational } },
@@ -46,7 +49,7 @@ const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => type !== 'transform-events' || !['lanes', 'pitch'].includes(name))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
   }))] },
 };

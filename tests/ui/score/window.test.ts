@@ -452,6 +452,7 @@ for (const newerDocument of [false, true]) test(`annotation feedback keeps its e
   const result = h.state();
   if (newerDocument) h.editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }], 1);
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
+  assert.ok(applied.selection);
   h.reply(request, { ...result, edit: { selection: applied.selection, annotationSelection: applied.annotationSelection! } });
   await wait(() => !h.button('Undo').disabled);
   const selected = [...h.dom.window.document.querySelectorAll<SVGElement>('[data-annotation-ids][aria-pressed=true]')].some(glyph => (JSON.parse(glyph.dataset.annotationIds!) as string[]).includes(applied.annotationSelection!));
@@ -475,10 +476,11 @@ test('the trusted score menu copies through one RPC, waits for its receipt and u
   const request = await h.next('edit'), edits = request.params.edits as Parameters<typeof h.editor.apply>[0];
   assert.equal(edits.length, 1); assert.equal(edits[0]!.type, 'transform-events'); assert.equal(request.params.expectedRevision, 0);
   const result = h.editor.apply(edits, 0), broadcast = h.state(); h.socket.receive({ state: broadcast });
+  assert.ok(result.selection); const selectedIds = result.selection;
   assert.equal(h.dom.window.document.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.disabled, true);
   h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
   await wait(() => !h.button('Undo').disabled && !h.dom.window.document.querySelector('.score-transform-properties'));
-  await wait(() => h.dom.window.document.querySelector(`[data-note-id="${result.selection[0]}"]`)?.getAttribute('aria-pressed') === 'true');
+  await wait(() => h.dom.window.document.querySelector(`[data-note-id="${selectedIds[0]}"]`)?.getAttribute('aria-pressed') === 'true');
   assert.notEqual(result.selection[0], 'bass'); assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.id === 'bass'));
   h.button('Undo').click(); const undo = await h.next('history'); h.editor.undo(1); h.reply(undo);
   await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');

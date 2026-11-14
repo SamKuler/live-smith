@@ -5,7 +5,7 @@ import { createScoreEditor } from '../../src/score/editor.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
 import { child, parseMusicXml } from '../../src/score/xml.js';
-import type { ScoreDocument, ScoreEdit } from '../../src/score/types.js';
+import type { ScoreDocument, ScoreEdit, ScoreEventTransform } from '../../src/score/types.js';
 import { writeMidi } from 'midi-file';
 import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
@@ -15,7 +15,7 @@ const attributes = '<attributes><divisions>12</divisions><time><beats>4</beats><
 const note = (id: string, beats: number, extra = '', step = 'C', voice = '1') => `<note id="${id}"><pitch><step>${step}</step><octave>4</octave></pitch><duration>${beats * 12}</duration><voice>${voice}</voice>${extra}</note>`;
 const rest = (id: string, beats = 4) => `<note id="${id}"><rest/><duration>${beats * 12}</duration><voice>1</voice></note>`;
 const score = (measures: string[]) => importScoreDocument(`<score-partwise version="4.0" xmlns:x="urn:opaque"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">${measures.map((m, i) => `<measure number="${i + 1}">${m}</measure>`).join('')}</part></score-partwise>`);
-const transform = (mode: 'move' | 'copy', noteIds: string[], anchorNoteId: string, measureIndex: number, offset = '0'): ScoreEdit => ({ type: 'transform-events', mode, noteIds, anchorNoteId, target: { partId: 'P1', measureIndex, offset } } as ScoreEdit);
+const transform = (mode: 'move' | 'copy', noteIds: string[], anchorNoteId: string, measureIndex: number, offset = '0'): ScoreEventTransform => ({ type: 'transform-events', mode, noteIds, anchorNoteId, target: { partId: 'P1', measureIndex, offset } });
 const pitched = (s: ScoreDocument) => inspectScoreDocument(s).notes.filter(n => n.kind === 'pitched');
 
 test('moving a complete sustain from its clicked continuation retains original nodes and relative annotation anchors', () => {

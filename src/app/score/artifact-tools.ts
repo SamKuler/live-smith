@@ -38,7 +38,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, parts, notes, annotations, directions or xml. Summary has counts, version, documentRevision and original-file metadata. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, parts, notes, annotations, directions or xml. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -165,7 +165,7 @@ function inspectPage(artifact: ScoreArtifact, document: ScoreDocument, args: Rec
   }
   const total = section === 'parts' ? index.parts.length : index.notes.length;
   if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
-  const entries = section === 'parts' ? index.parts.slice(offset, offset + limit).map(part => ({ partId: part.id, name: part.name,
+  const entries = section === 'parts' ? index.parts.slice(offset, offset + limit).map(part => ({ partId: part.id, name: part.name, abbreviation: part.abbreviation, nameDisplay: part.nameDisplay, abbreviationDisplay: part.abbreviationDisplay,
     measureCount: part.measures.length, firstMeasure: part.measures[0], lastMeasure: part.measures.at(-1) })) : index.notes.slice(offset, offset + limit).map(note => ({ ...note,
     offset: new Fraction(note.at).sub(index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).toFraction() }));
   return { ...scoreArtifactView(artifact), section, offset, limit, total, paginationUnit: 'items',

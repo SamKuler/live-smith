@@ -31,7 +31,7 @@ function harness(t: test.TestContext, multi = false) {
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let gate: Promise<void> | undefined, renderStarted: (() => void) | undefined, readGate: Promise<void> | undefined, inspectGate: Promise<void> | undefined, writeGate: Promise<void> | undefined, pasteCalls = 0, inspections = 0, cutCalls = 0;
   const view = create({ initial: snapshot(), actions: {
-    async edit(edits, revision) { const result = editor.apply(edits, revision); return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } }; },
+    async edit(edits, revision) { const result = editor.apply(edits, revision); return { ...snapshot(), ...(result.selection !== undefined ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } } : {}) }; },
     async history(direction, revision) { editor[direction](revision); return snapshot(); },
     clipboard: {
       async write() { await writeGate; }, async cut() { cutCalls++; return snapshot(); }, async read() { await readGate; return text; },

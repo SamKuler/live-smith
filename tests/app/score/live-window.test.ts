@@ -439,3 +439,34 @@ test('XML sustain split retains identity without a setter; extending across a ba
   await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced();
   assert.equal(h.writes(), afterPaste + 3); assert.equal((await h.liveRecord())!.baseline.sources[1]!.id, id);
 });
+
+
+test('linked part metadata edits preserve the Live target and check baseline without setters', async t => {
+  const h = await fixture(t); await h.enable();
+  const partId = inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
+  const baseline = await h.liveRecord(), notes = structuredClone(h.clipData.notes);
+  const result = await h.state.trustedOperate('edit', { ...h.input(), edits: [
+    { type: 'set-part-name', partId, name: 'Lead' },
+    { type: 'set-part-abbreviation', partId, abbreviation: 'Ld.' },
+    { type: 'reorder-parts', partIds: [partId] },
+  ] });
+  assert.equal(result.edit, undefined); await h.synced(); assert.equal(h.writes(), 0);
+  assert.deepEqual(h.clipData.notes, notes);
+  const after = await h.liveRecord(); assert.equal(after!.targetPartId, baseline!.targetPartId);
+  h.clipData.notes[0]!.pitch = 61;
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-part-name', partId, name: 'Other' }] });
+  await h.settled(); assert.equal(h.state.snapshot().live?.status, 'conflict'); assert.equal(h.writes(), 0);
+});
+
+test('linked mixed music and metadata batch commits only its music change once', async t => {
+  const h = await fixture(t); await h.enable();
+  const index = inspectScoreDocument(h.state.snapshot().workspace.document), partId = index.parts[0]!.id;
+  const noteId = index.notes.find(note => note.kind === 'pitched')!.id;
+  const result = await h.state.trustedOperate('edit', { ...h.input(), edits: [
+    { type: 'set-part-name', partId, name: 'Lead' },
+    { type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } },
+    { type: 'set-part-abbreviation', partId, abbreviation: 'Ld.' },
+  ] });
+  assert.deepEqual(result.edit?.selection, [noteId]); await h.synced();
+  assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 62);
+});
