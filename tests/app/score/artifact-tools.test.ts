@@ -41,6 +41,16 @@ async function setup(t: test.TestContext) {
 }
 const pitchEdit = (step: WrittenPitch['step'] = 'G', noteId = 'melody'): ScoreEdit => ({ type: 'set-pitch', noteId, pitch: { step, octave: 4 } });
 
+test('model score revisions insert shared measures through the public command schema', async t => {
+  const h=await setup(t),original=createScoreDocument({title:'Measures',parts:[{id:'P',name:'Keys',clef:'treble'}],measures:2,meter:{beats:3,beatType:4}});
+  const saved=await h.save({label:'Measures',xml:original.xml}),first=saved.artifacts![0]!.id;
+  const result=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'insert-measures',partId:'P',staff:1,voice:'2',beforeMeasureIndex:1,count:2}]});
+  assert.equal(result.failed,undefined,result.content);
+  const changed=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,result.artifacts![0]!.id);
+  assert.deepEqual(inspectScoreDocument(changed.document).parts[0]!.measures.map(measure=>[measure.at,measure.duration]),[['0','3'],['3','3'],['6','3'],['9','3']]);
+  assert.equal((await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,first)).document.xml,original.xml);
+});
+
 test('new and empty scores publish exact model artifacts and share their list summary without creating drafts', async t => {
   const h = await setup(t), saved = await h.save();
   assert.equal(saved.failed, undefined, saved.content);

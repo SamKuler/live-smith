@@ -274,6 +274,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (current?.xml !== document.xml || current.revision !== document.revision) { cancelDrag(); generation++; layoutGeneration++; layoutReady = false; }
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
+    revealPosition(position) {
+      if (!layoutReady || loadedXml !== current?.xml || !renderer) return;
+      const measure = renderer.GraphicSheet.MeasureList[position.measureIndex]?.find(value => value.ParentStaff.ParentInstrument.IdString === position.partId && value.ParentStaff.Id === position.staff);
+      const group = measure?.getSVGGElement();
+      if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    },
     cancelInteraction: cancelDrag,
     focusNote(id) {
       const key = id ? `note:${id}` : undefined;

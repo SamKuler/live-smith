@@ -227,8 +227,12 @@ async function preparePlaybackMaps(document: ScoreDocument, index: ReturnType<ty
   })).sort((a, b) => a.at.compare(b.at));
   if (mixed && document.version === 2 && document.meterProjections?.length) {
     const current = projectedMeterMaps(document.xml);
-    const projections = new Set(document.meterProjections.filter(value => current && JSON.stringify(current.get(value.partId)) === JSON.stringify(value.changes)).map(value => value.partId));
-    maps = maps.filter(value => value.key !== 'meter' || !projections.has(value.part));
+    const signature = (value: { at: string; numerator: number; denominator: number }) => JSON.stringify([value.at,value.numerator,value.denominator]);
+    const projected = new Map(document.meterProjections.map(projection => {
+      const present = new Set(current?.get(projection.partId)?.map(signature));
+      return [projection.partId,new Set(projection.changes.map(signature).filter(value=>present.has(value)))];
+    }));
+    maps = maps.filter(value => value.event?.type !== 'timeSignature' || !projected.get(value.part)?.has(signature({at:value.at.toFraction(),numerator:value.event.numerator,denominator:value.event.denominator})));
   }
   await validatePlaybackMaps(maps, signal);
   return { itinerary, measureMap, sourceStarts, spans, maps };

@@ -444,6 +444,21 @@ test('a readable source with a missing target permits checking and rereading whi
   assert.deepEqual(reload.params, { draftId: 'first' }); h.reply(reload);
 });
 
+for (const linked of [true, false]) test(`Link can stop ${linked ? 'a retained grant after save failure' : 'an outstanding preview'} when the target is unavailable`, async t => {
+  const h = await harness(t);
+  const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'session' as const, trackIndex: 0, slotIndex: 0 } };
+  const live = { status: linked ? 'synced' as const : 'review' as const, linked, canChoose: true, canLink: false, canReadSource: true, source,
+    ...(!linked ? { preview: { token: 'review-token', revision: 0, previews: [] } } : {}) };
+  h.socket.receive({ state: h.state({ saveState: 'unsaved', live }) });
+  assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), String(linked));
+  assert.equal(h.button('Linked editing').disabled, false);
+  h.button('Linked editing').click(); const off = await h.next('live_off');
+  assert.deepEqual(off.params, { draftId: 'first' });
+  h.reply(off, h.state({ saveState: 'unsaved', live: { linked: false, status: 'offline', canChoose: true, canLink: false, canReadSource: true, source } }));
+  await wait(() => h.button('Linked editing').disabled);
+  assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), 'false');
+});
+
 test('Live picker distinguishes identical names by location and follows Chinese controls', async t => {
   const h = await harness(t);
   h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN', live: { status: 'offline', linked: false, canChoose: true } }) });

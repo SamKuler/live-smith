@@ -20,6 +20,19 @@ import { installNotationDom } from './support/notation-dom.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
+test('authored SDK inserts measures with exact cursor feedback and atomically rejects stale revisions',async t=>{
+  const {fixture,dom}=await setup(t,false,'transform');
+  const picker=dom.window.document.getElementById('input') as HTMLSelectElement;picker.selectedIndex=1;picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(()=>Boolean(fixture.state.snapshot().input));
+  const {ui,sdk}=await connectAuthoredSdk(t,dom,fixture);await sdk.ready();await waitForCondition(()=>Boolean(sdk.getState().input));
+  const editor=sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!,{source:{kind:'midi-input',artifactRef:sdk.getState().input!.ref.id}});
+  const opened=await editor.ready();t.after(()=>editor.dispose());const before=inspectScoreDocument(opened.workspace.document),partId=before.parts[0]!.id;
+  const edit={type:'insert-measures' as const,partId,staff:1,voice:'2',beforeMeasureIndex:0,count:1};
+  const result=await editor.edit([edit],0);assert.deepEqual(JSON.parse(JSON.stringify(result.edit)),{selection:[],cursor:{partId,measureIndex:0,offset:'0',voice:'2',staff:1}});
+  assert.equal(inspectScoreDocument(result.workspace.document).parts[0]!.measures.length,before.parts[0]!.measures.length+1);
+  await assert.rejects(editor.edit([edit],0));assert.equal(editor.getState().workspace.document.revision,1);
+});
+
 async function setup(t: test.TestContext, systemLocale = false, example = "drum") {
   const fixture = await interactiveWindowFixture(t, example);
   if (systemLocale) fixture.state.updateLanguage('system');

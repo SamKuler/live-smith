@@ -37,6 +37,12 @@ export function createClipScoreTransaction(groupId: string, backing: ClipScoreBa
       source.startResidual = source.startResidual.add(new Fraction(before.start).sub(after.start));
       source.endResidual = source.endResidual.add(new Fraction(before.end).sub(after.end));
     },
+    shiftEndpoints(source,delta,before,after) {
+      const old=source.current!,start=new Fraction(before.start).add(origin).add(source.startResidual).add(delta.start),end=new Fraction(before.end).add(origin).add(source.endResidual).add(delta.end);
+      source.current={...old,startTime:clipFractionNumber(start),duration:clipFractionNumber(end.sub(start))};
+      source.startResidual=source.startResidual.add(delta.start).add(new Fraction(before.start).sub(after.start));
+      source.endResidual=source.endResidual.add(delta.end).add(new Fraction(before.end).sub(after.end));
+    },
   };
   return sourceBackend(groupId, bindings, operations, (finalBindings): ClipScoreBacking => {
       return snapshotClipBacking({ ...backing, sources: sources.flatMap(source => source.current ? [source.current] : []),

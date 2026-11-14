@@ -1,3 +1,4 @@
+import { createInsertMeasuresProperties } from './insert-measures-properties.js';
 import { createDeletePartProperties } from './delete-part-properties.js';
 import { createAddPartProperties } from './add-part-properties.js';
 import { createPartProperties } from './part-properties.js';
@@ -37,6 +38,7 @@ export interface ScoreCanvas {
   update(document: ScoreDocument, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
+  revealPosition?(position: ScorePosition): void;
   cancelInteraction?(): void;
   focusNote?(noteId?: string): void;
   dispose(): void;
@@ -105,9 +107,9 @@ export function createScoreWorkspace(options: {
   const canvas = options.canvas(select, { transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag } });
   toolbar.append(heading);
   if (options.toolbar) toolbar.append(options.toolbar);
-  const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…');
+  const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
-  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -128,6 +130,7 @@ export function createScoreWorkspace(options: {
   let partForm: ReturnType<typeof createPartProperties> | undefined, partRevision = state.document.revision, partIntent = 0, partStale = false;
   let addPartForm: ReturnType<typeof createAddPartProperties> | undefined, addPartRevision = state.document.revision, addPartStale = false;
   let deletePartForm: ReturnType<typeof createDeletePartProperties> | undefined, deletePartRevision = state.document.revision, deletePartStale = false;
+  let insertForm: ReturnType<typeof createInsertMeasuresProperties> | undefined, insertRevision = state.document.revision, insertXml = state.document.xml, insertStale = false, insertSubmitted = false;
   let annotationForm: ReturnType<typeof createAnnotationProperties> | undefined, annotationRevision = state.document.revision;
   let annotationIntent = 0, pickingEndpoint = false, annotationStale = false, revealAnnotation: string | undefined;
   let annotationPrior: ViewPosition | undefined, translatePicker: (() => void) | undefined;
@@ -192,7 +195,7 @@ export function createScoreWorkspace(options: {
     undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    const contextDraftActive = !!partForm || !!addPartForm || !!deletePartForm || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
+    const contextDraftActive = !!partForm || !!addPartForm || !!deletePartForm || !!insertForm || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
     properties.hidden = !contextDraftActive && !entering && !notes.length;
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -244,8 +247,10 @@ export function createScoreWorkspace(options: {
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
+    insertMeasuresButton.disabled = busy || readOnly || !!historyPending || !insertPosition();
+    insertMeasuresButton.title = insertMeasuresButton.disabled && !insertPosition() ? t('Select a score position first.') : '';
     deletePartButton.disabled = busy || readOnly || !!historyPending || index.parts.length < 2;
-    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
@@ -263,6 +268,7 @@ export function createScoreWorkspace(options: {
     partForm?.setBusy(busy || readOnly || !!historyPending);
     addPartForm?.setBusy(busy || readOnly || !!historyPending);
     deletePartForm?.setBusy(busy || readOnly || !!historyPending);
+    insertForm?.setBusy(busy || readOnly || !!historyPending);
     element.setAttribute('aria-busy', String(busy));
   }
   function syncPositionFields(syncValues = true) {
@@ -451,7 +457,7 @@ export function createScoreWorkspace(options: {
   function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
   function closeAddPart() { addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
-  function closeContextDrafts() { contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeAnnotation(); closeParts(); closeAddPart(); closeDeletePart(); }
+  function closeContextDrafts() { contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeAnnotation(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
   function referencePart(): string | undefined {
     const target = selection.kind === 'annotation' ? selectedTarget()?.position.partId : (() => {
       const ids = new Set(selectedNotes().map(note => note.partId));
@@ -460,6 +466,52 @@ export function createScoreWorkspace(options: {
       return cursor?.partId;
     })();
     return target ?? (index.parts.length === 1 ? index.parts[0]!.id : undefined);
+  }
+  function closeInsert() { insertForm?.dispose(); insertForm = undefined; insertStale = false; insertSubmitted = false; }
+  function insertPosition(): ScorePosition | undefined {
+    const annotation = selectedTarget()?.position;
+    if (annotation) return { ...annotation, staff: annotation.staff ?? 1, voice: annotation.voice ?? '1' };
+    if (cursor) return { ...cursor };
+    const anchor = selectedAnchor(), note = anchor ? indexed.notes.get(anchor)?.view : undefined;
+    return note ? notePosition(indexed, note) : index.parts.length === 1 ? firstWritablePosition(indexed, index.parts[0]!.id) : undefined;
+  }
+  function insertMeasuresFor(position: ScorePosition) { return indexed.measures.filter(value => value.partId === position.partId); }
+  function openInsert() {
+    if (busy || readOnly || disposed || historyPending) return;
+    const position = insertPosition(); if (!position) return;
+    closeContextDrafts(); entering = false; entryIntent++; inputs.length = 0; insertRevision = state.document.revision; insertXml = state.document.xml;
+    insertForm = createInsertMeasuresProperties({ position, measures: insertMeasuresFor(position), onSubmit: submitInsert,
+      onCancel: () => { closeContextDrafts(); render(); canvas.element.focus({ preventScroll: true }); },
+      onReload: () => {
+        if (!insertForm) return;
+        if (insertSubmitted) { closeContextDrafts(); render(); return; }
+        const current = insertPosition(); if (!current || !insertMeasuresFor(current).length) { closeContextDrafts(); render(); return; }
+        insertRevision = state.document.revision; insertXml = state.document.xml; insertStale = false; insertForm.reload(current, insertMeasuresFor(current)); insertForm.focus();
+      },
+    });
+    properties.append(insertForm.element); render(); insertForm.focus();
+  }
+  function submitInsert() {
+    if (!insertForm || insertStale || insertRevision !== state.document.revision || insertXml !== state.document.xml || busy || readOnly || disposed || historyPending) return;
+    const submitted = insertForm, command = submitted.command(); if (!command) return;
+    const generation = submitted.generation(), intent = contextIntent, revision = insertRevision, hadFocus = submitted.element.contains(document.activeElement);
+    let target: ScorePosition | undefined, targetXml: string | undefined, restoreFocus = false;
+    insertSubmitted = true;
+    void run(async () => {
+      const next = await options.actions.edit([command], revision);
+      const owned = !disposed && !readOnly && contextIntent === intent && insertForm === submitted && submitted.generation() === generation && !!activeOperation && !activeOperation.invalidated;
+      if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
+      if (next.edit?.cursor && (next.document.revision === state.document.revision || next.document.revision === revision + 1)) {
+        restoreFocus = hadFocus && (submitted.element.contains(document.activeElement) || document.activeElement === document.body);
+        target = next.edit.cursor; targetXml = next.document.xml; closeInsert();
+      }
+      return next;
+    }).then(async accepted => {
+      if (!accepted || !target || !restoreFocus || disposed || readOnly || contextIntent !== intent) return;
+      await work;
+      if (disposed || readOnly || contextIntent !== intent || state.document.revision !== revision + 1 || state.document.xml !== targetXml || document.activeElement !== document.body) return;
+      canvas.revealPosition?.(target); canvas.element.focus({ preventScroll: true });
+    });
   }
   function openDeletePart() {
     if (busy || readOnly || disposed || historyPending || index.parts.length < 2) return;
@@ -645,6 +697,7 @@ export function createScoreWorkspace(options: {
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
     if (!activeOperation) historyRevision = state.document.revision;
     if ((advanced || replaced) && !annotationPicker.hidden) { annotationPicker.hidden = true; annotationPicker.replaceChildren(); translatePicker = undefined; annotationPrior = undefined; }
+    if ((advanced || replaced) && insertForm) { insertStale = true; insertForm.invalidate(); }
     if ((advanced || replaced) && deletePartForm) { deletePartStale = true; deletePartForm.invalidate(); }
     if ((advanced || replaced) && addPartForm) { addPartStale = true; addPartForm.invalidate(); }
     if ((advanced || replaced) && partForm) { partStale = true; partForm.invalidate(); }
@@ -877,6 +930,7 @@ export function createScoreWorkspace(options: {
     if (type === 'paste') { const text = event.clipboardData?.getData('text/plain') ?? ''; if (!isScoreClipboard(text)) return; event.preventDefault(); acceptPaste(Promise.resolve(text)); }
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
+  insertMeasuresButton.addEventListener('click', openInsert);
   partsButton.addEventListener('click', () => openParts());
   addPartButton.addEventListener('click', openAddPart);
   deletePartButton.addEventListener('click', openDeletePart);
@@ -906,6 +960,7 @@ export function createScoreWorkspace(options: {
   }
   inputMode.addEventListener('change', () => { preferredMode = inputMode.value as ScoreNoteInput['kind']; refreshControls(); });
   function submitInput() {
+    if (insertForm) { submitInsert(); return; }
     if (deletePartForm) { submitDeletePart(); return; }
     if (addPartForm) { submitAddPart(); return; }
     if (partForm) { submitParts(); return; }
@@ -949,7 +1004,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (partForm || addPartForm || deletePartForm || dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (partForm || addPartForm || deletePartForm) { if (deletePartForm) closeContextDrafts(); else if (partForm) closeParts(); else closeAddPart(); canvas.element.focus({ preventScroll: true }); } else if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
+    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (partForm || addPartForm || deletePartForm || insertForm) { if (insertForm || deletePartForm) closeContextDrafts(); else if (partForm) closeParts(); else closeAddPart(); canvas.element.focus({ preventScroll: true }); } else if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
@@ -997,7 +1052,7 @@ export function createScoreWorkspace(options: {
     selection: () => [...selectedIds()],
     translate() {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
-      editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); translatePicker?.();
+      editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); translatePicker?.();
       for (const node of [undo, redo]) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.title = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();

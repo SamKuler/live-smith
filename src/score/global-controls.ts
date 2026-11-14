@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { primaryTime } from './measure-declarations.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
@@ -24,7 +25,8 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
   if (owner.namespaceURI !== measure.element.namespaceURI) return [];
   const anchor = measure.start.add(entry.before), result: GlobalControl[] = [];
   const add = (element: Element, at: Fraction, key: 'tempo' | 'meter', event: MidiEvent, pass?: number[]) => result.push({ part: measure.partId, measure: measure.measureIndex, at, anchor, key, event, element, owner, ...(pass ? { pass } : {}) });
-  if (owner.localName === 'attributes') for (const time of child(owner, 'time') ? [child(owner, 'time')!] : []) {
+  const time = owner.localName === 'attributes' ? primaryTime(owner) : undefined;
+  if (time) {
     let event: MidiEvent | undefined; try { event = scoreMeterEvent(time); } catch { return fail('MIDI export cannot represent this meter.'); }
     if (event) add(time, anchor, 'meter', event);
   }

@@ -5,7 +5,7 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import { importScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, importScoreDocument } from '../../../src/score/document.js';
 import type { ScoreDocument, ScoreNote } from '../../../src/score/types.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
@@ -559,4 +559,35 @@ test('engraving normalizes XML token group identities without changing the score
   original.xml = original.xml.replace('<score-part id="P1">', '<part-group type="start" number=" ensemble&#9;A "><group-name>Ensemble</group-name><group-symbol>bracket</group-symbol></part-group><score-part id="P1">').replace('</part-list>', '<part-group type="stop" number="ensemble A"/></part-list>');
   const xml = original.xml; await h.canvas.update(original, []);
   assert.ok(h.globals.scoreEngines[0]!.Sheet.InstrumentalGroups.some(group => group.Name === 'Ensemble' && group.PrintName)); assert.equal(original.xml, xml);
+});
+
+test('reveal targets the actual measure group in its own OSMD instance once', async t => {
+  const h = harness(t), document = score('<note><rest measure="yes"/><duration>16</duration><voice>1</voice><staff>1</staff></note>', '', '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines></staff-details></attributes>');
+  const other = h.globals.ScoreCanvas.createScoreCanvas(); h.dom.window.document.body.append(other.element); h.beforeClose(() => other.dispose());
+  await h.canvas.update(document, []); await other.update(document, []);
+  const first = h.globals.scoreEngines[0]!.GraphicSheet.MeasureList[0]![0]!.getSVGGElement(), second = h.globals.scoreEngines[1]!.GraphicSheet.MeasureList[0]![0]!.getSVGGElement();
+  let firstCalls = 0, secondCalls = 0; first.scrollIntoView = () => { firstCalls++; }; second.scrollIntoView = () => { secondCalls++; };
+  h.canvas.revealPosition!({partId:'P1',staff:1,voice:'1',measureIndex:0,offset:'0'});
+  assert.equal(firstCalls,1); assert.equal(secondCalls,0);
+  await h.canvas.update(document, []); assert.equal(firstCalls,1);
+});
+
+test('OSMD inherits grand-staff TAB and bass declarations through repeated and prefix measure insertion',async t=>{
+  const h=harness(t),original=createScoreDocument({title:'Inherited declarations',parts:[{id:'P1',name:'Piano',clef:'grand'},{id:'P2',name:'Guitar',clef:'tab'},{id:'P3',name:'Bass',clef:'bass'}],measures:4,meter:{beats:4,beatType:4}});
+  const read=()=>h.globals.scoreEngines.at(-1)!.Sheet.SourceMeasures.map(measure=>({
+    active:measure.ActiveTimeSignature.toString(),
+    instructions:Array.from(measure.FirstInstructionsStaffEntries,entry=>entry?.Instructions.map(instruction=>{
+      const value=instruction as unknown as {ClefType?:number;Line?:number;Rhythm?:{Numerator:number;Denominator:number};Key?:number};
+      return value.ClefType!==undefined?{kind:'clef',clef:value.ClefType,line:value.Line}:value.Rhythm?{kind:'meter',numerator:value.Rhythm.Numerator,denominator:value.Rhythm.Denominator}:{kind:'key',fifths:value.Key};
+    })??[]),
+  }));
+  await h.canvas.update(original,[]);const baseline=read();
+  for(const position of [1,0]) {
+    const command={type:'insert-measures' as const,partId:'P1',staff:1,beforeMeasureIndex:position};
+    const result=createScoreEditor(original).apply([command,command],0).document;
+    await h.canvas.update(result,[]);const rendered=read();
+    assert.equal(rendered.length,6);assert.deepEqual(rendered[0]!.instructions,baseline[0]!.instructions);
+    assert.ok(rendered.every(measure=>measure.active==='4/4'));
+    assert.ok(rendered.slice(1).every(measure=>measure.instructions.every(staff=>staff.length===0)));
+  }
 });

@@ -111,7 +111,7 @@ function updateControls() {
   const live = snapshot?.live;
   liveActions.hidden = !live?.canChoose && !live?.canReadSource;
   chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource;
-  linkLive.hidden = !live?.source; linkLive.disabled = !connected || !live?.canLink || closing || fileBusy;
+  linkLive.hidden = !live?.source; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
   const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
   liveState.hidden = !live?.source;

@@ -261,7 +261,9 @@ export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: {
       mapTrack.push({ at: map.at, exact: false, event: { id: `xml-map-${mapTrack.length}`, tick: 0, kind: 'meta', metaType: 0x58, dataBase64: data.toString('base64') } });
     }
   }
-  if (mapTrack.length) tracks.push(mapTrack);
+  const xmlEnd=Math.max(0,...xmlState.tracks.flatMap(track=>track.events).map(event=>event.tick));
+  mapTrack.push({at:new Fraction(xmlEnd,xmlState.ticksPerQuarterNote),exact:false,event:{id:'xml-map-end',tick:0,kind:'meta',metaType:0x2f,dataBase64:''}});
+  tracks.push(mapTrack);
   if (!tracks.length) tracks.push([]);
   const positions = tracks.flatMap(track => track.map(value => value.at));
   const end = positions.reduce((maximum, at) => at.compare(maximum) > 0 ? at : maximum, new Fraction(0));

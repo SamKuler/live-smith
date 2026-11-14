@@ -44,6 +44,16 @@ function blank(title = '') {
   return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 }
 
+test('insert-measures diagnostics identify the invalid boundary and free-meter duration in both languages',t=>{
+  const check=localization(t),score=blank(),editor=createScoreEditor(score);
+  check(thrown(()=>editor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:2}],0)),
+    'Choose an existing measure boundary.','请选择已有的小节边界。');
+  const free=importScoreDocument(score.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>')),freeEditor=createScoreEditor(free);
+  check(thrown(()=>freeEditor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0}],0)),
+    'A free-meter insertion requires an exact positive duration.','自由节拍插入需要明确的大于零的时长。');
+  assert.deepEqual(editor.snapshot(),score);assert.deepEqual(freeEditor.snapshot(),free);
+});
+
 test('a MIDI-backed score edit localizes the nested pitch label and numeric range', async t => {
   const check = localization(t);
   const bytes = writeStandardMidi({ tracks: [{ name: 'Phrase', channel: 1, notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }] }], durationBeats: 4 });

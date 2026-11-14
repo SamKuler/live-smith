@@ -1,4 +1,5 @@
 import { mixedXmlParts } from './mixed-parts.js';
+import Fraction from 'fraction.js';
 import { projectedMeterMaps } from './meter-projection.js';
 import { deleteScorePart } from './delete-part.js';
 import { applyStructureEdit, isStructureEdit } from './structure.js';
@@ -59,6 +60,19 @@ export function createScoreEditor(initial: ScoreDocument) {
       let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
       for (const edit of parseScoreEdits(edits)) {
         if (isStructureEdit(edit)) {
+          if (edit.type === 'insert-measures') {
+            const meters = working.meterProjections?.length ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
+            const inserted = sourceTransaction.insertMeasures(next,edit);
+            if (working.meterProjections) working.meterProjections = working.meterProjections.map(value => {
+              const present = new Set(meters?.get(value.partId)?.map(change=>JSON.stringify(change)));
+              const changes = value.changes.filter(change=>present.has(JSON.stringify(change))).map(change=>({
+                ...change, at: new Fraction(change.at).compare(inserted.boundaryBeat)>=0 ? new Fraction(change.at).add(inserted.durationBeats).toFraction() : change.at,
+              }));
+              return {...value,changes};
+            });
+            hasFeedback = true; annotationSelection = undefined;
+            effect = {removedNoteIds:[],sustains:[],selection:[],cursor:inserted.cursor}; continue;
+          }
           if (edit.type === 'delete-part') {
             const baseline = working.meterProjections?.find(value => value.partId === edit.partId);
             const currentMeters = baseline ? projectedMeterMaps(serializeMusicXml(next)) : undefined;

@@ -4,7 +4,10 @@ import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
-import type { ScoreDocument, ScoreEdit } from '../../../src/score/types.js';
+import { indexMusicXml } from '../../../src/score/index.js';
+import { measureDeclarations } from '../../../src/score/measure-declarations.js';
+import { childElements, parseMusicXml } from '../../../src/score/xml.js';
+import type { ScoreDocument, ScoreEdit, ScorePosition } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { createScoreWorkspace, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -17,7 +20,8 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   const editor = existingEditor ?? createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
-  let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
+  let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
+  const reveals: ScorePosition[] = [];
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const view = factory({ initial: snapshot(), actions: {
@@ -38,6 +42,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
     const element = dom.window.document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true';
     let xml = '';
     return { element, async update(document: ScoreDocument, selected: readonly string[], nextDecoration: ScoreCanvasDecoration = {}) {
+      await renderGate;
       decoration = JSON.parse(JSON.stringify(nextDecoration));
       if (xml !== document.xml) {
         xml = document.xml; element.replaceChildren();
@@ -47,7 +52,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
         }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
-    }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
+    }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);
   t.after(() => { view.dispose(); dom.window.close(); });
@@ -59,7 +64,7 @@ function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocume
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, snapshot, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, reveals, snapshot, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -1478,4 +1483,128 @@ test('broadcast before a cancelled delete reply clears invalid selection and cur
   assert.equal(h.view.element.querySelector('[name=delete-part]'), null); assert.deepEqual([...h.view.selection()], []);
   assert.equal(h.view.element.querySelector<HTMLDetailsElement>('.score-position')!.hidden, true); assert.equal(h.dom.window.document.activeElement, outside);
   h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual([...h.view.selection()], [note.id]);
+});
+
+test('insert measures form applies boundary and count, preserves history and retires unknown results', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle();
+  h.control('Insert measures…').click();
+  const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
+  location.value = 'after'; location.dispatchEvent(new h.dom.window.Event('change', { bubbles:true }));
+  change(h,'insert-measures-count','2');
+  assert.match(h.view.element.querySelector('[data-score-insert-preview]')!.textContent!, /8/);
+  h.control('Insert measures').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0])), { edits:[{type:'insert-measures',partId:'P1',staff:1,voice:'1',beforeMeasureIndex:1,count:2}], revision:0 });
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length,3);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length,1);
+  h.control('Redo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.length,3);
+  h.failAfterCommit(); h.control('Insert measures…').click(); const end = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!; end.value='end'; end.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  h.control('Insert measures').click(); await h.view.whenIdle(); assert.equal('beforeMeasureIndex' in h.calls[1]!.edits[0]!,false);
+  h.control('Reload measure fields').click(); assert.equal(h.view.element.querySelector('[name=insert-measures-count]'),null);
+});
+
+test('insert draft retains fields after rejection, invalidates on replacement and reloads without replay', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.reject(); h.control('Insert measures…').click();
+  change(h,'insert-measures-count','2'); h.control('Insert measures').click(); await h.view.whenIdle();
+  assert.equal(h.calls.length,1); assert.equal(h.control('Insert measures').disabled,false);
+  h.control('Insert measures').click(); await h.view.whenIdle(); assert.deepEqual(h.calls.map(call=>call.revision),[0,0]);
+  const current = h.snapshot(); h.view.update({...current,document:{...current.document,xml:current.document.xml.replace('<work-title>Input</work-title>','<work-title>Replacement</work-title>')}}); await h.view.whenIdle();
+  assert.equal(h.control('Insert measures').disabled,true); h.control('Reload measure fields').click();
+  assert.equal(h.view.element.querySelector('[name=insert-measures-count]'),null); assert.equal(h.calls.length,2);
+});
+
+test('unsubmitted stale insert preserves count on reload and native select Enter does not submit', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click(); change(h,'insert-measures-count','3');
+  const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
+  location.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true})); assert.equal(h.calls.length,0);
+  const current = h.snapshot(); h.view.update({...current,document:{...current.document,xml:current.document.xml.replace('<work-title>Input</work-title>','<work-title>Replacement</work-title>')}}); await h.view.whenIdle();
+  assert.equal(h.control('Insert measures').disabled,true); h.control('Reload measure fields').click();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=insert-measures-count]')!.value,'3'); h.control('Insert measures').click(); await h.view.whenIdle(); assert.equal(h.calls.length,1);
+});
+
+test('insert form uses the clicked continuation staff and voice with the complete compound staff meter', async t => {
+  const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time number="1"><beats>4</beats><beat-type>4</beat-type></time><time number="2"><beats>3+2</beats><beat-type>8</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>5</duration><tie type="start"/><voice>7</voice><staff>2</staff></note></measure><measure number="2"><note id="tail"><pitch><step>C</step><octave>4</octave></pitch><duration>5</duration><tie type="stop"/><voice>7</voice><staff>2</staff></note></measure></part></score-partwise>`;
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('tail'); h.control('Insert measures…').click();
+  change(h, 'insert-measures-count', '2');
+  assert.match(h.view.element.querySelector('[data-score-insert-preview]')!.textContent!, /3\+2\/8.*5/);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=insert-measures-duration]')!.disabled, true);
+  h.control('Insert measures').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits[0])), { type:'insert-measures',partId:'P1',staff:2,voice:'7',beforeMeasureIndex:1,count:2 });
+  const doc = h.editor.snapshot(), part = inspectScoreDocument(doc).parts[0]!;
+  assert.deepEqual(part.measures.map(measure=>measure.duration), ['5/2','5/2','5/2','5/2']);
+  assert.equal(inspectScoreDocument(doc).notes.find(note=>note.id==='tail')!.at, '15/2');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.reveals[0])), {partId:'P1',staff:2,voice:'7',measureIndex:1,offset:'0'});
+});
+
+test('free meter insertion previews and submits the exact explicit duration', async t => {
+  const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Part</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><senza-misura/></time></attributes><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><voice>3</voice></note></measure></part></score-partwise>`;
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click();
+  assert.equal(h.control('Insert measures').disabled,true); change(h,'insert-measures-duration','3/2'); change(h,'insert-measures-count','2');
+  assert.match(h.view.element.querySelector('[data-score-insert-preview]')!.textContent!, /3$/); h.control('Insert measures').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits[0])), {type:'insert-measures',partId:'P1',staff:1,voice:'3',beforeMeasureIndex:0,count:2,durationBeats:'3/2'});
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.map(measure=>measure.duration),['3/2','3/2','2']);
+});
+
+test('broadcast before insert receipt reveals exactly once after the owned render', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const reply = Promise.withResolvers<void>(), render = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.setRenderGate(render.promise); h.pushBeforeReply();
+  h.control('Insert measures').click(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.editor.snapshot().revision,1); assert.equal(h.reveals.length,0);
+  reply.resolve(); await new Promise(resolve=>setImmediate(resolve)); assert.equal(h.reveals.length,0);
+  render.resolve(); await h.view.whenIdle(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.calls.length,1); assert.equal(h.reveals.length,1); assert.equal(h.view.element.querySelector('[name=insert-measures-count]'),null);
+  h.view.update(h.snapshot()); await h.view.whenIdle(); assert.equal(h.reveals.length,1);
+});
+
+for (const retirement of ['external focus', 'cancel', 'readonly', 'history'] as const) test(`insert reveal respects ${retirement} while a broadcast precedes the receipt`, async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const reply = Promise.withResolvers<void>(), render = Promise.withResolvers<void>(); h.setReplyGate(reply.promise); h.setRenderGate(render.promise); h.pushBeforeReply();
+  h.control('Insert measures').click(); await new Promise(resolve=>setImmediate(resolve));
+  const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus();
+  if (retirement === 'cancel') h.view.cancelDraft();
+  if (retirement === 'readonly') h.view.setReadOnly(true);
+  if (retirement === 'history') h.view.element.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'z',ctrlKey:true,bubbles:true,cancelable:true}));
+  reply.resolve(); render.resolve(); await h.view.whenIdle(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.reveals.length,0); assert.equal(h.dom.window.document.activeElement,outside);
+  assert.equal(h.view.element.querySelector('[name=insert-measures-count]'),null);
+  assert.equal(h.calls.length,1);
+  if (retirement === 'history') assert.equal(h.editor.snapshot().revision,2);
+});
+
+test('insert receipt cannot reclaim external focus while its canvas render is pending', async t => {
+  const h = harness(t, blankScore()); await h.view.whenIdle(); h.control('Insert measures…').click();
+  const render = Promise.withResolvers<void>(); h.setRenderGate(render.promise); h.control('Insert measures').click();
+  await new Promise(resolve=>setImmediate(resolve)); assert.equal(h.editor.snapshot().revision,1); assert.equal(h.reveals.length,0);
+  const outside = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(outside); outside.focus();
+  render.resolve(); await h.view.whenIdle(); await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(h.reveals.length,0); assert.equal(h.dom.window.document.activeElement,outside); assert.equal(h.view.element.querySelector('[name=insert-measures-count]'),null);
+});
+
+for (const choice of ['before', 'end'] as const) test(`short-part tail cursor keeps ${choice} through reload and submits its explicit boundary`, async t => {
+  const xml = `<score-partwise version="4.0"><work><work-title>Short</work-title></work><part-list><score-part id="P1"><part-name>Short</part-name></score-part><score-part id="P2"><part-name>Long</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="short"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>2</voice></note></measure></part><part id="P2"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="first"><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration></note></measure><measure number="2"><note id="later"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>`;
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('short'); change(h,'cursor-measure','2');
+  h.control('Insert measures…').click(); const location = h.view.element.querySelector<HTMLSelectElement>('[name=insert-measures-location]')!;
+  assert.equal(location.value,'before'); assert.equal(location.options[1]!.disabled,true);
+  if (choice === 'end') { location.value = 'end'; location.dispatchEvent(new h.dom.window.Event('change',{bubbles:true})); }
+  const current = h.snapshot(); h.view.update({...current,document:{...current.document,xml:current.document.xml.replace('<work-title>Short</work-title>','<work-title>Updated</work-title>')}}); await h.view.whenIdle();
+  h.control('Reload measure fields').click(); assert.equal(location.value,choice); assert.equal(location.options[1]!.disabled,true);
+  h.control('Insert measures').click(); await h.view.whenIdle();
+  const command = h.calls[0]!.edits[0]!; assert.equal(command.type,'insert-measures');
+  if (command.type !== 'insert-measures') throw Error('Expected insertion');
+  assert.equal(command.beforeMeasureIndex,choice === 'before' ? 1 : undefined); assert.equal(Object.hasOwn(command,'beforeMeasureIndex'),choice === 'before');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note=>note.id==='later')!.at,choice === 'before' ? '8' : '4');
+});
+
+test('mixed meter preview groups denominators and additive beats while insertion preserves the meter and duration', async t => {
+  const xml = `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Part</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>2</divisions><time><beats>2</beats><beat-type>4</beat-type><beats>3+2</beats><beat-type>8</beat-type></time></attributes><note id="n"><pitch><step>C</step><octave>4</octave></pitch><duration>9</duration><voice>1</voice></note></measure></part></score-partwise>`;
+  const h = harness(t, importScoreDocument(xml)); await h.view.whenIdle(); await h.clickNote('n'); h.control('Insert measures…').click(); change(h,'insert-measures-count','2');
+  const preview = h.view.element.querySelector('[data-score-insert-preview]')!.textContent!;
+  assert.match(preview,/2\/4 \+ \(3\+2\)\/8/); assert.match(preview,/9$/);
+  h.control('Insert measures').click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[0]!.edits[0])),{type:'insert-measures',partId:'P1',staff:1,voice:'1',beforeMeasureIndex:0,count:2});
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).parts[0]!.measures.map(measure=>measure.duration),['9/2','9/2','9/2']);
+  const index = indexMusicXml(parseMusicXml(h.editor.snapshot().xml));
+  for (const measure of index.measures) {
+    const time = measureDeclarations(index.measures,measure.measureIndex,true).time(1)!;
+    assert.deepEqual(childElements(time).map(element=>[element.localName,element.textContent]),[['beats','2'],['beat-type','4'],['beats','3+2'],['beat-type','8']]);
+  }
 });

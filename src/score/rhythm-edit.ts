@@ -42,8 +42,8 @@ function blankNote(document: Document, voice: string, staff: number): Element {
   const note = document.createElement('note'); note.setAttribute('id', newId()); appendElement(note, 'rest');
   appendElement(note, 'voice', voice); appendElement(note, 'staff', String(staff)); return note;
 }
-function continuation(source: Element): Element {
-  const note = source.ownerDocument!.createElement('note'); note.setAttribute('id', newId());
+export function continuation(source: Element): Element {
+  const note = source.ownerDocument!.createElementNS(source.namespaceURI,source.tagName); note.setAttribute('id', newId());
   for (const name of ['cue', 'pitch', 'unpitched', 'rest', 'instrument', 'voice', 'time-modification', 'staff']) for (const value of childElements(source, name)) note.appendChild(cloneStructure(value));
   for (const container of childElements(source, 'notations')) for (const technical of childElements(container, 'technical')) {
     const positions = childElements(technical).filter(node => ['string', 'fret'].includes(node.localName!));

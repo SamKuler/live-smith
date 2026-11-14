@@ -49,6 +49,15 @@ async function addOtherPart(h: Awaited<ReturnType<typeof fixture>>) {
 async function deletePart(h: Awaited<ReturnType<typeof fixture>>, partId: string) {
   return h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-part', partId }] });
 }
+test('insert measures updates linked source endpoints and preserves Clip geometry and expressive values',async t=>{
+  const h=await fixture(t),before=structuredClone(h.clipData.notes),geometry={startTime:h.clipData.startTime,endTime:h.clipData.endTime,startMarker:h.clipData.startMarker,endMarker:h.clipData.endMarker,loopStart:h.clipData.loopStart,loopEnd:h.clipData.loopEnd,looping:h.clipData.looping};
+  await h.enable();
+  await h.state.trustedOperate('edit',{...h.input(),edits:[{type:'insert-measures',partId:h.options.initialClip.targetPartId,staff:1,beforeMeasureIndex:0,count:1}]});
+  await h.synced();assert.equal(h.writes(),1);
+  assert.deepEqual(h.clipData.notes,before.map(note=>({...note,startTime:note.startTime+4})));
+  for(const [key,value]of Object.entries(geometry))assert.equal(h.clipData[key as keyof typeof geometry],value);
+  await h.state.trustedOperate('history',{...h.input(),direction:'undo'});await h.synced();assert.deepEqual(h.clipData.notes,before);
+});
 test('deleting the linked part revokes Link after save and undo requires explicit enable', async t => {
   const h = await fixture(t); await addOtherPart(h); await h.enable();
   await deletePart(h, h.options.initialClip.targetPartId);
@@ -93,6 +102,19 @@ for (const phase of ['before', 'after'] as const) test(`delete target save ${pha
   assert.equal(h.state.snapshot().live?.linked, true); assert.equal(h.state.snapshot().saveState, 'unsaved');
   restore(); await h.state.trustedOperate('save', h.input());
   assert.equal(h.state.snapshot().live?.linked, false); assert.equal(h.state.snapshot().live?.canLink, false); assert.equal(h.writes(), 0);
+});
+test('turning Link off after an unsaved target deletion retains the local edit without a Live write', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable(); await h.synced();
+  let failed = false;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (!failed && write.key.includes('/drafts/')) { failed = true; throw new Error('save failed'); }
+  } });
+  await assert.rejects(deletePart(h, h.options.initialClip.targetPartId), /save failed/); restore();
+  const unsaved = h.state.snapshot();
+  assert.equal(unsaved.live?.linked, true); assert.equal(unsaved.live?.canLink, false); assert.equal(unsaved.saveState, 'unsaved');
+  const off = await h.state.trustedOperate('live_off', { draftId: unsaved.draft.id });
+  assert.equal(off.live?.linked, false); assert.equal(off.live?.canLink, false); assert.equal(off.saveState, 'unsaved');
+  assert.deepEqual(off.workspace.document, unsaved.workspace.document); assert.equal(h.writes(), 0); assert.equal(h.setters(), 0);
 });
 test('legacy target identity is retained across deletion and is not guessed after reopening', async t => {
   const h = await fixture(t); await addOtherPart(h); const id = h.input().draftId;

@@ -199,6 +199,7 @@ await editor.saveVersion(state.workspace.document.revision);
 目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
 `reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
 `delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
+`insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的局部边界，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
 返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
@@ -217,6 +218,11 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
 来源模型用例保留显式 v1 输入，核对无变化操作、实际编辑升级及跨版本 Undo/Redo。
+小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
+首端初始化与尾部空白区间；后续时值编辑和批次撤销同时验证 XML、来源与拍号基线。
+条件延音、反复边界、正负 offset 和倚音借时通过重新解析导出 MIDI 的端点验证，
+MusicXML XSD 检查负责格式与元素顺序。共享命令另经作者 SDK、模型修订入口及 fake Live
+联动验证，Clip 几何与音符表达继续遵循原授权写入合同。
 混合导出需重新解析输出 MIDI，核对来源整数 tick、控制器与其他原始事件、打击乐通道、
 端口隔离和无来源音符；只统计音符数量不足以验证演奏保留。
 `tests/app/score/` 使用临时存储及真实 loopback HTTP/WebSocket 检查文件导入、草稿恢复、

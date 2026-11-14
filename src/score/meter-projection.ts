@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { primaryTime } from './measure-declarations.js';
 import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
 import { indexMusicXml } from './index.js';
@@ -32,7 +33,7 @@ export function projectedMeterMaps(xml: string): Map<string, MeterChange[]> | un
       if (entry.node.nodeType !== 1) continue;
       const element = entry.node as Element;
       if (element.namespaceURI !== measure.element.namespaceURI || element.localName !== 'attributes') continue;
-      const time = child(element, 'time'); if (!time) continue;
+      const time = primaryTime(element); if (!time) continue;
       const event = scoreMeterEvent(time); if (!event || event.type !== 'timeSignature') continue;
       result.get(measure.partId)!.push({ at: starts[measure.measureIndex]!.add(entry.before).toFraction(), numerator: event.numerator, denominator: event.denominator });
     }

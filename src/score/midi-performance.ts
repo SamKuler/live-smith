@@ -1,4 +1,7 @@
 import { Buffer } from 'node:buffer';
+import { randomUUID } from 'node:crypto';
+import Fraction from 'fraction.js';
+import { roundTick } from './rhythm-time.js';
 import { writeMidi, type MidiEvent } from 'midi-file';
 import { MAX_MIDI_ATTACHMENT_BYTES } from '../attachments/contracts.js';
 import { MAX_STANDARD_MIDI_EVENTS, parseStandardMidiWithEvents, type RawStandardMidiEvent } from '../attachments/midi.js';
@@ -181,11 +184,11 @@ export function applyMidiPerformanceEdits(state: MidiPerformanceState, edits: re
 }
 
 /** Inserted identities follow insert-command order and are available only after the whole batch validates. */
-export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState, edits: readonly MidiPerformanceEdit[]): {
+export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState, edits: readonly MidiPerformanceEdit[], preserveSimultaneousOrder = false): {
   state: MidiPerformanceState; insertedNoteIds: string[];
 } {
   const insertedNoteIds: string[] = [];
-  if (!edits.length) return { state, insertedNoteIds };
+  if (!edits.length && !preserveSimultaneousOrder) return { state, insertedNoteIds };
   const next: MidiPerformanceState = { ...state, tracks: state.tracks.map(track => ({ ...track, events: track.events.map(copyEvent) })) };
   const tracks = new Map(next.tracks.map(track => [track.id, track]));
   const eventIndex = new Map(next.tracks.flatMap(track => track.events.map(event => [event.id, event] as const)));
@@ -248,17 +251,41 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     if (pair.on.kind === 'channel' && pair.on.data[1] !== velocity) { pair.on.data[1] = velocity; changed = true; }
     pair.note = { ...pair.note, pitch, channel, startTick, endTick, velocity };
   }
-  if (!changed) return { state, insertedNoteIds };
+  if (!changed && !preserveSimultaneousOrder) return { state, insertedNoteIds };
   if (pairs.size > MAX_NOTES) throw new MidiPerformanceError('MIDI performance may contain at most 4096 notes.');
   if (next.tracks.reduce((count, track) => count + track.events.length, 0) > MAX_STANDARD_MIDI_EVENTS) {
     throw new MidiPerformanceError('MIDI performance may contain at most 200000 events.');
   }
-  for (const track of next.tracks) orderTrack(track, relocated);
+  for (const track of next.tracks) {
+    if (preserveSimultaneousOrder) {
+      const end=track.events.find(isEnd)!;
+      end.tick=track.events.reduce((maximum,event)=>Math.max(maximum,event.tick),end.tick);
+      track.events=track.events.filter(event=>event!==end).sort((a,b)=>a.tick-b.tick);track.events.push(end);
+    } else orderTrack(track, relocated);
+  }
   const actual = performanceNotes(next);
   if (actual.length !== pairs.size || actual.some(note => pairs.get(note.id)?.off.id !== note.offEventId)) {
     throw new MidiPerformanceError('This edit changes FIFO note-off pairing for overlapping notes. Separate their pitches, channels or tracks.');
   }
   return { state: next, insertedNoteIds };
+}
+
+/** Move non-note events once; the source transaction supplies the note endpoints before final validation. */
+export function insertMidiPerformanceTime(state: MidiPerformanceState,effect: { boundaryBeat: string; durationBeats: string; endBeat: string }): MidiPerformanceState {
+  const ppq=state.ticksPerQuarterNote,boundary=new Fraction(effect.boundaryBeat).mul(ppq),delta=roundTick(new Fraction(effect.durationBeats).mul(ppq));
+  const paired=new Set(performanceNotes(state).flatMap(note=>[note.onEventId,note.offEventId]));
+  const tracks=state.tracks.map(track=>{
+    const initial: MidiPerformanceEvent[]=[];
+    const events=track.events.map(original=>{
+      const event=copyEvent(original);
+      if(!paired.has(event.id)&&new Fraction(event.tick).compare(boundary)>=0)event.tick+=delta;
+      if(isEnd(event))event.tick=Math.max(event.tick,roundTick(new Fraction(effect.endBeat).mul(ppq)));
+      if(boundary.equals(0)&&original.tick===0&&(original.kind==='meta'&&[0x51,0x58].includes(original.metaType)||original.kind==='channel'&&[0xb0,0xc0].includes(original.status&0xf0))) initial.push({...copyEvent(original),id:`initial-${randomUUID()}`});
+      return event;
+    });
+    return {...track,events:[...initial,...events]};
+  });
+  return {...state,tracks};
 }
 
 function encodedEvent(event: MidiPerformanceEvent, deltaTime: number): MidiEvent {

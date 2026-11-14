@@ -5,7 +5,7 @@ import { indexMusicXml } from './index.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { roundTick } from './rhythm-time.js';
-import { applyMidiPerformanceEditsWithResult, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
+import { applyMidiPerformanceEditsWithResult, insertMidiPerformanceTime, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
 import { ScoreError, type MidiScoreBacking } from './types.js';
 
 type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'type'>;
@@ -13,6 +13,7 @@ interface SourceNote { original?: MidiPerformanceNote; current: NoteInput | unde
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
 export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document, partRouted = false) {
+  let insertedTime=false;
   const residuals = new Map(endpointResiduals(backing, indexMusicXml(document)).map(value => [value.sourceId, value]));
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   const sources: SourceNote[] = performanceNotes(backing.performance).map((note): SourceNote => {
@@ -64,6 +65,12 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
       source.startResidual = source.startResidual.add(new Fraction(before.start).sub(after.start).mul(ppq));
       source.endResidual = source.endResidual.add(new Fraction(before.end).sub(after.end).mul(ppq));
     },
+    shiftEndpoints(source,delta,before,after) {
+      const ppq=backing.performance.ticksPerQuarterNote,start=roundTick(new Fraction(delta.start).mul(ppq)),end=roundTick(new Fraction(delta.end).mul(ppq));
+      source.current={...source.current!,startTick:source.current!.startTick+start,endTick:source.current!.endTick+end};
+      source.startResidual=source.startResidual.add(start).add(new Fraction(before.start).sub(after.start).mul(ppq));
+      source.endResidual=source.endResidual.add(end).add(new Fraction(before.end).sub(after.end).mul(ppq));
+    },
   };
   return sourceBackend(groupId, bindings, operations, (finalBindings): MidiScoreBacking => {
       const edits: MidiPerformanceEdit[] = [], inserted: SourceNote[] = [];
@@ -75,11 +82,11 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
           else if (source.current.pitch !== source.original.pitch || source.current.startTick !== source.original.startTick || source.current.endTick !== source.original.endTick || source.current.trackId !== source.original.trackId || source.current.channel !== source.original.channel) edits.push({ type: 'update-note', id: source.original.id, pitch: source.current.pitch, startTick: source.current.startTick, endTick: source.current.endTick, trackId: source.current.trackId, channel: source.current.channel });
         } else if (source.current) { edits.push({ type: 'insert-note', ...source.current }); inserted.push(source); }
       }
-      const result = applyMidiPerformanceEditsWithResult(backing.performance, edits);
+      const result = applyMidiPerformanceEditsWithResult(backing.performance, edits, insertedTime);
       inserted.forEach((source, index) => identities.set(source, result.insertedNoteIds[index]!));
       const finalResiduals = new Map(sources.filter(source => source.current).map(source => [identities.get(source)!, { sourceId: identities.get(source)!, startTicks: source.startResidual.toFraction(), endTicks: source.endResidual.toFraction() }]));
       return { ...backing, performance: result.state,
         endpointResiduals: performanceNotes(result.state).map(note => finalResiduals.get(note.id)!),
         bindings: [...finalBindings].map(([noteId, sources]) => ({ noteId, sourceIds: sources.map(source => identities.get(source)!) })) };
-    });
+    },effect=>{backing.performance=insertMidiPerformanceTime(backing.performance,effect);insertedTime=true;});
 }

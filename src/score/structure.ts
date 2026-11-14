@@ -7,7 +7,7 @@ import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
+  return edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'reorder-parts';
 }
 
 export type Group = { number: string; start: Element; stop: Element; members: string[]; startOrder: number; stopOrder: number };
@@ -83,6 +83,7 @@ function reorder(document: Document, ids: string[]): void {
 }
 
 export function applyStructureEdit(document: Document, edit: ScoreStructureEdit): ScorePosition | void {
+  if (edit.type === 'insert-measures') throw new Error('Insert measures must be coordinated with score sources.');
   if (edit.type === 'delete-part') throw new Error('Delete part must be coordinated with score sources.');
   if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit); }
   if (edit.type === 'reorder-parts') return reorder(document, edit.partIds);

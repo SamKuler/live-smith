@@ -1,5 +1,6 @@
 import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
+import { primaryTime } from './measure-declarations.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, childText, directText } from './xml.js';
 import { ScoreError, SCORE_ARTICULATIONS, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
@@ -144,7 +145,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
         if (entry.namespaceURI !== root.namespaceURI) continue;
         if (entry.localName === 'attributes') {
           const value = childText(entry, 'divisions'); if (value !== undefined) divisions = positive(value, 'divisions');
-          const time = child(entry, 'time');
+          const time = primaryTime(entry);
           if (time) {
             const beats = childText(time, 'beats');
             if (child(time, 'senza-misura')) { meter = null; meterGroups = null; }

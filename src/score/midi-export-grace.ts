@@ -13,6 +13,46 @@ export interface PlayedNote extends GraceTimingNote {
 }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 export interface Insertion { at: Fraction; duration: Fraction }
+type GraceGroupNote = Pick<GraceTimingNote, 'source' | 'start' | 'part'>;
+function graceTimingLanes<T extends GraceGroupNote>(notes: readonly T[]): T[][] {
+  const lanes = new Map<string, T[]>();
+  for (const note of notes) {
+    const key = JSON.stringify([note.part, note.source.view.voice, note.source.view.staff]);
+    const lane = lanes.get(key) ?? []; lane.push(note); lanes.set(key, lane);
+  }
+  return [...lanes.values()].map(lane => lane.sort((a, b) => a.start.compare(b.start)));
+}
+function* groupsInLane<T extends GraceGroupNote>(lane: readonly T[], signal?: AbortSignal): Generator<T[]> {
+  for (let first = 0; first < lane.length; first++) {
+    throwIfAborted(signal);
+    const head = lane[first]!;
+    if (!head.source.view.grace) continue;
+    let last = first + 1;
+    while (last < lane.length && lane[last]!.source.view.grace && lane[last]!.start.equals(head.start)) last++;
+    yield lane.slice(first, last); first = last - 1;
+  }
+}
+/** Consecutive grace notes share timing within their part, voice, staff and onset. */
+export function graceTimingGroups<T extends GraceGroupNote>(notes: readonly T[]): T[][] {
+  return graceTimingLanes(notes).flatMap(lane => [...groupsInLane(lane)]);
+}
+/** Timing declarations on any member apply to the complete grace group. */
+export function graceGroupTiming(group: readonly Pick<GraceTimingNote, 'source'>[]) {
+  const attribute = (name: string): Fraction | undefined => {
+    const values = group.flatMap(note => {
+      const grace = child(note.source.element, 'grace')!;
+      if (!grace.hasAttribute(name)) return [];
+      const value = new Fraction(grace.getAttribute(name)!);
+      return [name === 'make-time' ? value.div(note.source.divisions) : value.div(100)];
+    });
+    if (values.some(value => !value.equals(values[0]!))) fail('A grace group contains conflicting playback timing values.');
+    if (values.some(value => value.compare(0) < 0)) fail('Grace playback timing must be nonnegative.');
+    return values[0];
+  };
+  const make = attribute('make-time'), before = attribute('steal-time-previous'), after = attribute('steal-time-following');
+  if (make && (before || after)) fail('A grace group combines make-time and stolen-time playback.');
+  return { make, before, after };
+}
 /** Shared make-time insertions for the actual played note occurrences. */
 export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source' | 'start' | 'part'>[], signal?: AbortSignal): Insertion[] {
   const result = new Map<string, Insertion>();
@@ -31,40 +71,17 @@ export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source
 }
 /** Resolve borrowing and grace durations before applying the shared make-time clock. */
 export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal) {
-  const lanes = new Map<string, GraceTimingNote[]>();
-  for (const note of notes) {
-    const key = JSON.stringify([note.part, note.source.view.voice, note.source.view.staff]);
-    const lane = lanes.get(key) ?? []; lane.push(note); lanes.set(key, lane);
-  }
   const insertions = makeTimeInsertions(notes, signal), made = new Map<GraceTimingNote, Fraction>();
-  for (const lane of lanes.values()) {
-    lane.sort((a, b) => a.start.compare(b.start));
+  for (const lane of graceTimingLanes(notes)) {
     const starts = new Map<string, GraceTimingNote[]>(), ends = new Map<string, GraceTimingNote[]>();
     for (const note of lane) if (!note.source.view.grace) for (const [map, at] of [[starts, note.start], [ends, note.end]] as const) {
       const key = at.toFraction(), values = map.get(key) ?? []; values.push(note); map.set(key, values);
     }
-    for (let first = 0; first < lane.length; first++) {
-      throwIfAborted(signal);
-      const head = lane[first]!;
-      if (!head.source.view.grace) continue;
-      let last = first + 1;
-      while (last < lane.length && lane[last]!.source.view.grace && lane[last]!.start.equals(head.start)) last++;
-      const group = lane.slice(first, last), at = head.start;
+    for (const group of groupsInLane(lane,signal)) {
+      const at = group[0]!.start;
       const following = starts.get(at.toFraction()) ?? [];
       const previous = ends.get(at.toFraction()) ?? [];
-      const attribute = (name: string): Fraction | undefined => {
-        const values = group.flatMap(note => {
-          const grace = child(note.source.element, 'grace')!;
-          if (!grace.hasAttribute(name)) return [];
-          const value = new Fraction(grace.getAttribute(name)!);
-          return [name === 'make-time' ? value.div(note.source.divisions) : value.div(100)];
-        });
-        if (values.some(value => !value.equals(values[0]!))) fail('A grace group contains conflicting playback timing values.');
-        if (values.some(value => value.compare(0) < 0)) fail('Grace playback timing must be nonnegative.');
-        return values[0];
-      };
-      const make = attribute('make-time'), before = attribute('steal-time-previous'), after = attribute('steal-time-following');
-      if (make && (before || after)) fail('A grace group combines make-time and stolen-time playback.');
+      const { make, before, after } = graceGroupTiming(group);
       const mainDuration = (values: GraceTimingNote[]): Fraction => {
         if (!values.length) fail('Grace playback has no adjacent note from which to borrow time.');
         return values.reduce((minimum, value) => value.end.sub(value.start).compare(minimum) < 0 ? value.end.sub(value.start) : minimum, values[0]!.end.sub(values[0]!.start));
@@ -96,7 +113,6 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
         for (const note of segments[index]!) { note.start = cursor; note.end = cursor.add(length); if (make) made.set(note, at); }
         cursor = cursor.add(length);
       }
-      first = last - 1;
     }
   }
   return { insertions, made };
