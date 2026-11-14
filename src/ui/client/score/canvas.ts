@@ -89,7 +89,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   function installBindings(library: typeof import('opensheetmusicdisplay')) {
     restorePaint(); paintOwners.clear(); cancelDrag();
     const result = bindScoreHeads(renderer!, source!, canvas, library.Pitch); bindings = result.bindings; unresolved = result.unresolved;
-    const order = new Map(source!.index.notes.map((note, index) => [note.id, index])); bindings.sort((left, right) => order.get(left.note.id)! - order.get(right.note.id)!);
+    const order = new Map(source!.index.notes.map((note, index) => [note.id, index])); bindings.sort((left, right) => order.get(left.note.id)! - order.get(right.note.id)! || new Fraction(left.fragmentOffset).compare(right.fragmentOffset));
     const byVex = new Map<VexFlowGraphicalNote['vfnote'][0], string[]>();
     const byHead = new Map<VexFlowGraphicalNote['vfnote'][0], Map<number, string>>();
     for (const binding of bindings) {
@@ -115,7 +115,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     }
     focusByElement.clear();
     annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, tempos, canvas, library) : { glyphs: [], unrendered: [], unresolved: [] };
-    focusTargets = bindings.map(binding => ({ key: `note:${binding.note.id}`, element: binding.element, note: binding }));
+    focusTargets = bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding }));
     const segments = new Map<string, number>();
     for (const glyph of annotationBindings.glyphs) {
       glyph.element.dataset.annotationIds = JSON.stringify(glyph.ids);
@@ -128,7 +128,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     for (const target of focusTargets) focusByElement.set(target.element, target);
     for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
     geometry = options.transform ? createTransformGeometry(renderer!, source!, bindings, library) : undefined;
-    setRoving(focusId ?? (selected.size ? `note:${[...selected][0]}` : undefined)); paint(); options.onFallback?.(unresolved);
+    setRoving(focusId ?? focusTargets.find(target => target.note && selected.has(target.note.note.id))?.key); paint(); options.onFallback?.(unresolved);
   }
   function matching(target: EventTarget | null): FocusTarget | undefined {
     if (!(target instanceof Element) || !canvas.contains(target)) return;
@@ -162,7 +162,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const binding = matching(event.target)?.note;
     if (!binding || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || drag || !options.transform || !geometry || !layoutReady || loadedXml !== current?.xml || element.getAttribute('aria-busy') === 'true') return;
     suppressClick = false;
-    const ticket = options.transform.begin(binding.note.id, event.altKey ? 'copy' : 'move'); if (!ticket) return;
+    const ticket = options.transform.begin(binding.note.id, event.altKey ? 'copy' : 'move', binding.fragmentOffset); if (!ticket) return;
     const rect = binding.element.getBoundingClientRect();
     drag = { binding, ticket, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, grabX: event.clientX - rect.x - rect.width / 2, grabY: event.clientY - rect.y - rect.height / 2, element: binding.element, active: false, layout: layoutGeneration, lastX: event.clientX, lastY: event.clientY, selectedBefore: selected };
     binding.element.setPointerCapture?.(event.pointerId);
@@ -181,7 +181,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     geometry.paint(preview);
     const target = preview.target, part = source!.index.parts.find(value => value.id === target.partId)!;
     const anchor = preview.notes.find(note => note.sourceNoteId === current.ticket.anchorNoteId);
-    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : anchor?.pitch ? writtenPitchLabel(anchor.pitch) : ''}`;
+    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? `${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}` : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : anchor?.pitch ? writtenPitchLabel(anchor.pitch) : ''}`;
   }
   const pointermove = (event: PointerEvent) => {
     if (!drag || drag.pointerId !== event.pointerId) return;
@@ -232,7 +232,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: true,
           drawPartAbbreviations: true, drawMeasureNumbers: true, pageFormat: 'Endless', defaultColorMusic: color('--color-text'),
           colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily } as const;
-        if (!renderer) { renderer = new (onSelect ? selectionEngraver(library.OpenSheetMusicDisplay, glyphs, tempos) : library.OpenSheetMusicDisplay)(canvas, settings); renderer.setLogLevel('error'); } else renderer.setOptions(settings);
+        if (!renderer) { renderer = new (selectionEngraver(library, glyphs, tempos, () => source, !!onSelect))(canvas, settings); renderer.setLogLevel('error'); } else renderer.setOptions(settings);
         const engine = renderer;
         engine.EngravingRules.PageBackgroundColor = color('--color-canvas'); engine.EngravingRules.StaffLineColor = color('--color-border-hover');
         engine.EngravingRules.RenderMultipleRestMeasures = false; engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
@@ -245,6 +245,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           if (ticket !== generation) return;
           loadedXml = current.xml;
         }
+        engine.EngravingRules.RenderMeasureNumbers = true;
         restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         if (savedFocus && document.hasFocus() && (document.activeElement === document.body || element.contains(document.activeElement))) {
           setRoving(savedFocus); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
@@ -276,14 +277,22 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     },
     revealPosition(position) {
       if (!layoutReady || loadedXml !== current?.xml || !renderer) return;
-      const measure = renderer.GraphicSheet.MeasureList[position.measureIndex]?.find(value => value.ParentStaff.ParentInstrument.IdString === position.partId && value.ParentStaff.Id === position.staff);
+      const owner = source!.timeline.measureMap.get(JSON.stringify([position.partId, position.measureIndex])); if (!owner) return;
+      const shared = source!.timeline.start(owner).add(position.offset), groupIndex = source!.timeline.groupIndex(owner);
+      const bounds = source!.measureColumns.get(JSON.stringify([position.partId, position.measureIndex]))!;
+      let column = owner.span.equals(0) ? bounds.left : source!.intervals.findIndex((value, i) => i >= bounds.left && i <= bounds.right && value.groupIndex === groupIndex && shared.compare(value.start) >= 0 && shared.compare(value.end) < 0);
+      if (column < 0) column = bounds.right;
+      const measure = renderer.GraphicSheet.MeasureList[column]?.find(value => value.ParentStaff.ParentInstrument.IdString === position.partId && value.ParentStaff.Id === position.staff);
       const group = measure?.getSVGGElement();
       if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     },
     cancelInteraction: cancelDrag,
-    focusNote(id) {
-      const key = id ? `note:${id}` : undefined;
-      if (key && !focusTargets.some(target => target.key === key)) { element.focus({ preventScroll: true }); return; }
+    focusNote(id, sharedAt) {
+      const candidates = focusTargets.filter(target => target.note?.note.id === id);
+      const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
+      const preferred = at ? candidates.filter(target => new Fraction(target.note!.sharedAt).compare(at) <= 0).at(-1) : undefined;
+      const key = (preferred ?? candidates[0])?.key;
+      if (id && !key) { element.focus({ preventScroll: true }); return; }
       setRoving(key); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
     },
     unresolvedNotes: () => unresolved,

@@ -1,0 +1,197 @@
+import Fraction from 'fraction.js';
+import type { Document, Element, Node } from '@xmldom/xmldom';
+import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
+import { measureTimeline } from './measure-timeline.js';
+import { appendOrderedNoteChild, continuation, migrateEnd } from './score-xml-structure.js';
+import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
+import { appendElement, child, childElements } from './xml.js';
+import { playbackPasses } from './global-controls.js';
+import { decimalText } from './rhythm-time.js';
+
+export interface MeasureSegment { noteId: string; originalId: string }
+function duration(note:Element,value:Fraction,divisions:Fraction) {
+  (child(note,'duration')??appendOrderedNoteChild(note,'duration')).textContent=decimalText(value.mul(divisions));
+  for(const name of ['type','dot'])for(const element of childElements(note,name))note.removeChild(element);
+  child(note,'rest')?.removeAttribute('measure');
+}
+function connect(left:Element,right:Element) {
+  if(child(left,'rest'))return;
+  for(const tie of childElements(left,'tie').filter(value=>value.getAttribute('type')==='start'))right.replaceChild(tie,appendOrderedNoteChild(right,'tie'));
+  for(const container of childElements(left,'notations'))for(const tie of childElements(container,'tied').filter(value=>value.getAttribute('type')==='start'))(child(right,'notations')??appendOrderedNoteChild(right,'notations')).appendChild(tie);
+  appendOrderedNoteChild(left,'tie').setAttribute('type','start');appendOrderedNoteChild(right,'tie').setAttribute('type','stop');
+  appendElement(child(left,'notations')??appendOrderedNoteChild(left,'notations'),'tied').setAttribute('type','start');
+  appendElement(child(right,'notations')??appendOrderedNoteChild(right,'notations'),'tied').setAttribute('type','stop');
+}
+
+/** Split a bar at ordered local boundaries, retaining source and continuation identities. */
+function splitMeasureAtCuts(newId:()=>string,document:Document,measure:IndexedScoreMeasure,cuts:readonly Fraction[],notes:Map<Element,IndexedScoreNote>,next:IndexedScoreMeasure|undefined,aligned=false,labels?:Set<string|null>):MeasureSegment[] {
+  if(next)restoreInheritedDivisions(next);
+  const divisions=measureDivisions(measure,cuts);normalizeMeasureDivisions(measure,divisions);
+  const body=measure.element.parentNode as Element, targets:Element[]=[measure.element], offsets=[new Fraction(0),...cuts], segments:MeasureSegment[]=[];
+  const used=labels??new Set(childElements(body,'measure').map(value=>value.getAttribute('number'))); let base=measure.element.getAttribute('number')!;
+  for(const _cut of cuts) {
+    let i=1;while(used.has(`${base}.${i}`))i++;base=`${base}.${i}`;used.add(base);
+    const right=document.createElementNS(measure.element.namespaceURI,measure.element.tagName); body.insertBefore(right,targets.at(-1)!.nextSibling);
+    right.setAttribute('number',base);if(!aligned)right.setAttribute('non-controlling','yes');setInitialDivisions(right,divisions);targets.push(right);
+  }
+  const retained=[...measure.entries],retainedNodes=new Set(retained.map(entry=>entry.node));
+  const added=childElements(measure.element).filter(node=>!retainedNodes.has(node));
+  while(measure.element.firstChild)measure.element.removeChild(measure.element.firstChild);
+  for(const node of added)measure.element.appendChild(node);
+  const cursors=targets.map(()=>new Fraction(0)),lastNotes:(Fraction|undefined)[]=targets.map(()=>undefined);
+  function sideFor(at:Fraction) { let left=0,right=cuts.length;while(left<right){const mid=(left+right)>>>1;if(cuts[mid]!.compare(at)<=0)left=mid+1;else right=mid;}return left; }
+  function emit(node:Node,at:Fraction,side:number,span=new Fraction(0),chord=false) {
+    const target=targets[side]!,local=at.sub(offsets[side]!);
+    const isNote=node.nodeType===1&&(node as Element).localName==='note',joined=isNote&&chord&&lastNotes[side]?.equals(local);
+    if(!joined)movement(target,null,cursors[side]!,local,divisions);
+    if(isNote) {const element=node as Element;for(const mark of childElements(element,'chord'))element.removeChild(mark);if(joined)appendOrderedNoteChild(element,'chord');lastNotes[side]=local;}
+    target.appendChild(node);if(!joined)cursors[side]=local.add(span);
+  }
+  for(const entry of retained) {
+    const node=entry.node,element=node.nodeType===1?node as Element:undefined,name=element?.localName;
+    if(element&&['backup','forward'].includes(name!))continue;
+    const note=element?notes.get(element):undefined;
+    if(note) {
+      const at=new Fraction(note.view.at).sub(measure.start),end=at.add(note.view.duration), first=sideFor(at);
+      let current=element!,cursor=at,side=first;
+      while(!note.view.grace&&side<cuts.length&&end.compare(cuts[side]!)>0) {
+        const boundary=cuts[side]!,tail=continuation(current,newId);
+        for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
+        migrateEnd(current,tail);connect(current,tail);duration(current,boundary.sub(cursor),divisions);duration(tail,end.sub(boundary),divisions);
+        emit(current,cursor,side,boundary.sub(cursor),note.view.chord);
+        segments.push({noteId:tail.getAttribute('id')!,originalId:current.getAttribute('id')!});current=tail;cursor=boundary;side++;
+      }
+      emit(current,cursor,side,note.view.grace?new Fraction(0):end.sub(cursor),note.view.chord);
+    }else {
+      const side=name==='barline'?(element!.getAttribute('location')==='left'?0:element!.getAttribute('location')==='middle'?sideFor(entry.before):targets.length-1):sideFor(entry.before);
+      const at=name==='barline'&&element!.getAttribute('location')!=='left'&&element!.getAttribute('location')!=='middle'?measure.span:entry.before;
+      emit(node,at,side);
+    }
+  }
+  for(const [side,target]of targets.entries()) {
+    const bar=childElements(target,'barline').find(value=>(value.getAttribute('location')??'right')==='right');
+    const end=side<cuts.length?cuts[side]!:measure.span;movement(target,bar??null,cursors[side]!,end.sub(offsets[side]!),divisions);
+  }
+  return segments;
+}
+function splitMeasure(newId:()=>string,document:Document,measure:IndexedScoreMeasure,cut:Fraction):MeasureSegment[] {
+  const index=indexMusicXml(document), notes=new Map([...index.notes.values()].map(note=>[note.element,note]));
+  return splitMeasureAtCuts(newId,document,measure,[cut],notes,index.measures.find(value=>value.partId===measure.partId&&value.measureIndex===measure.measureIndex+1));
+}
+
+export function continuationPasses(source: IndexedScoreNote): number[] | undefined {
+  const note = playbackPasses(source.element.getAttribute('time-only'));
+  const outgoing = childElements(source.element,'tie').filter(value=>value.getAttribute('type')==='start');
+  const conditions = outgoing.map(value=>playbackPasses(value.getAttribute('time-only')));
+  const tie = conditions.length && conditions.every(value=>value!==undefined) ? [...new Set(conditions.flatMap(value=>value!))] : undefined;
+  return note && tie ? note.filter(pass=>tie.includes(pass)) : note ?? tie;
+}
+export function continueSound(newId:()=>string,source: IndexedScoreNote,length: Fraction,divisions: Fraction): Element {
+  const note=continuation(source.element,newId);
+  for(const ratio of childElements(note,'time-modification'))note.removeChild(ratio);
+  appendOrderedNoteChild(note,'duration').textContent=decimalText(length.mul(divisions));
+  const outgoing=childElements(source.element,'tie').filter(value=>value.getAttribute('type')==='start');
+  const passes=continuationPasses(source);
+  if(passes?.length) note.setAttribute('time-only',passes.join(','));
+  else if(passes) note.setAttribute('dynamics','0');
+  for(const type of ['stop','start']) {
+    for(const original of outgoing) {const tie=appendOrderedNoteChild(note,'tie');tie.setAttribute('type',type);if(original.hasAttribute('time-only'))tie.setAttribute('time-only',original.getAttribute('time-only')!);}
+    const marks=childElements(source.element,'notations').flatMap(value=>childElements(value,'tied')).filter(value=>value.getAttribute('type')==='start');
+    for(const original of marks) { const tied=appendElement(child(note,'notations')??appendOrderedNoteChild(note,'notations'),'tied');tied.setAttribute('type',type);if(original.hasAttribute('number'))tied.setAttribute('number',original.getAttribute('number')!); }
+  }
+  return note;
+}
+
+/** Give a part concrete cursor space through a requested physical position while retaining shared anchors. */
+export function materializePartTime(newId:()=>string,document:Document,partId:string,through:Fraction,afterZero=false,beforeGroup?:number):MeasureSegment[] {
+  const index=indexMusicXml(document),clock=measureTimeline(index),measures=index.measures.filter(value=>value.partId===partId);
+  const body=measures[0]!.element.parentNode as Element,groups:IndexedScoreMeasure[][]=[];
+  const used=new Set(measures.map(measure=>measure.element.getAttribute('number'))),suffix=new Map<string,number>(),notesByMeasure=new Map<number,IndexedScoreNote[]>();
+  for(const note of index.notes.values())if(note.view.partId===partId){const values=notesByMeasure.get(note.view.measureIndex)??[];values.push(note);notesByMeasure.set(note.view.measureIndex,values);}
+  function label(original:string) {let i=suffix.get(original)??1;while(used.has(`${original}.${i}`))i++;const value=`${original}.${i}`;used.add(value);suffix.set(original,i+1);return value;}
+  for(const measure of measures){if(!groups.length||measure.element.getAttribute('non-controlling')!=='yes')groups.push([]);groups.at(-1)!.push(measure);}
+  const segments:MeasureSegment[]=[];
+  for(const [i,group]of clock.groups.entries()) {
+    if(group.start.compare(through)>0||group.start.equals(through)&&!(group.end.equals(group.start)&&(beforeGroup===undefined?afterZero:i<beforeGroup)))break;
+    const own=groups[i];
+    if(!own) {
+      const blank=appendElement(body,'measure');blank.setAttribute('number',label(measures.at(-1)!.element.getAttribute('number')!));
+      const span=group.end.sub(group.start),divisions=new Fraction(span.d);setInitialDivisions(blank,divisions);
+      if(span.equals(0))appendElement(appendElement(child(blank,'attributes')!,'time'),'senza-misura');else movement(blank,null,new Fraction(0),span,divisions);
+      continue;
+    }
+    const measure=own.at(-1)!,end=clock.start(measure).add(measure.span);
+    if(end.compare(group.end)>=0||end.compare(through)>0)continue;
+    const span=group.end.sub(clock.start(measure)),divisions=measureDivisions(measure,[span]);
+    const next=measures[measure.measureIndex+1];if(next)restoreInheritedDivisions(next);normalizeMeasureDivisions(measure,divisions);
+    const bar=childElements(measure.element,'barline').find(value=>(value.getAttribute('location')??'right')==='right');
+    let cursor=measure.entries.at(-1)?.after??new Fraction(0);
+    for(const note of notesByMeasure.get(measure.measureIndex)??[])if(new Fraction(note.view.at).add(note.view.duration).equals(measure.start.add(measure.span))&&childElements(note.element,'tie').some(value=>value.getAttribute('type')==='start')) {
+      const tail=continueSound(newId,note,span.sub(measure.span),divisions);
+      movement(measure.element,bar??null,cursor,measure.span,divisions);measure.element.insertBefore(tail,bar??null);cursor=span;
+      segments.push({noteId:tail.getAttribute('id')!,originalId:note.view.id});
+    }
+    movement(measure.element,bar??null,cursor,span,divisions);
+  }
+  return segments;
+}
+
+/** Establish one common structural boundary without changing any existing event's physical time. */
+export function alignScoreBoundary(newId:()=>string,document:Document,boundary:Fraction,afterZero=false,reference?:IndexedScoreMeasure) {
+  const initial=indexMusicXml(document),initialClock=measureTimeline(initial),parts=initial.view.parts,segments:MeasureSegment[]=[];
+  const beforeGroup=reference&&reference.element.getAttribute('non-controlling')!=='yes'?initialClock.groupIndex(reference):undefined;
+  for(const part of parts)segments.push(...materializePartTime(newId,document,part.id,boundary,afterZero,beforeGroup));
+  const index=indexMusicXml(document),timeline=measureTimeline(index),positions=new Map<string,number>();
+  for(const part of parts) {
+    const measures=index.measures.filter(value=>value.partId===part.id);
+    const exact=reference?.partId===part.id?measures.find(measure=>measure.element===reference.element):measures.find(measure=>timeline.start(measure).equals(boundary)&&!(afterZero&&measure.span.equals(0))&&(beforeGroup===undefined||timeline.groupIndex(measure)===beforeGroup));
+    if(exact){positions.set(part.id,exact.measureIndex);continue;}
+    const inside=measures.find(measure=>timeline.start(measure).compare(boundary)<0&&timeline.start(measure).add(measure.span).compare(boundary)>0);
+    if(inside){segments.push(...splitMeasure(newId,document,inside,boundary.sub(timeline.start(inside))));positions.set(part.id,inside.measureIndex+1);}
+    else positions.set(part.id,measures.filter(measure=>timeline.start(measure).compare(boundary)<0||timeline.start(measure).equals(boundary)&&(beforeGroup===undefined?afterZero:timeline.groupIndex(measure)<beforeGroup)).length);
+  }
+  for(const [partId,position]of positions)indexMusicXml(document).measures.filter(value=>value.partId===partId)[position]?.element.removeAttribute('non-controlling');
+  return {positions,segments};
+}
+
+/** Align an ordered set of rendering boundaries using one structural plan. */
+export function alignScoreBoundaries(newId:()=>string,document:Document,initial:ReturnType<typeof indexMusicXml>,clock:ReturnType<typeof measureTimeline>,intervals:readonly {start:Fraction;end:Fraction;groupIndex:number}[]):MeasureSegment[] {
+  const segments:MeasureSegment[]=[],last=intervals.at(-1);if(!last||intervals.length<2)return segments;
+  const byPart=new Map(initial.view.parts.map(part=>[part.id,[] as IndexedScoreMeasure[]]));
+  for(const measure of initial.measures)byPart.get(measure.partId)!.push(measure);
+  const starts=new Map<number,Map<string,Fraction>>();
+  for(const interval of intervals.slice(1)){const entries=starts.get(interval.groupIndex)??new Map<string,Fraction>();entries.set(interval.start.toFraction(),interval.start);starts.set(interval.groupIndex,entries);}
+  const ordered=new Map([...starts].map(([group,entries])=>[group,[...entries.values()].sort((a,b)=>a.compare(b))]));
+  function lowerBound(values:readonly Fraction[],at:Fraction) { let left=0,right=values.length;while(left<right){const mid=(left+right)>>>1;if(values[mid]!.compare(at)<0)left=mid+1;else right=mid;}return left; }
+  const materialize:string[]=[];
+  for(const [partId,measures]of byPart) {
+    const grouped=new Map<number,IndexedScoreMeasure[]>();
+    for(const measure of measures){const group=clock.groupIndex(measure),members=grouped.get(group)??[];members.push(measure);grouped.set(group,members);}
+    const needs=clock.groups.some((group,i)=> {
+      if(group.start.compare(last.start)>0||group.start.equals(last.start)&&!(group.start.equals(group.end)&&i<last.groupIndex))return false;
+      const own=grouped.get(i),tail=own?.at(-1);if(!tail)return true;
+      const end=clock.start(tail).add(tail.span);return end.compare(group.end)<0&&end.compare(last.start)<=0;
+    });
+    if(needs)materialize.push(partId);
+  }
+  const changes=initial.measures.some(measure=> {
+    const boundaries=ordered.get(clock.groupIndex(measure))??[],start=clock.start(measure),end=start.add(measure.span),first=lowerBound(boundaries,start),onBoundary=boundaries[first]?.equals(start)??false;
+    return !measure.span.equals(0)&&(onBoundary&&measure.element.getAttribute('non-controlling')==='yes'||first+Number(onBoundary)<lowerBound(boundaries,end));
+  });
+  if(!materialize.length&&!changes)return segments;
+  for(const partId of materialize)segments.push(...materializePartTime(newId,document,partId,last.start,false,last.groupIndex));
+  const index=materialize.length?indexMusicXml(document):initial,timeline=materialize.length?measureTimeline(index):clock,notes=new Map([...index.notes.values()].map(note=>[note.element,note]));
+  const indexedParts=new Map(index.view.parts.map(part=>[part.id,[] as IndexedScoreMeasure[]]));
+  for(const measure of index.measures)indexedParts.get(measure.partId)!.push(measure);
+  for(const measures of indexedParts.values()) {
+    const labels=new Set(measures.map(measure=>measure.element.getAttribute('number')));
+    for(const [i,measure]of measures.entries()) {
+      const group=timeline.groupIndex(measure),boundaries=ordered.get(group)??[],start=timeline.start(measure),end=start.add(measure.span);
+      const first=lowerBound(boundaries,start),onBoundary=boundaries[first]?.equals(start)??false;
+      if(!measure.span.equals(0)&&onBoundary)measure.element.removeAttribute('non-controlling');
+      const cuts=boundaries.slice(first+Number(onBoundary),lowerBound(boundaries,end)).map(at=>at.sub(start));
+      if(cuts.length)segments.push(...splitMeasureAtCuts(newId,document,measure,cuts,notes,measures[i+1],true,labels));
+    }
+  }
+  return segments;
+}

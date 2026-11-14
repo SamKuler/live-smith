@@ -7,12 +7,9 @@ import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
 
-const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
+import { appendOrderedNoteChild } from './score-xml-structure.js';
+export { appendOrderedNoteChild } from './score-xml-structure.js';
 
-export function appendOrderedNoteChild(note: Element, name: string): Element {
-  const before = childElements(note).find(entry => entry.namespaceURI === note.namespaceURI && noteOrder.indexOf(entry.localName!) > noteOrder.indexOf(name));
-  const added = appendElement(note, name); if (before) note.insertBefore(added, before); return added;
-}
 const orderedNoteChild = (note: Element, name: string): Element => child(note, name) ?? appendOrderedNoteChild(note, name);
 export function setPitch(note: Element, pitch: WrittenPitch): void {
   pitchToMidi(pitch);

@@ -177,14 +177,17 @@ test('endpoint residuals survive repeated tuplet duration changes, save/reopen a
   assert.throws(() => createScoreEditor(missing), /residuals/u);
 });
 
-test('tail extension appends aligned measures, consumes new rests and moves the final barline', () => {
+test('tail extension appends aligned measures, consumes new rests and moves the final barline', async () => {
   const initial = score([attributes() + note('a', '4') + '<barline location="right"><bar-style>light-heavy</bar-style></barline>']);
   const result = createScoreEditor(initial).apply([{ type: 'set-duration', noteIds: ['a'], duration: duration('breve') }], 0).document;
   assert.deepEqual(voices(result), [[0, 4, false], [4, 4, false]]);
   const measures = childElements(child(timeline(result).xml.documentElement!, 'part')!, 'measure');
   assert.equal(childElements(measures[0]!, 'barline').length, 0); assert.equal(childText(child(measures[1]!, 'barline')!, 'bar-style'), 'light-heavy');
   const repeated = score([attributes() + note('a', '4') + '<barline location="right"><repeat direction="backward"/></barline>']);
-  assert.throws(() => createScoreEditor(repeated).apply([{ type: 'set-duration', noteIds: ['a'], duration: duration('breve') }], 0), /repeat/u);
+  const expanded=createScoreEditor(repeated).apply([{type:'set-duration',noteIds:['a'],duration:duration('breve')}],0).document;
+  assert.deepEqual(voices(expanded),[[0,4,false],[4,4,false]]);
+  const {projectXmlPlayback}=await import('../../src/score/midi-export.js');
+  assert.deepEqual((await projectXmlPlayback(expanded,'P1',new Set())).map(note=>[note.start.toFraction(),note.end.toFraction()]),[['0','4'],['4','12']]);
 });
 
 test('unknown annotations on a removed tie segment reject shortening and leave history untouched', () => {

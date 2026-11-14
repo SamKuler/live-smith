@@ -18,7 +18,7 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { scoreDocumentView } from './document.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreEditResultWithFeedback, type ScorePosition, type ScoreStructureEdit } from './types.js';
+import { ScoreError, type ScoreDocument, type ScoreEdit, type ScoreEditResult, type ScoreEditResultWithFeedback, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 /** Each accepted command batch is one reversible edit with a monotonic revision. */
 export function createScoreEditor(initial: ScoreDocument) {
@@ -80,7 +80,7 @@ export function createScoreEditor(initial: ScoreDocument) {
             sourceTransaction.structure(next, bindings => {
               const bound = working.groups.length ? new Set(bindings.keys()) : new Set<string>();
               const parts = working.groups.length ? mixedXmlParts(indexMusicXml(next), bindings, working.groups, defaults).parts : undefined;
-              deleteScorePart(next, edit.partId, bound, parts, projectedMeter);
+              return deleteScorePart(next, edit.partId, bound, parts, projectedMeter);
             });
             defaults.delete(edit.partId);
             working.defaults = working.defaults.filter(value => value.partId !== edit.partId);
@@ -147,7 +147,7 @@ export function createScoreEditor(initial: ScoreDocument) {
       current(expectedRevision);
       return prepareScoreClipboard(score, noteIds, anchorNoteId);
     },
-    pasteClipboard(text: string, target: ScorePosition, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResultWithFeedback {
+    pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, expectedRevision: number): ScoreEditResultWithFeedback {
       current(expectedRevision);
       const next = parseMusicXml(score.xml), working = scorePerformanceView(score);
       const feedback = pasteScoreFragment(next, working, text, target, lanes);

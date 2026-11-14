@@ -1106,7 +1106,7 @@ test('multi-lane properties submit exact voice mappings, preserve fractional tar
   h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
   assert.equal(h.editor.snapshot().revision, 1, h.view.element.querySelector('.score-error')!.textContent!);
   const command = JSON.parse(JSON.stringify(h.calls[0]!.edits[0])) as Extract<ScoreEdit, { type: 'transform-events' }>;
-  assert.equal(command.target.offset, '1/2'); assert.deepEqual(command.lanes!.map(value => [value.from.voice, value.to.voice]), [['1', 'upper'], ['lower', 'bottom']]);
+  assert.ok('offset' in command.target); assert.equal(command.target.offset, '1/2'); assert.deepEqual(command.lanes!.map(value => [value.from.voice, value.to.voice]), [['1', 'upper'], ['lower', 'bottom']]);
   h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.view.selection(), selected);
   h.control('Copy to…').click(); change(h, 'transform-beat', '7/5'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Cancel]')!.click(); await h.view.whenIdle();
   assert.deepEqual(h.view.selection(), selected); assert.equal(h.calls.length, 1);

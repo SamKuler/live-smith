@@ -18,7 +18,7 @@ test('browser projection and writer share intermediate-anchor, transpose, microt
     const edit: ScoreEventTransform = { type: 'transform-events', mode: 'move', noteIds: ['tail'], anchorNoteId: 'tail', target: { partId: 'P2', measureIndex: 1, offset: '0' }, lanes: [{ from: { partId: 'P1', voice: '1', staff: 1 }, to: { partId: 'P2', voice: 'alto', staff: 1 } }], ...(pitch ? { pitch } : {}) };
     const projection = projectEventTransform(index, edit);
     const result = createScoreEditor(initial).apply([edit], 0), view = inspectScoreDocument(result.document);
-    assert.equal(projection.anchor.sourceNoteId, 'tail'); assert.equal(projection.anchor.position.measureIndex, 1); assert.equal(projection.anchor.position.offset, '0');
+    assert.equal(projection.anchor.sourceNoteId, 'tail'); assert.ok('measureIndex' in projection.anchor.position); assert.equal(projection.anchor.position.measureIndex, 1); assert.equal(projection.anchor.position.offset, '0');
     for (const projected of projection.notes) {
       const actual = view.notes.find(note => note.id === projected.sourceNoteId)!;
       assert.deepEqual(actual.pitch, projected.pitch); assert.equal(actual.midiPitch, projected.soundingPitch);
@@ -45,10 +45,11 @@ test('missing diatonic transpose evidence returns no interval when the desired s
   const preview = projectEventTransform(index, edit); assert.equal(preview.anchor.soundingPitch, index.notes.get('root')!.view.midiPitch);
 });
 
-test('projection uses the appended meter length after an implicit short final measure', () => {
+test('projection retains shared positions until the writer creates the appended measures', () => {
   const initial = importScoreDocument('<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note><note id="b"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration></note><note><rest/><duration>2</duration></note></measure><measure number="2" implicit="yes"><note><rest/><duration>1</duration></note></measure></part></score-partwise>');
   const index = indexMusicXml(parseMusicXml(initial.xml)), edit: ScoreEventTransform = { type: 'transform-events', mode: 'copy', noteIds: ['a', 'b'], anchorNoteId: 'a', target: { partId: 'P1', measureIndex: 2, offset: '0' } };
   const projected = projectEventTransform(index, edit), result = createScoreEditor(initial).apply([edit], 0), view = inspectScoreDocument(result.document);
-  assert.deepEqual(projected.notes.map(note => [note.position.measureIndex, note.position.offset]), [[2, '0'], [2, '1']]);
+  assert.deepEqual(projected.notes.map(note => note.sharedAt), ['5','6']);
+  assert.ok(projected.notes.every(note=>'kind' in note.position&&note.position.kind==='shared'));
   assert.deepEqual(view.notes.filter(note => result.selection.includes(note.id)).map(note => [note.measureIndex, Number(note.at) - Number(view.parts[0]!.measures[note.measureIndex]!.at)]), [[2, 0], [2, 1]]);
 });

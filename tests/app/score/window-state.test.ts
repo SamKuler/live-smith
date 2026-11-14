@@ -315,13 +315,14 @@ test('annotation command feedback forwards one persistent selection while backgr
   const saved=await readScoreDraft(h.directory,h.session.id,result.draft.id);assert.equal(inspectScoreDocument(saved.document).annotations[0]!.id,annotation.id);
 });
 
-test('clipboard operations bind revision, preserve history and save one paste', async t => {
+for(const position of [{measureIndex:1,offset:'0'},{sharedAt:'4'}])test(`clipboard operations bind revision, preserve history and save one paste at ${'sharedAt' in position?'shared':'measure'} time`, async t => {
   const h = await harness(t); await h.edit('C');
   const noteId = h.firstId(), fixed = h.input();
   const prepared = await h.state.trustedOperate('clipboard_prepare', { ...fixed, noteIds: [noteId], anchorNoteId: noteId });
   assert.ok(prepared.clipboard && 'text' in prepared.clipboard);
   const text = (prepared.clipboard as { text: string }).text;
-  const target = { partId: 'P1', measureIndex: 1, offset: '0', voice: '1', staff: 1 };
+  const target = { partId: 'P1', ...position, voice: '1', staff: 1 };
+  await assert.rejects(h.state.trustedOperate('clipboard_inspect',{...fixed,text,target:{...target,sharedAt:'4',measureIndex:1,offset:'0'}}),/valid score operation/i);
   const inspected = await h.state.trustedOperate('clipboard_inspect', { ...fixed, text, target });
   assert.ok(inspected.clipboard && 'anchorLane' in inspected.clipboard);
   const result = await h.state.trustedOperate('clipboard_paste', { ...fixed, text, target });

@@ -1,24 +1,19 @@
-import Fraction from 'fraction.js';
+import { transformTargetTime } from './event-transform-plan.js';
 import { parseScoreClipboard } from './clipboard-validation.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml } from './xml.js';
 import { prepareClipboardDeclarations, clipboardInstrumentRequired } from './clipboard-declarations.js';
-import { ScoreError, type ScoreDocument, type ScorePosition } from './types.js';
+import { ScoreError, type ScoreDocument, type ScorePasteTarget } from './types.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 
 export interface ScoreClipboardInspection { anchorLane: string; lanes: { id: string; partName: string; voice: string; staff: number; instrumentRequired?: boolean }[] }
 
-export function inspectScoreClipboard(document: ScoreDocument, text: string, target: ScorePosition, lanes?: readonly ClipboardLaneMapping[]): ScoreClipboardInspection {
+export function inspectScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[]): ScoreClipboardInspection {
   const fail = (): never => { throw new ScoreError('invalid-edit', 'Choose a valid clipboard destination.'); };
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment), xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
-  if (!target || typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || !Number.isSafeInteger(target.staff) || target.staff < 1 || !Number.isSafeInteger(target.measureIndex) || typeof target.offset !== 'string' || !index.view.parts.some(part => part.id === target.partId)) return fail();
-  try {
-    const measures = index.measures.filter(measure => measure.partId === target.partId);
-    const measure = measures.find(value => value.measureIndex === target.measureIndex), last = measures.at(-1);
-    const offset = new Fraction(target.offset);
-    if (!last || offset.compare(0) < 0 || (!measure && (target.measureIndex !== last.measureIndex + 1 || !offset.equals(0))) || measure && offset.compare(measure.span) > 0) return fail();
-  } catch { return fail(); }
+  if (!target || typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || !Number.isSafeInteger(target.staff) || target.staff < 1 || !index.view.parts.some(part => part.id === target.partId)) return fail();
+  try { transformTargetTime(index,target); } catch { return fail(); }
   if (lanes !== undefined && !Array.isArray(lanes)) return fail();
   const mappings = new Map<string, ClipboardLaneMapping['to']>();
   for (const mapping of lanes ?? []) {

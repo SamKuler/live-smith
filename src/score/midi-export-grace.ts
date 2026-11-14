@@ -9,6 +9,7 @@ export interface GraceTimingNote {
   source: IndexedScoreNote; start: Fraction; end: Fraction; part: string;
 }
 export interface PlayedNote extends GraceTimingNote {
+  traversal?: number; intervalIndex?:number; endIntervalIndex?:number; tieStart?: boolean; tieStop?: boolean;
   pass: number; pitch: number | undefined; port: number; channel: number; velocity: number; release: number;
 }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };

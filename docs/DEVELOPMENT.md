@@ -199,7 +199,8 @@ await editor.saveVersion(state.workspace.document.revision);
 目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。
 `reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
 `delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
-`insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的局部边界，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
+`insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的原小节边界，等于小节数时使用该部最后右小节线，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
+`transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
 返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
@@ -218,7 +219,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `tests/score/` 覆盖 MusicXML 与 MIDI 的原始数据保留、精确时值索引、原子编辑和撤销。
 来源模型用例保留显式 v1 输入，核对无变化操作、实际编辑升级及跨版本 Undo/Redo。
-小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
+异步小节用例使用实际 MusicXML，核对控制组共享起点、重新汇合、重复路径、跨界长音、
+目标间隙和只读来源保留。小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
 首端初始化与尾部空白区间；后续时值编辑和批次撤销同时验证 XML、来源与拍号基线。
 条件延音、反复边界、正负 offset 和倚音借时通过重新解析导出 MIDI 的端点验证，
 MusicXML XSD 检查负责格式与元素顺序。共享命令另经作者 SDK、模型修订入口及 fake Live
@@ -231,7 +233,8 @@ MusicXML XSD 检查负责格式与元素顺序。共享命令另经作者 SDK、
 复杂歌词的单字段修改、组合方向、跨行跨度、歧义候选、端点预览取消和多视图修订。
 整组变换用例覆盖延音链中段锚点、跨谱表移动与复制、目标音程和演奏来源保留。
 拖动用例检查移动期间零写入、松开单次提交、取消与旧排版失效，并核对预览和领域写入
-使用相同目标。独立窗口与工具 SDK 都通过真实共享工作区提交和撤销。
+使用相同目标。异步谱面用例核对临时片段与原音符、原小节线、零时长列和标注的归属，
+并检查间隙目标、跨分部映射及完整 SVG 导出。独立窗口与工具 SDK 都通过真实共享工作区提交和撤销。
 剪贴板验证覆盖持续音、连音组、乐器声明、演奏属性、跨分部映射和一次撤销；同时核对
 写入失败、准备期间修订变化、组件关闭及提交回执未知时的源音符状态。
 浏览器验收可在可信顶层安装内存剪贴板替身，通过实际菜单和已阻止默认行为的谱面快捷键

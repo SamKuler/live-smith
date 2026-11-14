@@ -11,7 +11,7 @@ const fail = (message: string): never => { throw new ScoreError('unsupported-mus
 export interface SourceTimeline {
   notes: Map<string, { instrument: Instrument; velocity: number }>;
   controls: SourceEvent[];
-  restore(at: Fraction): { event: MidiEvent; instrumentId: string }[];
+  restore(at: Fraction, intervalIndex?:number): { event: MidiEvent; instrumentId: string }[];
 }
 export function midiStateField(event: MidiEvent): string | undefined {
   return event.type === 'programChange' ? `program:${event.channel}` : event.type === 'controller' ? `cc:${event.channel}:${event.controllerType}` : undefined;
@@ -24,13 +24,13 @@ function initialEvent(key: string): MidiEvent {
 /** Each pass category walks the sorted source once. Notes, emitted controls and
  * jump snapshots share this resolved state rather than rescanning controls. */
 export async function resolveSourceTimeline(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], pass: number,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal?: AbortSignal): Promise<SourceTimeline> {
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal?: AbortSignal, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number} = note => ({at:new Fraction(note.view.at),intervalIndex:0})): Promise<SourceTimeline> {
   const current = new Map(declarations.map(value => [value.id, value]));
   const resolved = new Map<string, { instrument: Instrument; velocity: number }>(), controls: SourceEvent[] = [];
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: 80, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
   const applicable = events.filter(event => !event.pass || event.pass.includes(pass));
-  const ordered = notes.map(note => ({ note, at: new Fraction(note.view.at) })).sort((a, b) => a.at.compare(b.at));
+  const ordered = notes.map(note => ({ note, ...notePosition(note) })).sort((a, b) => a.at.compare(b.at)||a.intervalIndex-b.intervalIndex);
   let next = 0, work = 0;
   const consume = (event: SourceEvent): void => {
     if (event.instrumentPatch) {
@@ -47,8 +47,8 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
       if (event.staff === undefined) globalDynamic = state; else staffDynamics.set(event.staff, state);
     } else if (event.event) controls.push(event);
   };
-  for (const { note, at } of ordered) {
-    while (next < applicable.length && applicable[next]!.at.compare(at) <= 0) {
+  for (const { note, at, intervalIndex } of ordered) {
+    while (next < applicable.length && (applicable[next]!.at.compare(at)<0||applicable[next]!.at.equals(at)&&(applicable[next]!.intervalIndex??0)<=intervalIndex)) {
       consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal);
     }
     const id = child(note.element, 'instrument')?.getAttribute('id');
@@ -61,19 +61,19 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
   }
   while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal); }
   // Histories contain only changes to MIDI state, so destination lookup is logarithmic per field.
-  const histories = new Map<string, { field: string; instrumentId: string; values: { at: Fraction; event: MidiEvent }[] }>();
-  const add = (event: MidiEvent, at: Fraction, instrumentId?: string) => {
+  const histories = new Map<string, { field: string; instrumentId: string; values: { at: Fraction; intervalIndex:number; event: MidiEvent }[] }>();
+  const add = (event: MidiEvent, at: Fraction, instrumentId?: string,intervalIndex=0) => {
     const field = midiStateField(event); if (!field || !instrumentId) return;
     const key = JSON.stringify([instrumentId, field]), history = histories.get(key) ?? { field, instrumentId, values: [] };
-    history.values.push({ at, event }); histories.set(key, history);
+    history.values.push({ at, intervalIndex, event }); histories.set(key, history);
   };
   for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, new Fraction(-1), declaration.id);
-  for (const value of controls) { if (value.event) add(value.event, value.at, value.instrumentId); if (++work % 256 === 0) await yieldToHost(signal); }
-  return { notes: resolved, controls, restore(at) {
+  for (const value of controls) { if (value.event) add(value.event, value.at, value.instrumentId,value.intervalIndex); if (++work % 256 === 0) await yieldToHost(signal); }
+  return { notes: resolved, controls, restore(at,intervalIndex=0) {
     const result: { event: MidiEvent; instrumentId: string }[] = [];
     for (const { field, instrumentId, values } of histories.values()) {
       let low = 0, high = values.length;
-      while (low < high) { const middle = Math.floor((low + high) / 2); if (values[middle]!.at.compare(at) < 0) low = middle + 1; else high = middle; }
+      while (low < high) { const middle = Math.floor((low + high) / 2); if (values[middle]!.at.compare(at) < 0||values[middle]!.at.equals(at)&&values[middle]!.intervalIndex<intervalIndex) low = middle + 1; else high = middle; }
       result.push({ event: low ? values[low - 1]!.event : initialEvent(field), instrumentId });
     }
     return result;

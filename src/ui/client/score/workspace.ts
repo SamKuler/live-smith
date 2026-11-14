@@ -1,3 +1,4 @@
+import { measureTimeline } from '../../../score/measure-timeline.js';
 import { createInsertMeasuresProperties } from './insert-measures-properties.js';
 import { createDeletePartProperties } from './delete-part-properties.js';
 import { createAddPartProperties } from './add-part-properties.js';
@@ -22,12 +23,12 @@ import { firstWritablePosition, notePosition, positionBeatType, positionContext,
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] };
 export interface ScoreCanvasDecoration { annotationId?: string; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
-export interface ScoreTransformTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string; mode: 'move' | 'copy'; snap: string }
-export interface ScoreTransformDrop { partId: string; measureIndex: number; offset: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' }
-export interface ScoreTransformPreview { target: ScorePosition; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
+export interface ScoreTransformTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string; mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
+export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
+export interface ScoreTransformPreview { target: ProjectedTransformNote['position']; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
 export interface ScoreCanvasInteractions {
   transform?: {
-    begin(noteId: string, mode: 'move' | 'copy'): ScoreTransformTicket | undefined;
+    begin(noteId: string, mode: 'move' | 'copy', fragmentOffset?: string): ScoreTransformTicket | undefined;
     preview(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): ScoreTransformPreview | undefined;
     commit(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): void;
     cancel(ticket: ScoreTransformTicket): void;
@@ -40,7 +41,7 @@ export interface ScoreCanvas {
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
   revealPosition?(position: ScorePosition): void;
   cancelInteraction?(): void;
-  focusNote?(noteId?: string): void;
+  focusNote?(noteId?: string, sharedAt?: string): void;
   dispose(): void;
 }
 export interface ScoreWorkspaceActions {
@@ -344,33 +345,48 @@ export function createScoreWorkspace(options: {
     const prior = transformDraft?.prior ?? capturePosition(); closeContextDrafts();
     entering = false; entryIntent++; inputs.length = 0;
     const note = indexed.notes.get(ticket.anchorNoteId)!.view, target = notePosition(indexed, note);
-    const edit: ScoreEventTransform = { type: 'transform-events', mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target };
+    const edit: ScoreEventTransform & { target: { partId: string; measureIndex: number; offset: string } } = { type: 'transform-events', mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target };
     const form = createTransformProperties({ index: indexed, edit, snap: snapValue, count: selectedNotes().length, onSnap: value => { snapValue = value; snap.select.value = value; }, onSubmit: submitTransform, onCancel: () => { closeTransform(true); render(); } });
     transformDraft = { ticket, prior, form }; properties.append(form.element); render(); form.focus();
   }
   function unchangedTransform(command: ScoreEventTransform) {
     if (command.mode !== 'move' || command.lanes?.some(value => JSON.stringify([value.from.partId, value.from.voice, value.from.staff]) !== JSON.stringify([value.to.partId, value.to.voice, value.to.staff]) || value.to.instrumentId)) return false;
     const anchor = indexed.notes.get(command.anchorNoteId)!.view, original = notePosition(indexed, anchor);
-    if (command.target.partId !== original.partId || command.target.measureIndex !== original.measureIndex || !new Fraction(command.target.offset).equals(original.offset)) return false;
+    if (command.target.partId !== original.partId) return false;
+    if ('sharedAt' in command.target) {
+      const timeline = measureTimeline(indexed), measure = timeline.measureMap.get(JSON.stringify([original.partId, original.measureIndex]))!;
+      if (!timeline.start(measure).add(original.offset).equals(command.target.sharedAt)) return false;
+    } else if (command.target.measureIndex !== original.measureIndex || !new Fraction(command.target.offset).equals(original.offset)) return false;
     return !command.pitch || !command.pitch.chromatic && !command.pitch.diatonic;
   }
-  function commitTransform(command: ScoreEventTransform, ticket: ScoreTransformTicket, before?: ViewPosition) {
+  function commitTransform(command: ScoreEventTransform, ticket: ScoreTransformTicket, before?: ViewPosition, focusTarget?: { partId: string; staff: number; sharedAt: string }) {
     if (!validTicket(ticket) || unchangedTransform(command)) return;
     if (before) restorePosition(before, false);
     const submitted = transformDraft, intent = contextIntent;
     const hadFocus = submitted ? submitted.form.element.contains(document.activeElement) : canvas.element.contains(document.activeElement);
-    let completed = false;
+    let completed: { revision: number; xml: string } | undefined;
     transformSubmitting = true;
     void run(async () => {
       const next = await options.actions.edit([command], ticket.revision);
       const owned = !disposed && !readOnly && intent === contextIntent && (!submitted || transformDraft === submitted);
       if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
       if (next.edit && !activeOperation?.invalidated && (next.document.revision === state.document.revision || next.document.revision === ticket.revision + 1)) {
-        completed = true; if (submitted && transformDraft === submitted) closeTransform();
+        completed = { revision: next.document.revision, xml: next.document.xml }; if (submitted && transformDraft === submitted) closeTransform();
       }
       return next;
-    }).then(accepted => {
-      if (accepted && completed && intent === contextIntent && !disposed && !readOnly && hadFocus && (document.activeElement === document.body || canvas.element.contains(document.activeElement))) canvas.focusNote?.(selectedAnchor());
+    }).then(async accepted => {
+      if (!accepted || !completed) return;
+      await work;
+      if (intent !== contextIntent || disposed || readOnly || state.document.revision !== completed.revision || state.document.xml !== completed.xml || !hadFocus || !(document.activeElement === document.body || canvas.element.contains(document.activeElement))) return;
+      let anchor = selectedAnchor();
+      if (focusTarget) {
+        const clock = measureTimeline(indexed), at = new Fraction(focusTarget.sharedAt);
+        anchor = [...selectedIds()].map(id => indexed.notes.get(id)).filter(note => note && note.view.partId === focusTarget.partId && note.view.staff === focusTarget.staff).find(note => {
+          const measure = clock.measureMap.get(JSON.stringify([note!.view.partId, note!.view.measureIndex]))!, start = clock.at(measure, new Fraction(note!.view.at));
+          return start.compare(at) <= 0 && (start.add(note!.view.duration).compare(at) > 0 || note!.view.grace && start.equals(at));
+        })?.view.id ?? anchor;
+      }
+      canvas.focusNote?.(anchor, focusTarget?.sharedAt);
     }).finally(() => {
       transformSubmitting = false;
       if (submitted && transformDraft === submitted && (ticket.revision !== state.document.revision || ticket.xml !== state.document.xml)) { closeTransform(); render(); }
@@ -380,17 +396,21 @@ export function createScoreWorkspace(options: {
     if (!transformDraft || !validTicket(transformDraft.ticket)) return;
     try { commitTransform(transformDraft.form.command(), transformDraft.ticket); } catch (reason) { showError(reason); }
   }
-  function beginDrag(noteId: string, mode: 'move' | 'copy') {
+  function beginDrag(noteId: string, mode: 'move' | 'copy', fragmentOffset = '0') {
     if (entering || partForm || addPartForm || deletePartForm || annotationForm || !annotationPicker.hidden || transformDraft || clipboardForm) return;
     const ticket = frozenTransform(mode, noteId); if (!ticket || !validTicket(ticket)) return;
-    dragTicket = ticket; dragPrior = capturePosition(); return ticket;
+    ticket.fragmentOffset = fragmentOffset; dragTicket = ticket; dragPrior = capturePosition(); return ticket;
   }
   function dragCommand(ticket: ScoreTransformTicket, drop: ScoreTransformDrop): ScoreEventTransform | undefined {
     const anchor = indexed.notes.get(ticket.anchorNoteId)!.view;
     const sourceLanes = new Set(ticket.noteIds.map(id => { const note = indexed.notes.get(id)!.view; return JSON.stringify([note.partId, note.voice, note.staff]); }));
     const crossing = drop.partId !== anchor.partId || drop.staff !== anchor.staff;
     if (crossing && sourceLanes.size > 1) return;
-    const command: ScoreEventTransform = { type: 'transform-events', mode: ticket.mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target: { partId: drop.partId, measureIndex: drop.measureIndex, offset: drop.offset }, ...(crossing ? { lanes: [{ from: { partId: anchor.partId, voice: anchor.voice, staff: anchor.staff }, to: { partId: drop.partId, voice: anchor.voice, staff: drop.staff } }] } : {}) };
+    const timeline = measureTimeline(indexed);
+    const dropTime = 'sharedAt' in drop ? new Fraction(drop.sharedAt) : timeline.start(timeline.measureMap.get(JSON.stringify([drop.partId, drop.measureIndex]))!).add(drop.offset);
+    const at = dropTime.sub(ticket.fragmentOffset ?? '0'), located = timeline.locate(drop.partId, at);
+    const target = located.kind === 'measure' ? { partId: drop.partId, measureIndex: located.measure.measureIndex, offset: located.offset.toFraction() } : { partId: drop.partId, sharedAt: at.toFraction() };
+    const command: ScoreEventTransform = { type: 'transform-events', mode: ticket.mode, noteIds: [...ticket.noteIds], anchorNoteId: ticket.anchorNoteId, target, ...(crossing ? { lanes: [{ from: { partId: anchor.partId, voice: anchor.voice, staff: anchor.staff }, to: { partId: drop.partId, voice: anchor.voice, staff: drop.staff } }] } : {}) };
     if (drop.pitchIntent === 'written' && drop.writtenPitch && ticket.noteIds.every(id => indexed.notes.get(id)!.view.kind === 'pitched')) {
       const pitch = deriveTransformAnchorPitch(indexed, command, drop.writtenPitch); if (pitch) command.pitch = pitch;
     }
@@ -403,7 +423,11 @@ export function createScoreWorkspace(options: {
   function commitDrag(ticket: ScoreTransformTicket, drop: ScoreTransformDrop) {
     const prior = dragPrior, current = dragTicket; cancelDrag();
     if (current !== ticket || !validTicket(ticket)) return;
-    try { const command = dragCommand(ticket, drop); if (command) commitTransform(command, ticket, prior); } catch (reason) { showError(reason); }
+    try {
+      const command = dragCommand(ticket, drop); if (!command) return;
+      const timeline = measureTimeline(indexed), at = 'sharedAt' in drop ? new Fraction(drop.sharedAt) : timeline.start(timeline.measureMap.get(JSON.stringify([drop.partId, drop.measureIndex]))!).add(drop.offset);
+      commitTransform(command, ticket, prior, { partId: drop.partId, staff: drop.staff, sharedAt: at.toFraction() });
+    } catch (reason) { showError(reason); }
   }
   function showError(reason: unknown) {
     error.textContent = t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.'); error.hidden = false;

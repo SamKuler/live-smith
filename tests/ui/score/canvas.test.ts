@@ -2,11 +2,14 @@ import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
+import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import { createScoreDocument, importScoreDocument } from '../../../src/score/document.js';
-import type { ScoreDocument, ScoreNote } from '../../../src/score/types.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import type { ScoreDocument, ScoreNote, ScoreEdit } from '../../../src/score/types.js';
+import { prepareScoreEngraving } from '../../../src/ui/client/score/binding.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
@@ -14,7 +17,7 @@ import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspac
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
+const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'score-engine', namespace: 'controlled-score' }));
     build.onLoad({ filter: /.*/, namespace: 'controlled-score' }, () => ({ contents: `
@@ -59,7 +62,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -230,6 +233,12 @@ test('redraw leaves focus outside an inactive score document', async t => {
   assert.notEqual(h.dom.window.document.activeElement, h.head('lower'));
 });
 
+function previewForDrop(drop: import('../../../src/ui/client/score/workspace.js').ScoreTransformDrop) {
+  const sharedAt = 'sharedAt' in drop ? drop.sharedAt : drop.offset;
+  const position = { kind: 'shared' as const, partId: drop.partId, staff: drop.staff, voice: '1', sharedAt };
+  return { target: position, notes: [{ sourceNoteId: 'start', position, sharedAt, ...(drop.writtenPitch ? { pitch: drop.writtenPitch } : {}) }], preserve: drop.pitchIntent === 'preserve' };
+}
+
 test('dragging freezes the bound identity, previews without writes and commits one semantic target on release', async t => {
   const committed: unknown[] = [], cancelled: unknown[] = [], previews: unknown[] = [];
   const initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>', note('other', 'E'));
@@ -237,7 +246,7 @@ test('dragging freezes the bound identity, previews without writes and commits o
   const ticket = { revision: 0, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move' as const, snap: '1' };
   const h = harness(t, { transform: {
     begin(id, mode) { assert.equal(id, 'start'); assert.equal(mode, 'move'); return ticket; },
-    preview(current, drop) { assert.equal(current, ticket); previews.push(drop); return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' } }], preserve: true }; },
+    preview(current, drop) { assert.equal(current, ticket); previews.push(drop); return previewForDrop(drop); },
     commit(current, drop) { committed.push({ current, drop }); }, cancel(current) { cancelled.push(current); },
   } });
   Object.defineProperty(h.dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), h.dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
@@ -447,7 +456,7 @@ for (const ending of ['Escape', 'pointercancel', 'lostpointercapture', 'permissi
   const doc = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>');
   const h = harness(t, { transform: {
     begin() { return { revision: doc.revision, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move', snap: '1' }; },
-    preview(_ticket, drop) { return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' } }], preserve: true }; },
+    preview(_ticket, drop) { return previewForDrop(drop); },
     commit() { committed++; }, cancel() { cancelled++; },
   } });
   Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); await h.canvas.update(doc, ['start']);
@@ -529,7 +538,7 @@ for (const clef of ['G', 'F', 'C', 'octave', 'TAB', '8va'] as const) test(`produ
   const doc = score(content, '', customAttributes), drops: import('../../../src/ui/client/score/workspace.js').ScoreTransformDrop[] = [];
   const h = harness(t, { transform: {
     begin() { return { revision: 0, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move', snap: '1' }; },
-    preview(_ticket, drop) { drops.push(drop); return { target: { ...drop, voice: '1' }, notes: [{ sourceNoteId: 'start', position: { ...drop, voice: '1' }, ...(drop.writtenPitch ? { pitch: drop.writtenPitch } : {}) }], preserve: drop.pitchIntent === 'preserve' }; },
+    preview(_ticket, drop) { drops.push(drop); return previewForDrop(drop); },
     commit() {}, cancel() {},
   } });
   Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); await h.canvas.update(doc, []);
@@ -590,4 +599,553 @@ test('OSMD inherits grand-staff TAB and bass declarations through repeated and p
     assert.ok(rendered.every(measure=>measure.active==='4/4'));
     assert.ok(rendered.slice(1).every(measure=>measure.instructions.every(staff=>staff.length===0)));
   }
+});
+
+
+test('asynchronous measures retain canonical ownership for every rendered fragment', async t => {
+  const h = harness(t), original = importScoreDocument(readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'));
+  await h.canvas.update(original, []);
+  const heads = [...h.canvas.element.querySelectorAll<SVGElement>('[data-note-id]')];
+  assert.equal(heads.length, 12);
+  const fragments = heads.filter(head => head.dataset.noteId === 'P1n0');
+  assert.equal(fragments.length, 2);
+  fragments[1]!.focus();
+  assert.equal(heads.filter(head => head.getAttribute('tabindex') === '0').length, 1);
+  assert.equal(h.dom.window.document.activeElement, fragments[1]);
+  fragments[1]!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.equal((h.selections.at(-1) as { noteId: string }).noteId, 'P1n0');
+  await h.canvas.update(original, ['P1n0']);
+  assert.ok(fragments.every(head => head.getAttribute('aria-pressed') === 'true'));
+  Object.defineProperty(h.dom.window.document, 'hasFocus', { value: () => true });
+  h.resize(700); h.flushFrames(); await h.canvas.update(original, ['P1n0']);
+  const rebuilt = [...h.canvas.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')];
+  assert.equal(h.dom.window.document.activeElement, rebuilt[1]);
+  assert.equal(h.canvas.unresolvedNotes().length, 0);
+  assert.deepEqual([...h.canvas.element.querySelectorAll('text')].map(value => value.textContent).sort(), ['P1-1', 'P1-2', 'P2-1', 'P2-2', 'P2-3', 'start', 'start'].sort());
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList;
+  const types = (part: string) => Array.from(rows, row => {
+    const stave = (row.find(value => value.ParentStaff.ParentInstrument.IdString === part)! as import('opensheetmusicdisplay').VexFlowMeasure).getVFStave();
+    const bars = stave.getModifiers().filter(value => value.getCategory() === 'barlines') as unknown as { getType(): number }[];
+    return bars[1]!.getType();
+  });
+  assert.deepEqual(types('P1'), [7, 1, 7, 1, 7, 1]);
+  assert.deepEqual(types('P2'), [1, 7, 1, 7, 1, 1]);
+  assert.equal(original.revision, 0);
+});
+
+test('dragging a temporary second fragment moves its canonical event by the shared delta', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/drag-target.musicxml', 'utf8'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);
+  const head = heads[1]!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 1 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[2]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const destination = (target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth) * 10;
+  const pointer = (type: string, clientX: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(editor.snapshot().revision, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle();
+  assert.equal(calls.length, 1); assert.equal(editor.snapshot().revision, 1);
+  const command = calls[0]![0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.deepEqual(JSON.parse(JSON.stringify(command.target)), { partId: 'P1', measureIndex: 0, offset: '1' });
+  const focusedId = (h.dom.window.document.activeElement as SVGElement).dataset.noteId;
+  const focused = inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === focusedId);
+  assert.ok(focused); assert.equal(focused.measureIndex, 1);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click(); await workspace.whenIdle(); assert.equal(editor.snapshot().xml, doc.xml);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.click(); await workspace.whenIdle(); assert.equal(editor.snapshot().revision, 3);
+});
+
+test('a zero-length controlling measure retains its grace owner and repeat in engraving', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/zero-repeat.musicxml', 'utf8'));
+  await h.canvas.update(doc, []);
+  assert.ok(h.head('a')); assert.ok(h.head('g'));
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList;
+  assert.equal(rows.length, 2);
+  const stave = (rows[1]![0] as import('opensheetmusicdisplay').VexFlowMeasure).getVFStave();
+  const bars = stave.getModifiers().filter(value => value.getCategory() === 'barlines') as unknown as { getType(): number }[];
+  assert.equal(bars[1]!.getType(), 5);
+});
+
+test('dragging a sliced continuation applies its fragment offset only once', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/tied-drag-target.musicxml', 'utf8'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n1"]')]; assert.equal(heads.length, 2);
+  const head = heads[1]!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 3 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[4]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const destination = (target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth) * 10;
+  const pointer = (type: string, clientX: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(editor.snapshot().revision, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle();
+  assert.equal(calls.length, 1); assert.equal(editor.snapshot().revision, 1);
+  const command = calls[0]![0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.deepEqual(JSON.parse(JSON.stringify(command.target)), { partId: 'P1', measureIndex: 1, offset: '2' });
+  const focusedId = (h.dom.window.document.activeElement as SVGElement).dataset.noteId;
+  const focused = inspectScoreDocument(editor.snapshot()).notes.find(note => note.id === focusedId);
+  assert.ok(focused); assert.equal(focused.measureIndex, 2);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click(); await workspace.whenIdle(); assert.equal(editor.snapshot().xml, doc.xml);
+  workspace.element.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.click(); await workspace.whenIdle(); assert.equal(editor.snapshot().revision, 3);
+});
+
+test('asynchronous engraving retains annotation owners and span endpoints', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/annotations.musicxml', 'utf8'));
+  await h.canvas.update(doc, []);
+  const index = inspectScoreDocument(doc), bound = h.canvas.annotationBindings();
+  for (const kind of ['words', 'harmony', 'lyric', 'slur', 'wedge'] as const) {
+    const annotation = index.annotations.find(value => value.kind === kind); assert.ok(annotation, kind);
+    assert.ok(bound.glyphs.some(glyph => glyph.ids.includes(annotation.id)), `${kind} has an owning glyph`);
+  }
+  const lyric = index.annotations.find(value => value.kind === 'lyric')!;
+  assert.equal(bound.glyphs.filter(glyph => glyph.ids.includes(lyric.id)).length, 1);
+  const glyph = bound.glyphs.find(value => value.ids.includes(lyric.id))!; let reveals = 0;
+  glyph.element.scrollIntoView = () => { reveals++; };
+  glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.ok('annotationIds' in h.selections.at(-1)! && (h.selections.at(-1) as { annotationIds: string[] }).annotationIds.includes(lyric.id));
+  await h.canvas.update(doc, [], { revealAnnotation: lyric.id }); assert.equal(reveals, 1);
+});
+
+test('successive zero-length controlling measures preserve distinct owners', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/zero-repeat.musicxml', 'utf8');
+  const zero = xml.match(/<measure number="2">.*?<\/measure>/)![0];
+  const doc = importScoreDocument(xml.replace('</part>', `${zero.replace('number="2"', 'number="3"').replace('id="g"', 'id="g2"')}</part>`));
+  await h.canvas.update(doc, []);
+  assert.ok(h.head('g')); assert.ok(h.head('g2'));
+  assert.equal(h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.length, 3);
+});
+
+test('a drag into a shared gap previews and commits the actual destination', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/aligned.musicxml', 'utf8'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const head = workspace.element.querySelector<SVGElement>('[data-note-id="P2n1"]')!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 2 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P2')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[1]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P2')!;
+  const left = target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth, right = target.PositionAndShape.AbsolutePosition.x + target.PositionAndShape.BorderRight - target.endInstructionsWidth;
+  const destination = (left + (right - left) / 2) * 10;
+  const pointer = (type: string, clientX: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(editor.snapshot().revision, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle(); assert.equal(editor.snapshot().revision, 1);
+  const command = calls[0]![0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.deepEqual(JSON.parse(JSON.stringify(command.target)), { partId: 'P2', sharedAt: '3' });
+});
+
+test('padding a shared gap does not create a selectable continuation beyond the source note', async t => {
+  const h = harness(t);
+  let xml = readFileSync('tests/score/support/async-measures/aligned.musicxml', 'utf8');
+  xml = xml.replace(/(<note id="P2n0"[^]*?<duration>2<\/duration>)/, '$1<tie type="start" time-only="2"/>')
+    .replace(/(<note id="P2n1"[^]*?<duration>4<\/duration>)/, '$1<tie type="stop" time-only="2"/>');
+  await h.canvas.update(importScoreDocument(xml), []);
+  assert.equal(h.canvas.element.querySelectorAll('[data-note-id="P2n0"]').length, 1);
+  assert.equal(h.canvas.element.querySelectorAll('[data-note-id="P2n1"]').length, 1);
+});
+
+test('zero-length non-controlling measures keep their separate repeat boundaries', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/zero-repeat.musicxml', 'utf8');
+  const zero = xml.match(/<measure number="2">.*?<\/measure>/)![0];
+  const doc = importScoreDocument(xml.replace('</part>', `${zero.replace('number="2"', 'number="3" non-controlling="yes"').replace('id="g"', 'id="g2"')}</part>`));
+  await h.canvas.update(doc, []);
+  assert.ok(h.head('g')); assert.ok(h.head('g2'));
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList; assert.equal(rows.length, 3);
+  const visits: number[] = [];
+  rows.forEach((row, i) => { const group = row[0]!.getSVGGElement(); if (group) group.scrollIntoView = () => { visits.push(i); }; });
+  h.canvas.revealPosition!({ partId: 'P', measureIndex: 2, staff: 1, voice: '1', offset: '0' });
+  assert.deepEqual(visits, [2]);
+  for (const row of rows.slice(1)) {
+    const stave = (row[0] as import('opensheetmusicdisplay').VexFlowMeasure).getVFStave();
+    const bars = stave.getModifiers().filter(value => value.getCategory() === 'barlines') as unknown as { getType(): number }[];
+    assert.equal(bars[1]!.getType(), 5);
+  }
+});
+
+test('a shorter part receives an empty engraving column for an ordered zero-length measure', async t => {
+  const h = harness(t), original = readFileSync('tests/score/support/async-measures/zero-repeat.musicxml', 'utf8');
+  const zero = original.match(/<measure number="2">.*?<\/measure>/)![0];
+  const secondPart = original.match(/<part id="P">.*?<\/part>/)![0].replace('id="P"', 'id="Q"').replace('id="a"', 'id="a2"').replace('id="g"', 'id="g3"');
+  const xml = original.replace('</part-list>', '<score-part id="Q"><part-name>Q</part-name></score-part></part-list>')
+    .replace('</part></score-partwise>', `${zero.replace('number="2"', 'number="3" non-controlling="yes"').replace('id="g"', 'id="g2"')}</part>${secondPart}</score-partwise>`);
+  const doc = importScoreDocument(xml); await h.canvas.update(doc, []);
+  assert.ok(h.head('g')); assert.ok(h.head('g2')); assert.ok(h.head('g3'));
+  assert.equal(h.canvas.unresolvedNotes().length, 0);
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList; assert.equal(rows.length, 3);
+  assert.equal(rows[2]!.filter(value => value.ParentStaff.ParentInstrument.IdString === 'Q').length, 1);
+});
+
+test('a zero-length origin in one part preserves the other part meter and onset', async t => {
+  const h = harness(t);
+  const xml = `<score-partwise version="4.0"><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list>
+    <part id="P"><measure number="1"><attributes><divisions>1</divisions><time><senza-misura/></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="g"><grace/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note></measure><measure number="2" non-controlling="yes"><note id="p"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part>
+    <part id="Q"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="q"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>`;
+  const doc = importScoreDocument(xml); await h.canvas.update(doc, []);
+  assert.ok(h.head('g')); assert.ok(h.head('p')); assert.ok(h.head('q')); assert.equal(h.canvas.unresolvedNotes().length, 0);
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList; assert.equal(rows.length, 2);
+  assert.equal(rows[1]!.find(value => value.ParentStaff.ParentInstrument.IdString === 'Q')!.parentSourceMeasure.measureListIndex, 1);
+});
+
+test('cross-part drag keeps one shared-time displacement and maps the destination lane', async t => {
+  const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  for (const id of ['P2n1', 'P2n2']) xml = xml.replace(new RegExp(`<note id="${id}">.*?</note>`), `<note id="${id}"><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>`);
+  const doc = importScoreDocument(xml), editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const head = workspace.element.querySelector<SVGElement>('[data-note-id="P1n0"]')!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 0 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[1]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P2')!;
+  const dx = (target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth) * 10, dy = (target.ParentStaffLine.PositionAndShape.AbsolutePosition.y + 2) * 10;
+  const pointer = (type: string, clientX: number, clientY: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x, y); pointer('pointermove', dx, dy); h.flushFrames(); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', dx, dy); await workspace.whenIdle(); assert.equal(editor.snapshot().revision, 1);
+  const command = calls[0]![0] as Extract<ScoreEdit, { type: 'transform-events' }>;
+  assert.deepEqual(JSON.parse(JSON.stringify(command.target)), { partId: 'P2', measureIndex: 1, offset: '0' });
+  assert.deepEqual(JSON.parse(JSON.stringify(command.lanes)), [{ from: { partId: 'P1', voice: '1', staff: 1 }, to: { partId: 'P2', voice: '1', staff: 1 } }]);
+});
+
+test('a part-specific left repeat remains on its own original boundary', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8')
+    .replace('<measure number="P1-1" non-controlling="yes">', '<measure number="P1-1" non-controlling="yes"><barline location="left"><repeat direction="forward"/></barline>');
+  await h.canvas.update(importScoreDocument(xml), []);
+  const row = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[2]!;
+  const beginning = (part: string) => {
+    const stave = (row.find(value => value.ParentStaff.ParentInstrument.IdString === part)! as import('opensheetmusicdisplay').VexFlowMeasure).getVFStave();
+    const bars = stave.getModifiers().filter(value => value.getCategory() === 'barlines') as unknown as { getType(): number }[];
+    return bars[0]!.getType();
+  };
+  assert.equal(beginning('P1'), 4); assert.notEqual(beginning('P2'), 4);
+});
+
+test('rejoined control groups keep all canonical notes and their original XML', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/rejoin.musicxml', 'utf8')), xml = doc.xml;
+  await h.canvas.update(doc, []); assert.equal(h.canvas.unresolvedNotes().length, 0);
+  const visible = new Set([...h.canvas.element.querySelectorAll<SVGElement>('[data-note-id]')].map(head => head.dataset.noteId));
+  for (const note of inspectScoreDocument(doc).notes) assert.ok(visible.has(note.id), note.id);
+  assert.equal(doc.xml, xml); assert.equal(doc.revision, 0);
+});
+
+test('asynchronous score canvases keep fragment focus and selection independent', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'));
+  const otherSelections: ScoreCanvasSelection[] = [], other = h.globals.ScoreCanvas.createScoreCanvas(value => otherSelections.push(value));
+  h.dom.window.document.body.append(other.element); h.beforeClose(() => other.dispose());
+  Object.defineProperty(other.element, 'clientWidth', { value: 960 }); Object.defineProperty(other.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
+  await h.canvas.update(doc, []); await other.update(doc, []);
+  const first = [...h.canvas.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')];
+  const second = [...other.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')];
+  assert.equal(first.length, 2); assert.equal(second.length, 2);
+  first[1]!.focus(); first[1]!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await h.canvas.update(doc, ['P1n0']);
+  assert.equal(otherSelections.length, 0); assert.ok(first.every(value => value.getAttribute('aria-pressed') === 'true'));
+  assert.ok(second.every(value => value.getAttribute('aria-pressed') === 'false'));
+  assert.equal(h.dom.window.document.activeElement, first[1]);
+});
+
+test('an empty TAB part reveals the render column for its original measure and beat', async t => {
+  const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  const split = xml.indexOf('<part id="P2">');
+  let tab = xml.slice(split).replace('<clef><sign>G</sign><line>2</line></clef>', '<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines></staff-details>');
+  for (const id of ['P2n0', 'P2n1', 'P2n2', 'P2n3']) tab = tab.replace(new RegExp(`<note id="${id}">.*?</note>`), `<note id="${id}"><rest/><duration>3</duration><voice>1</voice><type>half</type><dot/></note>`);
+  const doc = importScoreDocument(xml.slice(0, split) + tab); await h.canvas.update(doc, []);
+  const rows = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList, visits: number[] = [];
+  rows.forEach((row, i) => { const measure = row.find(value => value.ParentStaff.ParentInstrument.IdString === 'P2'); const group = measure?.getSVGGElement(); if (group) group.scrollIntoView = () => { visits.push(i); }; });
+  h.canvas.revealPosition!({ partId: 'P2', measureIndex: 1, staff: 1, voice: '1', offset: '2' });
+  assert.deepEqual(visits, [2]);
+});
+
+test('a fragment drag into occupied music leaves the canonical score unchanged', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);
+  const head = heads[1]!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 1 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[2]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const destination = (target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth) * 10;
+  const pointer = (type: string, clientX: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(editor.snapshot().revision, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle();
+  assert.equal(editor.snapshot().revision, 0); assert.equal(editor.snapshot().xml, doc.xml);
+  assert.equal(calls.length, 1); assert.equal(workspace.element.querySelector<HTMLElement>('.score-error')!.hidden, false);
+
+});
+
+test('dragging a temporary fragment to its original position writes nothing', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/drag-target.musicxml', 'utf8'));
+  const editor = createScoreEditor(doc), calls: Parameters<typeof editor.apply>[0][] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 }); Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 }); return canvas;
+  }, actions: {
+    async edit(edits, revision) { calls.push(edits); const edit = editor.apply(JSON.parse(JSON.stringify(edits)), revision); return { ...snapshot(), edit }; },
+    async history(direction, revision) { editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  const heads = [...workspace.element.querySelectorAll<SVGElement>('[data-note-id="P1n0"]')]; assert.equal(heads.length, 2);
+  const head = heads[1]!; head.focus(); head.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const gn = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 1 && note.sourceNote.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const x = gn.PositionAndShape.AbsolutePosition.x * 10, y = gn.PositionAndShape.AbsolutePosition.y * 10;
+  Object.defineProperty(head, 'getBoundingClientRect', { value: () => ({ x: x - 5, y: y - 3, width: 10, height: 6 }) });
+  const target = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[1]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P1')!;
+  const destination = (target.PositionAndShape.AbsolutePosition.x + target.beginInstructionsWidth) * 10;
+  const pointer = (type: string, clientX: number) => { const event = new h.dom.window.MouseEvent(type, { bubbles: true, button: 0, clientX, clientY: y }); Object.defineProperty(event, 'pointerId', { value: 9 }); head.dispatchEvent(event); };
+  pointer('pointerdown', x); pointer('pointermove', destination); h.flushFrames();
+  assert.equal(editor.snapshot().revision, 0); assert.ok(workspace.element.querySelector('.score-transform-preview'));
+  pointer('pointerup', destination); await workspace.whenIdle();
+  assert.equal(calls.length, 0); assert.equal(editor.snapshot().revision, 0); assert.equal(editor.snapshot().xml, doc.xml);
+
+});
+
+test('hidden source notes remain hidden across temporary fragments in editable and read-only canvases', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8')
+    .replace('<note id="P1n0">', '<note id="P1n0" print-object="no" print-spacing="no" print-dot="no" print-lyric="no" print-leger="no" color="#FF0000">');
+  const doc = importScoreDocument(xml), source = prepareScoreEngraving(doc.xml), copy = parseMusicXml(source.xml);
+  const fragments = [...source.fragments].filter(([, value]) => value.note.id === 'P1n0'); assert.equal(fragments.length, 2);
+  for (const [id] of fragments) {
+    const node = Array.from(copy.getElementsByTagName('note')).find(value => value.getAttribute('id') === id)!;
+    for (const attr of ['print-object', 'print-spacing', 'print-dot', 'print-lyric', 'print-leger']) assert.equal(node.getAttribute(attr), 'no');
+    assert.equal(node.getAttribute('color'), '#FF0000');
+  }
+  const readonly = h.globals.ScoreCanvas.createScoreCanvas(); h.dom.window.document.body.append(readonly.element); h.beforeClose(() => readonly.dispose());
+  Object.defineProperty(readonly.element, 'clientWidth', { value: 960 }); Object.defineProperty(readonly.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
+  await h.canvas.update(doc, []); await readonly.update(doc, []);
+  for (const [index, canvas] of [h.canvas, readonly].entries()) {
+    assert.equal(canvas.element.querySelectorAll('[data-note-id="P1n0"]').length, 0);
+    const engine = h.globals.scoreEngines[index]!;
+    const notes = engine.Sheet.SourceMeasures.slice(0, 2).flatMap(measure => measure.VerticalSourceStaffEntryContainers.flatMap(container => container.StaffEntries.flatMap(staff => staff?.VoiceEntries.flatMap(voice => voice.Notes) ?? []))).filter(note => note.ParentStaff.ParentInstrument.IdString === 'P1');
+    assert.equal(notes.length, 2); assert.ok(notes.every(note => !note.isVisible()));
+  }
+  assert.ok(h.canvas.unresolvedNotes().some(note => note.id === 'P1n0')); assert.equal(doc.xml, importScoreDocument(xml).xml);
+});
+
+test('visible temporary fragments preserve source notehead and stem while retaining one-time lyrics', async t => {
+  const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  xml = xml.replace('<note id="P1n0">', '<note id="P1n0" color="#FF0000" print-leger="no">')
+    .replace('<type>whole</type></note>', '<type>whole</type><stem>down</stem><notehead filled="no">diamond</notehead><lyric number="1"><text>first</text></lyric></note>');
+  const doc = importScoreDocument(xml); await h.canvas.update(doc, []);
+  const engine = h.globals.scoreEngines[0]!;
+  const notes = engine.Sheet.SourceMeasures.slice(0, 2).flatMap(measure => measure.VerticalSourceStaffEntryContainers.flatMap(container => container.StaffEntries.flatMap(staff => staff?.VoiceEntries.flatMap(voice => voice.Notes) ?? []))).filter(note => note.ParentStaff.ParentInstrument.IdString === 'P1');
+  assert.equal(notes.length, 2); assert.ok(notes.every(note => note.Notehead?.Shape === 1 && note.Notehead.Filled === false));
+  assert.notEqual(notes[0]!.StemDirectionXml, undefined); assert.ok(notes.every(note => note.StemDirectionXml === notes[0]!.StemDirectionXml));
+  const source = prepareScoreEngraving(doc.xml), copy = parseMusicXml(source.xml);
+  const fragments = [...source.fragments].filter(([, value]) => value.note.id === 'P1n0');
+  const rendered = fragments.map(([id]) => Array.from(copy.getElementsByTagName('note')).find(value => value.getAttribute('id') === id)!);
+  assert.equal(rendered.filter(node => node.getElementsByTagName('lyric').length > 0).length, 1);
+  assert.ok(rendered.every(node => node.getElementsByTagName('notehead')[0]?.textContent === 'diamond'));
+  assert.ok(rendered.every(node => node.getAttribute('print-leger') === 'no'));
+});
+
+test('all MusicXML barline styles follow the OSMD mapping on their owning part', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  const readonly = h.globals.ScoreCanvas.createScoreCanvas(); h.dom.window.document.body.append(readonly.element); h.beforeClose(() => readonly.dispose());
+  Object.defineProperty(readonly.element, 'clientWidth', { value: 960 }); Object.defineProperty(readonly.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
+  const bar = (engine: OpenSheetMusicDisplay, part: string) => {
+    const measure = engine.GraphicSheet.MeasureList[1]!.find(value => value.ParentStaff.ParentInstrument.IdString === part)! as import('opensheetmusicdisplay').VexFlowMeasure;
+    const lines = measure.getVFStave().getModifiers().filter(value => value.getCategory() === 'barlines') as unknown as { getType(): number }[];
+    return lines[1]!.getType();
+  };
+  for (const style of ['regular', 'dotted', 'dashed', 'heavy', 'light-light', 'light-heavy', 'heavy-light', 'heavy-heavy', 'tick', 'short', 'none']) {
+    const doc = importScoreDocument(xml.replace('</measure>', `<barline location="right"><bar-style>${style}</bar-style></barline></measure>`));
+    await h.canvas.update(doc, []); await readonly.update(doc, []);
+    const adapted = h.globals.scoreEngines[0]!, readOnlyEngine = h.globals.scoreEngines[1]!;
+    const host = h.dom.window.document.createElement('div'); h.dom.window.document.body.append(host); Object.defineProperty(host, 'offsetWidth', { value: 960 });
+    const engine = new h.globals.ScoreCanvas.TestEngine(host, { backend: 'svg', autoResize: false, drawTitle: false }); engine.setLogLevel('error');
+    await engine.load(prepareScoreEngraving(doc.xml).xml); engine.render();
+    const expected = bar(engine, 'P1');
+    assert.equal(bar(adapted, 'P1'), expected, style); assert.equal(bar(readOnlyEngine, 'P1'), expected, style);
+    assert.equal(bar(adapted, 'P2'), 7, style); assert.equal(bar(readOnlyEngine, 'P2'), 7, style);
+    engine.dispose(); host.remove();
+  }
+});
+
+test('asynchronous parts use their own time signatures during OSMD layout', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  const recorded: { part: string; column: number; numerator: number; denominator: number }[] = [];
+  const prototype = h.globals.ScoreCanvas.TestMeasure.prototype, original = prototype.addRhythmAtBegin;
+  prototype.addRhythmAtBegin = function(rhythm) {
+    if (this.parentSourceMeasure) recorded.push({ part: this.ParentStaff.ParentInstrument.IdString, column: this.parentSourceMeasure.measureListIndex, numerator: rhythm.Rhythm.Numerator, denominator: rhythm.Rhythm.Denominator });
+    return original.call(this, rhythm);
+  };
+  h.beforeClose(() => { prototype.addRhythmAtBegin = original; });
+  await h.canvas.update(importScoreDocument(xml), []);
+  assert.ok(recorded.some(value => value.part === 'P1' && value.column === 0 && value.numerator === 4 && value.denominator === 4));
+  assert.ok(recorded.some(value => value.part === 'P2' && value.column === 0 && value.numerator === 3 && value.denominator === 4));
+  assert.ok(!recorded.some(value => value.part === 'P2' && value.column === 0 && value.numerator === 4));
+});
+
+test('a later part-local time signature is rendered only on its owning part', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8')
+    .replace('<measure number="P2-2" non-controlling="yes">', '<measure number="P2-2" non-controlling="yes"><attributes><time><beats>6</beats><beat-type>8</beat-type></time></attributes>');
+  const recorded: { part: string; column: number; numerator: number; denominator: number }[] = [];
+  const prototype = h.globals.ScoreCanvas.TestMeasure.prototype, original = prototype.addRhythmAtBegin;
+  prototype.addRhythmAtBegin = function(rhythm) {
+    if (this.parentSourceMeasure) recorded.push({ part: this.ParentStaff.ParentInstrument.IdString, column: this.parentSourceMeasure.measureListIndex, numerator: rhythm.Rhythm.Numerator, denominator: rhythm.Rhythm.Denominator });
+    return original.call(this, rhythm);
+  };
+  h.beforeClose(() => { prototype.addRhythmAtBegin = original; });
+  await h.canvas.update(importScoreDocument(xml), []);
+  assert.ok(recorded.some(value => value.part === 'P2' && value.column === 3 && value.numerator === 6 && value.denominator === 8));
+  assert.ok(!recorded.some(value => value.part === 'P1' && value.column === 3));
+});
+
+test('a time change inside one original measure stays at its actual beat and owning part', async t => {
+  const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  xml = xml.replace('<note id="P2n1"><pitch><step>D</step><octave>4</octave></pitch><duration>3</duration><voice>1</voice><type>half</type><dot/></note>',
+    '<note id="P2n1"><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>half</type></note><attributes><time><beats>6</beats><beat-type>8</beat-type></time></attributes><note id="extra"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>');
+  const recorded: { part: string; column: number; numerator: number; denominator: number }[] = [];
+  const prototype = h.globals.ScoreCanvas.TestMeasure.prototype, original = prototype.addRhythmAtBegin;
+  prototype.addRhythmAtBegin = function(rhythm) {
+    if (this.parentSourceMeasure) recorded.push({ part: this.ParentStaff.ParentInstrument.IdString, column: this.parentSourceMeasure.measureListIndex, numerator: rhythm.Rhythm.Numerator, denominator: rhythm.Rhythm.Denominator });
+    return original.call(this, rhythm);
+  };
+  h.beforeClose(() => { prototype.addRhythmAtBegin = original; });
+  const doc = importScoreDocument(xml), engraving = prepareScoreEngraving(doc.xml); await h.canvas.update(doc, []);
+  const column = engraving.intervals.findIndex(interval => interval.start.equals(5)); assert.ok(column >= 0);
+  assert.ok(recorded.some(value => value.part === 'P2' && value.column === column && value.numerator === 6 && value.denominator === 8));
+  assert.ok(!recorded.some(value => value.part === 'P1' && value.column === column));
+  assert.equal(engraving.barlines.has(JSON.stringify(['P2', column - 1])), false);
+});
+
+test('distinct staff time signatures within a part are laid out from their own declarations', async t => {
+  const h = harness(t); let xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  xml = xml.replace('<time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef>',
+    '<time number="1"><beats>4</beats><beat-type>4</beat-type></time><time number="2"><beats>6</beats><beat-type>8</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef>');
+  const recorded: { part: string; staff: number; column: number; numerator: number; denominator: number }[] = [];
+  const prototype = h.globals.ScoreCanvas.TestMeasure.prototype, original = prototype.addRhythmAtBegin;
+  prototype.addRhythmAtBegin = function(rhythm) {
+    if (this.parentSourceMeasure) recorded.push({ part: this.ParentStaff.ParentInstrument.IdString, staff: this.ParentStaff.Id, column: this.parentSourceMeasure.measureListIndex, numerator: rhythm.Rhythm.Numerator, denominator: rhythm.Rhythm.Denominator });
+    return original.call(this, rhythm);
+  };
+  h.beforeClose(() => { prototype.addRhythmAtBegin = original; });
+  await h.canvas.update(importScoreDocument(xml), []);
+  assert.ok(recorded.some(value => value.part === 'P1' && value.staff === 1 && value.column === 0 && value.numerator === 4 && value.denominator === 4));
+  assert.ok(recorded.some(value => value.part === 'P1' && value.staff === 2 && value.column === 0 && value.numerator === 6 && value.denominator === 8));
+  assert.ok(recorded.some(value => value.part === 'P2' && value.staff === 1 && value.column === 0 && value.numerator === 3 && value.denominator === 4));
+});
+
+test('separate part measure numbers participate in each staff skyline during OSMD layout', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'));
+  await h.canvas.update(doc, []);
+  for (const width of [960, 360]) {
+    if (width !== 960) { h.resize(width); h.flushFrames(); await h.canvas.update(doc, []); }
+    const systems = h.globals.scoreEngines.at(-1)!.GraphicSheet.MusicPages.flatMap(page => page.MusicSystems);
+    const numbers = systems.flatMap(system => system.MeasureNumberLabels.map(label => ({ system, label })));
+    assert.equal(numbers.length, 7);
+    for (const { system, label } of numbers) {
+      const line = system.StaffLines.find(value => value.PositionAndShape === label.PositionAndShape.Parent); assert.ok(line);
+      const x = label.PositionAndShape.RelativePosition.x, right = x - label.PositionAndShape.BorderLeft + label.PositionAndShape.BorderRight;
+      const reserved = line.SkyBottomLineCalculator.getSkyLineMinInRange(x, right);
+      assert.ok(reserved <= label.PositionAndShape.RelativePosition.y + label.PositionAndShape.BorderMarginTop);
+    }
+  }
+});
+
+test('a part without an authored opening time signature does not inherit another part’s printed meter', async t => {
+  const h = harness(t), xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8')
+    .replace('<time><beats>3</beats><beat-type>4</beat-type></time>', '');
+  const recorded: { part: string; column: number }[] = [], prototype = h.globals.ScoreCanvas.TestMeasure.prototype, original = prototype.addRhythmAtBegin;
+  prototype.addRhythmAtBegin = function(rhythm) {
+    if (this.parentSourceMeasure) recorded.push({ part: this.ParentStaff.ParentInstrument.IdString, column: this.parentSourceMeasure.measureListIndex });
+    return original.call(this, rhythm);
+  };
+  h.beforeClose(() => { prototype.addRhythmAtBegin = original; });
+  await h.canvas.update(importScoreDocument(xml), []);
+  assert.ok(recorded.some(value => value.part === 'P1' && value.column === 0));
+  assert.ok(!recorded.some(value => value.part === 'P2' && value.column === 0));
+});
+
+test('a mid-bar meter declaration behind a backup produces a visible OSMD time signature at its beat', async t => {
+  const h = harness(t), doc = importScoreDocument(readFileSync('tests/score/support/async-measures/midbar-meter.musicxml', 'utf8'));
+  await h.canvas.update(doc, []);
+  const source = prepareScoreEngraving(doc.xml), column = source.intervals.findIndex(interval => interval.start.equals(2)); assert.ok(column > 0);
+  const row = h.globals.scoreEngines[0]!.GraphicSheet.MeasureList[column]!, p1 = row.find(measure => measure.ParentStaff.ParentInstrument.IdString === 'P1')! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const signatures = p1.getVFStave().getModifiers().filter(value => value.getCategory().toLowerCase().includes('timesignature'));
+  assert.equal(signatures.length, 1); assert.ok(p1.getSVGGElement()?.querySelector('.vf-timesignature'));
+  const p2 = row.find(measure => measure.ParentStaff.ParentInstrument.IdString === 'P2')! as import('opensheetmusicdisplay').VexFlowMeasure;
+  assert.equal(p2.getVFStave().getModifiers().filter(value => value.getCategory().toLowerCase().includes('timesignature')).length, 0);
+  assert.equal(doc.xml, importScoreDocument(readFileSync('tests/score/support/async-measures/midbar-meter.musicxml', 'utf8')).xml);
+});
+
+test('multiple missing zero columns retain the next part meter and every original grace owner', async t => {
+  const h = harness(t), xml = `<score-partwise version="4.0"><part-list><score-part id="P"><part-name>P</part-name></score-part><score-part id="Q"><part-name>Q</part-name></score-part></part-list>
+  <part id="P"><measure number="1"><attributes><divisions>1</divisions><time><senza-misura/></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="g1"><grace/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note></measure><measure number="2" non-controlling="yes"><note id="g2"><grace/><pitch><step>E</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note></measure><measure number="3" non-controlling="yes"><note id="p"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part>
+  <part id="Q"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><note id="q"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>`;
+  const doc = importScoreDocument(xml), source = prepareScoreEngraving(doc.xml); await h.canvas.update(doc, []);
+  for (const id of ['g1', 'g2', 'p', 'q']) assert.ok(h.head(id), id);
+  assert.deepEqual(source.renderIndex.parts.find(part => part.id === 'Q')!.measures.map(measure => measure.duration), ['0', '0', '4']);
+  assert.equal(source.timeSignatures.get(JSON.stringify(['Q', 1, 2]))?.numerator, 4);
+  assert.equal(h.canvas.unresolvedNotes().length, 0);
 });

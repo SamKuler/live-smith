@@ -91,9 +91,11 @@ export interface WrittenDuration { value: NoteValue; dots: number }
 export interface ScorePosition { partId: string; measureIndex: number; offset: string; voice: string; staff: number }
 export interface ScoreEventLane { partId: string; voice: string; staff: number }
 export interface ScoreEventLaneMapping { from: ScoreEventLane; to: ScoreEventLane & { instrumentId?: string } }
+export type ScoreTransformTarget = { partId: string } & ({ measureIndex: number; offset: string } | { sharedAt: string });
+export type ScorePasteTarget = ScoreTransformTarget & { voice: string; staff: number };
 export interface ScoreEventTransform {
   type: 'transform-events'; mode: 'move' | 'copy'; noteIds: string[]; anchorNoteId: string;
-  target: { partId: string; measureIndex: number; offset: string };
+  target: ScoreTransformTarget;
   lanes?: ScoreEventLaneMapping[];
   pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
 }

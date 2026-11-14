@@ -35,25 +35,8 @@ function durationText(value: Fraction): string {
   return value.toString(places);
 }
 
-/** Copy rhythmic structure without duplicating annotation IDs or foreign extensions. */
-export function cloneStructure(source: Element): Element {
-  const copy = source.cloneNode(true) as Element;
-  const pending = [copy];
-  while (pending.length) {
-    const entry = pending.pop()!;
-    if (entry !== copy || source.localName !== 'instrument') entry.removeAttribute('id');
-    entry.removeAttribute('xml:id');
-    for (let index = entry.attributes.length - 1; index >= 0; index--) {
-      const attribute = entry.attributes.item(index)!;
-      if (attribute.namespaceURI) entry.removeAttributeNode(attribute);
-    }
-    for (const nested of childElements(entry)) {
-      if (nested.namespaceURI !== source.namespaceURI) entry.removeChild(nested);
-      else pending.push(nested);
-    }
-  }
-  return copy;
-}
+import { cloneStructure } from './score-xml-structure.js';
+export { cloneStructure } from './score-xml-structure.js';
 
 /** A new chord tone occupies its source's full rhythmic interval on the same staff. */
 export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): Set<number> {

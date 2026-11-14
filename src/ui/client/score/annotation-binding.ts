@@ -21,7 +21,14 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     const ids = glyphs.get(element) ?? new Set<string>(); for (const candidate of candidates) ids.add(candidate.id); glyphs.set(element, ids);
   }
   function at(part: string | undefined, measure: number, offset: string, staff: number | undefined) {
-    return annotations.filter(value => (!part || value.position.partId === part) && value.position.measureIndex === measure && new Fraction(value.position.offset).equals(offset) && (value.position.staff === null || staff === undefined || value.position.staff === staff));
+    const interval = source.intervals[measure]; if (!interval) return [];
+    const shared = interval.start.add(offset);
+    return annotations.filter(value => {
+      if (part && value.position.partId !== part || value.position.staff !== null && staff !== undefined && value.position.staff !== staff) return false;
+      const owner = source.timeline.measureMap.get(JSON.stringify([value.position.partId, value.position.measureIndex]));
+      const bounds = source.measureColumns.get(JSON.stringify([value.position.partId, value.position.measureIndex]));
+      return !!owner && !!bounds && measure >= bounds.left && measure <= bounds.right && source.timeline.start(owner).add(value.position.offset).equals(shared);
+    });
   }
   function expressionAt(multi: MultiExpression | MultiTempoExpression, part?: string, staff?: number) {
     return at(part, multi.SourceMeasureParent.measureListIndex, beats(multi.Timestamp), staff);
@@ -56,10 +63,10 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     }
     for (const graphical of line.AbstractExpressions) {
       if (graphical instanceof library.GraphicalContinuousDynamicExpression && !graphical.IsVerbal) {
-        const source = graphical.ContinuousDynamic;
-        if (!source.StartMultiExpression || !source.EndMultiExpression) continue;
-        const start = beats(source.StartMultiExpression.AbsoluteTimestamp);
-        const candidates = annotations.filter(value => value.kind === 'wedge' && value.position.partId === part && value.number === source.NumberXml && new Fraction(value.at).equals(start) && (value.position.staff === null || value.position.staff === source.StaffNumber));
+        const dynamic = graphical.ContinuousDynamic;
+        if (!dynamic.StartMultiExpression || !dynamic.EndMultiExpression) continue;
+        const start = beats(dynamic.StartMultiExpression.AbsoluteTimestamp);
+        const candidates = annotations.filter(value => value.kind === 'wedge' && value.position.partId === part && value.number === dynamic.NumberXml && (() => { const owner = source.timeline.measureMap.get(JSON.stringify([value.position.partId, value.position.measureIndex])); return owner && source.timeline.start(owner).add(value.position.offset).equals(start); })() && (value.position.staff === null || value.position.staff === dynamic.StaffNumber));
         // OSMD may anchor a stop after a long note to that note's onset. The source start still owns all its system segments.
         for (const line of graphical.Lines) add(line.SVGElement, candidates);
         continue;

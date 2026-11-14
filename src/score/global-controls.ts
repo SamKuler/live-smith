@@ -19,14 +19,14 @@ export function playbackPasses(value: string | null): number[] | undefined {
   return result;
 }
 /** Read global controls at an indexed XML entry without assigning instruments. */
-export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor): GlobalControl[] {
+export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor, includeMeter = true): GlobalControl[] {
   if (entry.node.nodeType !== 1) return [];
   const owner = entry.node as Element;
   if (owner.namespaceURI !== measure.element.namespaceURI) return [];
   const anchor = measure.start.add(entry.before), result: GlobalControl[] = [];
   const add = (element: Element, at: Fraction, key: 'tempo' | 'meter', event: MidiEvent, pass?: number[]) => result.push({ part: measure.partId, measure: measure.measureIndex, at, anchor, key, event, element, owner, ...(pass ? { pass } : {}) });
   const time = owner.localName === 'attributes' ? primaryTime(owner) : undefined;
-  if (time) {
+  if (time && includeMeter) {
     let event: MidiEvent | undefined; try { event = scoreMeterEvent(time); } catch { return fail('MIDI export cannot represent this meter.'); }
     if (event) add(time, anchor, 'meter', event);
   }

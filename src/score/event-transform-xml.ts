@@ -8,7 +8,7 @@ import { transformError } from './event-transform.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 
 interface Endpoint { element: Element; note: IndexedScoreNote; type: string; order: number }
-interface Span { kind: string; endpoints: Endpoint[]; fixed?: { element: Element; at: Fraction; partId: string }[] }
+interface Span { kind: string; endpoints: Endpoint[]; fixed?: { element: Element; at: Fraction; partId: string; measureIndex: number; rightBoundary: boolean }[] }
 const names = new Set(['slide', 'glissando', 'wavy-line', 'hammer-on', 'pull-off', 'tremolo', 'other-notation', 'extend']);
 const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
 const uid = () => `ls-copy-${randomUUID()}`;
@@ -48,7 +48,7 @@ function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unre
     span.fixed = index.measures.filter(m => m.partId === first.note.view.partId).flatMap(measure => measure.entries.flatMap(entry => {
       if (entry.node.nodeType !== 1 || (entry.node as Element).localName !== 'barline') return [];
       const barline = entry.node as Element, at = measure.start.add(barline.getAttribute('location') === 'left' ? 0 : barline.getAttribute('location') === 'middle' ? entry.before : measure.span);
-      return childElements(barline, 'wavy-line').filter(e => (e.getAttribute('number') ?? '1') === (first.element.getAttribute('number') ?? '1') && at.compare(first.note.view.at) >= 0 && at.compare(last.note.view.at) <= 0).map(element => ({ element, at, partId: measure.partId }));
+      return childElements(barline, 'wavy-line').filter(e => (e.getAttribute('number') ?? '1') === (first.element.getAttribute('number') ?? '1') && at.compare(first.note.view.at) >= 0 && at.compare(last.note.view.at) <= 0).map(element => ({ element, at, partId: measure.partId, measureIndex: measure.measureIndex, rightBoundary: !['left','middle'].includes(barline.getAttribute('location')??'right') }));
     }));
   }
   return { spans, unresolved };
@@ -98,7 +98,7 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     noteCopies, elementCopies: copies,
     fixedRelations: mode === 'copy' ? complete.filter(span => span.fixed?.length).map(span => ({
       endpoints: span.endpoints.map(endpoint => endpoint.note.view.id),
-      fixed: span.fixed!.map(item => ({ at: item.at, partId: item.partId, element: copies.get(item.element)! })),
+      fixed: span.fixed!.map(item => ({ at: item.at, partId: item.partId, measureIndex: item.measureIndex, rightBoundary:item.rightBoundary, element: copies.get(item.element)! })),
     })) : [],
     finish() {
       const after = indexMusicXml(destination), owning = new Map<Element, IndexedScoreNote>();

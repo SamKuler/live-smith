@@ -1,5 +1,6 @@
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
-import type { OpenSheetMusicDisplay, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { GraphicalLabel, MusicSystem, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { ScoreEngravingSource } from './binding.js';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
 interface Drawable {
@@ -19,13 +20,88 @@ export interface TempoGlyph { element: Element; expression: InstantaneousTempoEx
 interface TempoModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
 
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
-export function selectionEngraver(Engine: typeof OpenSheetMusicDisplay, glyphs: EngravingGlyph[], tempos: TempoGlyph[] = []): typeof OpenSheetMusicDisplay {
-  return class extends Engine {
+export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), glyphs: EngravingGlyph[], tempos: TempoGlyph[] = [], getSource?: () => ScoreEngravingSource | undefined, captureGlyphs = true): typeof OpenSheetMusicDisplay {
+  return class extends library.OpenSheetMusicDisplay {
     override render() {
-      const calculator = this.GraphicSheet.GetCalculator as unknown as { createMetronomeMark(expression: InstantaneousTempoExpression): void };
+      const calculator = this.GraphicSheet.GetCalculator as unknown as {
+        createMetronomeMark(expression: InstantaneousTempoExpression): void;
+        calculateMeasureNumberPlacement(system: MusicSystem): void;
+        calculateMeasureNumberSkyline(system: MusicSystem): void;
+      };
       const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
       tempos.length = 0;
-      calculator.createMetronomeMark = function(expression) {
+      const source = getSource?.();
+      // A temporary interior cut is not a pickup: its following authored meter remains visible.
+      if (source) for (const column of source.internalTimeColumns) {
+        const previous = this.GraphicSheet.MeasureList[column - 1]?.[0]?.parentSourceMeasure;
+        if (!previous) continue;
+        const implicit = previous.ImplicitMeasure; previous.ImplicitMeasure = false;
+        restore.push(() => { previous.ImplicitMeasure = implicit; });
+      }
+      if (source) for (const row of this.GraphicSheet.MeasureList) {
+        const present = row.filter(measure => measure?.parentSourceMeasure);
+        const declarations = present.map(measure => {
+          const staff = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
+          const key = JSON.stringify([staff.ParentInstrument.IdString, staff.Id, column]);
+          return source.timeSignatures.has(key) ? JSON.stringify(source.timeSignatures.get(key)) : undefined;
+        });
+        if (new Set(declarations).size <= 1) continue;
+        const parent = present[0]?.parentSourceMeasure, previousPrinted = parent?.RhythmPrinted;
+        if (parent) restore.push(() => { parent.RhythmPrinted = previousPrinted!; });
+        for (const measure of present) {
+        const owner = measure.ParentStaff, column = measure.parentSourceMeasure.measureListIndex;
+        const key = JSON.stringify([owner.ParentInstrument.IdString, owner.Id, column]), entries = measure.parentSourceMeasure.FirstInstructionsStaffEntries;
+        const existing = entries[owner.idInMusicSheet], hasDeclaration = source.timeSignatures.has(key), signature = source.timeSignatures.get(key);
+        if (!hasDeclaration && !existing?.Instructions.some(value => value instanceof library.RhythmInstruction)) continue;
+        const previous = existing?.Instructions;
+        const entry = existing ?? new library.SourceStaffEntry(undefined as never, owner);
+        if (!existing) entries[owner.idInMusicSheet] = entry;
+        entry.Instructions = (previous ?? []).filter(value => !(value instanceof library.RhythmInstruction));
+        if (signature) {
+          const symbol = signature.symbol === 'common' ? library.RhythmSymbolEnum.COMMON : signature.symbol === 'cut' ? library.RhythmSymbolEnum.CUT : library.RhythmSymbolEnum.NONE;
+          const rhythm = new library.RhythmInstruction(new library.Fraction(signature.numerator, signature.denominator, 0, false), symbol, signature.groups);
+          rhythm.PrintObject = signature.visible; rhythm.Parent = entry; entry.Instructions.push(rhythm);
+        } else if (!hasDeclaration && column === 0) {
+          const inherited = previous?.find(value => value instanceof library.RhythmInstruction) as import('opensheetmusicdisplay').RhythmInstruction | undefined;
+          if (inherited) { const rhythm = inherited.clone(); rhythm.PrintObject = false; rhythm.Parent = entry; entry.Instructions.push(rhythm); }
+        }
+        restore.push(() => { if (existing) existing.Instructions = previous!; else entries[owner.idInMusicSheet] = undefined as never; });
+        }
+      }
+      if (source?.separateNumbers) {
+        const placement = calculator.calculateMeasureNumberPlacement, skyline = calculator.calculateMeasureNumberSkyline;
+        const owners = new Map<GraphicalLabel, StaffLine>();
+        calculator.calculateMeasureNumberPlacement = function(system) {
+          const seen = new Set<string>();
+          for (const line of system.StaffLines) {
+            const part = line.ParentStaff.ParentInstrument.IdString;
+            if (seen.has(part)) continue;
+            seen.add(part);
+            for (const measure of line.Measures) {
+              if (measure.IsExtraGraphicalMeasure || !measure.parentSourceMeasure) continue;
+              const number = source.measureNumbers.get(JSON.stringify([part, measure.parentSourceMeasure.measureListIndex]));
+              if (number === undefined) continue;
+              const label = new library.GraphicalLabel(new library.Label(number), engine.EngravingRules.MeasureNumberLabelHeight, library.TextAlignmentEnum.LeftBottom, engine.EngravingRules);
+              label.SVGClass = 'osmd-measure-number'; label.setLabelPositionAndShapeBorders();
+              label.PositionAndShape.Parent = line.PositionAndShape;
+              const x = measure.PositionAndShape.RelativePosition.x - label.PositionAndShape.BorderMarginLeft;
+              const right = x - label.PositionAndShape.BorderLeft + label.PositionAndShape.BorderRight;
+              const y = Math.min(0, line.SkyBottomLineCalculator.getSkyLineMinInRange(x + .5, right - .5));
+              label.PositionAndShape.RelativePosition = new library.PointF2D(x, y);
+              owners.set(label, line); system.MeasureNumberLabels.push(label);
+            }
+          }
+        };
+        calculator.calculateMeasureNumberSkyline = function(system) {
+          for (const label of system.MeasureNumberLabels) {
+            const line = owners.get(label); if (!line) continue;
+            const x = label.PositionAndShape.RelativePosition.x;
+            line.SkyBottomLineCalculator.updateSkyLineInRange(x, x - label.PositionAndShape.BorderLeft + label.PositionAndShape.BorderRight, label.PositionAndShape.RelativePosition.y + label.PositionAndShape.BorderMarginTop);
+          }
+        };
+        restore.push(() => { calculator.calculateMeasureNumberPlacement = placement; calculator.calculateMeasureNumberSkyline = skyline; });
+      }
+      if (captureGlyphs) calculator.createMetronomeMark = function(expression) {
         const index = expression.ParentMultiTempoExpression.SourceMeasureParent.measureListIndex;
         const modifiers = () => (engine.GraphicSheet.MeasureList[index] ?? []).flatMap(measure => (measure as VexFlowMeasure).getVFStave().getModifiers() as unknown as TempoModifier[]);
         const before = new Set(modifiers());
@@ -65,7 +141,23 @@ export function selectionEngraver(Engine: typeof OpenSheetMusicDisplay, glyphs: 
         }
         try {
           for (const staves of sheet.MeasureList) for (const measure of staves) {
+            if (measure && getSource?.()?.sliced) {
+              const source = getSource()!, part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
+              const stave = (measure as VexFlowMeasure).getVFStave();
+              const barline = source.barlines.get(JSON.stringify([part, column]));
+              stave.setEndBarType(barline ? 1 : 7);
+              if (barline) (measure as VexFlowMeasure).addMeasureLine(
+                barline.repeat ? library.SystemLinesEnum.DotsThinBold : library.SystemLinesEnumHelper.xmlBarlineStyleToSystemLinesEnum(barline.style),
+                library.SystemLinePosition.MeasureEnd,
+              );
+              if (source.repeatColumns.has(column)) {
+                const first = measure.ParentStaffLine.Measures.find(value => !value.IsExtraGraphicalMeasure);
+                stave.setBegBarType(source.leftRepeats.has(JSON.stringify([part, column])) ? 4 : first === measure ? 1 : 7);
+              }
+
+            }
             if (!measure) continue;
+            if (!captureGlyphs) continue;
             for (const entry of measure.staffEntries) for (const voice of entry.graphicalVoiceEntries) for (const note of voice.notes) {
               const vex = (note as VexFlowGraphicalNote).vfnote?.[0] as (VexNote & { getModifiers(): Modifier[] }) | undefined;
               for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }]);

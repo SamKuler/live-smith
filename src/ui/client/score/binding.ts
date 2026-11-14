@@ -1,19 +1,197 @@
 import Fraction from 'fraction.js';
+import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import { indexMusicXml } from '../../../score/index.js';
+import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
+import { alignScoreBoundaries } from '../../../score/measure-structure.js';
+import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
+import { appendOrderedNoteChild, cloneStructure } from '../../../score/score-xml-structure.js';
 import type { ScoreIndex, ScoreNote } from '../../../score/types.js';
-import { childElements, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
+import { appendElement, child, childElements, childText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
 
+export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
   index: ScoreIndex;
   xml: string;
   voices: Map<string, Map<number, string>>;
+  renderIndex: ScoreIndex;
+  fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
+  intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
+  barlines: Map<string, { style: string; repeat: boolean }>;
+  leftRepeats: Set<string>;
+  repeatColumns: Set<number>;
+  measureNumbers: Map<string, string>;
+  measureColumns: Map<string, { left: number; right: number }>;
+  timeSignatures: Map<string, EngravingTimeSignature | null>;
+  internalTimeColumns: Set<number>;
+  sliced: boolean;
+  separateNumbers: boolean;
+  timeline: ReturnType<typeof measureTimeline>;
 }
-export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; graphical: VexFlowGraphicalNote; element: SVGElement }
+export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentOffset: string; sharedAt: string; graphical: VexFlowGraphicalNote; element: SVGElement }
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
-  const document = parseMusicXml(xml), index = indexMusicXml(document).view;
+  const document = parseMusicXml(xml), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
+  const measures = new Set(canonical.measures.map(measure => measure.element)), originalByElement = new Map(canonical.measures.map(measure => [measure.element, measure]));
+  const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];
+  for (const measure of canonical.measures) for (const entry of measure.entries) {
+    if (entry.node.nodeType !== 1 || (entry.node as XmlElement).localName !== 'attributes' || !childElements(entry.node, 'time').length) continue;
+    const at = timeline.start(measure).add(entry.before), groupIndex = timeline.groupIndex(measure), group = timeline.groups[groupIndex]!;
+    if (at.compare(group.start) <= 0 || at.compare(group.end) >= 0) continue;
+    const cuts = timeCuts.get(groupIndex) ?? new Map<string, Fraction>(); cuts.set(at.toFraction(), at); timeCuts.set(groupIndex, cuts);
+    if (entry.before.compare(0) > 0 && entry.before.compare(measure.span) < 0) internalTimes.push({ at, groupIndex });
+  }
+  const orderedTimeCuts = new Map([...timeCuts].map(([group, values]) => [group, [...values.values()].sort((a, b) => a.compare(b))]));
+  function lowerBound(values: readonly Fraction[], at: Fraction) { let left = 0, right = values.length; while (left < right) { const mid = (left + right) >>> 1; if (values[mid]!.compare(at) < 0) left = mid + 1; else right = mid; } return left; }
+  const sourceIntervals = timeline.intervals.flatMap(interval => {
+    if (interval.start.equals(interval.end)) return [interval];
+    const cuts = orderedTimeCuts.get(interval.groupIndex) ?? [], first = lowerBound(cuts, interval.start), atStart = cuts[first]?.equals(interval.start) ?? false;
+    const points = [interval.start, ...cuts.slice(first + Number(atStart), lowerBound(cuts, interval.end)), interval.end];
+    return points.slice(1).map((end, index) => ({ start: points[index]!, end, groupIndex: interval.groupIndex }));
+  });
+  const intervals: { start: Fraction; end: Fraction; groupIndex: number }[] = [], zeroColumns = new Map<string, number>();
+  const zeroesByGroup = new Map<number, Map<string, Map<string, typeof canonical.measures>>>();
+  for (const measure of canonical.measures) if (measure.span.equals(0)) {
+    const group = timeline.groupIndex(measure), byTime = zeroesByGroup.get(group) ?? new Map(), at = timeline.start(measure).toFraction();
+    const byPart = byTime.get(at) ?? new Map(), values = byPart.get(measure.partId) ?? [];
+    values.push(measure); byPart.set(measure.partId, values); byTime.set(at, byPart); zeroesByGroup.set(group, byTime);
+  }
+  const sourceByGroup = new Map<number, typeof sourceIntervals>();
+  for (const interval of sourceIntervals) { const values = sourceByGroup.get(interval.groupIndex) ?? []; values.push(interval); sourceByGroup.set(interval.groupIndex, values); }
+  for (const [groupIndex, group] of timeline.groups.entries()) {
+    const addZeroes = (at: Fraction) => {
+      const byPart = zeroesByGroup.get(groupIndex)?.get(at.toFraction()); if (!byPart) return;
+      const count = Math.max(0, ...[...byPart.values()].map(values => values.length));
+      for (let ordinal = 0; ordinal < count; ordinal++) {
+        const column = intervals.length; intervals.push({ start: at, end: at, groupIndex });
+        for (const values of byPart.values()) { const owner = values[ordinal]; if (owner) zeroColumns.set(measureKey(owner.partId, owner.measureIndex), column); }
+      }
+    };
+    for (const interval of sourceByGroup.get(groupIndex) ?? []) if (!interval.start.equals(interval.end)) { addZeroes(interval.start); intervals.push(interval); }
+    addZeroes(group.end);
+  }
+  const starts = new Map<string, number>(), ends = new Map<string, number>();
+  const boundaryKey = (group: number, at: Fraction) => JSON.stringify([group, at.toFraction()]);
+  for (const [column, interval] of intervals.entries()) if (!interval.start.equals(interval.end)) {
+    const first = boundaryKey(interval.groupIndex, interval.start), last = boundaryKey(interval.groupIndex, interval.end);
+    if (!starts.has(first)) starts.set(first, column); ends.set(last, column);
+  }
+  const columnFor = (measure: typeof canonical.measures[number], side: 'left' | 'right') => {
+    const zero = zeroColumns.get(measureKey(measure.partId, measure.measureIndex)); if (zero !== undefined) return zero;
+    const at = side === 'left' ? timeline.start(measure) : timeline.rightBoundary(measure), key = boundaryKey(timeline.groupIndex(measure), at);
+    return (side === 'left' ? starts : ends).get(key) ?? -1;
+  };
+  const internalTimeColumns = new Set(internalTimes.map(({ at, groupIndex }) => starts.get(boundaryKey(groupIndex, at)) ?? -1));
+  const barlines = new Map<string, { style: string; repeat: boolean }>(), leftRepeats = new Set<string>(), repeatColumns = new Set<number>(), measureNumbers = new Map<string, string>(), measureColumns = new Map<string, { left: number; right: number }>();
+  const sliced = index.parts.some(part => part.measures.length !== intervals.length);
+  for (const measure of canonical.measures) {
+    const boundary = columnFor(measure, 'right');
+    measureColumns.set(measureKey(measure.partId, measure.measureIndex), { left: columnFor(measure, 'left'), right: boundary });
+    if (measure.element.getAttribute('implicit') !== 'yes') measureNumbers.set(JSON.stringify([measure.partId, columnFor(measure, 'left')]), measure.element.getAttribute('number') ?? '');
+    const left = childElements(measure.element, 'barline').find(value => value.getAttribute('location') === 'left');
+    if (left && child(left, 'repeat')?.getAttribute('direction') === 'forward') {
+      const column = columnFor(measure, 'left'); leftRepeats.add(JSON.stringify([measure.partId, column])); repeatColumns.add(column);
+    }
+    const bar = childElements(measure.element, 'barline').find(value => (value.getAttribute('location') ?? 'right') === 'right');
+    const style = bar && childText(bar, 'bar-style'), repeat = bar && child(bar, 'repeat')?.getAttribute('direction');
+    barlines.set(JSON.stringify([measure.partId, boundary]), { style: style ?? 'regular', repeat: repeat === 'backward' });
+  }
+  const originals = new Map(index.notes.map(note => [note.id, note]));
+  const boundaries = index.parts.map(part => intervals.map((_, i) => barlines.has(JSON.stringify([part.id, i]))));
+  const separateNumbers = boundaries.some(value => value.some((present, i) => present !== boundaries[0]?.[i]));
+  const owners = new Map(index.notes.map(note => [note.id, note.id]));
+  let sequence = 0;
+  const newId = () => { let id: string; do { id = `ls-engraving-${++sequence}`; } while (owners.has(id)); return id; };
+  for (const segment of alignScoreBoundaries(newId, document, canonical, timeline, sourceIntervals)) owners.set(segment.noteId, owners.get(segment.originalId) ?? segment.originalId);
+  // Presentation belongs to every displayed fragment; onset and ending annotations remain with their source endpoints.
+  for (const fragment of indexMusicXml(document).notes.values()) {
+    const originalId = owners.get(fragment.view.id), original = originalId && canonical.notes.get(originalId)?.element;
+    if (!original || originalId === fragment.view.id) continue;
+    for (const name of ['print-object', 'print-dot', 'print-spacing', 'print-lyric', 'print-leger', 'font-family', 'font-style', 'font-size', 'font-weight', 'color', 'default-y', 'relative-y'])
+      if (original.hasAttribute(name)) fragment.element.setAttribute(name, original.getAttribute(name)!);
+    for (const name of ['stem', 'notehead', 'notehead-text']) for (const value of childElements(original, name)) {
+      const slot = appendOrderedNoteChild(fragment.element, name); fragment.element.replaceChild(cloneStructure(value), slot);
+    }
+  }
+  // A zero-duration source measure owns an ordered render column, even when another part has no measure at that position.
+  const zeroIntervals = intervals.map((interval, column) => ({ interval, column })).filter(value => value.interval.start.equals(value.interval.end));
+  if (zeroIntervals.length) {
+    const zeroIndex = indexMusicXml(document), zeroClock = measureTimeline(zeroIndex);
+    const zeroParts = new Map(index.parts.map(part => [part.id, [] as typeof zeroIndex.measures]));
+    for (const measure of zeroIndex.measures) zeroParts.get(measure.partId)!.push(measure);
+    for (const part of index.parts) {
+      const currentMeasures = zeroParts.get(part.id)!, plans = new Map<number, typeof zeroIntervals>();
+      let inserted = 0;
+      for (const item of zeroIntervals) {
+        const position = item.column - inserted, existing = currentMeasures[position];
+        if (existing && existing.span.equals(0) && zeroClock.start(existing).equals(item.interval.start)) continue;
+        const items = plans.get(position) ?? []; items.push(item); plans.set(position, items); inserted++;
+      }
+      for (const [position, items] of [...plans].sort((a, b) => b[0] - a[0])) {
+        const next = currentMeasures[position], body = currentMeasures[0]!.element.parentNode!;
+        const declarations = insertedMeasureDeclarations(currentMeasures, position, undefined);
+        for (const [ordinal, { interval, column }] of items.entries()) {
+          const blank = document.createElementNS(currentMeasures[0]!.element.namespaceURI, 'measure');
+          blank.setAttribute('number', `ls-engraving-empty-${column}`); blank.setAttribute('implicit', 'yes');
+          const originalNext = next && originalByElement.get(next.element);
+          if (next && next.element.getAttribute('non-controlling') !== 'yes' && originalNext && timeline.groupIndex(originalNext) === interval.groupIndex) next.element.setAttribute('non-controlling', 'yes');
+          else blank.setAttribute('non-controlling', 'yes');
+          if (!ordinal && declarations.setup.length) { const attributes = appendElement(blank, 'attributes'); for (const declaration of declarations.setup) attributes.appendChild(declarationCopy(declaration)); }
+          body.insertBefore(blank, next?.element ?? null);
+        }
+        if (next && declarations.restore.length) {
+          const restore = document.createElementNS(next.element.namespaceURI, 'attributes');
+          for (const declaration of declarations.restore) { const copy = declarationCopy(declaration); copy.setAttribute('print-object', 'no'); restore.appendChild(copy); }
+          const first = childElements(next.element).find(element => !['print', 'bookmark', 'link'].includes(element.localName!) && !(element.localName === 'barline' && element.getAttribute('location') === 'left'));
+          next.element.insertBefore(restore, first ?? null);
+        }
+      }
+    }
+  }
+  for (const part of childElements(document.documentElement!, 'part')) for (const measure of childElements(part, 'measure')) if (!measures.has(measure)) measure.setAttribute('implicit', 'yes');
+  let rendered = indexMusicXml(document), renderTimeline = measureTimeline(rendered);
+  for (const fragment of rendered.notes.values()) {
+    const original = originals.get(owners.get(fragment.view.id) ?? fragment.view.id); if (!original || fragment.view.id === original.id || original.grace) continue;
+    const measure = renderTimeline.measureMap.get(measureKey(fragment.view.partId, fragment.view.measureIndex))!;
+    const owner = timeline.measureMap.get(measureKey(original.partId, original.measureIndex))!;
+    const offset = intervals[fragment.view.measureIndex]!.start.add(new Fraction(fragment.view.at).sub(measure.start)).sub(timeline.at(owner, new Fraction(original.at)));
+    if (offset.compare(original.duration) < 0) continue;
+    const element = fragment.element, parent = element.parentNode!;
+    if (!child(element, 'chord')) {
+      const forward = document.createElementNS(element.namespaceURI, 'forward');
+      appendElement(forward, 'duration', childText(element, 'duration')!);
+      parent.insertBefore(forward, element);
+    }
+    parent.removeChild(element);
+  }
+  rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
+  const renderIndex = rendered.view;
+  const timeSignatures = new Map<string, EngravingTimeSignature | null>();
+  for (const measure of rendered.measures) for (const entry of measure.entries) {
+    if (!entry.before.equals(0) || entry.node.nodeType !== 1 || (entry.node as XmlElement).localName !== 'attributes') continue;
+    const attributes = entry.node as XmlElement;
+    for (const time of childElements(attributes, 'time')) {
+      let signature: EngravingTimeSignature | null = null;
+      if (!child(time, 'senza-misura')) {
+        const elements = childElements(time), parts = elements.flatMap((value, i) => value.localName === 'beats' ? [{ beats: (value.textContent ?? '').split('+').map(Number), denominator: Number(elements[i + 1]?.textContent) }] : []);
+        const denominator = parts.reduce((value, part) => value.lcm(part.denominator), new Fraction(1));
+        const groups = parts.flatMap(part => part.beats.map(beats => Number(denominator.div(part.denominator).mul(beats).valueOf())));
+        signature = { numerator: groups.reduce((sum, value) => sum + value, 0), denominator: denominator.valueOf(), ...(groups.length > 1 ? { groups } : {}), symbol: time.getAttribute('symbol') === 'common' ? 'common' : time.getAttribute('symbol') === 'cut' ? 'cut' : 'normal', visible: time.getAttribute('print-object') !== 'no' };
+      }
+      const number = Number(time.getAttribute('number') ?? 0), staffCount = measure.contexts.filter(value => value.at.equals(0)).at(-1)?.staffCount ?? 1;
+      for (let staff = 1; staff <= staffCount; staff++) if (!number || number === staff) timeSignatures.set(JSON.stringify([measure.partId, staff, measure.measureIndex]), signature);
+    }
+  }
+  const fragments = new Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>();
+  for (const fragment of renderIndex.notes) {
+    const note = originals.get(owners.get(fragment.id) ?? fragment.id); if (!note) continue;
+    const measure = renderTimeline.measureMap.get(measureKey(fragment.partId, fragment.measureIndex))!;
+    const sourceMeasure = timeline.measureMap.get(measureKey(note.partId, note.measureIndex))!;
+    const shared = intervals[fragment.measureIndex]!.start.add(new Fraction(fragment.at).sub(measure.start));
+    const origin = timeline.at(sourceMeasure, new Fraction(note.at));
+    fragments.set(fragment.id, { note, fragmentOffset: shared.sub(origin).toFraction(), sharedAt: shared.toFraction() });
+  }
   const groups = new Map<string, string>();
   for (const group of Array.from(document.getElementsByTagName('part-group'))) {
     const token = (group.getAttribute('number') ?? '1').replace(/[\x20\x09\x0d\x0a]+/g, ' ').replace(/^ | $/g, '');
@@ -41,7 +219,7 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
     }
     voices.set(part.getAttribute('id')!, inverse);
   }
-  return { index, xml: serializeMusicXml(document), voices };
+  return { index, xml: serializeMusicXml(document), voices, renderIndex, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
@@ -55,8 +233,8 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
   bindings: ScoreHeadBinding[]; unresolved: ScoreNote[];
 } {
   const canonical = new Map<string, ScoreNote[]>(), rendered = new Map<string, Note[]>(), unpitched = new Set<string>();
-  const starts = new Map(source.index.parts.map(part => [part.id, part.measures.map(measure => measure.at)]));
-  for (const note of source.index.notes) {
+  const starts = new Map(source.renderIndex.parts.map(part => [part.id, part.measures.map(measure => measure.at)]));
+  for (const note of source.renderIndex.notes) {
     const signature: Signature = { part: note.partId, measure: note.measureIndex, staff: note.staff, voice: note.voice,
       at: new Fraction(note.at).sub(starts.get(note.partId)![note.measureIndex]!).toFraction(), grace: note.grace, duration: note.grace ? null : note.duration };
     if (note.kind === 'unpitched') unpitched.add(bucket(signature));
@@ -90,11 +268,17 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
     const members = graphical.parentVoiceEntry.notes.filter(member => (member as VexFlowGraphicalNote).vfnote?.[0] === graphical.vfnote[0]);
     const head = heads[graphical.vfnoteIndex];
     if (!head || heads.length !== members.length || !container.contains(head)) continue;
-    candidates.push({ sourceNote: note, note: notes[0]!, graphical, element: head as unknown as SVGElement });
+    const fragment = source.fragments.get(notes[0]!.id); if (!fragment) continue;
+    candidates.push({ sourceNote: note, ...fragment, graphical, element: head as unknown as SVGElement });
   }
   const owners = new Map<Element, ScoreHeadBinding[]>();
   for (const candidate of candidates) { const entries = owners.get(candidate.element) ?? []; entries.push(candidate); owners.set(candidate.element, entries); }
   const bindings = candidates.filter(candidate => owners.get(candidate.element)!.length === 1);
-  const present = new Set(bindings.map(binding => binding.note.id));
-  return { bindings, unresolved: source.index.notes.filter(note => !present.has(note.id)) };
+  const present = new Set(bindings.map(binding => binding.sourceNote));
+  const missing = new Set<string>();
+  for (const [signature, expected] of canonical) {
+    const actual = rendered.get(signature);
+    if (expected.length !== 1 || actual?.length !== 1 || !present.has(actual[0]!)) for (const fragment of expected) { const owner = source.fragments.get(fragment.id); if (owner) missing.add(owner.note.id); }
+  }
+  return { bindings, unresolved: source.index.notes.filter(note => missing.has(note.id)) };
 }

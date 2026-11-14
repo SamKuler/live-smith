@@ -134,3 +134,23 @@ test('transform pitch rejection gives an actionable localized reason and preserv
   localization(t)(error, 'Select pitched notes before applying a pitch interval.', '请先选择有音高的音符，再应用音程。');
   assert.deepEqual(editor.snapshot(), score); assert.equal(editor.canUndo, false);
 });
+
+test('shared score timing errors localize actual command and playback diagnostics',async t=>{
+  const check=localization(t),{exportScoreMidi}=await import('../../../src/score/midi-export.js');
+  const xml=readFileSync(new URL('../../score/support/async-measures/async12.musicxml',import.meta.url),'utf8'),document=importScoreDocument(xml);
+  check(thrown(()=>createScoreEditor(document).apply([{type:'transform-events',mode:'move',noteIds:['P1n0'],anchorNoteId:'P1n0',target:{partId:'P1',sharedAt:'-1'}}],0)),
+    'Choose a beat inside the score.','请选择乐谱内的拍点。');
+  const origin=importScoreDocument(xml.replace('<part id="P2"><measure number="start">','<part id="P2"><measure number="start" non-controlling="yes">'));
+  check(thrown(()=>createScoreEditor(origin).apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:1}],0)),
+    'Part P2, measure 1 has no controlling origin.','分部 P2 的第 1 小节缺少共同控制起点。');
+  const free=importScoreDocument(blank().xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>'));
+  const id=inspectScoreDocument(free).notes[0]!.id;
+  check(thrown(()=>createScoreEditor(free).apply([{type:'set-duration',noteIds:[id],duration:{value:'breve',dots:0}}],0)),
+    'Extending free meter requires an explicit measure duration.','自由节拍续接需要明确的小节时长。');
+  const repeat=readFileSync(new URL('../../score/support/async-measures/repeat12.musicxml',import.meta.url),'utf8').replace(/(.*<part id="P2">)([^]*)/u,(_all,left:string,right:string)=>left+right.replace('times="2"','times="3"'));
+  const repeatError=await exportScoreMidi(importScoreDocument(repeat)).then(()=>assert.fail('expected repeat conflict'),error=>error);
+  check(repeatError,'Part P2, measure 4 has a conflicting repeat count at shared beat 12.','分部 P2 的第 4 小节在共享拍点 12 的反复次数有冲突。');
+  const endings=xml.replace('<part id="P1"><measure number="start">','<part id="P1"><measure number="start"><barline location="left"><ending number="1" type="start"/></barline>').replace('<part id="P2"><measure number="start">','<part id="P2"><measure number="start"><barline location="left"><ending number="2" type="start"/></barline>');
+  const endingError=await exportScoreMidi(importScoreDocument(endings)).then(()=>assert.fail('expected ending conflict'),error=>error);
+  check(endingError,'Part P2, measure 1 has conflicting alternate endings at shared beat 0.','分部 P2 的第 1 小节在共享拍点 0 的反复房子有冲突。');
+});

@@ -6,7 +6,9 @@ import { scoreMusicXml, type ScoreView } from '../../../score/projection/musicxm
 import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
 import { throwIfAborted } from '../../../runtime/cancellation.js';
 import { prepareScoreEngraving } from '../score/binding.js';
+import { selectionEngraver } from '../score/engraving-ownership.js';
 import { preparePdfText } from './pdf-text.js';
+import { preparePdfPaint } from './pdf-paint.js';
 import { scoreFileName, type ScoreFile } from '../../../score/export-contracts.js';
 
 export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: 'pdf' | 'svg' | 'musicxml' }
@@ -37,13 +39,16 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
     let bytes: Uint8Array;
     if (format === 'musicxml') bytes = new TextEncoder().encode(xml);
     else {
-      const { OpenSheetMusicDisplay } = await import('opensheetmusicdisplay');
+      const library = await import('opensheetmusicdisplay');
+      const { OpenSheetMusicDisplay } = library;
       throwIfAborted(signal);
       host = document.createElement('div');
       // Measurable offscreen layout keeps print dimensions independent of the visible preview.
       host.style.cssText = 'position:fixed;left:-100000px;top:0;width:794px;background:#fff;color:#111;pointer-events:none';
       host.setAttribute('aria-hidden', 'true'); host.inert = true; document.body.append(host);
-      engine = new OpenSheetMusicDisplay(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
+      const engraving = fullDocument ? prepareScoreEngraving(xml) : undefined;
+      const Engine = engraving ? selectionEngraver(library, [], [], () => engraving, false) : OpenSheetMusicDisplay;
+      engine = new Engine(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
         drawTitle: fullDocument, drawSubtitle: fullDocument, drawComposer: fullDocument, drawLyricist: fullDocument, drawPartNames: fullDocument,
         drawPartAbbreviations: fullDocument, drawMeasureNumbers: true, pageFormat: 'A4_P',
         defaultColorMusic: '#111111', colorStemsLikeNoteheads: true, defaultFontFamily: 'helvetica' });
@@ -53,7 +58,8 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
       engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
       if (!fullDocument) engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
-      await engine.load(fullDocument ? prepareScoreEngraving(xml).xml : xml); throwIfAborted(signal); engine.render();
+      await engine.load(engraving?.xml ?? xml); throwIfAborted(signal);
+      engine.render();
       const pages = [...host.querySelectorAll<SVGSVGElement>('svg')];
       if (!pages.length) throw new StaffScoreError('The score could not be exported. Try again.');
       // SVG permits pt/em sizes; svg2pdf accepts px. Resolve using the browser's
@@ -84,6 +90,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         pdf.setProperties({ title, creator: 'Live Smith' });
         for (const [index, page] of pages.entries()) {
           throwIfAborted(signal); if (index) pdf.addPage('a4', 'portrait');
+          preparePdfPaint(page);
           await preparePdfText(page, pdf, signal);
           await svg2pdf(page, pdf, { x: 0, y: 0, width: 210, height: 297, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ });
           await nextTask();

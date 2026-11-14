@@ -15,7 +15,7 @@ import { createScoreDocument, inspectScoreDocument } from '../../score/document.
 import { parseScoreEdits } from '../../score/commands.js';
 import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
-import type { ScorePosition } from '../../score/types.js';
+import type { ScorePasteTarget } from '../../score/types.js';
 import { createScoreEditor } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
@@ -43,8 +43,9 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 function clipboardTarget(value: unknown, laneValues: unknown) {
-  const target = record(value, ['partId', 'measureIndex', 'offset', 'voice', 'staff']);
-  if (typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || typeof target.offset !== 'string' || !Number.isSafeInteger(target.measureIndex) || (target.measureIndex as number) < 0 || !Number.isSafeInteger(target.staff) || (target.staff as number) < 1) throw invalid();
+  const shared=!!value&&typeof value==='object'&&Object.hasOwn(value,'sharedAt');
+  const target = record(value, ['partId', ...(shared?['sharedAt']:['measureIndex','offset']), 'voice', 'staff']);
+  if (typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || (shared ? typeof target.sharedAt!=='string' : typeof target.offset !== 'string' || !Number.isSafeInteger(target.measureIndex) || (target.measureIndex as number) < 0) || !Number.isSafeInteger(target.staff) || (target.staff as number) < 1) throw invalid();
   if (laneValues !== undefined) {
     if (!Array.isArray(laneValues)) throw invalid();
     for (const lane of laneValues) {
@@ -210,8 +211,8 @@ export async function createScoreWindowState(options: {
             const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : [])]); selected(input);
             if (typeof input.text !== 'string') throw invalid();
             clipboardTarget(input.target, input.lanes);
-            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.snapshot(), input.text, input.target as ScorePosition, input.lanes as ClipboardLaneMapping[] | undefined); return; }
-            const result = editor.pasteClipboard(input.text, input.target as ScorePosition, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number);
+            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.snapshot(), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
+            const result = editor.pasteClipboard(input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }

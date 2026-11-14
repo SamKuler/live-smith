@@ -1,21 +1,26 @@
+import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml } from './index.js';
+import { alignScoreBoundary, type MeasureSegment } from './measure-structure.js';
 import { measureTimeline } from './measure-timeline.js';
 import { assertRetainedGraceTime } from './delete-part-grace.js';
 import { globalControlsAt } from './global-controls.js';
 import { decimalText } from './rhythm-time.js';
-import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
+import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { groups } from './structure.js';
-import { appendElement, child, childElements, definesXmlId } from './xml.js';
+import { child, childElements, definesXmlId } from './xml.js';
 import { ScoreError } from './types.js';
+
+const newId = () => `ls-note-${randomUUID()}`;
 
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('invalid-edit', message); };
 
 /** Remove one part after migrating the score-wide structure that it owns. */
-export function deleteScorePart(document: Document, partId: string, excluded: ReadonlySet<string>, playedParts: ReadonlySet<string> | undefined, projectedMeter: boolean): void {
-  const index = indexMusicXml(document), root = document.documentElement!, list = child(root, 'part-list')!;
+export function deleteScorePart(document: Document, partId: string, excluded: ReadonlySet<string>, playedParts: ReadonlySet<string> | undefined, projectedMeter: boolean): MeasureSegment[] {
+  let index = indexMusicXml(document);
+  const root = document.documentElement!, list = child(root, 'part-list')!;
   const removed = index.view.parts.find(part => part.id === partId);
   if (!removed) fail('Choose an existing score part.');
   if (index.view.parts.length === 1) fail('A score must retain at least one part.');
@@ -46,49 +51,42 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     references(node).forEach(value => incoming.add(value)); outer.push(...childElements(node));
   }
   const needed = (element: Element) => [...defined(element)].some(id => incoming.has(id));
-  const timeline = measureTimeline(index);
+  let timeline = measureTimeline(index);
   const candidates = index.view.parts.filter(part => part.id !== partId);
   const targetPart = candidates.find(part => {
     const last = index.measures.filter(value => value.partId === part.id).at(-1);
-    return !last?.meterGroups?.length || timeline.spans.slice(part.measures.length).every(span => !span.equals(0));
+    return !last?.meterGroups?.length || timeline.groups.slice(index.measures.filter(value=>value.partId===part.id&&value.element.getAttribute('non-controlling')!=='yes').length).map(group=>group.end.sub(group.start)).every(span => !span.equals(0));
   });
   if (!targetPart) {
-    const firstMissing = timeline.spans.findIndex((span, i) => span.equals(0) && candidates.every(part => part.measures.length <= i));
+    const firstMissing = timeline.groups.findIndex((group, i) => group.end.equals(group.start) && candidates.every(part => part.measures.length <= i));
     fail(uiMessage('The zero-length measure {measure} cannot retain the inherited meter.', { measure: firstMissing + 1 }));
   }
   const targetId = targetPart!.id;
-  const target = childElements(root, 'part').find(part => part.getAttribute('id') === targetId)!;
   assertRetainedGraceTime(index, partId, excluded, playedParts);
-  const removedMeasures = index.measures.filter(measure => measure.partId === partId);
-  for (let i = childElements(target, 'measure').length; i < timeline.spans.length; i++) {
-    const source = index.measures.find(measure => measure.measureIndex === i)!;
-    const span = timeline.spans[i]!;
-    const lastTarget = index.measures.filter(value => value.partId === targetId).at(-1);
-    if (span.equals(0) && lastTarget?.meterGroups?.length) fail(uiMessage('The zero-length measure {measure} cannot retain the inherited meter.', { measure: i + 1 }));
-    const measure = appendElement(target, 'measure');
-    for (const attr of ['number', 'implicit', 'non-controlling']) if (source.element.hasAttribute(attr)) measure.setAttribute(attr, source.element.getAttribute(attr)!);
-    if (span.compare(0) > 0) {
-      const divisions = measureDivisions(source, [span]);
-      setInitialDivisions(measure, divisions);
-      movement(measure, null, new Fraction(0), span, divisions);
-    }
+  const segments:MeasureSegment[]=[];
+  const boundaries=new Map(timeline.groups.map(group=>[group.end.toFraction(),group.end]));
+  for(const measure of index.measures.filter(value=>value.partId===partId))for(const barline of childElements(measure.element,'barline'))if(child(barline,'repeat')||child(barline,'ending')) {
+    const at=(barline.getAttribute('location')??'right')==='right'?timeline.rightBoundary(measure):timeline.start(measure);boundaries.set(at.toFraction(),at);
   }
+  for(const boundary of [...boundaries.values()].sort((a,b)=>a.compare(b)))segments.push(...alignScoreBoundary(newId,document,boundary,boundary.equals(timeline.scoreEnd)).segments);
+  index=indexMusicXml(document);timeline=measureTimeline(index);
+  const removedMeasures=index.measures.filter(measure=>measure.partId===partId);
+  const destinationAt=(destination:string,measureIndex:number,at:Fraction,side:'start'|'end'='start')=>{
+    const source=index.measures.find(value=>value.partId===partId&&value.measureIndex===measureIndex)!;
+    const shared=timeline.start(source).add(at);
+    let location=timeline.locate(destination,shared,side);
+    if(location.kind==='gap')location=timeline.locate(destination,shared,side==='start'?'end':'start');
+    if(location.kind==='gap')throw new ScoreError('invalid-edit',uiMessage('Part {part} has no measure at shared beat {beat}.',{part:destination,beat:shared.toFraction()}));
+    return location;
+  };
   const normalize = (measure: ReturnType<typeof indexMusicXml>['measures'][number], divisions: Fraction) => {
     const next = indexMusicXml(document).measures.find(value => value.partId === measure.partId && value.measureIndex === measure.measureIndex + 1);
     if (next && !next.divisions.equals(divisions)) restoreInheritedDivisions(next);
     normalizeMeasureDivisions(measure, divisions);
   };
-  for (let i = 0; i < timeline.spans.length; i++) {
-    const present = indexMusicXml(document).measures.filter(measure => measure.partId !== partId && measure.measureIndex === i);
-    if (present.some(measure => measure.span.compare(timeline.spans[i]!) >= 0)) continue;
-    const measure = present.find(value => value.partId === targetId)!;
-    const divisions = measureDivisions(measure, [timeline.spans[i]!]); normalize(measure, divisions);
-    const entries = measure.entries, end = entries.at(-1)?.after ?? new Fraction(0);
-    const boundary = childElements(measure.element).find(value => value.localName === 'barline' && (value.getAttribute('location') ?? 'right') === 'right') ?? null;
-    movement(measure.element, boundary, end, timeline.spans[i]!, divisions);
-  }
   const place = (destination: string, measureIndex: number, at: Fraction, divisionsFrom: Fraction, copy: Element) => {
-    const current = indexMusicXml(document).measures.find(value => value.partId === destination && value.measureIndex === measureIndex)!;
+    const location=destinationAt(destination,measureIndex,at);at=location.offset;
+    const current = indexMusicXml(document).measures.find(value => value.element===location.measure.element)!;
     const divisions = measureDivisions(current, [at, new Fraction(1).div(divisionsFrom)]);
     normalize(current, divisions);
     for (const owner of [copy, ...(child(copy, 'sound') ? [child(copy, 'sound')!] : [])]) {
@@ -107,7 +105,8 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     return copy.toString();
   };
   const acceptsMeter = (candidate: string, measureIndex: number, at: Fraction, time: Element) => {
-    const targetMeasure = index.measures.find(value => value.partId === candidate && value.measureIndex === measureIndex);
+    const location=destinationAt(candidate,measureIndex,at);measureIndex=location.measure.measureIndex;at=location.offset;
+    const targetMeasure=location.measure;
     if (!targetMeasure) return false;
     const count = contextAt(targetMeasure, at, 1).staffCount;
     const number = time.getAttribute('number'), staff = number === null ? undefined : Number(number);
@@ -136,7 +135,7 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
   const providers = new Map<string, Set<string>>();
   const controlKey = (value: typeof allControls[number]) => {
     const ownerMeasure = timeline.measureMap.get(JSON.stringify([value.part, value.measure]))!;
-    return JSON.stringify([value.measure, value.at.sub(ownerMeasure.start).toFraction(), value.key, value.event, value.pass ?? null]);
+    return JSON.stringify([timeline.at(ownerMeasure,value.at).toFraction(), value.key, value.event, value.pass ?? null]);
   };
   for (const value of allControls) {
     const owned = controlsByOwner.get(value.owner) ?? []; owned.push(value); controlsByOwner.set(value.owner, owned);
@@ -150,7 +149,7 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     const controls = controlsByOwner.get(element) ?? [];
     if (element.localName === 'attributes') for (const time of childElements(element, 'time')) {
       if (projectedMeter && !needed(time)) continue;
-      const equivalent = index.measures.filter(value => value.partId !== partId && value.measureIndex === measure.measureIndex).some(other => other.entries.some(anchor => anchor.node.nodeType === 1 && anchor.before.equals(entry.before) && childElements(anchor.node as Element, 'time').some(existing => existing.getAttribute('number') === time.getAttribute('number') && meterSignature(existing) === meterSignature(time))));
+      const equivalent = index.measures.filter(value => value.partId !== partId).some(other => other.entries.some(anchor => anchor.node.nodeType === 1 && timeline.start(other).add(anchor.before).equals(timeline.start(measure).add(entry.before)) && childElements(anchor.node as Element, 'time').some(existing => existing.getAttribute('number') === time.getAttribute('number') && meterSignature(existing) === meterSignature(time))));
       if (equivalent && !needed(time)) continue;
       const destination = index.view.parts.filter(value => value.id !== partId).find(value => acceptsMeter(value.id, measure.measureIndex, entry.before, time));
       if (!destination) fail(uiMessage('The meter in part {part}, measure {measure} needs a compatible destination.', { part: partId, measure: measure.measureIndex + 1 }));
@@ -197,9 +196,9 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     if (element.localName === 'barline') {
       const marks = childElements(element).filter(value => ['segno', 'coda', 'repeat', 'ending'].includes(value.localName!));
       if (!marks.length && !element.hasAttribute('segno') && !element.hasAttribute('coda')) continue;
-      const destination = childElements(target, 'measure')[measure.measureIndex]!;
       const location = element.getAttribute('location') ?? 'right';
-      const destinationIndex = indexMusicXml(document).measures.find(value => value.partId === targetId && value.measureIndex === measure.measureIndex)!;
+      const destinationIndex=destinationAt(targetId,measure.measureIndex,location==='right'?measure.span:entry.before,location==='right'?'end':'start').measure;
+      const destination=destinationIndex.element;
       let barline = destinationIndex.entries.find(value => value.node.nodeType === 1 && (value.node as Element).localName === 'barline' && ((value.node as Element).getAttribute('location') ?? 'right') === location && (location !== 'middle' || value.before.equals(entry.before)))?.node as Element | undefined;
       if (!barline) {
         barline = element.cloneNode(false) as Element;
@@ -242,4 +241,5 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     if (missing) fail(uiMessage('The deleted part is still referenced by {element} ({id}).', { element: node.localName!, id: missing }));
     pending.push(...childElements(node));
   }
+  return segments;
 }

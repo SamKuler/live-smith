@@ -28,7 +28,7 @@ const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<
   'reorder-parts': { partIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId } },
   'transform-events': {
     mode: { enum: ['move', 'copy'] }, noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, anchorNoteId: noteId,
-    target: { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset'], properties: { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational } },
+    target: { oneOf: [{ type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset'], properties: { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational } }, { type: 'object', additionalProperties: false, required: ['partId', 'sharedAt'], properties: { partId: noteId, sharedAt: rational } }] },
     lanes: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, items: { type: 'object', additionalProperties: false, required: ['from', 'to'], properties: Object.fromEntries(['from', 'to'].map(side => [side, {
       type: 'object', additionalProperties: false, required: ['partId', 'voice', 'staff'], properties: { partId: noteId, voice: noteId, staff: { type: 'integer', minimum: 1 }, ...(side === 'to' ? { instrumentId: noteId } : {}) },
     }])) } },

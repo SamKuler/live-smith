@@ -1,3 +1,5 @@
+import { materializePartTime } from './measure-structure.js';
+import { measureTimeline } from './measure-timeline.js';
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import { qname } from 'xml-name-validator';
@@ -11,6 +13,8 @@ import { ScoreError, type ScorePosition, type ScoreStructureEdit } from './types
 
 type AddPart = Extract<ScoreStructureEdit, { type: 'add-part' }>;
 type Meter = { signature: string; element: Element };
+const newId = () => `ls-note-${randomUUID()}`;
+
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 function meter(time: Element): Meter {
   const fields = childElements(time).filter(element => ['beats', 'beat-type', 'senza-misura'].includes(element.localName!));
@@ -85,5 +89,6 @@ export function addScorePart(document: Document, edit: AddPart): ScorePosition {
       appendElement(note, 'voice', String(staff)); if (edit.clef === 'grand') appendElement(note, 'staff', String(staff));
     }
   }
+  materializePartTime(newId,document,edit.partId,measureTimeline(indexMusicXml(document)).scoreEnd,true);
   return { partId: edit.partId, measureIndex: 0, offset: '0', voice: '1', staff: 1 };
 }

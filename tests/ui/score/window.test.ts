@@ -544,3 +544,40 @@ test('score clipboard errors follow locale through the window bridge and allow a
   h.reply(request, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
   await wait(() => h.editor.documentView().revision === 1 && h.button('Undo').disabled === false);
 });
+
+test('asynchronous SVG export preserves authored XML and renders original part measure numbers', async t => {
+  const h = await harness(t), xml = await readFile('tests/score/support/async-measures/async12.musicxml', 'utf8');
+  const editor = createScoreEditor(importScoreDocument(xml)), canonical = editor.documentView().xml;
+  h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(editor) }) });
+  await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 2);
+  for (const dimension of ['width', 'height']) Object.defineProperty(h.dom.window.SVGSVGElement.prototype, dimension, {
+    configurable: true, get(this: SVGSVGElement) { return { baseVal: { value: Number(this.getAttribute(dimension)) } }; },
+  });
+  const run = (format: string) => {
+    h.dom.window.document.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+    [...h.dom.window.document.querySelectorAll<HTMLButtonElement>('.score-export-menu button')].find(button => button.textContent === format)!.click();
+  };
+  run('SVG'); await wait(() => h.files.length === 1 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);
+  assert.equal(h.files.length, 1, h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.textContent ?? 'SVG export failed');
+  const svg = new h.dom.window.DOMParser().parseFromString(Buffer.from(h.files[0]!.base64, 'base64').toString('utf8'), 'image/svg+xml');
+  const labels = [...svg.querySelectorAll('text')].map(value => value.textContent);
+  for (const number of ['P1-1', 'P1-2', 'P2-1', 'P2-2', 'P2-3']) assert.ok(labels.includes(number), number);
+  assert.equal(editor.documentView().xml, canonical);
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
+  await wait(() => h.dom.window.document.querySelector('.score-export > button')!.getAttribute('aria-busy') === 'false');
+  const hiddenXml = xml.replace('<note id="P1n0">', '<note id="P1n0" print-object="no">')
+    .replace('</measure>', '<barline location="right"><bar-style>heavy-heavy</bar-style></barline></measure>');
+  const hidden = createScoreEditor(importScoreDocument(hiddenXml)), hiddenCanonical = hidden.documentView().xml;
+  h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(hidden) }) });
+  await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 0);
+  run('SVG'); await wait(() => h.files.length === 2 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);
+  assert.equal(h.files.length, 2, h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.textContent ?? 'Hidden score SVG export failed');
+  const hiddenSvg = new h.dom.window.DOMParser().parseFromString(Buffer.from(h.files[1]!.base64, 'base64').toString('utf8'), 'image/svg+xml');
+  const invisible = (page: Document) => [...page.querySelectorAll('g.vf-note')].filter(note => {
+    const paths = [...note.querySelectorAll('path')];
+    return paths.length > 0 && paths.every(path => ['none', '#00000000', null].includes(path.getAttribute('fill')) && ['none', '#00000000', null].includes(path.getAttribute('stroke')));
+  }).length;
+  assert.equal(invisible(svg), 0); assert.equal(invisible(hiddenSvg), 2);
+  assert.equal(hidden.documentView().xml, hiddenCanonical);
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[1]!.id, status: 'saved' });
+});

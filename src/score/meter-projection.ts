@@ -27,7 +27,7 @@ export function scoreMeterEvent(time: Element): MidiEvent | undefined {
 /** Undefined means the score's meter could not be represented by the MIDI map. */
 export function projectedMeterMaps(xml: string): Map<string, MeterChange[]> | undefined {
   try {
-    const index = indexMusicXml(parseMusicXml(xml)), { sourceStarts: starts } = measureTimeline(index);
+    const index = indexMusicXml(parseMusicXml(xml)), timeline = measureTimeline(index);
     const result = new Map(index.view.parts.map(part => [part.id, [] as MeterChange[]]));
     for (const measure of index.measures) for (const entry of measure.entries) {
       if (entry.node.nodeType !== 1) continue;
@@ -35,7 +35,7 @@ export function projectedMeterMaps(xml: string): Map<string, MeterChange[]> | un
       if (element.namespaceURI !== measure.element.namespaceURI || element.localName !== 'attributes') continue;
       const time = primaryTime(element); if (!time) continue;
       const event = scoreMeterEvent(time); if (!event || event.type !== 'timeSignature') continue;
-      result.get(measure.partId)!.push({ at: starts[measure.measureIndex]!.add(entry.before).toFraction(), numerator: event.numerator, denominator: event.denominator });
+      result.get(measure.partId)!.push({ at: timeline.start(measure).add(entry.before).toFraction(), numerator: event.numerator, denominator: event.denominator });
     }
     return result;
   } catch { return undefined; }

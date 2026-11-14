@@ -1,11 +1,12 @@
 import Fraction from 'fraction.js';
+import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import { tiedNotes, assertCompleteSourceTies } from './ties.js';
 import { rational } from './rhythm-time.js';
 import { tupletAt, ratioFor, type RhythmTuplet } from './rhythm-tuplets.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { ScoreError, type ScoreEventLane, type ScoreEventTransform } from './types.js';
+import { ScoreError, type ScoreEventLane, type ScoreEventTransform, type ScoreTransformTarget } from './types.js';
 import type { Change } from './rhythm-edit.js';
 
 const laneKey = (lane: ScoreEventLane) => JSON.stringify([lane.partId, lane.voice, lane.staff]);
@@ -44,6 +45,21 @@ export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml
   return { selected, events, anchor };
 }
 
+/** Resolve a command position without conflating a part endpoint and the following shared anchor. */
+export function transformTargetTime(index:ReturnType<typeof indexMusicXml>,target:ScoreTransformTarget):Fraction {
+  const clock=measureTimeline(index),measures=index.measures.filter(measure=>measure.partId===target.partId),last=measures.at(-1);
+  if(!last)transformError('Choose a part that exists in this score.');
+  if('sharedAt' in target){const at=rational(target.sharedAt);if(at.compare(0)<0||at.compare(clock.scoreEnd)>0)transformError('Choose a beat inside the score.');return at;}
+  const measure=measures[target.measureIndex],offset=rational(target.offset);
+  if(offset.compare(0)<0||(!measure&&(target.measureIndex!==measures.length||!offset.equals(0)))||measure&&offset.compare(measure.span)>0)transformError('Choose a beat inside the measure.');
+  return measure?clock.start(measure).add(offset):clock.start(last!).add(last!.span);
+}
+function localTime(clock:MeasureTimeline,partId:string,at:Fraction,side:'start'|'end'):Fraction {
+  const place=clock.locate(partId,at,side);
+  if(place.kind==='measure')return place.measure.start.add(place.offset);
+  return place.before?place.before.start.add(place.before.span).add(at.sub(place.start)):at;
+}
+
 /** Resolve one revision's complete occurrences before planning destination intervals. */
 export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, edit: ScoreEventTransform, sourcePeers?: (id: string) => readonly string[] | undefined): Change[] {
   return planEventTransform(index, index, edit, sourcePeers);
@@ -53,11 +69,9 @@ export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, e
 export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>, index: ReturnType<typeof indexMusicXml>, edit: ScoreEventTransform, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, preserveInstruments = false): Change[] {
   const { selected, events, anchor } = resolveTransformSelection(sourceIndex, edit.noteIds, edit.anchorNoteId, sourcePeers, sourceTuplets);
   const lookup = (id: string) => sourceIndex.notes.get(id)!;
-  const measure = index.measures.find(m => m.partId === edit.target.partId && m.measureIndex === edit.target.measureIndex);
-  const last = index.measures.filter(m => m.partId === edit.target.partId).at(-1);
-  const offset = rational(edit.target.offset);
-  if (!last || offset.compare(0) < 0 || (!measure && (edit.target.measureIndex !== last.measureIndex + 1 || !offset.equals(0))) || measure && offset.compare(measure.span) > 0) transformError('Choose a beat inside the measure.');
-  const target = measure ? measure.start.add(offset) : last.start.add(last.span), delta = target.sub(anchor.view.at);
+  const clock=measureTimeline(index),sourceClock=sourceIndex===index?clock:measureTimeline(sourceIndex);
+  const sharedAt=(note:IndexedScoreNote)=>sourceClock.at(sourceClock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
+  const delta=transformTargetTime(index,edit.target).sub(sharedAt(anchor));
   const sourceLanes = new Map([...selected].map(id => { const v = lookup(id).view; return [laneKey(v), v] as const; }));
   const mappings = new Map<string, ScoreEventLane & { instrumentId?: string }>();
   for (const mapping of edit.lanes ?? []) {
@@ -69,14 +83,16 @@ export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>
   if (!edit.lanes) for (const [key, lane] of sourceLanes) mappings.set(key, { partId: lane.partId, voice: lane.voice, staff: lane.staff });
   if (mappings.get(laneKey(anchor.view))!.partId !== edit.target.partId) transformError('The anchor destination must match the target part.');
   return events.map(originals => {
-    const root = originals[0]!, before = { start: new Fraction(root.view.at), end: endOf(originals.at(-1)!) }, after = { start: before.start.add(delta), end: before.end.add(delta) };
-    if (after.start.compare(0) < 0) transformError('The selected events would move before the score begins.');
+    const root = originals[0]!, before = { start: new Fraction(root.view.at), end: endOf(originals.at(-1)!) };
+    const shared={start:sharedAt(root).add(delta),end:sharedAt(originals.at(-1)!).add(originals.at(-1)!.view.duration).add(delta)};
+    if (shared.start.compare(0) < 0) transformError('The selected events would move before the score begins.');
     const lanes = new Map(originals.map(note => [note.view.id, mappings.get(laneKey(note.view))!]));
     const destination = lanes.get(root.view.id)!;
+    const after={start:localTime(clock,destination.partId,shared.start,'start'),end:localTime(clock,destination.partId,shared.end,'end')};
     if (originals.some(note => { const lane = lanes.get(note.view.id)!; return lane.partId !== destination.partId || lane.voice !== destination.voice; })) transformError('Keep every segment of a sustained note in one destination part and voice.');
     if (!index.view.parts.some(p => p.id === destination.partId)) transformError('Choose a part that exists in this score.');
     if (root.view.kind !== 'pitched' && edit.pitch && (edit.pitch.chromatic !== 0 || edit.pitch.diatonic !== 0)) transformError('Select pitched notes before applying a pitch interval.');
     const tuplet = sourceTuplets?.get(root.view.id) ?? tupletAt([...sourceIndex.notes.values()], root.view.partId, root.view.voice, before.start), ratio = ratioFor(tuplet);
-    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { root, lanes, ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
+    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { shared, root, lanes, ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
   });
 }

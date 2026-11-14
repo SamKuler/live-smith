@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { measureTimeline } from './measure-timeline.js';
 import { XMLSerializer, type Element } from '@xmldom/xmldom';
 import { prepareTransformXml } from './event-transform-xml.js';
 import { resolveTransformSelection } from './event-transform-plan.js';
@@ -30,6 +31,8 @@ export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly 
 /** Capture only selected logical events and the source data they consume. */
 export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
   const { source, xml, index, selection, bound } = selectScoreClipboard(document, noteIds, anchorNoteId);
+  const clock=measureTimeline(index);
+  const sharedAt=(note:typeof selection.anchor)=>clock.at(clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
   const prepared = prepareTransformXml(xml, index, selection.selected, 'copy');
   const serializer = new XMLSerializer();
   const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
@@ -88,6 +91,8 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     }
     const out = groups.find(value => value.id === groupName)!;
     const noteName = `source-${out.notes.length + 1}`;
+    const own=source.bindings.filter(value=>value.source.groupId===groupId&&value.source.sourceId===sourceId).map(value=>index.notes.get(value.noteId)!).sort((a,b)=>new Fraction(a.view.at).compare(b.view.at));
+    const first=own[0]!,last=own.at(-1)!,startDelta=new Fraction(first.view.at).sub(sharedAt(first)),endDelta=new Fraction(last.view.at).sub(sharedAt(last));
     if (group.kind === 'midi' && out.kind === 'midi') {
       let lookup = midiLookup.get(group.id);
       if (!lookup) {
@@ -97,27 +102,29 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
       const note = lookup.notes.get(sourceId)!, off = lookup.events.get(note.offEventId)!, residual = lookup.residuals.get(sourceId)!;
       let route = out.routes.find(value => value.id === JSON.stringify([note.trackId, note.channel]));
       if (!route) { route = { id: JSON.stringify([note.trackId, note.channel]), channel: note.channel }; out.routes.push(route); }
-      out.notes.push({ id: noteName, velocity: note.velocity, releaseVelocity: note.releaseVelocity, off: off.kind === 'channel' && off.status >> 4 === 9 ? 'note-on-zero' : 'note-off', startResidualTicks: residual.startTicks, endResidualTicks: residual.endTicks, route: route.id });
+      out.notes.push({ id: noteName, velocity: note.velocity, releaseVelocity: note.releaseVelocity, off: off.kind === 'channel' && off.status >> 4 === 9 ? 'note-on-zero' : 'note-off', startResidualTicks: new Fraction(residual.startTicks).add(startDelta.mul(group.performance.ticksPerQuarterNote)).toFraction(), endResidualTicks: new Fraction(residual.endTicks).add(endDelta.mul(group.performance.ticksPerQuarterNote)).toFraction(), route: route.id });
     } else if (group.kind === 'clip' && out.kind === 'clip') {
       const note = group.sources.find(value => value.id === sourceId)!;
       const residual = group.endpointResiduals.find(value => value.sourceId === sourceId)!;
       const { velocity, releaseVelocity, muted, probability, velocityDeviation } = note;
-      out.notes.push({ id: noteName, ...(velocity !== undefined ? { velocity } : {}), ...(releaseVelocity !== undefined ? { releaseVelocity } : {}), ...(muted !== undefined ? { muted } : {}), ...(probability !== undefined ? { probability } : {}), ...(velocityDeviation !== undefined ? { velocityDeviation } : {}), startResidualBeats: residual.startBeats, endResidualBeats: residual.endBeats });
+      out.notes.push({ id: noteName, ...(velocity !== undefined ? { velocity } : {}), ...(releaseVelocity !== undefined ? { releaseVelocity } : {}), ...(muted !== undefined ? { muted } : {}), ...(probability !== undefined ? { probability } : {}), ...(velocityDeviation !== undefined ? { velocityDeviation } : {}), startResidualBeats: new Fraction(residual.startBeats).add(startDelta).toFraction(), endResidualBeats: new Fraction(residual.endBeats).add(endDelta).toFraction() });
     } else throw new ScoreError('invalid-edit', 'The selected source group is invalid.');
     const result = { group: groupName, note: noteName }; localSources.set(key, result); return result;
   };
-  const anchor = new Fraction(selection.anchor.view.at);
+  const anchor = sharedAt(selection.anchor);
   const events = selection.events.map((notes, i) => {
     const root = notes[0]!, key = JSON.stringify([root.view.partId, root.chordLeaderId]);
     let chord = chords.get(key); if (!chord) { chord = `chord-${chords.size + 1}`; chords.set(key, chord); }
     const binding = bound.get(root.view.id);
     const tuplet = tupletAt([...index.notes.values()], root.view.partId, root.view.voice, new Fraction(root.view.at));
     const members = tuplet ? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
+    const tupletFirst=tuplet?members.find(note=>new Fraction(note.view.at).equals(tuplet.start))!:undefined;
+    const tupletLast=tuplet?members.find(note=>new Fraction(note.view.at).add(note.view.duration).equals(tuplet.end))!:undefined;
     const segments = notes.map(note => {
       const clone = prepared.noteCopies.get(note.view.id)!;
-      return { id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: new Fraction(note.view.at).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
+      return { id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: sharedAt(note).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
     });
-    return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { start: tuplet.start.sub(anchor).toFraction(), end: tuplet.end.sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
+    return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { start: sharedAt(tupletFirst!).sub(anchor).toFraction(), end: sharedAt(tupletLast!).add(tupletLast!.view.duration).sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
   });
   // Replace source track identities with fragment-local route identities.
   for (const group of groups) if (group.kind === 'midi') group.routes.forEach((route, i) => {
@@ -125,7 +132,7 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     for (const note of group.notes) if (note.route === old) note.route = route.id;
   });
   const anchorClone = prepared.noteCopies.get(anchorNoteId)!;
-  const fixedRelations = prepared.fixedRelations.map(relation => ({ endpoints: relation.endpoints.map(id => prepared.noteCopies.get(id)!.getAttribute('id')!), fixed: relation.fixed.map(value => ({ at: value.at.sub(anchor).toFraction(), xml: serializer.serializeToString(value.element) })) }));
+  const fixedRelations = prepared.fixedRelations.map(relation => ({ endpoints: relation.endpoints.map(id => prepared.noteCopies.get(id)!.getAttribute('id')!), fixed: relation.fixed.map(value => ({ at: (value.rightBoundary?clock.rightBoundary(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!):clock.at(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!,value.at)).sub(anchor).toFraction(), xml: serializer.serializeToString(value.element) })) }));
   return { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations };
 }
 

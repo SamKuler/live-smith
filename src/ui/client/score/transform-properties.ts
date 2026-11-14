@@ -21,7 +21,7 @@ export function createScoreSnap(value: string, changed: (value: string) => void)
 
 /** Fields own the draft; workspace owns the document revision and the single submission. */
 export function createTransformProperties(options: {
-  index: ReturnType<typeof indexMusicXml>; edit: ScoreEventTransform; snap: string; count: number;
+  index: ReturnType<typeof indexMusicXml>; edit: ScoreEventTransform & { target: { partId: string; measureIndex: number; offset: string } }; snap: string; count: number;
   onSnap(value: string): void; onSubmit(): void; onCancel(): void;
 }) {
   const element = document.createElement('div'); element.className = 'score-transform-properties';

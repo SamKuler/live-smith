@@ -4,8 +4,8 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
-import { playbackMeasures } from './midi-export-repeat.js';
-import { playbackClock } from './playback-clock.js';
+import { playbackIntervals } from './midi-export-repeat.js';
+import { playbackNoteOccurrences } from './playback-clock.js';
 import { playbackPasses } from './global-controls.js';
 import { graceGroupTiming, graceTimingGroups } from './midi-export-grace.js';
 import { continuation } from './rhythm-edit.js';
@@ -20,18 +20,9 @@ interface Occurrence { source: IndexedScoreNote; start: Fraction; end: Fraction;
 const lane = (note: IndexedScoreNote) => JSON.stringify([note.view.partId,note.view.voice,note.view.staff]);
 const identity = (note: Occurrence) => JSON.stringify([note.source.view.id,note.ordinal]);
 function occurrences(index: Index, lanes: ReadonlySet<string>) {
-  const timeline=measureTimeline(index),itinerary=playbackMeasures(index.measures,timeline.spans.length);
-  const selected=[...index.notes.values()].filter(note=>lanes.has(lane(note))),byMeasure=new Map<number,IndexedScoreNote[]>();
-  for(const note of selected) {const values=byMeasure.get(note.view.measureIndex)??[];values.push(note);byMeasure.set(note.view.measureIndex,values);}
-  const ordinals=new Map<string,number>(),played:Occurrence[]=[];
-  for(const occurrence of playbackClock(itinerary,timeline.spans))for(const source of byMeasure.get(occurrence.index)??[]) {
-    const passes=playbackPasses(source.element.getAttribute('time-only'));if(passes&&!passes.includes(occurrence.pass))continue;
-    const measure=timeline.measureMap.get(JSON.stringify([source.view.partId,occurrence.index]))!;
-    const start=occurrence.cursor.add(new Fraction(source.view.at).sub(measure.start)),ordinal=ordinals.get(source.view.id)??0;
-    ordinals.set(source.view.id,ordinal+1);
-    if(played.length>=MAX_STANDARD_MIDI_EVENTS)throw new ScoreError('invalid-edit','Expanded score exceeds the MIDI event processing budget.');
-    played.push({source,start,end:start.add(source.view.duration),part:source.view.partId,pass:occurrence.pass,ordinal});
-  }
+  const timeline=measureTimeline(index),itinerary=playbackIntervals(timeline);
+  const played=playbackNoteOccurrences(index,timeline,itinerary).filter(value=>lanes.has(lane(value.source)));
+  if(played.length>=MAX_STANDARD_MIDI_EVENTS)throw new ScoreError('invalid-edit','Expanded score exceeds the MIDI event processing budget.');
   return {played,itinerary};
 }
 
@@ -39,7 +30,7 @@ function occurrences(index: Index, lanes: ReadonlySet<string>) {
 export function captureInsertGrace(index:Index,boundary:Fraction) {
   const timeline=measureTimeline(index),boundaryIds=new Set([...index.notes.values()].filter(note=>{
     const measure=timeline.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!;
-    return note.view.grace&&timeline.sourceStarts[measure.measureIndex]!.add(new Fraction(note.view.at).sub(measure.start)).equals(boundary);
+    return note.view.grace&&timeline.at(measure,new Fraction(note.view.at)).equals(boundary);
   }).map(note=>note.view.id));
   if(!boundaryIds.size)return undefined;
   const lanes=new Set([...boundaryIds].map(id=>lane(index.notes.get(id)!))),{played}=occurrences(index,lanes);
@@ -73,7 +64,7 @@ function graceCopy(source:IndexedScoreNote):Element {
 export function applyInsertGrace(document:Document,captured:ReturnType<typeof captureInsertGrace>):void {
   if(!captured)return;
   let index=indexMusicXml(document);
-  const {played,itinerary}=occurrences(index,captured.lanes),current=new Map(played.map(note=>[identity(note),note]));
+  const {played}=occurrences(index,captured.lanes),current=new Map(played.map(note=>[identity(note),note]));
   const measures=new Map(index.measures.map(measure=>[measure.element,measure]));
   const plans=new Map<string,Map<string,Placement>>();
   function place(original:Occurrence,anchor?:Occurrence,previous=false) {
@@ -97,7 +88,7 @@ export function applyInsertGrace(document:Document,captured:ReturnType<typeof ca
   });
   if(!changed.length)return;
   for(const [id,positions]of changed)for(const placement of positions.values())for(const [pass,count]of placement.counts) {
-    if(itinerary.filter(value=>value.index===placement.measure.measureIndex&&value.pass===pass).length!==count) {
+    if(played.filter(value=>value.source.view.id===id&&value.pass===pass).length!==count) {
       throw new ScoreError('invalid-edit',uiMessage('The grace note {note} needs different positions within repeat pass {pass}.',{note:id,pass}));
     }
   }
@@ -116,7 +107,7 @@ export function applyInsertGrace(document:Document,captured:ReturnType<typeof ca
     const retained=[...positions.values()].find(value=>value.measure.element===source.element.parentNode&&value.offset.equals(new Fraction(source.view.at).sub(originalMeasure.start)))??[...positions.values()][0]!;
     const copies=[...positions.entries()].map(([key,placement])=>({key,placement,element:placement===retained?source.element:graceCopy(source)}));
     for(const {key,placement,element}of copies) {
-      const addsOccurrences=itinerary.some(occurrence=>occurrence.index===placement.measure.measureIndex&&(!sourcePasses||sourcePasses.includes(occurrence.pass))&&!placement.passes.has(occurrence.pass));
+      const addsOccurrences=played.some(occurrence=>occurrence.source.view.partId===placement.measure.partId&&occurrence.source.view.measureIndex===placement.measure.measureIndex&&(!sourcePasses||sourcePasses.includes(occurrence.pass))&&!placement.passes.has(occurrence.pass));
       if(positions.size>1||placement.remapped||addsOccurrences)element.setAttribute('time-only',[...placement.passes].sort((a,b)=>a-b).join(','));
       const emission=emissions.get(key)??{placement,notes:[]};emission.notes.push({source,element});emissions.set(key,emission);
     }

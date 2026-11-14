@@ -133,11 +133,11 @@ test('borrowing groups follow their original host and make-time remains a separa
   }
 });
 
-test('non-controlling flags are accepted when aligned and identify actual asynchronous boundaries', () => {
+test('single-part non-controlling origin remains writable and multipart missing origins fail atomically', () => {
   const aligned=score(`<measure number="1" non-controlling="yes">${attributes}${note('a',3)}</measure><measure number="2" non-controlling="yes">${note('b',3)}</measure>`);
   assert.doesNotThrow(()=>createScoreEditor(importScoreDocument(aligned)).apply([insert],0));
   const async=aligned.replace('</part-list>','<score-part id="Q"><part-name>Q</part-name></score-part></part-list>').replace('</score-partwise>',`<part id="Q"><measure number="1">${attributes}<forward><duration>4</duration></forward></measure><measure number="2"><forward><duration>4</duration></forward></measure></part></score-partwise>`);
-  const editor=createScoreEditor(importScoreDocument(async));assert.throws(()=>editor.apply([insert],0),/part P, measure 2/);assert.equal(editor.canUndo,false);
+  const editor=createScoreEditor(importScoreDocument(async));assert.throws(()=>editor.apply([insert],0),/Part P, measure 1/);assert.equal(editor.canUndo,false);
 });
 
 test('directions map display and sound offsets independently across either side of the boundary', async () => {

@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { GraphicalMeasure, OpenSheetMusicDisplay, StaffLine } from 'opensheetmusicdisplay';
 import { parseMusicXml, child, childElements, childText } from '../../../score/xml.js';
-import type { ScorePosition, WrittenPitch } from '../../../score/types.js';
+import type { WrittenPitch } from '../../../score/types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { ScoreTransformDrop, ScoreTransformPreview, ScoreTransformTicket } from './workspace.js';
 
@@ -38,7 +38,7 @@ export function createTransformGeometry(renderer: OpenSheetMusicDisplay, source:
       }
     }
   }
-  function span(row: Row) { return new Fraction(source.index.parts.find(part => part.id === row.partId)!.measures[row.measureIndex]!.duration); }
+  function span(row: Row) { const interval = source.intervals[row.measureIndex]!; return interval.end.sub(interval.start); }
   function anchors(row: Row) {
     const duration = span(row), measure = row.measure;
     const entries = measure.hasOnlyRests ? [] : measure.staffEntries.filter(entry => renderer.GraphicSheet.isReliableCursorXAnchor(entry));
@@ -78,10 +78,18 @@ export function createTransformGeometry(renderer: OpenSheetMusicDisplay, source:
     if (octave < 0 || octave > 9) return;
     return { step: library.Pitch.getNoteEnumString(letter) as WrittenPitch['step'], octave, ...(alter ? { alter } : {}) };
   }
-  function rowFor(position: ScorePosition) { return rows.find(row => row.partId === position.partId && row.staff === position.staff && row.measureIndex === position.measureIndex); }
-  function yFor(row: Row, position: ScorePosition, pitch?: WrittenPitch) {
+  function rowFor(partId: string, staff: number, at: Fraction, measureIndex?: number) {
+    const bounds = measureIndex === undefined ? undefined : source.measureColumns.get(JSON.stringify([partId, measureIndex]));
+    const eligible = (row: Row) => row.partId === partId && row.staff === staff && (!bounds || row.measureIndex >= bounds.left && row.measureIndex <= bounds.right);
+    return rows.find(row => {
+      const interval = source.intervals[row.measureIndex]!;
+      return eligible(row) && at.compare(interval.start) >= 0 && at.compare(interval.end) < 0;
+    }) ?? rows.find(row => eligible(row) && source.intervals[row.measureIndex]!.start.equals(at) && source.intervals[row.measureIndex]!.end.equals(at))
+      ?? rows.findLast(row => eligible(row) && source.intervals[row.measureIndex]!.end.equals(at));
+  }
+  function yFor(row: Row, offset: Fraction, pitch?: WrittenPitch) {
     if (!pitch || row.measure.isTabMeasure || unsafePitch.has(JSON.stringify([row.partId, row.staff]))) return;
-    const clef = activeClef(row, new Fraction(position.offset));
+    const clef = activeClef(row, offset);
     if (!clef || ![library.ClefEnum.G, library.ClefEnum.F, library.ClefEnum.C].includes(clef.ClefType)) return;
     const step = ['C', 'D', 'E', 'F', 'G', 'A', 'B'].indexOf(pitch.step);
     return row.line.PositionAndShape.AbsolutePosition.y + clef.ReferenceCyPosition - ((pitch.octave - clef.ClefPitch.Octave - library.Pitch.OctaveXmlDifference) * 7 + step) / 2;
@@ -90,42 +98,49 @@ export function createTransformGeometry(renderer: OpenSheetMusicDisplay, source:
   function paint(preview: ScoreTransformPreview) {
     clear();
     for (const projected of preview.notes) {
-      const row = rowFor(projected.position); if (!row) continue;
-      const x = xAt(row, new Fraction(projected.position.offset)); if (x === undefined) continue;
+      const at = new Fraction(projected.sharedAt), row = rowFor(projected.position.partId, projected.position.staff, at, 'measureIndex' in projected.position ? projected.position.measureIndex : undefined); if (!row) continue;
+      const offset = at.sub(source.intervals[row.measureIndex]!.start), x = xAt(row, offset); if (x === undefined) continue;
       const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g'); layer.classList.add('score-transform-preview'); layer.setAttribute('aria-hidden', 'true');
-      const y = yFor(row, projected.position, projected.pitch);
+      const y = yFor(row, offset, projected.pitch);
       const marker = document.createElementNS(layer.namespaceURI, y === undefined ? 'line' : 'ellipse');
       if (y === undefined) { marker.setAttribute('x1', String(x * library.unitInPixels)); marker.setAttribute('x2', String(x * library.unitInPixels)); marker.setAttribute('y1', String(row.line.PositionAndShape.AbsolutePosition.y * library.unitInPixels)); marker.setAttribute('y2', String((row.line.PositionAndShape.AbsolutePosition.y + row.line.StaffHeight) * library.unitInPixels)); }
       else { marker.setAttribute('cx', String(x * library.unitInPixels)); marker.setAttribute('cy', String(y * library.unitInPixels)); marker.setAttribute('rx', '6'); marker.setAttribute('ry', '4'); }
       layer.append(marker); row.svg.append(layer); layers.push(layer);
     }
-    const row = rowFor(preview.target); if (!row) return;
-    const duration = span(row), snap = new Fraction(activeSnap);
+    const target = preview.notes.find(note => note.position === preview.target) ?? preview.notes.find(note => note.sourceNoteId === activeAnchor);
+    if (!target) return;
+    const at = new Fraction(target.sharedAt), row = rowFor(preview.target.partId, preview.target.staff, at, 'measureIndex' in preview.target ? preview.target.measureIndex : undefined); if (!row) return;
+    const interval = source.intervals[row.measureIndex]!, duration = span(row), snap = new Fraction(activeSnap);
+    const place = source.timeline.locate(row.partId, interval.start), origin = place.kind === 'measure' ? source.timeline.start(place.measure) : place.before ? source.timeline.start(place.before) : place.start;
+    let first = interval.start.sub(origin).div(snap).ceil().mul(snap).add(origin).sub(interval.start);
     const grid = document.createElementNS('http://www.w3.org/2000/svg', 'g'); grid.classList.add('score-transform-grid'); grid.setAttribute('aria-hidden', 'true');
-    for (let offset = new Fraction(0); offset.compare(duration) <= 0; offset = offset.add(snap)) {
+    for (let offset = first; offset.compare(duration) <= 0; offset = offset.add(snap)) {
       const x = xAt(row, offset); if (x === undefined) continue;
       const line = document.createElementNS(grid.namespaceURI, 'line'); line.setAttribute('x1', String(x * library.unitInPixels)); line.setAttribute('x2', String(x * library.unitInPixels)); line.setAttribute('y1', String(row.line.PositionAndShape.AbsolutePosition.y * library.unitInPixels)); line.setAttribute('y2', String((row.line.PositionAndShape.AbsolutePosition.y + row.line.StaffHeight) * library.unitInPixels));
-      if (offset.equals(preview.target.offset)) line.classList.add('score-transform-target'); grid.append(line);
+      if (interval.start.add(offset).equals(at)) line.classList.add('score-transform-target'); grid.append(line);
     }
     row.svg.append(grid); layers.push(grid);
   }
-  let activeSnap = '1';
+  let activeSnap = '1', activeAnchor = '';
   return {
     clear, paint,
     drop(ticket: ScoreTransformTicket, binding: ScoreHeadBinding, clientX: number, clientY: number, vertical: boolean): ScoreTransformDrop | undefined {
-      activeSnap = ticket.snap;
+      activeSnap = ticket.snap; activeAnchor = ticket.anchorNoteId;
       for (const row of rows) {
         const p = point(row.svg, clientX, clientY); if (!p || p.x < row.left || p.x > row.right || p.y < row.top - 1e-6 || p.y > row.bottom + 1e-6) continue;
         if (!vertical && (row.partId !== binding.note.partId || row.staff !== binding.note.staff)) continue;
-        const duration = span(row), snap = new Fraction(ticket.snap); let best: { offset: Fraction; distance: number } | undefined;
-        for (let offset = new Fraction(0); offset.compare(duration) <= 0; offset = offset.add(snap)) {
+        const interval = source.intervals[row.measureIndex]!, duration = span(row), snap = new Fraction(ticket.snap);
+        const place = source.timeline.locate(row.partId, interval.start), origin = place.kind === 'measure' ? source.timeline.start(place.measure) : place.before ? source.timeline.start(place.before) : place.start;
+        const first = interval.start.sub(origin).div(snap).ceil().mul(snap).add(origin).sub(interval.start);
+        let best: { offset: Fraction; distance: number } | undefined;
+        for (let offset = first; offset.compare(duration) <= 0; offset = offset.add(snap)) {
           const x = xAt(row, offset); if (x === undefined) continue;
           const distance = Math.abs(p.x - x); if (!best || distance < best.distance) best = { offset, distance };
         }
         if (!best) return;
         const sameSystem = row.line.ParentMusicSystem === binding.graphical.parentVoiceEntry.parentStaffEntry.parentMeasure.ParentStaffLine.ParentMusicSystem;
         const pitch = vertical && sameSystem && binding.note.pitch ? written(row, best.offset, p.y, binding.note.pitch.alter ?? 0) : undefined;
-        return { partId: row.partId, measureIndex: row.measureIndex, staff: row.staff, offset: best.offset.toFraction(), ...(pitch ? { writtenPitch: pitch } : {}), pitchIntent: pitch ? 'written' : 'preserve' };
+        return { partId: row.partId, sharedAt: interval.start.add(best.offset).toFraction(), staff: row.staff, ...(pitch ? { writtenPitch: pitch } : {}), pitchIntent: pitch ? 'written' : 'preserve' };
       }
     },
   };
