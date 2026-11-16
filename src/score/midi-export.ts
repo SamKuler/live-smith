@@ -23,7 +23,7 @@ import { localPlaybackControlSpecs } from './playback-control-specs.js';
 import { applyGraceTiming, type PlayedNote } from './midi-export-grace.js';
 import { validatePlaybackMaps } from './midi-export-maps.js';
 import { resolveSourceTimeline, validateSharedChannels, midiStateField, type SourceTimeline } from './midi-export-state.js';
-import { exportMixedScoreMidi, projectScorePerformance } from './midi-export-mixed.js';
+import { exportMixedScoreMidi, exportProjectMidi, projectScorePerformance } from './midi-export-mixed.js';
 import { projectedMeterMaps } from './meter-projection.js';
 
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -149,9 +149,10 @@ function mergeTies(notes: PlayedNote[]): PlayedNote[] {
  * of the following note, capped at half a quarter. Timing stays rational until
  * SMF encoding; beyond exact 15-bit PPQN, 32760 PPQN rounds to the nearest tick
  * (maximum 1/65520 quarter), rejecting collapsed notes and map collisions. */
-export async function exportScoreMidi(document: ScoreDocument, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
+export async function exportScoreMidi(document: import('./project.js').ScoreOwnerDocument, options: { signal?: AbortSignal } = {}): Promise<Uint8Array> {
   const { signal } = options;
   throwIfAborted(signal);
+  if (document.version === 3) return exportProjectMidi(document, options);
   const validated = scorePerformanceView(document);
   if (validated.groups.length) return exportMixedScoreMidi(validated, options);
   return exportXmlScoreMidi(document, options);

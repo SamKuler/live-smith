@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft, readLeafArtifact as readScoreArtifact } from '../score/support/leaf-storage.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -11,8 +12,8 @@ import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { createSession, deleteSession } from '../../src/storage/sessions.js';
-import { createScoreDraft, deleteScoreDraft, readScoreDraft, readScoreOriginal, saveScoreDraft } from '../../src/storage/score-drafts.js';
-import { saveScoreArtifact, readScoreArtifact, publishScoreDraftVersion, readScoreArtifactOriginal, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
+import { createScoreDraft, deleteScoreDraft, readScoreOriginal, saveScoreDraft } from '../../src/storage/score-drafts.js';
+import { saveScoreArtifact, publishScoreDraftVersion, readScoreArtifactOriginal, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
 import { cloneLibraryMaterial, deleteLibraryMaterial, inspectLibraryMaterial, libraryScoreOriginal, listLibraryMaterials, saveLibraryMaterial } from '../../src/storage/material-library.js';
 import { deleteStoredSessionArtifacts, reconcileSessionArtifactDeletions } from '../../src/storage/delete-artifacts.js';
 import { readSessionStorageUsage } from '../../src/storage/session-usage.js';

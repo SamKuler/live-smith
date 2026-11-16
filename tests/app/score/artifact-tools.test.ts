@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft, readLeafArtifact as readScoreArtifact, openLeafArtifactDraft as openScoreArtifactDraft } from '../../score/support/leaf-storage.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
@@ -18,8 +19,8 @@ import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import type { ScoreEdit, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
-import { listScoreArtifacts, readScoreArtifact, readScoreArtifactOriginal, saveScoreArtifact, openScoreArtifactDraft } from '../../../src/storage/score-artifacts.js';
-import { listScoreDrafts, readScoreDraft, saveScoreDraft } from '../../../src/storage/score-drafts.js';
+import { listScoreArtifacts, readScoreArtifactOriginal, saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -352,4 +353,28 @@ test('model can add and delete score parts through the immutable revision tool',
   assert.equal(rejected.failed, true);
   assert.deepEqual(await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId), versions);
   assert.deepEqual(await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, deletedId), result);
+});
+
+test('inspecting a project source supplies local editable note IDs and preserves both version originals', async t => {
+  const h = await setup(t);
+  const { createScoreWindowState } = await import('../../../src/app/score/window-state.js');
+  const state = await createScoreWindowState({ storageDirectory: h.input.storageDirectory, sessionId: h.input.sessionId, projectKey: h.input.projectKey });
+  t.after(() => state.close());
+  const firstBytes = Buffer.from(annotatedScore), secondBytes = Buffer.from(annotatedScore.replace('Test composer', 'Second composer'));
+  const first = await state.importFile('Song.musicxml', firstBytes);
+  const project = await state.importFile('Song.musicxml', secondBytes, { draftId: first.draft.id, expectedRevision: 0 });
+  const published = (await state.operate('publish', { draftId: project.draft.id, expectedRevision: 1 })).draft.published!;
+  const a = JSON.parse((await h.inspect(published.id, 'sources', { limit: 1 })).content);
+  const b = JSON.parse((await h.inspect(published.id, 'sources', { offset: a.nextOffset, limit: 1 })).content);
+  const readNotes = async (artifact: string, sourceId: string) => JSON.parse((await h.inspect(artifact, 'notes', { sourceId })).content).notes;
+  const [left, right] = [a.sources[0].id, b.sources[0].id];
+  const notes = await readNotes(published.id, right);
+  const note = notes.find((entry: { id: string }) => entry.id === 'melody');
+  const result = await h.save({ revisionOf: published.id, sourceId: right, expectedRevision: 1, edits: [{ type: 'set-pitch', noteId: note.id, pitch: { step: 'F', octave: 4 } }] });
+  assert.equal(result.failed, undefined, result.content);
+  const id = result.artifacts![0]!.id;
+  for (const [source, pitch] of [[left, 64], [right, 65]]) assert.equal((await readNotes(id, source)).find((entry: { id: string }) => entry.id === note.id).midiPitch, pitch);
+  const { readScoreArtifactOriginal } = await import('../../../src/storage/score-artifacts.js');
+  for (const [index, file] of project.draft.originals!.entries())
+    assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id, undefined, file.id))!.bytes, index ? secondBytes : firstBytes);
 });

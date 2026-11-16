@@ -6,8 +6,11 @@ export interface ScoreWorkspaceState {
   document: ScoreDocumentView;
   canUndo: boolean;
   canRedo: boolean;
+  sourceId?: string;
+  sources?: { id: string; title: string }[];
 }
 
-export function scoreWorkspaceState(editor: ScoreEditor): ScoreWorkspaceState {
-  return { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo };
+export function scoreWorkspaceState(editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & { readonly projectSources?: ScoreWorkspaceState['sources'] }, sourceId?: string): ScoreWorkspaceState {
+  const sources = editor.projectSources;
+  return { ...(sources ? { sources } : {}), ...(sourceId ? { sourceId } : {}), document: editor.documentView(sourceId), canUndo: editor.canUndo, canRedo: editor.canRedo };
 }

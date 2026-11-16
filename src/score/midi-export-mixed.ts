@@ -11,6 +11,7 @@ import type { PlayedNote } from './midi-export-grace.js';
 import { deriveXmlPlayback, type Instrument, type TimedEvent } from './midi-export.js';
 import { midiTickGrid } from './midi-tick-grid.js';
 import { materializeMidiPorts, midiTrackPortAt, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { projectSource, type ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scorePerformanceView } from './performance-groups.js';
 import type { IndexedScoreNote } from './index.js';
@@ -231,6 +232,13 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   const result = [...tracks.values()].filter(track => track.events.length);
   for (const track of result) track.events.sort(comparePlaybackEvents);
+  const end = result.flatMap(track => track.events).reduce((end, value) => value.at.compare(end) > 0 ? value.at : end, new Fraction(0));
+  validateTrackMaps(result, end.compare(xml.cursor) > 0 ? end : xml.cursor);
+  if (result.reduce((count, track) => count + track.notes.length, 0) > 4096) fail('MIDI performance may contain at most 4096 notes.');
+  validateRoutes(result);
+  return { tracks: result, xmlNotes: resolvedNotes, end, score, itinerary: xml.itinerary };
+}
+function validateTrackMaps(result: PlaybackTrack[], end: Fraction) {
   const maps: MapValue[] = [];
   for (const track of result) for (const value of track.events) {
     const event = value.event;
@@ -238,11 +246,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     const data = Buffer.from(event.dataBase64, 'base64');
     maps.push({ source: value.source, stream: track.id, kind: event.metaType === 0x51 ? 'tempo' : 'meter', at: value.at, value: event.metaType === 0x51 ? String(data.readUIntBE(0, 3)) : `${data[0]}/${2 ** data[1]!}` });
   }
-  const end = result.flatMap(track => track.events).reduce((end, value) => value.at.compare(end) > 0 ? value.at : end, new Fraction(0));
-  validateMaps(maps, end.compare(xml.cursor) > 0 ? end : xml.cursor);
-  if (result.reduce((count, track) => count + track.notes.length, 0) > 4096) fail('MIDI performance may contain at most 4096 notes.');
-  validateRoutes(result);
-  return { tracks: result, xmlNotes: resolvedNotes, end, score, itinerary: xml.itinerary };
+  validateMaps(maps, end);
 }
 function payload(event: MidiPerformanceEvent): string { return JSON.stringify(event.kind === 'channel' ? event.data : event.dataBase64); }
 function validateRoutes(tracks: PlaybackTrack[]) {
@@ -266,6 +270,33 @@ function validateRoutes(tracks: PlaybackTrack[]) {
 export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: { signal?: AbortSignal }): Promise<Uint8Array> {
   const projection = await projectScorePerformance(document, options);
   const { tracks, end, score } = projection;
+  const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
+  return encodeTracks(tracks, end, options, original);
+}
+
+export async function exportProjectMidi(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
+  const tracks: PlaybackTrack[] = [];
+  let end = new Fraction(0);
+  for (const occurrence of project.occurrences) {
+    const performance = await projectScorePerformance(projectSource(project, occurrence.sourceId).document, options);
+    if (performance.end.compare(end) > 0) end = performance.end;
+    for (const track of performance.tracks) {
+      track.id = occurrence.id + ':' + track.id;
+      for (const note of track.notes) note.groupId = occurrence.id + ':' + note.groupId;
+      for (const point of track.events) {
+        point.source = occurrence.id + ':' + point.source;
+        if (point.controlOwner) point.controlOwner = occurrence.id + ':' + point.controlOwner;
+      }
+      tracks.push(track);
+    }
+  }
+  validateTrackMaps(tracks, end);
+  validateRoutes(tracks);
+  if (tracks.reduce((count, track) => count + track.notes.length, 0) > 4096) fail('MIDI performance may contain at most 4096 notes.');
+  return encodeTracks(tracks, end, options);
+}
+
+async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState) {
   const positions = tracks.flatMap(track => track.events.map(value => value.at)), grid = midiTickGrid(positions, end, 1);
   if (positions.length + tracks.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32) fail('Mixed MIDI export exceeds track or event limits.');
   const mapTicks = new Map<string, PlaybackEvent>();
@@ -311,8 +342,6 @@ export async function exportMixedScoreMidi(document: ScoreDocumentV2, options: {
   const state: MidiPerformanceState = { version: 1, format: 1, ticksPerQuarterNote: grid.division, nextNoteId: 1, tracks: output.length ? output : [{ id: 'empty', events: [{ id: 'empty-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }] }] };
   const actualPairs = new Map(performanceNotes(state).map(note => [note.onEventId, note.offEventId]));
   if (expectedPairs.some(pair => actualPairs.get(pair.on) !== pair.off)) fail('Mixed MIDI tick rounding changes source note pairing.');
-  // Byte-preserving writer reuse follows complete projection and conflict validation.
-  const original = score.groups.length === 1 && score.groups[0]?.kind === 'midi' && !score.groups[0].routing ? score.groups[0].performance : undefined;
   if (original && equivalentPerformance(state, original)) return writeMidiPerformance(original, options);
   return writeMidiPerformance(state, options);
 }

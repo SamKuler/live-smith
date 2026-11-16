@@ -415,7 +415,8 @@ export interface ChatBridgeOptions {
   searchSessions?(input: SessionSearchInput, signal: AbortSignal): Promise<SessionSearchResult>;
   materialLibrary?(input: MaterialLibraryRequest, signal: AbortSignal): Promise<MaterialLibraryResponse>;
   readLibraryAudio?(sessionId: string, id: string, signal: AbortSignal): Promise<SessionFileExport>;
-  readOriginalScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal): Promise<ScoreFile>;
+  readPortableScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal): Promise<ScoreFile>;
+  readOriginalScore?(sessionId: string, kind: 'artifact' | 'library', id: string, signal: AbortSignal, fileId?: string): Promise<ScoreFile>;
   readLibraryWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionArtifacts?(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal: AbortSignal): Promise<unknown>;
   readDeviceParameters?(input: ParameterArtifactRead, signal: AbortSignal): Promise<unknown>;
@@ -1839,15 +1840,23 @@ export async function createChatBridge(
         return;
       }
 
-      if (request.method === "GET" && url.pathname.startsWith("/score-original/")) {
+      if (request.method === "GET" && (url.pathname.startsWith("/score-original/") || url.pathname.startsWith("/score-musicxml/"))) {
         assertExactQueryParameters(url, ["token", "sessionId"], "Original score request");
-        const match = /^\/score-original\/(artifact|library)\/([^/]+)$/u.exec(url.pathname), sessionId = url.searchParams.get("sessionId");
-        if (!match || !isSafeStorageId(match[2]) || !isSafeStorageId(sessionId) || url.searchParams.getAll("sessionId").length !== 1) {
+        const portable = url.pathname.startsWith('/score-musicxml/');
+        const match = /^\/score-(?:original|musicxml)\/(artifact|library)\/([^/]+)(?:\/([^/]+))?$/u.exec(url.pathname), sessionId = url.searchParams.get("sessionId");
+        if (!match || !isSafeStorageId(match[2]) || match[3] !== undefined && (portable || !isSafeStorageId(match[3])) || !isSafeStorageId(sessionId) || url.searchParams.getAll("sessionId").length !== 1) {
           throw new ChatBridgeRequestValidationError("Original score request is invalid.");
         }
-        if (!options.readOriginalScore) { response.writeHead(404).end("Not found"); return; }
+        const readFile = portable ? options.readPortableScore : options.readOriginalScore;
+        if (!readFile) { response.writeHead(404).end("Not found"); return; }
         const signal = beginReadOnlyBuild(response, handlerTerminal);
-        const file = await options.readOriginalScore(sessionId, match[1] as 'artifact' | 'library', match[2], signal);
+        let file: ScoreFile;
+        try { file = await readFile(sessionId, match[1] as 'artifact' | 'library', match[2], signal, match[3]); }
+        catch (error) {
+          if (!portable || !(error instanceof UiMessageError)) throw error;
+          response.writeHead(400, { 'Cache-Control': 'no-store', 'Content-Type': 'application/json' }).end(JSON.stringify({ error: error.displayMessage }));
+          return;
+        }
         if (!closing && !response.destroyed) {
           response.writeHead(200, { 'Cache-Control': 'no-store', 'Content-Type': scoreMediaTypes[file.format], 'Content-Length': file.bytes.byteLength,
             'X-Content-Type-Options': 'nosniff', 'X-Score-Filename': encodeURIComponent(file.name), 'X-Score-Format': file.format });

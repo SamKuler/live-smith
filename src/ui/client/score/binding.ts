@@ -219,6 +219,18 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
     }
     voices.set(part.getAttribute('id')!, inverse);
   }
+  // OSMD reads parallel parts by column and stops when an instrument runs out of measures.
+  // Pad only the engraving input; note bindings and source durations use the original measures.
+  for (const part of childElements(document.documentElement!, 'part')) {
+    for (let column = childElements(part, 'measure').length; column < intervals.length; column++) {
+      const interval = intervals[column]!, duration = interval.end.sub(interval.start);
+      const blank = appendElement(part, 'measure'); blank.setAttribute('number', String(column + 1)); blank.setAttribute('implicit', 'yes');
+      if (duration.compare(0) > 0) {
+        appendElement(appendElement(blank, 'attributes'), 'divisions', String(duration.d));
+        appendElement(appendElement(blank, 'forward'), 'duration', String(duration.n));
+      }
+    }
+  }
   return { index, xml: serializeMusicXml(document), voices, renderIndex, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 

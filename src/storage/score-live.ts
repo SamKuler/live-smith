@@ -107,6 +107,7 @@ export async function readScoreLiveRecord(directory: string, sessionId: string, 
 export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string; targetPartId?: string } = {}) {
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
+    if (draft.document.version === 3) throw new ScoreDraftRevisionError();
     const existing = await read(directory, sessionId, draftId), targetGroupId = options.targetGroupId ?? 'legacy-clip';
     const targetPartId = resolveLinkedPart(draft.document, targetGroupId, options.targetPartId);
     if (existing) {
@@ -122,7 +123,7 @@ export async function beginScoreLiveIntent(directory: string, sessionId: string,
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
     const record = await read(directory, sessionId, draftId);
-    if (!record || intentDigest(intent) !== intent.digest) throw new ScoreDraftRevisionError();
+    if (draft.document.version === 3 || !record || intentDigest(intent) !== intent.digest) throw new ScoreDraftRevisionError();
     const previous = record.receipts.find(receipt => receipt.operationId === intent.operationId) ?? record.pending;
     if (previous?.operationId === intent.operationId) {
       if (previous.digest !== intent.digest) throw new ScoreDraftRevisionError();

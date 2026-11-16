@@ -8,8 +8,7 @@ import { isMcpToolActor, type ToolActor } from '../agent/tool-actor.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { inspectScoreDocument } from '../score/document.js';
-import { snapshotScoreDocument } from '../score/snapshot.js';
-import type { ScoreDocument } from '../score/types.js';
+import { snapshotScoreOwner, scoreOwnerView, type ScoreOwnerDocument } from '../score/project.js';
 import { hasExactKeys } from '../tools/contracts.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
 import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId } from './artifact-deletions.js';
@@ -19,7 +18,7 @@ import { isLibraryImportSource, materialIdentity, matchesMaterialContent, publis
 import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import {
   createScoreDraftInTransaction, isScoreOriginalMetadata, listScoreDraftsInTransaction, readScoreDraftInTransaction,
-  prepareScoreOriginal, scoreDraftOriginalReference, ScoreDraftRevisionError, snapshotScoreOriginal, updateScoreDraftPublication, verifyScoreDraftOriginal,
+  draftOriginalOrigin, scoreManifestTransfers, isScoreOriginalManifestRef, scoreOriginalFiles, scoreOriginalReferences, type RetainedScoreManifest, type ScoreOriginalManifestRef, prepareScoreOriginal, scoreDraftOriginalReference, ScoreDraftRevisionError, snapshotScoreOriginal, updateScoreDraftPublication, verifyScoreDraftOriginal,
   type CreateScoreDraftInput, type ScoreDraftMutation, type ScoreDraftPendingPublication, type ScoreDraftPublishedVersion,
   type ScoreDraftSummary, type ScoreOriginalMetadata, type ScoreOriginalSource,
 } from './score-drafts.js';
@@ -34,6 +33,7 @@ export interface ScoreArtifactSummary {
   noteCount: number;
   documentRevision: number;
   original?: ScoreOriginalMetadata;
+  originalManifest?: ScoreOriginalManifestRef;
 }
 export type ScoreArtifactSource = ToolActor | LibraryImportSource | { kind: 'editor' };
 export interface ScoreArtifact extends ScoreArtifactSummary {
@@ -48,7 +48,7 @@ export interface ScoreArtifact extends ScoreArtifactSummary {
 }
 export interface SaveScoreArtifactInput extends ScoreDraftMutation {
   id?: string;
-  document: ScoreDocument;
+  document: ScoreOwnerDocument;
   label: string;
   source: ScoreArtifactSource;
   revisionOf?: string;
@@ -62,11 +62,11 @@ export class ScoreArtifactStorageError extends Error {
   constructor(message = 'Saved score artifact data is unavailable or invalid.') { super(message); this.name = 'ScoreArtifactStorageError'; }
 }
 export function scoreArtifactSummary(artifact: ScoreArtifact): ScoreArtifactSummary {
-  const { title, partCount, measureCount, noteCount, documentRevision, original } = artifact;
-  return { title, partCount, measureCount, noteCount, documentRevision, ...(original ? { original: { ...original } } : {}) };
+  const { title, partCount, measureCount, noteCount, documentRevision, original, originalManifest } = artifact;
+  return { title, partCount, measureCount, noteCount, documentRevision, ...(original ? { original: { ...original } } : {}), ...(originalManifest ? { originalManifest: { ...originalManifest } } : {}) };
 }
-function summary(document: ScoreDocument): ScoreArtifactSummary {
-  const index = inspectScoreDocument(document);
+function summary(document: ScoreOwnerDocument): ScoreArtifactSummary {
+  const index = inspectScoreDocument(scoreOwnerView(document));
   return { title: Array.from(index.title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join(''),
     partCount: index.parts.length, measureCount: Math.max(0, ...index.parts.map(part => part.measures.length)),
     noteCount: index.notes.filter(note => note.kind !== 'rest').length, documentRevision: document.revision };
@@ -94,14 +94,14 @@ function validSource(value: unknown): value is ScoreArtifactSource {
 }
 export function isScoreArtifact(value: unknown): value is ScoreArtifact {
   if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'label', 'createdAt', 'version', 'byteLength', 'sha256', 'source',
-    'title', 'partCount', 'measureCount', 'noteCount', 'documentRevision', ...(Object.hasOwn(value, 'original') ? ['original'] : [])])) return false;
+    'title', 'partCount', 'measureCount', 'noteCount', 'documentRevision', ...(Object.hasOwn(value, 'original') ? ['original'] : []), ...(Object.hasOwn(value, 'originalManifest') ? ['originalManifest'] : [])])) return false;
   return isSafeStorageId(value.id) && isSafeStorageId(value.sessionId) && isArtifactLabel(value.label) &&
     typeof value.createdAt === 'string' && Number.isFinite(Date.parse(value.createdAt)) && isArtifactVersion(value.version, value.id) &&
     typeof value.byteLength === 'number' && Number.isSafeInteger(value.byteLength) && value.byteLength > 0 &&
     typeof value.sha256 === 'string' && /^[0-9a-f]{64}$/u.test(value.sha256) && validSource(value.source) &&
     typeof value.title === 'string' && Buffer.byteLength(value.title) <= 1024 && !/[\u0000-\u001f\u007f]/u.test(value.title) &&
     ['partCount', 'measureCount', 'noteCount', 'documentRevision'].every(key => Number.isSafeInteger(value[key]) && Number(value[key]) >= 0) &&
-    (value.original === undefined || isScoreOriginalMetadata(value.original));
+    (value.original === undefined || isScoreOriginalMetadata(value.original)) && (value.originalManifest === undefined || isScoreOriginalManifestRef(value.originalManifest));
 }
 async function metadata(directory: string, sessionId: string, id: string): Promise<ScoreArtifact | undefined> {
   if (await isSessionArtifactDeleted(directory, sessionId, { kind: 'score', id })) return undefined;
@@ -153,27 +153,33 @@ async function readRetainedScoreDocument(directory: string, key: string, artifac
   const bytes = await verifiedBytes(directory, key, artifact, signal);
   let parsed: unknown;
   try { parsed = JSON.parse(bytes.toString('utf8')); } catch { throw new ScoreArtifactStorageError(); }
-  const document = snapshotScoreDocument(parsed);
-  const { original: _original, ...expected } = scoreArtifactSummary(artifact);
+  const document = snapshotScoreOwner(parsed);
+  const { original: _original, originalManifest: _manifest, ...expected } = scoreArtifactSummary(artifact);
   if (!isDeepStrictEqual(summary(document), expected)) throw new ScoreArtifactStorageError();
   return document;
 }
 export async function readRetainedScoreMaterial(directory: string, paths: { document: string; original: string }, artifact: ScoreArtifact, signal?: AbortSignal) {
   const document = await readRetainedScoreDocument(directory, paths.document, artifact, signal);
-  if (artifact.original) {
-    await requireScoreArtifactEntry(directory, paths.original, artifact.original);
-    await verifyStoredFile({ storageDirectory: directory, key: paths.original, ...artifact.original, ...(signal ? { signal } : {}) });
+  const files = await scoreOriginalReferences(directory, paths.original, artifact);
+  for (const file of files) {
+    await requireScoreArtifactEntry(directory, file.key, file.metadata);
+    await verifyStoredFile({ storageDirectory: directory, key: file.key, ...file.metadata, ...(signal ? { signal } : {}) });
   }
-  return { artifact, document };
+  return { artifact, document, ...(artifact.originalManifest ? { originals: files.map(({ id, metadata }) => ({ id, metadata })) } : {}) };
 }
 export async function readScoreArtifact(directory: string | undefined, sessionId: string, id: string, signal?: AbortSignal) {
   requireDirectory(directory); await requireSession(directory, sessionId);
   return readRetainedScoreMaterial(directory, keys(sessionId, id), await requiredMetadata(directory, sessionId, id), signal);
 }
-export async function readScoreArtifactOriginal(directory: string | undefined, sessionId: string, id: string, signal?: AbortSignal) {
+export async function listScoreArtifactOriginalFiles(directory: string, sessionId: string, id: string) {
+  await requireSession(directory, sessionId);
+  return scoreOriginalFiles(directory, keys(sessionId, id).original, await requiredMetadata(directory, sessionId, id));
+}
+export async function readScoreArtifactOriginal(directory: string | undefined, sessionId: string, id: string, signal?: AbortSignal, fileId = 'original') {
   requireDirectory(directory); await requireSession(directory, sessionId);
   const artifact = await requiredMetadata(directory, sessionId, id);
-  return artifact.original ? { metadata: artifact.original, bytes: await verifiedBytes(directory, keys(sessionId, id).original, artifact.original, signal) } : undefined;
+  const file = (await scoreOriginalReferences(directory, keys(sessionId, id).original, artifact)).find(ref => ref.id === fileId);
+  return file ? { metadata: file.metadata, bytes: await verifiedBytes(directory, file.key, file.metadata, signal) } : undefined;
 }
 export async function saveScoreArtifact(directory: string | undefined, sessionId: string,
   input: SaveScoreArtifactInput | SaveScoreArtifactRevisionInput): Promise<ScoreArtifact> {
@@ -191,7 +197,7 @@ function structuredSource(source: ScoreArtifactSource): ScoreArtifactSource {
   return JSON.parse(JSON.stringify(source)) as ScoreArtifactSource;
 }
 async function publishInTransaction(transaction: StorageTransactionContext, directory: string, sessionId: string,
-  input: Omit<SaveScoreArtifactInput, 'original' | 'revisionOf'> & { original?: ScoreOriginalSource; revisionOf?: string | ScoreArtifact },
+  input: Omit<SaveScoreArtifactInput, 'original' | 'revisionOf'> & { original?: ScoreOriginalSource; manifestSource?: RetainedScoreManifest; revisionOf?: string | ScoreArtifact },
   reservation?: { createdAt: string; base?: ScoreDraftPendingPublication['base'] }): Promise<ScoreArtifact> {
   requireActiveStorageTransaction(transaction, directory);
   await requireSession(directory, sessionId, true, input.projectKey);
@@ -200,13 +206,13 @@ async function publishInTransaction(transaction: StorageTransactionContext, dire
   const id = input.id ?? createStorageId('score'), snapshot = serializeScoreDocument(input.document);
   const inheritedBase = typeof input.revisionOf === 'object' ? input.revisionOf : undefined;
   const revisionOf = typeof input.revisionOf === 'string' ? input.revisionOf : inheritedBase?.id;
-  let original = input.original;
+  let original = input.original, manifestSource = input.manifestSource;
   const path = keys(sessionId, id);
   if (await isSessionArtifactDeleted(directory, sessionId, { kind: 'score', id })) throw new ScoreArtifactStorageError('This score version was deleted.');
   const previous = await metadata(directory, sessionId, id);
   if (previous) {
     if (previous.sha256 !== snapshot.sha256 || previous.byteLength !== snapshot.byteLength || previous.label !== input.label ||
-        !isDeepStrictEqual(previous.source, input.source) || !isDeepStrictEqual(previous.original, original?.metadata ?? inheritedBase?.original) ||
+        !isDeepStrictEqual(previous.originalManifest, manifestSource?.owner.originalManifest ?? inheritedBase?.originalManifest) || !isDeepStrictEqual(previous.source, input.source) || !isDeepStrictEqual(previous.original, original?.metadata ?? inheritedBase?.original) ||
         previous.version.derivedFromId !== revisionOf || reservation && (previous.createdAt !== reservation.createdAt || !compatibleBase(previous.version, reservation.base, id))) {
       throw new ScoreArtifactStorageError('This score artifact ID already has a different saved snapshot.');
     }
@@ -218,6 +224,7 @@ async function publishInTransaction(transaction: StorageTransactionContext, dire
     if (!isDeepStrictEqual(base, inheritedBase)) throw new ScoreArtifactStorageError('The source score version changed before publication.');
     const source = keys(sessionId, base.id);
     await readRetainedScoreDocument(directory, source.document, base, input.signal);
+    if (base.originalManifest) manifestSource = { base: source.original, owner: base };
     if (base.original) {
       await requireScoreArtifactEntry(directory, source.original, base.original);
       original = { key: source.original, metadata: base.original };
@@ -226,13 +233,14 @@ async function publishInTransaction(transaction: StorageTransactionContext, dire
   const records = [...await listScoreArtifactRecords(directory, sessionId), ...await deletedArtifactVersions(directory, sessionId, 'score')];
   const artifact: ScoreArtifact = { id, sessionId, label: input.label, source: structuredSource(input.source),
     createdAt: reservation?.createdAt ?? new Date().toISOString(), version: allocateArtifactVersion(id, records, { ...(revisionOf ? { revisionOf } : {}) }),
-    ...summary(snapshot.document), byteLength: snapshot.byteLength, sha256: snapshot.sha256, ...(original ? { original: original.metadata } : {}) };
+    ...summary(snapshot.document), ...(manifestSource?.owner.originalManifest ? { originalManifest: manifestSource.owner.originalManifest } : {}), byteLength: snapshot.byteLength, sha256: snapshot.sha256, ...(original ? { original: original.metadata } : {}) };
   await persistTransientSessionInTransaction(transaction, directory, sessionId);
   await publishMaterialOwner(directory, path.metadata, artifact, async () => {
     if (await storedEntry(directory, path.document)) {
       await verifyStoredFile({ storageDirectory: directory, key: path.document, byteLength: snapshot.byteLength, sha256: snapshot.sha256,
         ...(input.signal ? { signal: input.signal } : {}), assertCurrent: current });
     } else await writeStoredBytes(directory, path.document, snapshot.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+    if (manifestSource) await retainScoreManifest(directory, manifestSource, path.original, input.signal, current);
     if (original) await prepareScoreOriginal(directory, path.original, original, input.signal, current);
     else if (await storedEntry(directory, path.original)) throw new ScoreArtifactStorageError('The reserved score owns a different original file.');
     current();
@@ -276,7 +284,7 @@ async function reconcileInTransaction(transaction: StorageTransactionContext, di
   if (artifact) {
     if (artifact.sha256 !== pending.sha256 || artifact.documentRevision !== pending.documentRevision || artifact.label !== pending.label ||
         artifact.createdAt !== pending.createdAt || !isDeepStrictEqual(artifact.source, { kind: 'editor' }) ||
-        !isDeepStrictEqual(artifact.original, draft.summary.original) || !compatibleBase(artifact.version, pending.base, pending.id)) throw new ScoreArtifactStorageError();
+        !isDeepStrictEqual(artifact.originalManifest, draft.summary.originalManifest) || !isDeepStrictEqual(artifact.original, draft.summary.original) || !compatibleBase(artifact.version, pending.base, pending.id)) throw new ScoreArtifactStorageError();
     await readRetainedScoreMaterial(directory, keys(sessionId, pending.id), artifact, options.signal);
     published = lineage(artifact); status = 'published';
   } else {
@@ -306,7 +314,7 @@ export async function publishScoreDraftVersion(directory: string | undefined, se
       if (existing && last.documentRevision === snapshot.document.revision) {
         const retained = await readRetainedScoreMaterial(directory, keys(sessionId, last.id), existing, options.signal);
         // Compare admitted documents while immutable bytes retain their original content identity.
-        if (isDeepStrictEqual(retained.document, snapshot.document) && isDeepStrictEqual(draft.summary.original, existing.original)) {
+        if (isDeepStrictEqual(retained.document, snapshot.document) && isDeepStrictEqual(draft.summary.original, existing.original) && isDeepStrictEqual(draft.summary.originalManifest, existing.originalManifest)) {
           await verifyScoreDraftOriginal(directory, draft.summary, options);
           guard(options)(); return existing;
         }
@@ -318,7 +326,7 @@ export async function publishScoreDraftVersion(directory: string | undefined, se
     try {
       const original = await scoreDraftOriginalReference(directory, draft.summary);
       const artifact = await publishInTransaction(transaction, directory, sessionId, { ...options, id: pending.id, document: draft.document,
-        label: pending.label, source: { kind: 'editor' }, ...(pending.base ? { revisionOf: pending.base.id } : {}),
+        label: pending.label, source: { kind: 'editor' }, ...(draft.summary.originalManifest ? { manifestSource: draftOriginalOrigin(draft.summary) } : {}), ...(pending.base ? { revisionOf: pending.base.id } : {}),
         ...(original ? { original } : {}) }, pending);
       await updateScoreDraftPublication(transaction, directory, draft, { lastPublished: lineage(artifact) }, options);
       return artifact;
@@ -347,7 +355,8 @@ export async function openScoreArtifactDraft(directory: string | undefined, sess
       if (candidate.lastPublished?.id !== artifactId || candidate.revision !== candidate.lastPublished.documentRevision ||
           candidate.lastPublished.sha256 !== artifact.sha256 || candidate.pendingPublication) continue;
       const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, candidate.id, options);
-      if (isDeepStrictEqual(draft.document, document) && isDeepStrictEqual(draft.summary.original, artifact.original)) {
+      if (isDeepStrictEqual(draft.document, document) && isDeepStrictEqual(draft.summary.original, artifact.original) && isDeepStrictEqual(draft.summary.originalManifest, artifact.originalManifest)) {
+        if (artifact.originalManifest) await readRetainedScoreMaterial(directory, path, artifact, options.signal);
         if (original) await verifyStoredFile({ storageDirectory: directory, key: original.key, ...original.metadata,
           ...(options.signal ? { signal: options.signal } : {}), assertCurrent: current });
         await verifyScoreDraftOriginal(directory, draft.summary, options);
@@ -356,9 +365,12 @@ export async function openScoreArtifactDraft(directory: string | undefined, sess
       }
     }
     const saved = await createScoreDraftInTransaction(transaction, directory, sessionId, { ...options, id: createStorageId('score-draft'), document,
-      ...(original ? { original } : {}) }, lineage(artifact));
+      ...(original ? { original } : {}), ...(artifact.originalManifest ? { manifestSource: { base: path.original, owner: artifact } } : {}) }, lineage(artifact));
     return { summary: saved, document };
   });
+}
+async function retainScoreManifest(directory: string, origin: RetainedScoreManifest, target: string, signal: AbortSignal | undefined, current: () => void | Promise<void>) {
+  for (const ref of await scoreManifestTransfers(directory, origin, target)) await retainMaterialReference(directory, ref.sourceKey, ref.targetKey, ref.identity, signal, current);
 }
 export async function retainScoreMaterial(transaction: StorageTransactionContext, directory: string, sessionId: string, id: string,
   target: { document: string; original: string }, signal: AbortSignal): Promise<ScoreArtifact> {
@@ -366,6 +378,7 @@ export async function retainScoreMaterial(transaction: StorageTransactionContext
   const { artifact } = await readScoreArtifact(directory, sessionId, id, signal), source = keys(sessionId, id);
   const current = async () => { if (!isDeepStrictEqual(await metadata(directory, sessionId, id), artifact)) throw new ScoreArtifactStorageError(); };
   await retainMaterialReference(directory, source.document, target.document, artifact, signal, current);
+  if (artifact.originalManifest) await retainScoreManifest(directory, { base: source.original, owner: artifact }, target.original, signal, current);
   if (artifact.original) await retainMaterialReference(directory, source.original, target.original, artifact.original, signal, current);
   return artifact;
 }
@@ -378,7 +391,7 @@ export async function cloneScoreMaterial(transaction: StorageTransactionContext,
   const existing = await metadata(directory, sessionId, id);
   if (existing) {
     if (existing.sha256 !== source.sha256 || existing.label !== input.label || !isDeepStrictEqual(existing.source, input.source) ||
-        !isDeepStrictEqual(existing.original, source.original) || existing.version.number !== 1) throw new ScoreArtifactStorageError();
+        !isDeepStrictEqual(existing.originalManifest, source.originalManifest) || !isDeepStrictEqual(existing.original, source.original) || existing.version.number !== 1) throw new ScoreArtifactStorageError();
     await readRetainedScoreMaterial(directory, keys(sessionId, id), existing, input.signal); await input.assertCurrent(); return existing;
   }
   const artifact: ScoreArtifact = { ...source, id, sessionId, label: input.label, source: input.source,
@@ -387,6 +400,7 @@ export async function cloneScoreMaterial(transaction: StorageTransactionContext,
   const path = keys(sessionId, id);
   await publishMaterialOwner(directory, path.metadata, artifact, async () => {
     await retainMaterialReference(directory, input.keys.document, path.document, artifact, input.signal, input.assertCurrent);
+    if (artifact.originalManifest) await retainScoreManifest(directory, { base: input.keys.original, owner: artifact }, path.original, input.signal, input.assertCurrent);
     if (artifact.original) await retainMaterialReference(directory, input.keys.original, path.original, artifact.original, input.signal, input.assertCurrent);
     await input.assertCurrent();
   }, () => removeScoreArtifactFiles(transaction, directory, sessionId, id), input.assertPublicationCurrent);
@@ -394,6 +408,7 @@ export async function cloneScoreMaterial(transaction: StorageTransactionContext,
 }
 export async function removeScoreArtifactFiles(transaction: StorageTransactionContext, directory: string, sessionId: string, id: string) {
   requireActiveStorageTransaction(transaction, directory);
+  await removeStoredTree(directory, keys(sessionId, id).original + '.files');
   for (const key of Object.values(keys(sessionId, id))) await removeStoredEntry(directory, key);
 }
 export async function deleteSessionScoreArtifacts(directory: string | undefined, sessionId: string) {

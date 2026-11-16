@@ -67,7 +67,7 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
   let handle!: ToolScoreEditor;
   let current: ToolScoreState | undefined, disposed = false, view = '', unsubscribe: (() => void) | undefined, exporting: AbortController | undefined;
   const subscribers = new Set<(state: ToolScoreState) => void>();
-  function apply(next: ToolScoreState) { if (disposed || current && next.sequence <= current.sequence) return; current = clone(next); for (const fn of subscribers) { try { fn(clone(next)); } catch (error) { report(error); } } }
+  function apply(next: ToolScoreState) { if (disposed || next.workspace.sourceId || current && next.sequence <= current.sequence) return; current = clone(next); for (const fn of subscribers) { try { fn(clone(next)); } catch (error) { report(error); } } }
   const size = (event: MessageEvent) => { if (event.source === element.contentWindow && event.data?.type === 'score-component-size' && Number.isSafeInteger(event.data.height) && event.data.height > 0 && event.data.height <= 100000) element.style.height = `${event.data.height}px`; };
   window.addEventListener('message', size); openingScores++;
   const ready = (async () => {
@@ -91,7 +91,8 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
   handle = {
     element, ready: () => ready.then(clone), getState() { if (!current) throw new Error('Await the score editor ready() first.'); return clone(current); },
     onStateChange(fn) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
-    edit: (edits, expectedRevision) => command('scoreEdit', { edits, expectedRevision }), history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
+    getSourceView: async (sourceId, expectedRevision) => (await command('scoreSourceView', { sourceId, expectedRevision })).workspace.document,
+    edit: (edits, expectedRevision, sourceId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}) }), history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const result = await command('scoreSaveVersion', { expectedRevision }); if (!result.published) throw new Error('The score version could not be saved.'); return result.published; },
     async export(format, expectedRevision, extra) {

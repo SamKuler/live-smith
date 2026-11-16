@@ -40,7 +40,8 @@ interface Dependencies {
   transfer(kind: "export_artifact" | "attach_artifact", input: { sessionId: string; artifact: ArtifactRef }): Promise<boolean>;
   openTool?(input: { sessionId: string; toolArtifactId: string }): Promise<boolean>;
   openScore?(input: { sessionId: string; artifactId: string }): Promise<boolean>;
-  originalScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string): string;
+  portableScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string): string;
+  originalScoreUrl?(sessionId: string, kind: 'artifact' | 'library', id: string, fileId?: string): string;
   useInChat(text: string): Promise<void>;
   resultActions: PluginResultActions;
   audioUrl(sessionId: string, id: string): string;
@@ -507,7 +508,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       renderNotes(true);
     } else if (entry.kind === "score" && value.score?.document) {
       materialScorePreview = createSavedScorePreview(value.score.document, entry.label,
-        entry.score.original && deps.originalScoreUrl ? signal => readOriginalScoreFile(deps.originalScoreUrl!(owner, 'library', entry.id), signal) : undefined);
+        (entry.score.original || value.score.originals) && deps.originalScoreUrl ? (signal, fileId) => readOriginalScoreFile(deps.originalScoreUrl!(owner, 'library', entry.id, fileId), signal) : undefined, value.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(owner, 'library', entry.id), signal, 'The score file is unavailable.') : undefined);
       body.append(materialScorePreview.element);
     } else if (entry.kind === "tool") {
       body.append(element("p", "field-hint", entry.tool.description), element("p", "field-hint",
@@ -527,7 +528,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       let scoreOpen: HTMLButtonElement | undefined;
       let scorePreview: ReturnType<typeof createSavedScorePreview> | undefined;
       const scoreOwner = sessionId!;
-      const scoreOriginal = (signal: AbortSignal) => readOriginalScoreFile(deps.originalScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal);
+      const scoreOriginal = (signal: AbortSignal, fileId?: string) => readOriginalScoreFile(deps.originalScoreUrl!(scoreOwner, 'artifact', artifact.ref.id, fileId), signal);
       let player: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
       let pianoRoll: ReturnType<typeof createMidiPreview> | undefined;
       let plottedPartId: string | undefined;
@@ -684,7 +685,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           }, () => { if (current(owner) && card.isConnected) { actionStatus.hidden = false; bindings.text(actionStatus, () => t("The score editor could not open. Try again.")); } })
             .finally(() => { if (attempt === serial) { pending = false; syncBusy(); } });
         }); actions.append(scoreOpen);
-        if (artifact.score?.document) { scorePreview = createSavedScorePreview(artifact.score.document, artifact.label, artifact.score.original && deps.originalScoreUrl ? scoreOriginal : undefined); card.append(scorePreview.element); }
+        if (artifact.score?.document) { scorePreview = createSavedScorePreview(artifact.score.document, artifact.label, (artifact.score.original || artifact.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined, artifact.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal, 'The score file is unavailable.') : undefined); card.append(scorePreview.element); }
       }
       let diff: ReturnType<typeof createMidiArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
@@ -777,7 +778,7 @@ function createArtifactLibraryView(deps: Dependencies) {
           artifact = value; bindings.text(source, () => t(value.sourceLabel)); renderHistory(value);
           if (value.score?.document) {
             if (scorePreview) scorePreview.update(value.score.document, value.label);
-            else { scorePreview = createSavedScorePreview(value.score.document, value.label, value.score.original && deps.originalScoreUrl ? scoreOriginal : undefined); card.insertBefore(scorePreview.element, provenance); }
+            else { scorePreview = createSavedScorePreview(value.score.document, value.label, (value.score.original || value.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined, value.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal, 'The score file is unavailable.') : undefined); card.insertBefore(scorePreview.element, provenance); }
           }
           if (normalizePreviewPart()) { void readPart(); return; }
           if (toolOpen && toolSource) toolOpen.hidden = isDeleted({ kind: "tool", id: toolSource });

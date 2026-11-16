@@ -28,6 +28,7 @@ export function createToolScoreEditor(options: {
   const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); });
   const fileMenu = createScoreActionMenu('File', [publish, save, reload]);
   menu.element.hidden = false; controls.append(fileMenu.element, menu.element, cancel, status); element.append(error);
+  function sourceParams() { return workspace?.sourceId ? { sourceId: workspace.sourceId } : {}; }
   function translate() {
     for (const node of controls.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
     fileMenu.translate(); menu.update(Boolean(exporting)); workspace?.translate(); refresh();
@@ -40,7 +41,7 @@ export function createToolScoreEditor(options: {
     status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published?.documentRevision === state?.workspace.document.revision && state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
   }
   function apply(next: ToolScoreState) {
-    if (disposed || disconnected || state && next.sequence <= state.sequence) return;
+    if (disposed || disconnected || next.workspace.sourceId || state && next.sequence <= state.sequence) return;
     const rebuild = !workspace || state && next.workspace.document.revision < state.workspace.document.revision;
     state = clone(next);
     if (rebuild) {
@@ -48,25 +49,29 @@ export function createToolScoreEditor(options: {
       const draftId = state.draftId;
       workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls,
         actions: {
-          async edit(edits, revision) { const next = await command('scoreEdit', { edits, expectedRevision: revision }); return { ...state!.workspace,
+          async sourceView(sourceId, expectedRevision) {
+            const result = await options.call('scoreSourceView', { editorId: state!.editorId, draftId, expectedRevision, sourceId }) as ToolScoreState;
+            return result.workspace;
+          },
+          async edit(edits, revision) { const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision }); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace),
             ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
-          async history(direction, revision) { await handle.history(direction, revision); return state!.workspace; },
+          async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
           ...(options.clipboard ? { clipboard: {
             async write(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
-              await options.call('clipboard_write', { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId });
+              await options.call('clipboard_write', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId });
             },
             async cut(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
               if (disposed || disconnected) throw new Error('Copied, but the score was not cut.');
-              const next = await options.call('clipboard_cut', { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId }) as ToolScoreUpdate;
-              apply(next); return { ...state!.workspace, ...(next.edit ? { edit: next.edit } : {}) };
+              const next = await options.call('clipboard_cut', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId }) as ToolScoreUpdate;
+              apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
             async read() { return await options.call('clipboard_read', {}) as string | undefined; },
             async inspect(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
-              return await options.call('clipboard_inspect', { draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
+              return await options.call('clipboard_inspect', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
             },
             async paste(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
-              const next = await options.call('clipboard_paste', { draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
-              apply(next); return { ...state!.workspace, ...(next.edit ? { edit: next.edit } : {}) };
+              const next = await options.call('clipboard_paste', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
+              apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
           } } : {}),
         } });
@@ -103,8 +108,9 @@ export function createToolScoreEditor(options: {
     element, ready: () => ready.then(clone),
     getState() { if (!state) throw new Error('Await the score editor ready() first.'); return clone(state); },
     onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    async edit(edits, expectedRevision) { const next = await command('scoreEdit', { edits, expectedRevision });
-      if (!disposed && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...state.workspace, edit: next.edit }); return next; },
+    async getSourceView(sourceId, expectedRevision) { return (await command('scoreSourceView', { sourceId, expectedRevision })).workspace.document; },
+    async edit(edits, expectedRevision, sourceId) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}) });
+      if (!disposed && workspace?.sourceId === sourceId && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...next.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }),
     reload: () => { workspace?.cancelDraft(); return command('scoreReload', {}); },

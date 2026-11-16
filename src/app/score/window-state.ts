@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
+import { materialIdentity } from '../../storage/material-reference.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { MidiClip } from '@ableton-extensions/sdk';
 import { captureWindowScoreClip, createScoreLiveWindow, type ScoreClipCapture, type ScoreLiveDependencies, type ScoreLiveWindow } from './live-window.js';
@@ -15,8 +18,9 @@ import { createScoreDocument, inspectScoreDocument } from '../../score/document.
 import { parseScoreEdits } from '../../score/commands.js';
 import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
+import { exportScoreOwnerXml, importPortableScore, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScorePasteTarget } from '../../score/types.js';
-import { createScoreEditor, type ScoreEditorWork } from '../../score/editor.js';
+import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
 import { exportScoreMidi } from '../../score/midi-export.js';
@@ -26,7 +30,7 @@ import { ScoreError, type ScoreDocument } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
-import { createScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
+import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
 import { saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
@@ -87,7 +91,7 @@ export async function createScoreWindowState(options: {
       const source = await readScoreLiveRecord(storageDirectory, sessionId, draft.id, { projectKey });
       if (source && isDeepStrictEqual(source.baseline.identity, options.initialClip.baseline.identity)) {
         const loaded = await readScoreDraft(storageDirectory, sessionId, draft.id);
-        try { if ((source.targetGroupId ?? 'legacy-clip') === options.initialClip.targetGroupId && resolveLinkedPart(loaded.document, source.targetGroupId ?? 'legacy-clip', source.targetPartId) === options.initialClip.targetPartId) { sourceId = draft.id; break; } } catch { /* Ambiguous historical binding cannot be reused. */ }
+        try { if ((source.targetGroupId ?? 'legacy-clip') === options.initialClip.targetGroupId && loaded.document.version !== 3 && resolveLinkedPart(loaded.document, source.targetGroupId ?? 'legacy-clip', source.targetPartId) === options.initialClip.targetPartId) { sourceId = draft.id; break; } } catch { /* Ambiguous historical binding cannot be reused. */ }
       }
     }
   }
@@ -98,13 +102,13 @@ export async function createScoreWindowState(options: {
     : id ? await readScoreDraft(storageDirectory, sessionId, id) : undefined;
   if (initial) id = initial.summary.id;
   if (options.source?.kind === 'artifact') drafts = await listScoreDrafts(storageDirectory, sessionId);
-  let editor = await createScoreEditor(initial?.document ?? options.initialClip?.document ?? createDocument({ title: '', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }, language), { ...editorWork(), signal: initializationSignal ?? preparation.signal });
+  let editor = await createScoreOwnerEditor(initial?.document ?? options.initialClip?.document ?? createDocument({ title: '', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }, language), { ...editorWork(), signal: initializationSignal ?? preparation.signal });
   throwIfAborted(initializationSignal);
   id ??= createStorageId('score');
   let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(id);
   let savedRevision = initial?.document.revision;
   let pendingCreation: Pick<CreateScoreDraftInput, 'document' | 'original'> | undefined = initial ? undefined : { document: editor.snapshot() };
-  let pendingSave: { document: ScoreDocument; expectedRevision: number } | undefined;
+  let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number } | undefined;
 
   function editorWork(assertConnection?: () => void): ScoreEditorWork {
     return { signal: preparation.signal, assertCurrent: () => { options.assertCurrent?.(); assertConnection?.(); } };
@@ -117,9 +121,10 @@ export async function createScoreWindowState(options: {
     if (!session) { live?.stop(); throw new UiMessageError(uiMessage('The owning Session is unavailable for this score.')); }
     options.assertCurrent?.();
   }
-  function snapshot(): ScoreWindowSnapshot {
-    const workspace = scoreWorkspaceState(editor);
-    return { sequence, sessionId, draft: { ...draftView(summary), revision: workspace.document.revision }, drafts: drafts.map(draftView), workspace,
+  let files = await draftOriginalFiles(storageDirectory, summary);
+  function snapshot(sourceId?: string): ScoreWindowSnapshot {
+    const workspace = scoreWorkspaceState(editor, sourceId);
+    return { sequence, sessionId, draft: { ...draftView(summary), ...(summary.originalManifest ? { originals: files } : {}), revision: workspace.document.revision }, drafts: drafts.map(draftView), workspace,
       saveState: savedRevision === workspace.document.revision ? 'saved' : 'unsaved', uiLanguage: language, ...(live ? { live: live.view() } : {}) };
   }
   function remember(value: ScoreDraftSummary) {
@@ -177,8 +182,8 @@ export async function createScoreWindowState(options: {
     tail = task.then(() => {}, () => {});
     return task.then(() => snapshot());
   }
-  async function replace(document: ScoreDocument, original?: CreateScoreDraftInput['original'], work = editorWork()) {
-    const ready = await createScoreEditor(document, work);
+  async function replace(document: ScoreOwnerDocument, original?: CreateScoreDraftInput['original'], work = editorWork()) {
+    const ready = await createScoreOwnerEditor(document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
     live?.stop();
     editor = ready; summary = provisionalSummary(createStorageId('score')); savedRevision = undefined; pendingSave = undefined;
@@ -186,51 +191,66 @@ export async function createScoreWindowState(options: {
     await save();
     await live?.attach(summary.id, undefined);
   }
-  async function loadDraft(loaded: { document: ScoreDocument; summary: ScoreDraftSummary }, work: ScoreEditorWork) {
-    const ready = await createScoreEditor(loaded.document, work);
+  async function loadDraft(loaded: { document: ScoreOwnerDocument; summary: ScoreDraftSummary }, work: ScoreEditorWork) {
+    const ready = await createScoreOwnerEditor(loaded.document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
-    editor = ready; pendingCreation = undefined; pendingSave = undefined; remember(loaded.summary);
+    editor = ready; pendingCreation = undefined; pendingSave = undefined; remember(loaded.summary); files = await draftOriginalFiles(storageDirectory, summary);
   }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
+      if (method === 'source_view') {
+        return (async () => {
+          const input = record(value, ['draftId', 'expectedRevision', 'sourceId']);
+          await tail; await ensureOwner(); assertConnection?.();
+          selected(input);
+          if (!isSafeStorageId(input.sourceId) || !editor.isProject) throw invalid();
+          return snapshot(input.sourceId);
+        })();
+      }
       let params: unknown;
       let edit: ScoreWindowCommandResult['edit'];
       let favoriteId: string | undefined;
       let clipboard: ScoreWindowCommandResult['clipboard'];
-      let candidate: ScoreDocument | undefined;
+      let candidate: ScoreOwnerDocument | undefined, responseSource: string | undefined;
       if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'clipboard_cut')) live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
         assertConnection?.();
         const work = editorWork(assertConnection);
+        const viewField = typeof params === 'object' && params && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [];
+        if (viewField.length) {
+          const id = (params as Record<string, unknown>).sourceId;
+          if (typeof id !== 'string') throw invalid();
+          work.sourceId = id; responseSource = id;
+        }
         if (method.startsWith('clipboard_')) authority?.();
         switch (method) {
           case 'state': record(params, []); live?.refresh(); drafts = await listScoreDrafts(storageDirectory, sessionId); return;
           case 'edit': {
-            const input = record(params, ['draftId', 'expectedRevision', 'edits']); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'edits', ...viewField]); selected(input);
             const result = await editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number, work);
             if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
-            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId']); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...viewField]); selected(input);
             if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
-            if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number).text }; return; }
+            if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work.sourceId).text }; return; }
             const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }
           case 'clipboard_inspect': case 'clipboard_paste': {
-            const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : [])]); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : []), ...viewField]); selected(input);
             if (typeof input.text !== 'string') throw invalid();
             clipboardTarget(input.target, input.lanes);
-            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.snapshot(), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
+            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.leaf(work.sourceId), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
             const result = await editor.pasteClipboard(input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await save(); candidate = editor.snapshot(); return;
           }
           case 'history': {
-            const input = record(params, ['draftId', 'expectedRevision', 'direction']); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'direction', ...viewField]); selected(input);
             if (input.direction !== 'undo' && input.direction !== 'redo') throw invalid();
             await editor[input.direction](input.expectedRevision as number, work); await save(); candidate = editor.snapshot(); return;
           }
@@ -263,20 +283,20 @@ export async function createScoreWindowState(options: {
             live?.stop(); await save();
             const loaded = await openScoreArtifactDraft(storageDirectory, sessionId, input.artifactId,
               { projectKey, signal: preparation.signal, ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
-            await loadDraft(loaded, work); await live?.attach(summary.id, await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
           }
           case 'open': {
             const input = record(params, ['draftId']); if (!isSafeStorageId(input.draftId)) throw invalid();
             if (input.draftId !== summary.id) live?.stop();
             await save(); if (input.draftId === summary.id) return;
             const loaded = await readScoreDraft(storageDirectory, sessionId, input.draftId);
-            await loadDraft(loaded, work); await live?.attach(summary.id, await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
           }
           case 'reload': {
             const input = record(params, ['draftId']); selected(input, false);
             live?.stop();
             const loaded = await readScoreDraft(storageDirectory, sessionId, summary.id);
-            await loadDraft(loaded, work); await live?.attach(summary.id, await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
           }
           case 'create': {
             if (!newScoreValidator.validate(params).valid) throw invalid();
@@ -287,8 +307,8 @@ export async function createScoreWindowState(options: {
           default: throw invalid();
         }
       }).then(state => {
-        if (candidate) live?.accepted(candidate, authority);
-        return { ...state, ...(live ? { live: live.view(), sequence } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}), ...(clipboard ? { clipboard } : {}) };
+        if (candidate && candidate.version !== 3) live?.accepted(candidate, authority);
+        return { ...state, ...(responseSource && state.workspace.sources?.some(item => item.id === responseSource) ? { workspace: scoreWorkspaceState(editor, responseSource) } : {}), ...(live ? { live: live.view(), sequence } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}), ...(clipboard ? { clipboard } : {}) };
       });
     }
   async function openCapture(capture: ScoreClipCapture, forceNew: boolean, authority?: () => void) {
@@ -297,7 +317,8 @@ export async function createScoreWindowState(options: {
     if (!forceNew) {
       const currentRecord = await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey });
       authority?.();
-      if (currentRecord && isDeepStrictEqual(currentRecord.baseline.identity, capture.baseline.identity)) {
+      if (!editor.isProject && currentRecord && (currentRecord.targetGroupId ?? 'legacy-clip') === capture.targetGroupId &&
+          (!currentRecord.targetPartId || currentRecord.targetPartId === capture.targetPartId) && isDeepStrictEqual(currentRecord.baseline.identity, capture.baseline.identity)) {
         await live!.attach(summary.id, currentRecord, capture); return;
       }
       const savedDrafts = await listScoreDrafts(storageDirectory, sessionId);
@@ -307,7 +328,7 @@ export async function createScoreWindowState(options: {
         authority?.();
         if (!saved || (saved.targetGroupId ?? 'legacy-clip') !== capture.targetGroupId || !isDeepStrictEqual(saved.baseline.identity, capture.baseline.identity)) continue;
         const savedDocument = summary.id === draft.id ? editor.snapshot() : (await readScoreDraft(storageDirectory, sessionId, draft.id)).document;
-        try { if (resolveLinkedPart(savedDocument, capture.targetGroupId, saved.targetPartId) !== capture.targetPartId) continue; } catch { continue; }
+        try { if (savedDocument.version === 3 || resolveLinkedPart(savedDocument, capture.targetGroupId, saved.targetPartId) !== capture.targetPartId) continue; } catch { continue; }
         if (summary.id !== draft.id) {
           const loaded = await readScoreDraft(storageDirectory, sessionId, draft.id);
           authority?.();
@@ -325,9 +346,9 @@ export async function createScoreWindowState(options: {
   if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey, targetGroupId: options.initialClip.targetGroupId, targetPartId: options.initialClip.targetPartId });
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
-      current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.snapshot(), saved: savedRevision === editor.documentView().revision }),
+      current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.leaf(), saved: savedRevision === editor.documentView().revision }),
       changed: () => { sequence++; options.changed?.(); } });
-    await live.attach(summary.id, await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), options.initialClip);
+    await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), options.initialClip);
   }
   return {
     snapshot,
@@ -351,7 +372,7 @@ export async function createScoreWindowState(options: {
       if (!live) return Promise.reject(invalid());
       try {
         if (method === 'live_off') { const input = record(value, ['draftId']); selected(input, false); authority(); liveGeneration++; live.stop(); return Promise.resolve(snapshot()); }
-        if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(snapshot); }
+        if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => snapshot()); }
       } catch (error) { return Promise.reject(error); }
       let liveClips: ScoreWindowCommandResult['liveClips'];
       return run(async () => {
@@ -364,17 +385,17 @@ export async function createScoreWindowState(options: {
       }).then(state => ({ ...state, ...(liveClips ? { liveClips } : {}) }));
     },
     updateLanguage(value: UiLanguage) { language = value; sequence++; options.changed?.(); },
-    async exportOriginal(draftId: unknown, callerSignal?: AbortSignal): Promise<ScoreFile> {
+    async exportOriginal(draftId: unknown, callerSignal?: AbortSignal, fileId?: string): Promise<ScoreFile> {
       if (!isSafeStorageId(draftId)) throw invalid();
       const signal = callerSignal ? combineHostAbortSignals([preparation.signal, callerSignal]) : preparation.signal;
       await waitForPromiseWithSignal(tail, signal); throwIfAborted(signal);
       selected({ draftId }, false);
-      const original = await readScoreOriginal(storageDirectory, sessionId, draftId);
+      const original = await readScoreOriginal(storageDirectory, sessionId, draftId, fileId);
       throwIfAborted(signal);
       if (!original) throw new UiMessageError(uiMessage('The original score file is unavailable.'));
       return originalScoreFile(original.metadata.name, original.bytes);
     },
-    async exportMidi(value: unknown, callerSignal?: AbortSignal): Promise<Uint8Array> {
+    async exportFile(value: unknown, format: 'midi' | 'musicxml', callerSignal?: AbortSignal): Promise<Uint8Array> {
       let input: Record<string, unknown>;
       try { input = record(cloneJsonValue(value), ['draftId', 'expectedRevision']); }
       catch { throw invalid(); }
@@ -384,18 +405,39 @@ export async function createScoreWindowState(options: {
       if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
       selected(input);
       // The admitted in-memory document remains exportable when its storage needs recovery.
-      return exportScoreMidi(editor.snapshot(), { signal });
+      const document = editor.snapshot();
+      return format === 'midi' ? exportScoreMidi(document, { signal }) : Buffer.from(exportScoreOwnerXml(document));
     },
+    exportMidi(value: unknown, signal?: AbortSignal): Promise<Uint8Array> { return this.exportFile(value, 'midi', signal); },
     operate(method: string, value: unknown, assertConnection?: () => void) { return operate(method, value, undefined, assertConnection); },
     clipboardOperate(method: string, value: unknown, assertConnection: () => void) { return operate(method, value, undefined, assertConnection); },
-    importFile(name: string, input: Uint8Array): Promise<ScoreWindowSnapshot> {
+    importFile(name: string, input: Uint8Array, appendTo?: { draftId: string; expectedRevision: number }, assertConnection?: () => void): Promise<ScoreWindowSnapshot> {
       if (typeof name !== 'string' || !name || !(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
       const bytes = Buffer.from(input);
       return run(async () => {
         await ensureOwner(); await save();
+        if (appendTo) selected(appendTo);
+        const work = editorWork(assertConnection); work.assertCurrent?.();
         const extension = extname(name).toLowerCase(), midi = extension === '.mid' || extension === '.midi';
-        const document = midi ? (await importMidiScore(bytes, { title: basename(name, extension), signal: preparation.signal })).document : importScoreFile(bytes, name);
-        await replace(document, { name, bytes, mediaType: midi ? 'audio/midi' : extension === '.mxl' ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml' });
+        const document = midi ? (await importMidiScore(bytes, { title: basename(name, extension), signal: preparation.signal })).document : importPortableScore(importScoreFile(bytes, name));
+        const file = { name, bytes, mediaType: midi ? 'audio/midi' : extension === '.mxl' ? 'application/vnd.recordare.musicxml' : 'application/vnd.recordare.musicxml+xml' };
+        if (!appendTo) { await replace(document, file, work); return; }
+        if (document.version === 3) throw new ScoreError('invalid-edit', 'Open this score project with Import score.');
+        const fileId = materialIdentity([summary.id, String(appendTo.expectedRevision), name, createHash('sha256').update(bytes).digest('hex')]);
+        await editor.append(document, appendTo.expectedRevision, async candidate => {
+          try {
+            remember(await saveScoreDraft(storageDirectory, sessionId, summary.id, { document: candidate, expectedRevision: appendTo.expectedRevision,
+              addedOriginal: { id: fileId, file }, projectKey, assertCurrent: work.assertCurrent! }));
+          } catch (error) {
+            if (!isStorageCommitOutcomeUnknownError(error)) throw error;
+            const committed = await readScoreDraft(storageDirectory, sessionId, summary.id);
+            if (!isDeepStrictEqual(committed.document, candidate) || !(await draftOriginalFiles(storageDirectory, committed.summary)).some(item => item.id === fileId)) throw error;
+            remember(committed.summary);
+          }
+        }, work, { ...(summary.original ? { current: 'original' } : {}), addition: fileId });
+        files = await draftOriginalFiles(storageDirectory, summary);
+        await live?.attach(summary.id, undefined);
+        invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
       });
     },
     async abandonDeletedSession(): Promise<void> {

@@ -7,8 +7,9 @@ import type { Toolset } from '../../plugins/registry.js';
 import { throwIfAborted } from '../../runtime/host.js';
 import { SCORE_EDITS_SCHEMA, parseScoreEdits } from '../../score/commands.js';
 import { importScoreDocument, inspectScoreDocument } from '../../score/document.js';
-import { createScoreEditor } from '../../score/editor.js';
-import { ScoreError, type ScoreDocument } from '../../score/types.js';
+import { importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import { createScoreOwnerEditor } from '../../score/editor.js';
+import { ScoreError } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
 import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact } from '../../storage/score-artifacts.js';
@@ -17,27 +18,27 @@ const saveSchema = {
   type: 'object', additionalProperties: false,
   properties: {
     label: { type: 'string', minLength: 1, maxLength: 120 }, xml: { type: 'string', minLength: 1 },
-    revisionOf: { type: 'string' }, expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
+    revisionOf: { type: 'string' }, sourceId: { type: 'string' }, expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
   },
   oneOf: [
-    { required: ['label', 'xml'], not: { anyOf: [{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }] } },
+    { required: ['label', 'xml'], not: { anyOf: [{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }] } },
     { required: ['edits', 'expectedRevision'], not: { required: ['xml'] } },
   ],
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  properties: { artifactRef: { type: 'string' }, section: { enum: ['summary', 'parts', 'notes', 'annotations', 'directions', 'xml'] },
+  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'parts', 'notes', 'annotations', 'directions', 'xml'] },
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
 
 export const scoreArtifactTools = [{ type: 'function', function: {
   name: 'save_score_artifact',
-  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. Read note, annotation and direction IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
+  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. For a score project, list sources, inspect its notes using sourceId, and send the same sourceId with edits. Read note, annotation and direction IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, parts, notes, annotations, directions or xml. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, parts, notes, annotations, directions or xml. The sources section lists stable source IDs and titles. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -60,7 +61,7 @@ export function createScoreArtifactToolset(input: {
         if (!validator?.validate(value).valid) throw new ScoreError('invalid-edit', 'Provide valid score tool arguments.');
         args = value as Record<string, unknown>;
         if (args.label !== undefined && !isArtifactLabel(args.label) || args.revisionOf !== undefined && !isSafeStorageId(args.revisionOf) ||
-            args.artifactRef !== undefined && !isSafeStorageId(args.artifactRef)) throw new ScoreError('invalid-edit', 'Choose a valid label and exact Session score reference.');
+            args.artifactRef !== undefined && !isSafeStorageId(args.artifactRef) || args.sourceId !== undefined && !isSafeStorageId(args.sourceId)) throw new ScoreError('invalid-edit', 'Choose a valid label and exact Session score reference.');
         if (call.name === 'save_score_artifact') {
           if (input.revisionOf && (args.xml !== undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
             throw new ScoreError('invalid-edit', 'Apply edits to the score source selected by the user; omit revisionOf or use that exact reference.');
@@ -78,14 +79,14 @@ export function createScoreArtifactToolset(input: {
           const { artifact, document } = await readScoreArtifact(input.storageDirectory, input.sessionId, args.artifactRef as string, input.signal);
           const content = inspectPage(artifact, document, args);
           current();
-          return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, content.offset, content.limit]) };
+          return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, args.sourceId, content.offset, content.limit]) };
         }
         const revisionOf = input.revisionOf ?? args.revisionOf as string | undefined;
-        let document: ScoreDocument, label: string, revisionSource: ScoreArtifact | undefined;
+        let document: ScoreOwnerDocument, label: string, revisionSource: ScoreArtifact | undefined;
         if (revisionOf) {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
-          const work = { signal: input.signal, assertCurrent: current };
-          const editor = await createScoreEditor(source.document, work);
+          const work = { signal: input.signal, assertCurrent: current, ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}) };
+          const editor = await createScoreOwnerEditor(source.document, work);
           document = (await editor.apply(parseScoreEdits(args.edits), args.expectedRevision as number, work)).document;
           if (document.revision === source.document.revision) {
             current();
@@ -94,7 +95,7 @@ export function createScoreArtifactToolset(input: {
           label = args.label as string ?? source.artifact.label;
           revisionSource = source.artifact;
         } else {
-          document = (await createScoreEditor(importScoreDocument(args.xml as string), { signal: input.signal, assertCurrent: current })).snapshot();
+          document = (await createScoreOwnerEditor(importPortableScore(importScoreDocument(args.xml as string)), { signal: input.signal, assertCurrent: current })).snapshot();
           label = args.label as string;
         }
         current();
@@ -124,9 +125,19 @@ function savedResult(artifact: ScoreArtifact, unchanged = false) {
 function invalid(error: unknown) {
   return { content: error instanceof ScoreError ? error.message : 'Provide valid score tool arguments.', failed: true, invalidArguments: true };
 }
-function inspectPage(artifact: ScoreArtifact, document: ScoreDocument, args: Record<string, unknown>) {
+function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: Record<string, unknown>) {
   const section = args.section as string, offset = args.offset as number ?? 0;
   const limit = args.limit as number ?? (section === 'xml' ? 8192 : section === 'summary' ? 1 : 64);
+  if (section === 'sources') {
+    if (args.sourceId !== undefined || limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
+    const sources = owner.version === 3 ? owner.sources : [];
+    if (offset > sources.length) throw new ScoreError('invalid-edit', 'Score page is out of range.');
+    const page = sources.slice(offset, offset + limit).map(source => ({ id: source.id, title: inspectScoreDocument(source.document).title.slice(0, 240) }));
+    return { ...scoreArtifactView(artifact), section, offset, limit, total: sources.length, paginationUnit: 'items', sources: page,
+      ...(offset + page.length < sources.length ? { nextOffset: offset + page.length } : {}) };
+  }
+  if (args.sourceId !== undefined && owner.version !== 3) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
+  const document = scoreOwnerView(owner, args.sourceId as string | undefined);
   if (section === 'summary') {
     if (offset !== 0 || limit !== 1) throw new ScoreError('invalid-edit', 'Summary uses offset 0 and limit 1.');
     return { ...scoreArtifactView(artifact), section, offset, limit };
@@ -155,7 +166,7 @@ function inspectPage(artifact: ScoreArtifact, document: ScoreDocument, args: Rec
       if (length > remaining) {
         entries.push({ itemOffset: offset + consumed, contentOmitted: true,
           reason: 'This item exceeds the inspection page budget. Read its complete content through XML pages.',
-          read: { artifactRef: artifact.id, documentRevision: document.revision, section: 'xml', offset: 0, limit: 16384 } });
+          read: { artifactRef: artifact.id, documentRevision: document.revision, ...(args.sourceId ? { sourceId: args.sourceId } : {}), section: 'xml', offset: 0, limit: 16384 } });
         consumed++; break;
       }
       entries.push(value); remaining -= length; consumed++;

@@ -45,6 +45,7 @@ export interface ScoreCanvas {
   dispose(): void;
 }
 export interface ScoreWorkspaceActions {
+  sourceView?(id: string, revision: number): Promise<ScoreWorkspaceState>;
   edit(edits: readonly ScoreEdit[], revision: number): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
   clipboard?: {
@@ -106,7 +107,8 @@ export function createScoreWorkspace(options: {
   const durationFields = [field('Length', noteValue), field('Dots', dots)];
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   const canvas = options.canvas(select, { transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag } });
-  toolbar.append(heading);
+  const sourcePicker = document.createElement('select'); sourcePicker.name = 'score-source'; sourcePicker.setAttribute('aria-label', t('Score source'));
+  toolbar.append(heading, sourcePicker);
   if (options.toolbar) toolbar.append(options.toolbar);
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
@@ -124,6 +126,9 @@ export function createScoreWorkspace(options: {
   properties.append(selectedLabel, pitchGroup, durationGroup, apply, insertRest, position);
   element.append(toolbar, properties, canvas.element, error);
   type ViewSelection = { kind: 'notes'; ids: Set<string>; anchor?: string | undefined } | { kind: 'annotation'; id: string };
+  let pendingView: { id: string; revision: number; task: Promise<void> } | undefined;
+  let sourceCache: { id: string; document: ScoreWorkspaceState['document'] } | undefined;
+  let owner = options.initial, selectedSource: string | undefined, hostReadOnly = false;
   let state = options.initial, indexed = indexMusicXml(parseMusicXml(state.document.xml)), index = indexed.view;
   let selection: ViewSelection = { kind: 'notes', ids: new Set() };
   const selectedIds = () => selection.kind === 'notes' ? selection.ids : new Set<string>();
@@ -140,7 +145,7 @@ export function createScoreWorkspace(options: {
   properties.append(annotationPicker);
   const notePropertyNodes = [selectedLabel, pitchGroup, durationGroup, apply, insertRest, position];
   let ties = indexScoreTies(indexed.notes.values());
-  let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
+  let busy = false, readOnly = !!owner.sources, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
   let entering = false, cursor: ScorePosition | undefined, durationDirty = false, durationKey = '', positionDirty = false;
@@ -193,7 +198,8 @@ export function createScoreWorkspace(options: {
   }
   function refreshControls() {
     heading.textContent = index.title || t('Untitled score');
-    undo.disabled = (busy && !inserting) || readOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = busy || readOnly || !!historyPending || !state.canRedo;
+    sourcePicker.disabled = busy || !!historyPending || hostReadOnly;
+    undo.disabled = !!pendingView || (busy && !inserting) || hostReadOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = !!pendingView || busy || hostReadOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
     const contextDraftActive = !!partForm || !!addPartForm || !!deletePartForm || !!insertForm || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
@@ -675,7 +681,7 @@ export function createScoreWorkspace(options: {
     } else if (entering) { entering = false; entryIntent++; inputs.length = 0; }
   }
   function run(operation: () => Promise<ScoreWorkspaceUpdate>, intent?: number, historyDirection?: 'undo' | 'redo'): Promise<boolean> {
-    if (busy || readOnly || disposed || (historyPending && !historyDirection)) return Promise.resolve(false);
+    if (busy || (historyDirection ? hostReadOnly : readOnly) || disposed || (historyPending && !historyDirection)) return Promise.resolve(false);
     const beforeRevision = state.document.revision, before = capturePosition();
     const tracked = historyRevision === beforeRevision;
     const historyEntry = tracked ? (historyDirection === 'undo' ? cursorHistory : cursorFuture).at(-1) : undefined;
@@ -706,8 +712,50 @@ export function createScoreWorkspace(options: {
     })();
     mutation = result; return result;
   }
+  function syncSourcePicker() {
+    const sources = owner.sources ?? [];
+    sourcePicker.hidden = !sources.length;
+    if (!sources.some(source => source.id === selectedSource)) selectedSource = undefined;
+    sourcePicker.replaceChildren();
+    if (sources.length) {
+      const all = document.createElement('option'); all.value = ''; all.textContent = t('Full score'); sourcePicker.append(all);
+      for (const [index, source] of sources.entries()) {
+        const option = document.createElement('option'); option.value = source.id; option.textContent = (index + 1) + ' · ' + (source.title || t('Untitled score')); sourcePicker.append(option);
+      }
+      sourcePicker.value = selectedSource ?? '';
+    }
+    readOnly = hostReadOnly || !!sources.length && (!selectedSource || pendingView !== undefined);
+  }
+  sourcePicker.addEventListener('change', () => {
+    if (busy || historyPending) { sourcePicker.value = selectedSource ?? ''; return; }
+    closeContextDrafts(); selection = { kind: 'notes', ids: new Set() }; cursor = undefined;
+    pendingView = undefined; selectedSource = sourcePicker.value || undefined; update(owner);
+  });
   function update(next: ScoreWorkspaceUpdate) {
     if (disposed || next.document.revision < state.document.revision) return;
+    if (!next.sourceId) owner = next;
+    syncSourcePicker();
+    if (selectedSource) {
+      if (next.sourceId === selectedSource) { pendingView = undefined; sourceCache = { id: selectedSource, document: next.document }; readOnly = hostReadOnly; }
+      if (sourceCache?.id === selectedSource && sourceCache.document.revision === owner.document.revision) {
+        next = { ...owner, ...(next.edit ? { edit: next.edit } : {}), document: sourceCache.document };
+      } else {
+        const id = selectedSource, revision = owner.document.revision;
+        if (pendingView?.id === id && pendingView.revision === revision) return;
+        if (activeOperation && next.document.revision === activeOperation.revision + 1 && !next.sourceId) return;
+        if (!options.actions.sourceView) return;
+        const request = { id, revision, task: Promise.resolve() }; pendingView = request; readOnly = true; refreshControls();
+        request.task = options.actions.sourceView(id, revision).then(result => {
+          if (disposed || pendingView !== request || selectedSource !== id || owner.document.revision !== revision) return;
+          pendingView = undefined; update(result);
+        }, reason => {
+          if (disposed || pendingView !== request) return;
+          pendingView = undefined; selectedSource = undefined; update(owner); showError(reason);
+        });
+        return;
+      }
+    } else { pendingView = undefined; sourceCache = undefined; }
+
     const advanced = next.document.revision !== state.document.revision;
     const replaced = !advanced && next.document.xml !== state.document.xml;
     if (advanced || replaced) {
@@ -813,7 +861,7 @@ export function createScoreWorkspace(options: {
   };
   let clipboardIntent = 0, clipboardForm: HTMLElement | undefined, clipboardFeedback = '', clipboardFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
   function closeClipboard() { clipboardIntent++; clipboardForm?.remove(); clipboardForm = undefined; }
-  async function whenIdle() { let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); }
+  async function whenIdle() { await pendingView?.task; let pending, action, entry, traversal; do { pending = work; action = mutation; entry = draining; traversal = historyPending; await traversal; await entry; await action; await pending; } while (pending !== work || action !== mutation || entry !== draining || traversal !== historyPending); }
   function pasteFocus(origin: HTMLElement | undefined) {
     const focused = document.activeElement;
     let eligible = document.hasFocus() && Boolean(focused && (canvas.element.contains(focused) || editMenu.element.contains(focused) || origin?.contains(focused)));
@@ -973,11 +1021,11 @@ export function createScoreWorkspace(options: {
     }
   });
   function history(direction: 'undo' | 'redo') {
-    if (historyPending || readOnly || disposed) return;
+    if (historyPending || hostReadOnly || disposed) return;
     const prior = transformDraft?.prior; closeContextDrafts(); if (prior) { restorePosition(prior, false); canvas.focusNote?.(prior.selection.kind === 'notes' ? prior.selection.anchor : undefined); } inputs.length = 0;
     historyPending = (async () => {
-      await draining; await mutation;
-      if (disposed || readOnly || !(direction === 'undo' ? state.canUndo : state.canRedo)) return;
+      await draining; await mutation; await pendingView?.task;
+      if (disposed || hostReadOnly || !(direction === 'undo' ? state.canUndo : state.canRedo)) return;
       await run(() => options.actions.history(direction, state.document.revision), undefined, direction);
     })().finally(() => { historyPending = undefined; if (!disposed) refreshControls(); });
     refreshControls();
@@ -1067,15 +1115,17 @@ export function createScoreWorkspace(options: {
       catch (reason) { showError(reason); }
     }
   });
-  render();
+  syncSourcePicker(); render();
   return {
+    get sourceId() { return selectedSource; },
     element, update, showError, clearError,
     cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? annotationPrior; closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
-    setReadOnly(value: boolean) { readOnly = value; if (value) { closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
+    setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!owner.sources && (!selectedSource || !!pendingView); if (value) { closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
     whenIdle,
     selection: () => [...selectedIds()],
     translate() {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
+      syncSourcePicker(); sourcePicker.setAttribute('aria-label', t('Score source'));
       editMenu.translate(); transformDraft?.form.translate(); annotationForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); translatePicker?.();
       for (const node of [undo, redo]) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.title = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);

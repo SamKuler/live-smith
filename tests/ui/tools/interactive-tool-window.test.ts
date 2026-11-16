@@ -1326,3 +1326,30 @@ for (const [instruction, expected] of [
   assert.deepEqual((await readScoreDraft(fixture.directory, fixture.session.id, draft.id)).document, document);
   assert.deepEqual(errors, []);
 });
+
+test('two authored score mounts inspect and edit a project source through the public handle', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { appendScoreSource } = await import('../../../src/score/project.js');
+  const { importScoreDocument, inspectScoreDocument } = await import('../../../src/score/document.js');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const leaf = importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Voice</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes><note id="shared"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>');
+  const project = appendScoreSource(leaf, leaf);
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'two_source_score', document: project, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
+  const source = { kind: 'score-draft' as const, draftId: draft.id };
+  const a = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source });
+  const b = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  const [initial] = await Promise.all([a.ready(), b.ready()]);
+  const [left, right] = initial.workspace.sources!;
+  const view = await b.getSourceView(right!.id, 0);
+  assert.equal(inspectScoreDocument(view).notes[0]!.id, 'shared');
+  assert.deepEqual(Object.keys(view).sort(), ['format', 'revision', 'version', 'xml']);
+  const update = await b.edit([{ type: 'set-pitch', noteId: 'shared', pitch: { step: 'F', octave: 4 } }], 0, right!.id);
+  assert.equal(update.workspace.sourceId, right!.id);
+  await waitForCondition(() => a.getState().workspace.document.revision === 1);
+  assert.equal(a.getState().workspace.sourceId, undefined);
+  assert.equal(inspectScoreDocument(await a.getSourceView(left!.id, 1)).notes[0]!.midiPitch, 60);
+  assert.equal(inspectScoreDocument(await b.getSourceView(right!.id, 1)).notes[0]!.midiPitch, 65);
+  await assert.rejects(a.getSourceView(right!.id, 0));
+  a.dispose(); b.dispose();
+});

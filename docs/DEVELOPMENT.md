@@ -191,8 +191,10 @@ const state = editor.getState();
 await editor.saveVersion(state.workspace.document.revision);
 ```
 
+多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
+
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
-`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
+`getSourceView`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
 编辑采用 `ScoreEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
 `redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
 `set-part-name` 与 `set-part-abbreviation` 使用分部 ID 编辑普通文字，后者接受 `null` 删除缩写；

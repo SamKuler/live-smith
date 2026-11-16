@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
@@ -14,7 +15,7 @@ import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
-import { readScoreDraft, readScoreOriginal, listScoreDrafts } from '../../../src/storage/score-drafts.js';
+import { readScoreOriginal, listScoreDrafts } from '../../../src/storage/score-drafts.js';
 import { formatUiMessage } from '../../../src/i18n/ui-message.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
@@ -368,4 +369,63 @@ test('standalone MIDI HTTP export retains the same located score diagnostic and 
   assert.equal(formatUiMessage(body.error), 'Part Flute (P), measure A, beat offset 0: This Fine duration (3.5) is not yet supported. Export MusicXML to preserve it.');
   assert.equal(body.state.workspace.document.revision, state.workspace.document.revision);
   assert.deepEqual(h.state.snapshot(), state);
+});
+
+test('binary append keeps both source files on one versioned score and exports both independently edited parts', async t => {
+  const h = await scoreWindowFixture(t), page = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  t.after(() => page.socket.terminate());
+  const url = new URL(h.bridge.url), headers = { Origin: url.origin, 'Content-Type': 'application/octet-stream' };
+  const upload = async (path: string, name: string, bytes: Buffer, revision?: number, id?: string) => {
+    url.pathname = path;
+    return fetch(url, { method: 'POST', body: Uint8Array.from(bytes), headers: { ...headers, 'X-Score-Filename': encodeURIComponent(name),
+      ...(revision !== undefined ? { 'X-Score-Draft': id!, 'X-Score-Revision': String(revision) } : {}) } });
+  };
+  const midi = Buffer.from(writeStandardMidi({ durationBeats: 6, tracks: [{ name: 'Keys', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: .83, velocity: 74 }] }] }));
+  const imported = await upload('/import', 'Music.mid', midi); assert.equal(imported.status, 200);
+  const first = h.state.snapshot(), id = first.draft.id;
+  const common = inspectScoreDocument(first.workspace.document).notes.find(n => n.kind === 'pitched')!;
+  const xml = '<score-partwise><work><work-title>Voice</work-title></work><part-list><score-part id="' + common.partId + '"><part-name>Song</part-name></score-part></part-list><part id="' + common.partId + '"><measure number="1"><attributes><divisions>1</divisions><key><fifths>-2</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes><direction><direction-type><words>dolce</words></direction-type></direction><note id="' + common.id + '"><pitch><step>E</step><octave>3</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type><lyric><text>春</text></lyric></note><note><rest/><duration>3</duration><voice>1</voice></note></measure></part></score-partwise>';
+  const { zipSync, strToU8 } = await import('fflate/browser');
+  const mxl = Buffer.from(zipSync({ 'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="main.xml"/></rootfiles></container>'), 'main.xml': strToU8(xml) }));
+  assert.equal((await upload('/append', 'bad.mxl', Buffer.from('bad'), 0, id)).status, 400);
+  assert.equal((await upload('/append', 'Music.mxl', mxl, 0, id)).status, 200);
+  assert.equal((await upload('/append', 'Music.mxl', mxl, 0, id)).status, 400);
+  const project = h.state.snapshot(); assert.equal(project.draft.id, id);
+  assert.deepEqual(inspectScoreDocument(project.workspace.document).parts.map(p => p.name), ['Keys', 'Song']);
+  const [keys, song] = project.workspace.sources!;
+  const read = async (sourceId: string, expectedRevision: number) => (await page.call('source_view', { draftId: id, expectedRevision, sourceId })).workspace.document;
+  assert.equal(inspectScoreDocument(await read(song!.id, 1)).notes.find(n => n.id === common.id)!.midiPitch, 52);
+  await page.call('edit', { draftId: id, expectedRevision: 1, sourceId: song!.id, edits: [{ type: 'set-pitch', noteId: common.id, pitch: { step: 'F', octave: 3 } }] });
+  assert.equal(inspectScoreDocument(await read(keys!.id, 2)).notes.find(n => n.id === common.id)!.midiPitch, 60);
+  const exported = await h.state.exportMidi({ draftId: id, expectedRevision: 2 });
+  const { performanceNotes, parseMidiPerformance } = await import('../../../src/score/midi-performance.js');
+  const perf = parseMidiPerformance(exported), notes = performanceNotes(perf);
+  assert.deepEqual(notes.map(n => n.pitch).sort(), [53, 60]);
+  const key = notes.find(n => n.pitch === 60)!;
+  assert.deepEqual([key.startTick, key.endTick].map(tick => tick * 960 / perf.ticksPerQuarterNote), [96, 893]);
+  assert.equal(Math.max(...perf.tracks.flatMap(track => track.events.map(event => event.tick))) / perf.ticksPerQuarterNote, 6);
+  await page.call('history', { draftId: id, expectedRevision: 2, direction: 'undo' });
+  assert.equal(inspectScoreDocument(await read(song!.id, 3)).notes.find(n => n.id === common.id)!.midiPitch, 52);
+  for (const item of project.draft.originals!) {
+    url.pathname = '/original/' + id + '/' + item.id;
+    const original = await fetch(url); assert.equal(original.status, 200);
+    assert.deepEqual(Buffer.from(await original.arrayBuffer()), item.metadata.name === 'Music.mid' ? midi : mxl);
+  }
+  const saved = await page.call('publish', { draftId: id, expectedRevision: 3 });
+  const { readScoreArtifactOriginal } = await import('../../../src/storage/score-artifacts.js');
+  const { libraryScoreOriginal } = await import('../../../src/storage/material-library.js');
+  const favorite = await h.state.operate('favorite', { draftId: id, expectedRevision: 3 });
+  for (const item of project.draft.originals!) {
+    const expected = item.metadata.name === 'Music.mid' ? midi : mxl;
+    assert.deepEqual((await readScoreArtifactOriginal(h.directory, h.session.id, saved.draft.published!.id, undefined, item.id))?.bytes, expected);
+    assert.deepEqual((await libraryScoreOriginal(h.directory, favorite.favoriteId!, new AbortController().signal, item.id))?.bytes, expected);
+  }
+  await page.call('reload', { draftId: id });
+  assert.deepEqual((await page.call('state')).workspace, h.state.snapshot().workspace);
+  const portable = await h.state.exportFile({ draftId: id, expectedRevision: 3 }, 'musicxml');
+  const copy = await upload('/import', 'Project.musicxml', Buffer.from(portable)); assert.equal(copy.status, 200);
+  const importedProject = h.state.snapshot();
+  assert.deepEqual(importedProject.workspace.sources?.map(s => s.id), [keys!.id, song!.id]);
+  url.pathname = '/original/' + importedProject.draft.id + '/' + project.draft.originals![1]!.id;
+  assert.equal((await fetch(url)).status, 400);
 });

@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft, readLeafArtifact as readScoreArtifact } from '../../score/support/leaf-storage.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { subscribeMaterialLibraryInvalidations } from '../../../src/app/session/material-library-events.js';
 import assert from 'node:assert/strict';
@@ -11,10 +12,10 @@ import { inspectScoreDocument } from '../../../src/score/document.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createSession, setSessionArchived } from '../../../src/storage/sessions.js';
-import { readScoreDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
+import { readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
 import { StorageCommitOutcomeUnknownError } from '../../../src/storage/persistence.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
-import { listScoreArtifacts, publishScoreDraftVersion, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { listScoreArtifacts, publishScoreDraftVersion } from '../../../src/storage/score-artifacts.js';
 import { listLibraryMaterials, inspectLibraryMaterial, MATERIAL_LIBRARY_ROOT } from '../../../src/storage/material-library.js';
 import { interceptStoredWrites, interceptStoredMutationSetup } from '../../storage/support/sqlite-fault-test-helpers.js';
 
@@ -139,6 +140,7 @@ test('publishing and favoriting exact draft revisions preserve immutable version
   assert.equal(favorited.draft.published!.version.number, 2); assert.equal(favorited.draft.published!.version.derivedFromId, published.id);
   const item = await inspectLibraryMaterial(h.directory, favorited.favoriteId!, new AbortController().signal);
   assert.equal(item.entry.kind, 'score'); assert.ok('score' in item);
+  assert.ok(item.score.document.version !== 3);
   assert.equal(inspectScoreDocument(item.score.document).notes[0]!.midiPitch, 62);
   assert.equal((await h.state.operate('favorite', h.input())).favoriteId, favorited.favoriteId);
   assert.equal((await listScoreArtifacts(h.directory, h.session.id)).artifacts.length, 2);
@@ -404,4 +406,19 @@ test('initialization cancellation before editor readiness keeps the existing sav
   assert.deepEqual(drafts.map(draft => draft.id), [before.draft.id]);
   assert.equal((await readScoreDraft(h.directory, h.session.id, before.draft.id)).document.revision, before.workspace.document.revision);
   assert.equal((await h.edit('C')).saveState, 'saved');
+});
+
+test('relisting and reopening a project reads its bounded header and the complete original file manifest', async t => {
+  const h = await harness(t), name = '谱'.repeat(290) + '.musicxml';
+  const xml = Buffer.from('<score-partwise><part-list><score-part id="P1"><part-name>Part</part-name></score-part></part-list><part id="P1"><measure number="1"><note><rest/><duration>1</duration></note></measure></part></score-partwise>');
+  const imported = await h.state.importFile(name, xml), draftId = imported.draft.id;
+  for (let index = 0; index < 9; index++) await h.state.importFile(name, xml, { draftId, expectedRevision: index });
+  const current = h.state.snapshot();
+  assert.ok(Buffer.byteLength(JSON.stringify(current.draft.originals)) > 8192);
+  const listed = (await listScoreDrafts(h.directory, h.session.id)).find(row => row.id === draftId)!;
+  assert.ok(Buffer.byteLength(JSON.stringify(listed)) < 8192);
+  assert.equal(listed.originalManifest!.count, 10);
+  const reopened = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: draftId } }); t.after(() => reopened.close());
+  assert.deepEqual(reopened.snapshot().draft.originals, current.draft.originals);
+  for (const file of current.draft.originals!) assert.deepEqual((await reopened.exportOriginal(draftId, undefined, file.id)).bytes, xml);
 });

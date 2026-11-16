@@ -1,15 +1,16 @@
+import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { WebSocket } from 'ws';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { inspectScoreDocument } from '../../../src/score/document.js';
-import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { readScoreOriginal } from '../../../src/storage/score-drafts.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
+async function renderedScoreWindow(t: test.TestContext) {
   const h = await scoreWindowFixture(t), errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const sockets: WebSocket[] = [];
@@ -39,6 +40,11 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? doc.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
+  return { h, dom, doc, button, field };
+}
+
+test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
+  const { h, dom, doc, button, field } = await renderedScoreWindow(t);
   const file = new dom.window.File([annotatedScore], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });
   const upload = doc.querySelector<HTMLInputElement>('input[type=file]')!;
   Object.defineProperty(upload, 'files', { configurable: true, value: [file] });
@@ -78,4 +84,50 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   assert.ok(inspectScoreDocument(h.state.snapshot().workspace.document).annotations.some(value => value.id === annotation.id));
   assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
   assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 3);
+});
+
+test('the File menu adds a source and editing an overlapping local note advances the whole project history', async t => {
+  const { h, dom, doc, button, field } = await renderedScoreWindow(t);
+  const upload = doc.querySelector<HTMLInputElement>('input[type=file]')!;
+  async function importFile(action: string, text: string) {
+    button('File').click(); button(action).click();
+    const file = new dom.window.File([text], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });
+    Object.defineProperty(upload, 'files', { configurable: true, value: [file] });
+    upload.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  }
+  await importFile('Import score', annotatedScore);
+  await waitForScore(() => !!h.state.snapshot().draft.original && !button('File').disabled);
+  const draftId = h.state.snapshot().draft.id;
+  await importFile('Add to project…', annotatedScore.replace('Test composer', 'Singer'));
+  const picker = () => field<HTMLSelectElement>('score-source');
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 1 && !button('File').disabled && picker().options.length === 3);
+  const source = picker().options[2]!.value;
+  picker().value = source; picker().dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitForScore(() => Boolean(doc.querySelector('[data-note-id="melody"]')));
+  doc.querySelector<HTMLElement>('[data-note-id="melody"]')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  field<HTMLSelectElement>('note-input-mode').value = 'pitched'; field('note-input-mode').dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  await waitForScore(() => !field<HTMLSelectElement>('pitch').disabled);
+  field<HTMLSelectElement>('pitch').value = 'F'; field('pitch').dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  button('Apply').click();
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 2 && !button('Undo').disabled);
+  const pitches = () => inspectScoreDocument(h.state.snapshot().workspace.document).notes.filter(n => n.id.endsWith('-melody')).map(n => n.midiPitch);
+  assert.deepEqual(pitches(), [64, 65]);
+  button('Undo').click(); await waitForScore(() => h.state.snapshot().workspace.document.revision === 3);
+  assert.deepEqual(pitches(), [64, 64]);
+  assert.equal(h.state.snapshot().draft.id, draftId);
+  assert.equal(picker().value, source);
+  await waitForScore(() => !button('Note input').disabled);
+  const noteChoices = field<HTMLSelectElement>('note-selection');
+  if ([...noteChoices.options].some(option => option.value === 'rest')) {
+    noteChoices.value = 'rest'; noteChoices.dispatchEvent(new dom.window.Event('change'));
+  }
+  doc.querySelector<HTMLElement>('[data-note-id="rest"]')?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  button('Note input').click();
+  const length = field<HTMLSelectElement>('note-value'); length.value = 'quarter'; length.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  const canvas = doc.querySelector<HTMLElement>('.score-canvas')!;
+  for (const key of ['c', 'd']) canvas.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 5, 'Both queued notes must be saved');
+  const result = await h.state.operate('source_view', { draftId, expectedRevision: 5, sourceId: source });
+  assert.deepEqual(inspectScoreDocument(result.workspace.document).notes.filter(note => note.measureIndex === 1 && note.kind === 'pitched').map(note => [note.at, note.pitch!.step]), [['4','C'],['5','D']]);
+
 });

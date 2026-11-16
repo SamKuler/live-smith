@@ -5,6 +5,7 @@ import type { ScoreEditFeedback } from '../score/types.js';
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
 
 export type ScoreWindowDraft = Pick<ScoreDraftSummary, 'id' | 'sessionId' | 'title' | 'revision' | 'updatedAt' | 'original'> & {
+  originals?: import('../storage/score-drafts.js').ScoreOriginalFile[];
   published?: { id: string; version: ArtifactVersion; documentRevision: number };
 };
 

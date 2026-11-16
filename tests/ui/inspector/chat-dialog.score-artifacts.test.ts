@@ -66,6 +66,10 @@ async function setup(language: 'en' | 'zh-CN' = 'en', holdDetail = false, librar
   Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
     const path = new URL(String(target)).pathname;
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (path === '/score-musicxml/artifact/' + revised.ref.id) {
+      const bytes = Uint8Array.from(Buffer.from(document.xml));
+      return { ok: true, headers: new Headers({ 'X-Score-Filename': encodeURIComponent(revised.label + '.musicxml'), 'X-Score-Format': 'musicxml' }), arrayBuffer: async () => bytes.buffer };
+    }
     if (path === '/session-artifacts') {
       const artifacts = body.sessionId === 'session-1' ? [revised, ...(ownsCopy ? [copied] : [])] : [];
       return reply({ ...body, artifacts, total: artifacts.length, unavailableCount: 0 });
@@ -347,5 +351,22 @@ test('late score detail from the previous Session cannot restore its preview or 
     assert.equal(s.button('Open score editor'), undefined);
     assert.deepEqual(s.scoreCommands(), []);
     assert.deepEqual(h.errors, []);
+  } finally { s.release(); h.close(); }
+});
+
+test('MusicXML download shows the localized size diagnostic in the saved-score preview', async () => {
+  const s = await setup('zh-CN'), { h } = s;
+  try {
+    const fetch = h.window.fetch;
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+      if (new URL(String(target)).pathname.startsWith('/score-musicxml/'))
+        return { ok: false, json: async () => ({ error: { source: 'The portable MusicXML file exceeds the 32 MiB import limit.', values: {} } }) };
+      return fetch(target, init);
+    } });
+    s.open(); await waitForPreview(h);
+    h.document.querySelector<HTMLButtonElement>('.artifact-score-preview .score-export > button')!.click();
+    [...h.document.querySelectorAll<HTMLButtonElement>('.artifact-score-preview .score-export-menu button')].find(button => button.textContent === 'MusicXML')!.click();
+    await waitForCondition(() => h.document.querySelector('.artifact-score-preview [role=alert]')?.textContent === '导出的 MusicXML 超过了 32 MiB 的导入上限。', 'Expected the specific localized portable export diagnostic');
+    assert.equal(s.files.length, 0);
   } finally { s.release(); h.close(); }
 });

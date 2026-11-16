@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import assert from 'node:assert/strict';
@@ -14,7 +15,7 @@ import { initializeScoreWindows } from '../../../src/app/score/windows.js';
 import type { LiveInteractionContext } from '../../../src/live/context.js';
 import type { NativeChatHost, NativeChatWindow } from '../../../src/runtime/native-chat-window.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
-import { listScoreDrafts, readScoreDraft } from '../../../src/storage/score-drafts.js';
+import { listScoreDrafts } from '../../../src/storage/score-drafts.js';
 import { createSession, deleteSession, listSessions } from '../../../src/storage/sessions.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { importScoreDocument } from '../../../src/score/document.js';

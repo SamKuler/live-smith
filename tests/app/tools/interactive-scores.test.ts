@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -6,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession } from '../../../src/storage/sessions.js';
 import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
-import { listScoreDrafts, readScoreDraft, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
+import { listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';

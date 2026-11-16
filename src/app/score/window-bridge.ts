@@ -46,18 +46,31 @@ export async function startScoreWindowBridge(options: {
           'Content-Security-Policy': `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${origin} ${origin.replace('http:', 'ws:')}; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` });
         response.end((options.render ?? renderScoreDocument)({ token, instanceId, sessionId: options.sessionId, native: options.native })); return;
       }
-      if (request.method === 'POST' && url.pathname === '/import') {
+      if (request.method === 'POST' && (url.pathname === '/import' || url.pathname === '/append')) {
         if (request.headers['content-type'] !== 'application/octet-stream' || typeof request.headers['x-score-filename'] !== 'string') throw new UiMessageError(uiMessage('Choose a MIDI or MusicXML file.'));
         let name: string;
         try { name = decodeURIComponent(request.headers['x-score-filename']); } catch { throw new UiMessageError(uiMessage('Choose a valid score file name.')); }
-        const state = await options.state.importFile(name, await readImport(request));
+        const client = socket;
+        const check = () => {
+          if (closing || response.destroyed || !client || client !== socket || client.readyState !== 1) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
+        };
+        let target;
+        if (url.pathname === '/append') {
+          check();
+          const draftId = request.headers['x-score-draft'], revision = request.headers['x-score-revision'];
+          if (typeof draftId !== 'string' || typeof revision !== 'string' || !/^\d+$/.test(revision)) throw new UiMessageError(uiMessage('Choose a valid score operation.'));
+          target = { draftId, expectedRevision: Number(revision) };
+        }
+        const state = await options.state.importFile(name, await readImport(request), target, target ? check : undefined);
         if (!response.destroyed) { response.writeHead(200, { ...headers, 'Content-Type': 'application/json' }); response.end(JSON.stringify(state)); }
         return;
       }
       if (request.method === 'GET' && url.pathname.startsWith('/original/')) {
         const controller = createHostAbortController(), cancel = () => controller.abort(); response.once('close', cancel);
         try {
-          const file = await options.state.exportOriginal(url.pathname.slice('/original/'.length), controller.signal);
+          const match = /^\/original\/([^/]+)(?:\/([^/]+))?$/.exec(url.pathname);
+          if (!match) throw new UiMessageError(uiMessage('Choose a valid score operation.'));
+          const file = await options.state.exportOriginal(match[1], controller.signal, match[2]);
           if (!response.destroyed) {
             response.writeHead(200, { ...headers, 'Content-Type': scoreMediaTypes[file.format], 'Content-Length': file.bytes.byteLength,
               'X-Score-Filename': encodeURIComponent(file.name), 'X-Score-Format': file.format });
@@ -66,16 +79,17 @@ export async function startScoreWindowBridge(options: {
         } finally { response.off('close', cancel); }
         return;
       }
-      if (request.method === 'POST' && url.pathname === '/export/midi') {
+      if (request.method === 'POST' && (url.pathname === '/export/midi' || url.pathname === '/export/musicxml')) {
         assertJsonContentType(request);
         const controller = createHostAbortController();
         const cancel = () => controller.abort();
         response.once('close', cancel);
         try {
           const input = await readJsonBody<unknown>(request, 4096);
-          const bytes = await options.state.exportMidi(input, controller.signal);
+          const format = url.pathname === '/export/midi' ? 'midi' : 'musicxml';
+          const bytes = format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);
           if (!response.destroyed) {
-            response.writeHead(200, { ...headers, 'Content-Type': 'audio/midi', 'Content-Length': bytes.byteLength });
+            response.writeHead(200, { ...headers, 'Content-Type': scoreMediaTypes[format], 'Content-Length': bytes.byteLength });
             response.end(Buffer.from(bytes));
           }
         } finally { response.off('close', cancel); }

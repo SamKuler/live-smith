@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from "./session/material-library-events.js";
 import {
   cloneLibraryMaterial, deleteLibraryMaterial, findLibraryFavorite, inspectLibraryMaterial,
@@ -70,9 +71,9 @@ import { listAudioJobs } from "../storage/audio-jobs.js";
 import { hasSessionMidiContent } from "../storage/midi-artifacts.js";
 import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { hasSessionScoreContent } from "../storage/score-drafts.js";
-import { hasSessionScoreArtifactContent, readScoreArtifactOriginal, scoreArtifactSummary, ScoreArtifactStorageError } from "../storage/score-artifacts.js";
-import { originalScoreFile } from "../score/export-contracts.js";
-import { scoreDocumentView } from "../score/document.js";
+import { hasSessionScoreArtifactContent, readScoreArtifact, readScoreArtifactOriginal, scoreArtifactSummary, ScoreArtifactStorageError } from "../storage/score-artifacts.js";
+import { originalScoreFile, scoreFileName } from "../score/export-contracts.js";
+import { exportScoreOwnerXml, scoreOwnerView as scoreDocumentView } from "../score/project.js";
 import { initializeScoreWindows } from "./score/windows.js";
 import { searchSessions } from "./session/session-search.js";
 import {
@@ -2984,7 +2985,7 @@ export async function createAgentRuntime(
           await authorize();
           return { sessionId, detail: { entry: detail.entry,
             ...("midi" in detail ? { midi: midiArtifactPreview(detail.midi, MAX_MIDI_ARTIFACT_NOTES) } : {}),
-            ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), document: scoreDocumentView(detail.score.document) } } : {}),
+            ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), ...(detail.score.originals ? { originals: detail.score.originals } : {}), document: scoreDocumentView(detail.score.document) } } : {}),
             ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
         }
         case "status": {
@@ -3592,11 +3593,20 @@ export async function createAgentRuntime(
         return result;
       },
       materialLibrary,
-      readOriginalScore: async (sessionId, kind, id, signal) => {
+      readPortableScore: async (sessionId, kind, id, signal) => {
+        await authorizeLibraryRead(sessionId, signal);
+        const directory = requireLibraryStorage();
+        const detail = kind === 'library' ? await inspectLibraryMaterial(directory, id, signal) : undefined;
+        const score = detail ? ('score' in detail ? detail.score : undefined) : await readScoreArtifact(directory, sessionId, id, signal);
+        if (!score) throw new ChatBridgeResourceNotFoundError('The score file is unavailable.');
+        await authorizeLibraryRead(sessionId, signal);
+        return { format: 'musicxml', name: scoreFileName(score.artifact.label, 'musicxml'), bytes: Buffer.from(exportScoreOwnerXml(score.document)) };
+      },
+      readOriginalScore: async (sessionId, kind, id, signal, fileId) => {
         await authorizeLibraryRead(sessionId, signal);
         try {
-          const source = kind === 'library' ? await libraryScoreOriginal(requireLibraryStorage(), id, signal)
-            : await readScoreArtifactOriginal(requireLibraryStorage(), sessionId, id, signal);
+          const source = kind === 'library' ? await libraryScoreOriginal(requireLibraryStorage(), id, signal, fileId)
+            : await readScoreArtifactOriginal(requireLibraryStorage(), sessionId, id, signal, fileId);
           await authorizeLibraryRead(sessionId, signal);
           if (!source) throw new ChatBridgeResourceNotFoundError('The original score file is unavailable.');
           return originalScoreFile(source.metadata.name, source.bytes);

@@ -72,3 +72,21 @@ test('score resources retain Session boundaries, cancellation and client revocat
   await assert.rejects(listMcpResources(h.directory, h.client, h.signal));
   await assert.rejects(readMcpResourceBytes(h.directory, h.client, uri, h.signal));
 });
+
+test('MCP enumerates each retained file of a project created without a primary original and scopes downloads to its owner', async t => {
+  const h = await fixture(t), { createScoreWindowState } = await import('../../../src/app/score/window-state.js');
+  const window = await createScoreWindowState({ storageDirectory: h.directory, sessionId: h.session.id, projectKey: 'score-set' });
+  t.after(() => window.close());
+  const draftId = window.snapshot().draft.id, first = Buffer.from(annotatedScore), second = Buffer.from(annotatedScore.replace('Test composer', 'Songwriter'));
+  const v1 = await window.importFile('parts.xml', first, { draftId, expectedRevision: 0 });
+  const initial = (await window.operate('publish', { draftId, expectedRevision: v1.workspace.document.revision })).draft.published!.id;
+  const v2 = await window.importFile('parts.xml', second, { draftId, expectedRevision: 1 });
+  const latest = (await window.operate('publish', { draftId, expectedRevision: v2.workspace.document.revision })).draft.published!.id;
+  const original = mcpResourceUri(h.session.id, 'score-original', latest);
+  const resources = (await listMcpResources(h.directory, h.client, h.signal)).resources.filter(row => row.uri.startsWith(original + '/'));
+  assert.equal(resources.length, 2);
+  for (const [i, row] of resources.entries()) assert.deepEqual((await readMcpResourceBytes(h.directory, h.client, row.uri, h.signal)).bytes, i ? second : first);
+  await assert.rejects(readMcpResourceBytes(h.directory, h.client, original + '/missing', h.signal));
+  await assert.rejects(readMcpResourceBytes(h.directory, h.client, resources[1]!.uri.replace(latest, initial), h.signal));
+  await assert.rejects(readMcpResourceBytes(h.directory, h.client, resources[0]!.uri.replace('/score-original/', '/score/'), h.signal));
+});

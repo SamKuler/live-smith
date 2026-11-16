@@ -1149,3 +1149,20 @@ test('multiple missing zero columns retain the next part meter and every origina
   assert.equal(source.timeSignatures.get(JSON.stringify(['Q', 1, 2]))?.numerator, 4);
   assert.equal(h.canvas.unresolvedNotes().length, 0);
 });
+
+test('unequal parts engrave their final source measures in either staff order', async t => {
+  const h = harness(t);
+  const longPart = '<part id="Voice"><measure number="1"><attributes><divisions>1</divisions><time><beats>3</beats><beat-type>4</beat-type></time></attributes><note><rest/><duration>3</duration></note></measure><measure number="2"><direction><direction-type><words>ritardando</words></direction-type></direction><note id="last"><pitch><step>G</step><octave>3</octave></pitch><duration>3</duration><type>half</type><dot/><lyric><text>return</text></lyric></note></measure></part>';
+  const shortPart = '<part id="Keys"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type></note></measure></part>';
+  for (const first of ['Keys', 'Voice']) {
+    const order = first === 'Keys' ? ['Keys', 'Voice'] : ['Voice', 'Keys'];
+    const xml = '<score-partwise><part-list>' + order.map(id => '<score-part id="' + id + '"><part-name>' + id + '</part-name></score-part>').join('') + '</part-list>' +
+      order.map(id => id === 'Keys' ? shortPart : longPart).join('') + '</score-partwise>';
+    const document = importScoreDocument(xml);
+    await h.canvas.update(document, []);
+    assert.ok(h.canvas.element.querySelector('[data-note-id="last"]'), first);
+    assert.match(h.canvas.element.textContent!, /ritardando/);
+    assert.match(h.canvas.element.textContent!, /return/);
+    assert.deepEqual(inspectScoreDocument(document).parts.map(part => part.measures.length), first === 'Keys' ? [1, 2] : [2, 1]);
+  }
+});

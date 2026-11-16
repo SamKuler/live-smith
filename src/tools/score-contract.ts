@@ -21,7 +21,8 @@ export interface ToolScoreEditor {
   ready(): Promise<ToolScoreState>;
   getState(): ToolScoreState;
   onStateChange(listener: (state: ToolScoreState) => void): () => void;
-  edit(edits: readonly ScoreEdit[], expectedRevision: number): Promise<ToolScoreUpdate>;
+  getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
+  edit(edits: readonly ScoreEdit[], expectedRevision: number, sourceId?: string): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;
@@ -34,4 +35,4 @@ export const TOOL_RPC_BYTES = 1024 * 1024;
 export const TOOL_RPC_ENVELOPE_BYTES = 4096;
 /** All three admission points count this same operation, excluding routing metadata. */
 export function toolOperationJson(method: string, params: unknown): string { return JSON.stringify({ method, params }); }
-export const toolScoreMethods = ['scoreDrafts', 'scoreOpen', 'scoreState', 'scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion', 'scoreDetach'] as const;
+export const toolScoreMethods = ['scoreDrafts', 'scoreOpen', 'scoreState', 'scoreSourceView', 'scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion', 'scoreDetach'] as const;

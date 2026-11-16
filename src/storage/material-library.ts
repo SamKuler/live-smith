@@ -1,5 +1,6 @@
 import { cloneScoreMaterial, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
-import type { ScoreDocument } from '../score/types.js';
+import type { ScoreOwnerDocument } from '../score/project.js';
+import { scoreOriginalReferences } from './score-drafts.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from "node:util";
@@ -46,7 +47,7 @@ export type MaterialSummary = MaterialBase & (
 );
 
 export type MaterialDetail =
-  | { entry: MaterialSummary & { kind: "score" }; score: { artifact: ScoreArtifact; document: ScoreDocument } }
+  | { entry: MaterialSummary & { kind: "score" }; score: { artifact: ScoreArtifact; document: ScoreOwnerDocument; originals?: import('./score-drafts.js').ScoreOriginalFile[] } }
   | { entry: MaterialSummary & { kind: "midi" }; midi: ParsedMidiArtifact }
   | { entry: MaterialSummary & { kind: "audio" } }
   | { entry: MaterialSummary & { kind: "tool" }; presets: ToolPresetSummary[] };
@@ -321,13 +322,13 @@ export async function cloneLibraryMaterial(directory: string, input: {
 }
 
 /** Original recovery is independent of the saved document body and source Session. */
-export async function libraryScoreOriginal(directory: string, id: string, signal: AbortSignal): Promise<{ metadata: import('./score-drafts.js').ScoreOriginalMetadata; bytes: Buffer } | undefined> {
+export async function libraryScoreOriginal(directory: string, id: string, signal: AbortSignal, fileId = 'original'): Promise<{ metadata: import('./score-drafts.js').ScoreOriginalMetadata; bytes: Buffer } | undefined> {
   const record = await requireRecord(directory, id);
   if (record.kind !== 'score') throw new MaterialLibraryError();
-  const metadata = record.artifact.original;
-  if (!metadata) return undefined;
+  const file = (await scoreOriginalReferences(directory, keys(keyForId(id)).original, record.artifact)).find(item => item.id === fileId);
+  if (!file) return undefined;
+  const { key, metadata } = file;
   throwIfAborted(signal);
-  const key = keys(keyForId(id)).original;
   if (!matchesMaterialContent(await storedEntry(directory, key), metadata)) throw new MaterialLibraryError();
   const bytes = await readStoredBytes(directory, key);
   if (bytes.length !== metadata.byteLength || createHash('sha256').update(bytes).digest('hex') !== metadata.sha256 ||

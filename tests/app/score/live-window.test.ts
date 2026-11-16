@@ -1,3 +1,4 @@
+import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { projectLinkedClip } from '../../../src/score/linked-clip-projection.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { StatementSync, DatabaseSync } from 'node:sqlite';
@@ -14,7 +15,7 @@ import { sessionMutationFence } from '../../../src/app/session/session-fences.js
 import { sessionMutationFenceKey } from '../../../src/app/session/session-mutation-fence.js';
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
 import { createSession, updateSession } from '../../../src/storage/sessions.js';
-import { listScoreDrafts, readScoreDraft } from '../../../src/storage/score-drafts.js';
+import { listScoreDrafts } from '../../../src/storage/score-drafts.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
 import { writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
@@ -598,4 +599,16 @@ test('adding and writing a separate part preserves the linked target without set
   ] });
   await h.synced(); assert.equal(h.writes(), 0); assert.deepEqual(h.clipData.notes, notes);
   assert.equal((await h.liveRecord())!.targetPartId, baseline!.targetPartId);
+});
+
+test('opening the original Live clip after a project append admits only a compatible leaf draft', async t => {
+  const h = await fixture(t), originalId = h.input().draftId;
+  const xml = Buffer.from(h.state.snapshot().workspace.document.xml);
+  await h.state.importFile('Source.xml', xml, h.input());
+  assert.equal(h.state.snapshot().live?.source, undefined);
+  const reopened = await h.state.openClip(h.clip);
+  assert.notEqual(reopened.draft.id, originalId);
+  assert.equal(reopened.workspace.sources, undefined);
+  assert.ok(reopened.live?.source);
+  assert.equal(h.writes(), 0);
 });

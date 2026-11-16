@@ -8,7 +8,7 @@ import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js'
 import { createMusicXmlScoreFile } from './notation/export.js';
 import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
 import { readOriginalScoreFile } from './score/read-original.js';
-import { createScoreExportMenu } from './notation/export-menu.js';
+import { createScoreExportMenu, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 
@@ -36,7 +36,8 @@ const fileControl = document.createElement('div'); fileControl.className = 'scor
 const fileButton = button('File'); fileButton.setAttribute('aria-expanded', 'false'); fileButton.setAttribute('aria-controls', 'scoreFilePanel');
 const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true;
 const fileActions = document.createElement('div'); fileActions.className = 'score-file-actions';
-const newButton = button('New score'), importButton = button('Import score'); fileActions.append(newButton, importButton);
+const newButton = button('New score'), importButton = button('Import score'), appendButton = button('Add to project…'); fileActions.append(newButton, importButton, appendButton);
+let appendTarget: { draftId: string; expectedRevision: number } | undefined;
 const publishActions = document.createElement('div'); publishActions.className = 'score-file-actions';
 const publishButton = button('Save version'), favoriteButton = button('Save to Library'); publishActions.append(publishButton, favoriteButton);
 const drafts = document.createElement('select'); drafts.name = 'score-draft';
@@ -75,9 +76,9 @@ const checkLive = button('Check Live result');
 let previewToken: string | undefined;
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
 const retry = button('Retry save'); retry.hidden = true; panel.append(retry);
-type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | 'original';
+type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | OriginalChoice;
 const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
-const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }); exportMenu.element.hidden = false;
+const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }, format => originalChoiceLabel(snapshot?.draft.originals, format)); exportMenu.element.hidden = false;
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
 panel.append(linkLive, checkLive);
@@ -102,7 +103,7 @@ function updateControls() {
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
   saveState.hidden = retry.hidden; saveState.textContent = t('Unsaved changes');
-  exportMenu.update(Boolean(exportController), snapshot?.draft.original ? [...generatedFormats, 'original'] : generatedFormats);
+  exportMenu.update(Boolean(exportController), [...generatedFormats, ...originalChoices(snapshot?.draft.originals, !!snapshot?.draft.original)]);
   exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
   cancelExport.hidden = !exportController;
   const version = snapshot?.draft.published;
@@ -144,6 +145,7 @@ function apply(next: ScoreWindowSnapshot) {
     workspace?.dispose();
     workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, canvas: createScoreCanvas,
       actions: {
+        async sourceView(sourceId, expectedRevision) { const result = await request('source_view', { sourceId, expectedRevision, draftId: next.draft.id }); return result.workspace; },
         async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
         clipboard: {
@@ -172,6 +174,7 @@ function apply(next: ScoreWindowSnapshot) {
   translate(); updateControls();
 }
 function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult> {
+  if (workspace?.sourceId && (method === 'edit' || method === 'history' || method.startsWith('clipboard_'))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
   return new Promise((resolve, reject) => {
@@ -187,7 +190,7 @@ async function mutate(method: string, params: unknown) {
   try {
     const result = await request(method, params), current = snapshot!;
     const edit = result.draft.id === current.draft.id && result.workspace.document.revision === current.workspace.document.revision ? result.edit : undefined;
-    return { ...current.workspace, ...(edit ? { edit } : {}) };
+    return { ...(result.workspace.sourceId === workspace?.sourceId && result.workspace.document.revision === current.workspace.document.revision ? result.workspace : current.workspace), ...(edit ? { edit } : {}) };
   }
   finally { --mutations; }
 }
@@ -234,10 +237,11 @@ async function exportScore(format: EditorExportChoice) {
     if (controller.signal.aborted) return;
     const current = snapshot;
     let file: ScoreFile;
-    if (format === 'original') {
-      file = await readOriginalScoreFile(`/original/${encodeURIComponent(current.draft.id)}?token=${encodeURIComponent(configuration.token)}`, controller.signal);
-    } else if (format === 'midi') {
-      const response = await window.fetch(`/export/midi?token=${encodeURIComponent(configuration.token)}`, {
+    if (isOriginalChoice(format)) {
+      const fileId = originalChoiceId(format);
+      file = await readOriginalScoreFile(`/original/${encodeURIComponent(current.draft.id)}${fileId ? '/' + encodeURIComponent(fileId) : ''}?token=${encodeURIComponent(configuration.token)}`, controller.signal);
+    } else if (format === 'midi' || format === 'musicxml' && current.workspace.sources) {
+      const response = await window.fetch(`/export/${format}?token=${encodeURIComponent(configuration.token)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ draftId: current.draft.id, expectedRevision: current.workspace.document.revision }), signal: controller.signal,
       });
@@ -246,7 +250,7 @@ async function exportScore(format: EditorExportChoice) {
         if (result.state) apply(result.state);
         throw new Error(localization.format(result.error));
       }
-      file = { name: scoreFileName(scoreTitle(current.draft.title), 'midi'), format: 'midi', bytes: new Uint8Array(await response.arrayBuffer()) };
+      file = { name: scoreFileName(scoreTitle(current.draft.title), format), format, bytes: new Uint8Array(await response.arrayBuffer()) };
     } else file = await createMusicXmlScoreFile(current.workspace.document.xml, format, scoreTitle(current.draft.title), controller.signal);
     if (!controller.signal.aborted) await saveScoreFile(file);
   } catch (reason) { if (!controller.signal.aborted) showError(reason); }
@@ -328,15 +332,17 @@ reload.addEventListener('click', () => {
   workspace?.cancelDraft();
   void fileOperation(() => request('reload', { draftId: snapshot!.draft.id }));
 });
-importButton.addEventListener('click', () => { closePanel(); upload.click(); });
+importButton.addEventListener('click', () => { appendTarget = undefined; closePanel(); upload.click(); });
+appendButton.addEventListener('click', () => { if (snapshot) { appendTarget = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision }; closePanel(); upload.click(); } });
 upload.addEventListener('change', () => {
+  const target = appendTarget; appendTarget = undefined;
   const file = upload.files?.[0]; upload.value = ''; if (!file) return;
   void fileOperation(async () => {
     if (file.size > 32 * 1024 * 1024) throw new Error(t('The score file exceeds the 32 MiB limit.'));
     const controller = new window.AbortController(); importController = controller;
     try {
-      const response = await window.fetch(`/import?token=${encodeURIComponent(configuration.token)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Score-Filename': encodeURIComponent(file.name) }, body: file, signal: controller.signal,
+      const response = await window.fetch(`/${target ? 'append' : 'import'}?token=${encodeURIComponent(configuration.token)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Score-Filename': encodeURIComponent(file.name), ...(target ? { 'X-Score-Draft': target.draftId, 'X-Score-Revision': String(target.expectedRevision) } : {}) }, body: file, signal: controller.signal,
       });
       const result = await response.json() as ScoreWindowSnapshot | { error: UiMessage; state?: ScoreWindowSnapshot };
       if ('error' in result) { if (result.state) apply(result.state); throw new Error(localization.format(result.error)); }
@@ -359,7 +365,7 @@ socket.addEventListener('message', event => {
     const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result && waiter?.method !== 'clipboard_prepare' && waiter?.method !== 'clipboard_inspect') apply(reply.result);
+    if (reply.result && !reply.result.workspace?.sourceId && waiter?.method !== 'source_view' && waiter?.method !== 'clipboard_prepare' && waiter?.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);
       if (reply.error !== undefined) waiter.reject(new Error(localization.format(reply.error)));

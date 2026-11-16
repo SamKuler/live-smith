@@ -170,11 +170,15 @@ export function createInteractiveScores(options: {
           const result = await draftList(); current(scope, incarnation); return offline ? result.filter(item => owners.has(item.draftId)) : result;
         }
         const keys = method === 'scoreState' || method === 'scoreDetach' ? ['editorId'] : method === 'scoreReload' ? ['editorId', 'draftId']
-          : ['editorId', 'draftId', 'expectedRevision', ...(method === 'scoreEdit' ? ['edits'] : method === 'scoreHistory' ? ['direction'] : [])];
+          : ['editorId', 'draftId', 'expectedRevision', ...(method === 'scoreSourceView' ? ['sourceId'] : method === 'scoreEdit' ? ['edits', ...(params && typeof params === 'object' && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [])] : method === 'scoreHistory' ? ['direction', ...(params && typeof params === 'object' && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [])] : [])];
         const p = record(params, keys), owner = bound(scope, p.editorId, incarnation);
         if (method === 'scoreDetach') { bindings.delete(owner.id); return null; }
         try {
           await session(); current(scope, incarnation);
+          if (method === 'scoreSourceView') {
+            const { editorId: _editor, ...target } = p;
+            return view(owner, await owner.state.operate('source_view', target, () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); }));
+          }
           if (method === 'scoreState') return view(owner, await owner.state.operate('state', {}));
           const operation = { scoreEdit: 'edit', scoreHistory: 'history', scoreSave: 'save', scoreReload: 'reload', scoreSaveVersion: 'publish' }[method];
           if (!operation) throw invalid();
@@ -210,10 +214,16 @@ export function createInteractiveScores(options: {
     },
     async exportState(scope: ToolScoreScope, value: unknown) {
       const incarnation = frame;
-      const p = record(value, ['editorId', 'draftId', 'expectedRevision']); const owner = bound(scope, p.editorId, incarnation);
+      const portable = !!value && typeof value === 'object' && Object.hasOwn(value, 'portable');
+      const p = record(value, ['editorId', 'draftId', 'expectedRevision', ...(portable ? ['portable'] : [])]);
+      if (portable && p.portable !== true) throw invalid(); const owner = bound(scope, p.editorId, incarnation);
       await session(); current(scope, incarnation);
       const result = view(owner, await owner.state.operate('state', {}));
       if (result.draftId !== p.draftId || result.workspace.document.revision !== p.expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
+      if (portable && result.workspace.sources) {
+        const bytes = await owner.state.exportFile({ draftId: p.draftId, expectedRevision: p.expectedRevision }, 'musicxml');
+        result.workspace = { ...result.workspace, document: { ...result.workspace.document, xml: Buffer.from(bytes).toString('utf8') } };
+      }
       return result;
     },
     async exportMidi(scope: ToolScoreScope, value: unknown, signal: AbortSignal) {

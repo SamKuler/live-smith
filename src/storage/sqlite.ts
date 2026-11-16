@@ -365,7 +365,7 @@ export interface StoredRangeReader {
 }
 interface StoredWriteOptions { createOnly?: boolean; assertCurrent?(): void }
 interface StoredFilePublicationOptions extends StoredWriteOptions {
-  retain?: { source: StoredEntry; targetKey: string };
+  retain?: { source: StoredEntry; targetKey: string } | { source: StoredEntry; targetKey: string }[];
 }
 export interface StoredFileWriter {
   readonly byteLength: number;
@@ -554,7 +554,7 @@ export async function createStoredFileWriter(directory:string,expected:{expected
     publish(key,options={}) {
       if(publishing)return Promise.reject(new StorageDatabaseError());
       const normalized=keyOf(directory,key);
-      const retained = options.retain && { source: options.retain.source, targetKey: keyOf(directory, options.retain.targetKey) };
+      const retained = (Array.isArray(options.retain) ? options.retain : options.retain ? [options.retain] : []).map(ref => ({ source: ref.source, targetKey: keyOf(directory, ref.targetKey) }));
       publishing=true;
       return mutate(root,async()=>{
         const cleanup:string[]=[];
@@ -566,15 +566,15 @@ export async function createStoredFileWriter(directory:string,expected:{expected
           if(old)cleanup.push(String(old));
           cleanup.push(identity.sha256);
           await stage.publish(identity);
-          if (retained) {
-            cleanup.push(retained.source.sha256);
-            await prepareReferenceMedia(root, retained.source);
+          for (const ref of retained) {
+            cleanup.push(ref.source.sha256);
+            await prepareReferenceMedia(root, ref.source);
           }
           return await withStorageDatabase(root,db=>transaction(db,()=>{
             options.assertCurrent?.();
-            if (retained) {
-              requireReferenceSource(db, retained.source);
-              registerMedia(db, retained.targetKey, retained.source, true);
+            for (const ref of retained) {
+              requireReferenceSource(db, ref.source);
+              registerMedia(db, ref.targetKey, ref.source, true);
             }
             return registerMedia(db,normalized,identity,options.createOnly===true);
           }));
