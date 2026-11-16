@@ -11,7 +11,7 @@ import { createScoreEditor } from '../../score/editor.js';
 import { ScoreError, type ScoreDocument } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
-import { readScoreArtifact, readScoreArtifactOriginal, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact, type SaveScoreArtifactInput } from '../../storage/score-artifacts.js';
+import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact } from '../../storage/score-artifacts.js';
 
 const saveSchema = {
   type: 'object', additionalProperties: false,
@@ -81,7 +81,7 @@ export function createScoreArtifactToolset(input: {
           return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, content.offset, content.limit]) };
         }
         const revisionOf = input.revisionOf ?? args.revisionOf as string | undefined;
-        let document: ScoreDocument, label: string, original: SaveScoreArtifactInput['original'];
+        let document: ScoreDocument, label: string, revisionSource: ScoreArtifact | undefined;
         if (revisionOf) {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
           const work = { signal: input.signal, assertCurrent: current };
@@ -92,18 +92,18 @@ export function createScoreArtifactToolset(input: {
             return savedResult(source.artifact, true);
           }
           label = args.label as string ?? source.artifact.label;
-          const retained = await readScoreArtifactOriginal(input.storageDirectory, input.sessionId, revisionOf, input.signal);
-          if (retained) original = { name: retained.metadata.name, mediaType: retained.metadata.mediaType, bytes: retained.bytes };
+          revisionSource = source.artifact;
         } else {
           document = (await createScoreEditor(importScoreDocument(args.xml as string), { signal: input.signal, assertCurrent: current })).snapshot();
           label = args.label as string;
         }
         current();
         reservedId = createStorageId('score');
-        const artifact = await saveScoreArtifact(input.storageDirectory, input.sessionId, {
+        const savedInput = {
           id: reservedId, document, label, source: input.actor, projectKey: input.projectKey, signal: input.signal, assertCurrent: current,
-          ...(revisionOf ? { revisionOf } : {}), ...(original ? { original } : {}),
-        });
+        };
+        const artifact = await saveScoreArtifact(input.storageDirectory, input.sessionId,
+          revisionSource ? { ...savedInput, revisionOf: revisionSource } : savedInput);
         return savedResult(artifact);
       } catch (error) {
         const outcomeUnknown = isStorageCommitOutcomeUnknownError(error);

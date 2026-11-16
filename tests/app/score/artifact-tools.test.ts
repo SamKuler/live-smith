@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { Validator, type Schema } from '@cfworker/json-schema';
+import { strToU8, zipSync } from 'fflate';
 import { runAgentLoop } from '../../../src/agent/loop.js';
 import { createScoreArtifactToolset, scoreArtifactTools, scoreArtifactView } from '../../../src/app/score/artifact-tools.js';
 import { createSessionArtifactToolset } from '../../../src/app/session/session-artifact-tools.js';
@@ -13,6 +14,7 @@ import { createSessionToolRuntime } from '../../../src/app/tools/tool-runtime.js
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import type { ScoreEdit, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
@@ -173,6 +175,34 @@ test('MIDI revisions preserve the complete backing and exact original bytes thro
   assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id))!.bytes, Buffer.from(bytes));
   const inspected = JSON.parse((await h.inspect(id)).content);
   assert.equal(inspected.midi, undefined); assert.deepEqual(inspected.original, source.original);
+});
+
+test('authoring a new version retains a large compressed MusicXML original with bounded reads', async t => {
+  const h = await setup(t), name = 'source.mxl', mediaType = 'application/vnd.recordare.musicxml';
+  const archive = {
+    'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>'),
+    'score.musicxml': strToU8(annotatedScore),
+    'alternate.musicxml': strToU8(annotatedScore + '<!--' + 'x'.repeat(1024 * 1024) + '-->'),
+  };
+  const bytes = zipSync(archive, { level: 0 }), document = importScoreFile(bytes, name);
+  const { storageDirectory, sessionId } = h.input;
+  const source = await saveScoreArtifact(storageDirectory, sessionId, { document, label: 'Original', source: { kind: 'editor' },
+    original: { name, mediaType, bytes } });
+  const allocate = Buffer.allocUnsafe;
+  const allocations = t.mock.method(Buffer, 'allocUnsafe', (size: number) => {
+    assert.ok(size < bytes.length, 'Original verification must use bounded buffers');
+    return allocate(size);
+  });
+  const saved = await h.save({ revisionOf: source.id, expectedRevision: document.revision, edits: [pitchEdit()] });
+  assert.equal(saved.failed, undefined, saved.content);
+  const id = saved.artifacts![0]!.id;
+  const { artifact, document: revised } = await readScoreArtifact(storageDirectory, sessionId, id);
+  assert.equal(artifact.version.derivedFromId, source.id);
+  assert.deepEqual(artifact.original, source.original);
+  assert.equal(inspectScoreDocument(revised).notes.find(note => note.id === 'melody')?.midiPitch, 67);
+  await deleteStoredSessionArtifacts(storageDirectory, sessionId, { artifact: { kind: 'score', id: source.id }, scope: 'version' }, () => {});
+  allocations.mock.restore();
+  assert.deepEqual(await readScoreArtifactOriginal(storageDirectory, sessionId, id), { metadata: source.original, bytes: Buffer.from(bytes) });
 });
 
 test('foreign, deleted, archived and changed ownership reject reads or writes, and cancellation propagates', async t => {

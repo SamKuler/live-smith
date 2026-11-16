@@ -12,6 +12,8 @@ import type { ScoreDocument } from '../score/types.js';
 import { hasExactKeys } from '../tools/contracts.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
 import { isSafeStorageId, requireSafeStorageId } from './id.js';
+import { verifyStoredFile } from './file-export.js';
+import { matchesMaterialContent, retainMaterialReference } from './material-reference.js';
 import { isStorageCommitOutcomeUnknownError, requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { listSessions, persistTransientSessionInTransaction } from './sessions.js';
 import {
@@ -74,6 +76,8 @@ export interface CreateScoreDraftInput extends ScoreDraftMutation {
   original?: { name: string; bytes: Uint8Array; mediaType: string };
 }
 
+export type ScoreOriginalSource = { metadata: ScoreOriginalMetadata } & ({ bytes: Buffer } | { key: string });
+
 export interface SaveScoreDraftInput extends ScoreDraftMutation {
   document: ScoreDocument;
   expectedRevision: number;
@@ -95,21 +99,20 @@ export class ScoreDraftRevisionError extends ScoreDraftStorageError {
 
 export async function createScoreDraft(directory: string | undefined, sessionId: string, input: CreateScoreDraftInput): Promise<ScoreDraftSummary> {
   requireDirectory(directory);
-  const original = snapshotScoreOriginal(input.original);
-  if (input.toolSource !== undefined && !isScoreDraftToolSource(input.toolSource)) throw new ScoreDraftStorageError();
-  const snapshot = { ...input, document: snapshotScoreDocument(input.document),
-    ...(original ? { original: { name: original.metadata.name, mediaType: original.metadata.mediaType, bytes: original.bytes } } : {}) };
+  const { original: source, ...fields } = input;
+  const original = snapshotScoreOriginal(source);
+  if (fields.toolSource !== undefined && !isScoreDraftToolSource(fields.toolSource)) throw new ScoreDraftStorageError();
+  const snapshot = { ...fields, document: snapshotScoreDocument(fields.document), ...(original ? { original } : {}) };
   return withStorageTransaction(directory, transaction => createScoreDraftInTransaction(transaction, directory, sessionId, snapshot));
 }
 
 export async function createScoreDraftInTransaction(transaction: StorageTransactionContext, directory: string, sessionId: string,
-  input: CreateScoreDraftInput, lastPublished?: ScoreDraftPublishedVersion): Promise<ScoreDraftSummary> {
+  input: Omit<CreateScoreDraftInput, 'original'> & { original?: ScoreOriginalSource }, lastPublished?: ScoreDraftPublishedVersion): Promise<ScoreDraftSummary> {
   requireActiveStorageTransaction(transaction, directory);
-  const { id, projectKey } = input;
+  const { id, projectKey, original } = input;
   if (input.toolSource !== undefined && !isScoreDraftToolSource(input.toolSource)) throw new ScoreDraftStorageError();
   const key = draftKey(sessionId, id);
   const document = snapshotScoreDocument(input.document);
-  const original = snapshotScoreOriginal(input.original);
   const current = publicationGuard(input);
   current();
   await requireSession(directory, sessionId, true, projectKey);
@@ -119,24 +122,25 @@ export async function createScoreDraftInTransaction(transaction: StorageTransact
     if (!isDeepStrictEqual(document, existing.document) || !isDeepStrictEqual(original?.metadata, existing.summary.original) || !isDeepStrictEqual(input.toolSource, existing.summary.toolSource)) {
       throw new ScoreDraftStorageError('This score draft ID already has a different saved snapshot.');
     }
-    if (existing.summary.original) await readOriginalRecord(directory, sessionId, id, existing.summary.original);
+    if (existing.summary.original) await verifyScoreDraftOriginal(directory, existing.summary, input);
     current();
     return existing.summary;
   }
   const summary = { ...summarize(sessionId, id, document, original?.metadata), ...(input.toolSource ? { toolSource: input.toolSource } : {}), ...(lastPublished ? { lastPublished } : {}) };
   const bytes = recordBytes(summary, document);
   await persistTransientSessionInTransaction(transaction, directory, sessionId);
+  const sourceKey = originalKey(sessionId, id);
+  if (original && 'key' in original) {
+    const source = await verifyStoredFile({ storageDirectory: directory, key: original.key, ...original.metadata,
+      ...(input.signal ? { signal: input.signal } : {}), assertCurrent: current });
+    await writeStoredBytes(directory, key, bytes, { storage: 'file', createOnly: true, assertCurrent: current,
+      retain: { source, targetKey: sourceKey } });
+    return summary;
+  }
   let createdOriginal = false;
   try {
-    const sourceKey = originalKey(sessionId, id);
-    const previousOriginal = await storedEntry(directory, sourceKey);
-    if (previousOriginal) {
-      if (!original) throw new ScoreDraftStorageError('This score draft ID already owns an original file.');
-      await readOriginalRecord(directory, sessionId, id, original.metadata);
-    } else if (original) {
-      await writeStoredBytes(directory, sourceKey, original.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
-      createdOriginal = true;
-    }
+    if (original) createdOriginal = await prepareScoreOriginal(directory, sourceKey, original, input.signal, current);
+    else if (await storedEntry(directory, sourceKey)) throw new ScoreDraftStorageError('This score draft ID already owns an original file.');
     await writeStoredBytes(directory, key, bytes, { storage: 'file', createOnly: true, assertCurrent: current });
     return summary;
   } catch (error) {
@@ -144,12 +148,11 @@ export async function createScoreDraftInTransaction(transaction: StorageTransact
     // is known to have failed. Unknown outcomes retain every possible owner.
     if (createdOriginal && !isStorageCommitOutcomeUnknownError(error)) {
       try {
-        if (!await storedEntry(directory, key)) await removeStoredEntry(directory, originalKey(sessionId, id));
+        if (!await storedEntry(directory, key)) await removeStoredEntry(directory, sourceKey);
       } catch { /* Preserve the original when the owning record cannot be checked. */ }
     }
     throw error;
   }
-
 }
 
 export async function listScoreDrafts(directory: string | undefined, sessionId: string): Promise<ScoreDraftSummary[]> {
@@ -331,11 +334,14 @@ async function readDraftSummary(directory: string, sessionId: string, id: string
   } finally { await reader.close(); }
 }
 async function readOriginalRecord(directory: string, sessionId: string, id: string, metadata: ScoreOriginalMetadata): Promise<{ metadata: ScoreOriginalMetadata; bytes: Buffer }> {
-  const key = originalKey(sessionId, id), entry = await storedEntry(directory, key);
-  if (!entry || entry.byteLength !== metadata.byteLength || entry.sha256 !== metadata.sha256) {
+  const key = originalKey(sessionId, id);
+  await requireScoreDraftOriginalEntry(directory, key, metadata);
+  return { metadata: { ...metadata }, bytes: await readStoredBytes(directory, key) };
+}
+async function requireScoreDraftOriginalEntry(directory: string, key: string, metadata: ScoreOriginalMetadata) {
+  if (!matchesMaterialContent(await storedEntry(directory, key), metadata)) {
     throw new ScoreDraftStorageError('The original score file is unavailable or has different content.');
   }
-  return { metadata: { ...metadata }, bytes: await readStoredBytes(directory, key) };
 }
 
 function isPublished(value: unknown): value is ScoreDraftPublishedVersion {
@@ -372,9 +378,30 @@ export async function updateScoreDraftPublication(transaction: StorageTransactio
   await writeStoredBytes(directory, draftKey(sessionId, id), recordBytes(summary, actual.document), { storage: 'file', assertCurrent: publicationGuard(options) });
   return { summary, document: actual.document };
 }
-export async function readScoreOriginalInTransaction(transaction: StorageTransactionContext, directory: string, summary: ScoreDraftSummary) {
-  requireActiveStorageTransaction(transaction, directory);
-  return summary.original ? readOriginalRecord(directory, summary.sessionId, summary.id, summary.original) : undefined;
+/** Derive a content reference from the owner read by the draft storage path. */
+export async function scoreDraftOriginalReference(directory: string, summary: ScoreDraftSummary) {
+  if (!summary.original) return undefined;
+  const key = originalKey(summary.sessionId, summary.id);
+  await requireScoreDraftOriginalEntry(directory, key, summary.original);
+  return { key, metadata: summary.original };
+}
+
+export async function verifyScoreDraftOriginal(directory: string, summary: ScoreDraftSummary, options: ScoreDraftMutation) {
+  const original = await scoreDraftOriginalReference(directory, summary);
+  if (original) await verifyStoredFile({ storageDirectory: directory, key: original.key, ...original.metadata,
+    ...(options.signal ? { signal: options.signal } : {}), assertCurrent: publicationGuard(options) });
+}
+
+export async function prepareScoreOriginal(directory: string, key: string, original: ScoreOriginalSource, signal: AbortSignal | undefined,
+  current: () => void): Promise<boolean> {
+  const { metadata } = original;
+  if ('key' in original) return retainMaterialReference(directory, original.key, key, metadata, signal, current, current);
+  if (await storedEntry(directory, key)) {
+    await verifyStoredFile({ storageDirectory: directory, key, ...metadata, ...(signal ? { signal } : {}), assertCurrent: current });
+    return false;
+  }
+  await writeStoredBytes(directory, key, original.bytes, { storage: 'file', createOnly: true, assertCurrent: current });
+  return true;
 }
 
 function isScoreDraftToolSource(value: unknown): value is ScoreDraftToolSource {
@@ -405,7 +432,9 @@ export async function openToolMidiScoreDraft(directory: string, sessionId: strin
     if (!input.capture) return undefined;
     const toolSource: ScoreDraftToolSource = { version: 1, toolGroupId: input.toolGroupId, toolArtifactId: input.toolArtifactId,
       source: input.source, copyNumber: (latest?.toolSource!.copyNumber ?? 0) + 1 };
-    const summary = await createScoreDraftInTransaction(transaction, directory, sessionId, { ...input.capture, toolSource,
+    const { original: source, ...capture } = input.capture;
+    const original = snapshotScoreOriginal(source);
+    const summary = await createScoreDraftInTransaction(transaction, directory, sessionId, { ...capture, toolSource, ...(original ? { original } : {}),
       ...(input.projectKey ? { projectKey: input.projectKey } : {}), ...(input.signal ? { signal: input.signal } : {}),
       ...(input.assertCurrent ? { assertCurrent: input.assertCurrent } : {}) });
     return { summary, document: snapshotScoreDocument(input.capture.document) };

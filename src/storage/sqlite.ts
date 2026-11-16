@@ -363,11 +363,15 @@ export interface StoredRangeReader {
   readRange(offset: number, length: number): Promise<Buffer>;
   close(): Promise<void>;
 }
+interface StoredWriteOptions { createOnly?: boolean; assertCurrent?(): void }
+interface StoredFilePublicationOptions extends StoredWriteOptions {
+  retain?: { source: StoredEntry; targetKey: string };
+}
 export interface StoredFileWriter {
   readonly byteLength: number;
   append(bytes: Uint8Array): Promise<void>;
   readRange(offset: number, length: number): Promise<Buffer>;
-  publish(key: string, options?: { createOnly?: boolean; assertCurrent?(): void }): Promise<StoredEntry>;
+  publish(key: string, options?: StoredFilePublicationOptions): Promise<StoredEntry>;
   abort(): Promise<void>;
 }
 interface ReaderBinding { db: DatabaseSync; entry: StoredEntry; media: fs.FileHandle | undefined; validate(): void }
@@ -454,11 +458,9 @@ export async function readStoredBytes(directory:string,key:string):Promise<Buffe
   } finally {await reader.close();}
 }
 export async function readStoredText(directory:string,key:string):Promise<string> {return (await readStoredBytes(directory,key)).toString("utf8");}
-export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:{
-  createOnly?: boolean;
-  storage?: "file";
-  assertCurrent?(): void;
-} = {}):Promise<void> {
+export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:
+  (StoredFilePublicationOptions & {storage:"file"}) | (StoredWriteOptions & {storage?:never}) = {},
+):Promise<void> {
   if (options.storage === "file") {
     const writer=await createStoredFileWriter(directory,{expectedByteLength:bytes.byteLength});
     try { await writer.append(bytes); await writer.publish(key,options); } finally { await writer.abort(); }
@@ -511,6 +513,35 @@ function registerMedia(db:DatabaseSync,key:string,identity:{byteLength:number;sh
     .run(key,identity.byteLength,identity.sha256,revision,identity.sha256);
   return {key,byteLength:identity.byteLength,sha256:identity.sha256,revision};
 }
+function requireReferenceSource(db: DatabaseSync, source: StoredEntry) {
+  const saved = db.prepare("SELECT revision, byte_length, sha256, media_object FROM entries WHERE path=? AND preserved=0").get(source.key);
+  if (!saved || saved.revision !== source.revision || saved.byte_length !== source.byteLength || saved.sha256 !== source.sha256 ||
+      saved.media_object !== null && saved.media_object !== source.sha256) throw new StorageDatabaseError();
+  return saved;
+}
+async function appendStoredRanges(reader: StoredRangeReader, writer: Pick<StoredFileWriter, "append">): Promise<void> {
+  for (let offset=0; offset<reader.entry.byteLength; offset+=STORAGE_CHUNK_BYTES) {
+    await writer.append(await reader.readRange(offset, Math.min(STORAGE_CHUNK_BYTES, reader.entry.byteLength-offset)));
+  }
+  await reader.readRange(reader.entry.byteLength, 0);
+}
+async function prepareReferenceMedia(root: string, source: StoredEntry): Promise<void> {
+  const saved = await withStorageDatabase(root, db => requireReferenceSource(db, source));
+  if (saved.media_object !== null) {
+    const handle = await openMediaObject(root, source);
+    await handle.close();
+    return;
+  }
+  const reader = await openStoredRangeReader(root, source.key);
+  try {
+    if (reader.entry.revision !== source.revision) throw new StorageDatabaseError();
+    const stage = await createMediaStage(root, { expectedByteLength: source.byteLength, expectedSha256: source.sha256 });
+    try {
+      await appendStoredRanges(reader, stage);
+      await stage.publish(await stage.finish());
+    } finally { await stage.abort(); }
+  } finally { await reader.close(); }
+}
 export async function createStoredFileWriter(directory:string,expected:{expectedByteLength?:number;expectedSha256?:string}={}):Promise<StoredFileWriter> {
   await initializeSqliteStorage(directory);
   const root=await privateRoot(directory);
@@ -522,7 +553,9 @@ export async function createStoredFileWriter(directory:string,expected:{expected
     readRange(offset,length){if(publishing)return Promise.reject(new StorageDatabaseError());return stage.readRange(offset,length);},
     publish(key,options={}) {
       if(publishing)return Promise.reject(new StorageDatabaseError());
-      const normalized=keyOf(directory,key);publishing=true;
+      const normalized=keyOf(directory,key);
+      const retained = options.retain && { source: options.retain.source, targetKey: keyOf(directory, options.retain.targetKey) };
+      publishing=true;
       return mutate(root,async()=>{
         const cleanup:string[]=[];
         try {
@@ -533,8 +566,16 @@ export async function createStoredFileWriter(directory:string,expected:{expected
           if(old)cleanup.push(String(old));
           cleanup.push(identity.sha256);
           await stage.publish(identity);
+          if (retained) {
+            cleanup.push(retained.source.sha256);
+            await prepareReferenceMedia(root, retained.source);
+          }
           return await withStorageDatabase(root,db=>transaction(db,()=>{
             options.assertCurrent?.();
+            if (retained) {
+              requireReferenceSource(db, retained.source);
+              registerMedia(db, retained.targetKey, retained.source, true);
+            }
             return registerMedia(db,normalized,identity,options.createOnly===true);
           }));
         } finally {await stage.abort();await collectMedia(root,cleanup);}
@@ -543,7 +584,7 @@ export async function createStoredFileWriter(directory:string,expected:{expected
     abort(){return stage.abort();},
   };
 }
-export async function copyStoredReference(directory:string,sourceKey:string,targetKey:string,options:{createOnly?:boolean}={}):Promise<StoredEntry> {
+export async function copyStoredReference(directory:string,sourceKey:string,targetKey:string,options:{createOnly?:boolean;assertCurrent?():void}={}):Promise<StoredEntry> {
   const source=keyOf(directory,sourceKey),target=keyOf(directory,targetKey);
   const sourceStorage=await withStorageDatabase(directory,db=>db.prepare("SELECT media_object FROM entries WHERE path=? AND preserved=0").get(source));
   if(!sourceStorage)throw failure("ENOENT");
@@ -551,8 +592,7 @@ export async function copyStoredReference(directory:string,sourceKey:string,targ
     const reader=await openStoredRangeReader(directory,source);
     const writer=await createStoredFileWriter(directory,{expectedByteLength:reader.entry.byteLength,expectedSha256:reader.entry.sha256});
     try {
-      for(let offset=0;offset<reader.entry.byteLength;offset+=STORAGE_CHUNK_BYTES)await writer.append(await reader.readRange(offset,Math.min(STORAGE_CHUNK_BYTES,reader.entry.byteLength-offset)));
-      await reader.readRange(reader.entry.byteLength,0);
+      await appendStoredRanges(reader, writer);
       return await writer.publish(target,options);
     }finally{await reader.close();await writer.abort();}
   }
@@ -564,6 +604,7 @@ export async function copyStoredReference(directory:string,sourceKey:string,targ
     const handle=await openMediaObject(await privateRoot(directory),sourceEntry);await handle.close();
     const old=await withStorageDatabase(directory,db=>db.prepare("SELECT media_object FROM entries WHERE path=?").get(target)?.media_object);
     const copied=await withStorageDatabase(directory,db=>transaction(db,()=>{
+      options.assertCurrent?.();
       if(db.prepare("SELECT revision FROM entries WHERE path=? AND preserved=0").get(source)?.revision!==sourceEntry.revision)throw new StorageDatabaseError();
       return registerMedia(db,target,sourceEntry,options.createOnly===true);
     }));

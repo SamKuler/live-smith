@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isSafeStorageId } from "./id.js";
 import { isStorageCommitOutcomeUnknownError } from "./persistence.js";
-import { openVerifiedStoredStream } from "./file-export.js";
+import { verifyStoredFile } from "./file-export.js";
 import { copyStoredReference, removeStoredEntry, storedEntry, writeStoredJson } from "./sqlite.js";
 
 export interface MaterialOrigin {
@@ -54,23 +54,26 @@ export function matchesMaterialContent(actual: MaterialContentIdentity | undefin
 
 /** A caller owns the destination and serializes this copy with publication and deletion. */
 export async function retainMaterialReference(
-  directory: string, sourceKey: string, targetKey: string, expected: MaterialContentIdentity, signal: AbortSignal,
-  assertCurrent: () => Promise<void>,
-): Promise<void> {
-  // Opening a whole-file export verifies the digest in bounded chunks before
-  // any bytes are offered to its consumer.
-  const stream = await openVerifiedStoredStream({ storageDirectory: directory, key: sourceKey, ...expected, signal, assertCurrent });
-  stream.destroy();
+  directory: string, sourceKey: string, targetKey: string, expected: MaterialContentIdentity, signal: AbortSignal | undefined,
+  assertCurrent: () => void | Promise<void>, assertPublicationCurrent?: () => void,
+): Promise<boolean> {
+  const verification = { storageDirectory: directory, ...expected, ...(signal ? { signal } : {}), assertCurrent };
+  await verifyStoredFile({ ...verification, key: sourceKey });
+  if (sourceKey === targetKey) return false;
   const previous = await storedEntry(directory, targetKey);
   if (previous) {
     if (!matchesMaterialContent(previous, expected)) throw new Error("The reserved material has different content.");
-    return;
+    await verifyStoredFile({ ...verification, key: targetKey });
+    return false;
   }
-  const copied = await copyStoredReference(directory, sourceKey, targetKey, { createOnly: true });
+  const copied = await copyStoredReference(directory, sourceKey, targetKey, {
+    createOnly: true, ...(assertPublicationCurrent ? { assertCurrent: assertPublicationCurrent } : {}),
+  });
   if (!matchesMaterialContent(copied, expected)) {
     await removeStoredEntry(directory, targetKey).catch(() => {});
     throw new Error("Saved material changed while retaining it.");
   }
+  return true;
 }
 
 
