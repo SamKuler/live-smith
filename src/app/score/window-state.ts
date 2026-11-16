@@ -108,7 +108,9 @@ export async function createScoreWindowState(options: {
   let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(id);
   let savedRevision = initial?.document.revision;
   let pendingCreation: Pick<CreateScoreDraftInput, 'document' | 'original'> | undefined = initial ? undefined : { document: editor.snapshot() };
-  let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number } | undefined;
+  type PreparedGesture = ReturnType<ScoreLiveWindow['prepareGesture']>;
+  let unsavedGesture: PreparedGesture | undefined;
+  let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number; gesture?: PreparedGesture } | undefined;
 
   function editorWork(assertConnection?: () => void): ScoreEditorWork {
     return { signal: preparation.signal, assertCurrent: () => { options.assertCurrent?.(); assertConnection?.(); } };
@@ -142,7 +144,8 @@ export async function createScoreWindowState(options: {
     if (recovered.status !== 'not-published') invalidateSessionState(storageDirectory!, { sessionId, source: publicationSource });
   }
   async function persistPendingSave() {
-    const persist = () => saveScoreDraft(storageDirectory, sessionId, summary.id, { ...pendingSave!, projectKey,
+    const { document, expectedRevision, gesture } = pendingSave!;
+    const persist = () => saveScoreDraft(storageDirectory, sessionId, summary.id, { document, expectedRevision, projectKey,
       ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
     try { remember(await persist()); }
     catch (error) {
@@ -150,6 +153,7 @@ export async function createScoreWindowState(options: {
       await reconcilePublication(); remember(await persist());
     }
     pendingSave = undefined;
+    if (document.version !== 3) gesture?.accept(document);
     invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
   }
   async function save() {
@@ -163,9 +167,15 @@ export async function createScoreWindowState(options: {
       await persistPendingSave();
     }
     if (savedRevision !== editor.documentView().revision) {
-      pendingSave = { document: editor.snapshot(), expectedRevision: savedRevision! };
+      pendingSave = { document: editor.snapshot(), expectedRevision: savedRevision!,
+        ...(unsavedGesture ? { gesture: unsavedGesture } : {}) };
+      unsavedGesture = undefined;
       await persistPendingSave();
     }
+  }
+  function saveGesture(previousRevision: number, authority?: () => void) {
+    if (editor.documentView().revision !== previousRevision) unsavedGesture = editor.isProject ? undefined : live?.prepareGesture(authority);
+    return save();
   }
   function selected(params: Record<string, unknown>, revision = true) {
     if (params.draftId !== summary.id || revision && params.expectedRevision !== editor.documentView().revision) {
@@ -186,7 +196,7 @@ export async function createScoreWindowState(options: {
     const ready = await createScoreOwnerEditor(document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
     live?.stop();
-    editor = ready; summary = provisionalSummary(createStorageId('score')); savedRevision = undefined; pendingSave = undefined;
+    editor = ready; summary = provisionalSummary(createStorageId('score')); savedRevision = undefined; pendingSave = undefined; unsavedGesture = undefined;
     pendingCreation = { document: editor.snapshot(), ...(original ? { original } : {}) };
     await save();
     await live?.attach(summary.id, undefined);
@@ -194,7 +204,7 @@ export async function createScoreWindowState(options: {
   async function loadDraft(loaded: { document: ScoreOwnerDocument; summary: ScoreDraftSummary }, work: ScoreEditorWork) {
     const ready = await createScoreOwnerEditor(loaded.document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
-    editor = ready; pendingCreation = undefined; pendingSave = undefined; remember(loaded.summary); files = await draftOriginalFiles(storageDirectory, summary);
+    editor = ready; pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; remember(loaded.summary); files = await draftOriginalFiles(storageDirectory, summary);
   }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
       if (method === 'source_view') {
@@ -210,7 +220,7 @@ export async function createScoreWindowState(options: {
       let edit: ScoreWindowCommandResult['edit'];
       let favoriteId: string | undefined;
       let clipboard: ScoreWindowCommandResult['clipboard'];
-      let candidate: ScoreOwnerDocument | undefined, responseSource: string | undefined;
+      let responseSource: string | undefined;
       if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'clipboard_cut')) live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
@@ -230,7 +240,7 @@ export async function createScoreWindowState(options: {
             const input = record(params, ['draftId', 'expectedRevision', 'edits', ...viewField]); selected(input);
             const result = await editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number, work);
             if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await save(); candidate = editor.snapshot(); return;
+            await saveGesture(input.expectedRevision as number, authority); return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
             const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...viewField]); selected(input);
@@ -238,7 +248,7 @@ export async function createScoreWindowState(options: {
             if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work.sourceId).text }; return; }
             const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await save(); candidate = editor.snapshot(); return;
+            await saveGesture(input.expectedRevision as number, authority); return;
           }
           case 'clipboard_inspect': case 'clipboard_paste': {
             const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : []), ...viewField]); selected(input);
@@ -247,14 +257,19 @@ export async function createScoreWindowState(options: {
             if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.leaf(work.sourceId), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
             const result = await editor.pasteClipboard(input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await save(); candidate = editor.snapshot(); return;
+            await saveGesture(input.expectedRevision as number, authority); return;
           }
           case 'history': {
             const input = record(params, ['draftId', 'expectedRevision', 'direction', ...viewField]); selected(input);
             if (input.direction !== 'undo' && input.direction !== 'redo') throw invalid();
-            await editor[input.direction](input.expectedRevision as number, work); await save(); candidate = editor.snapshot(); return;
+            await editor[input.direction](input.expectedRevision as number, work);
+            await saveGesture(input.expectedRevision as number, authority); return;
           }
-          case 'save': { const input = record(params, ['draftId', 'expectedRevision']); selected(input); await save(); if (authority) candidate = editor.snapshot(); return; }
+          case 'save': {
+            const input = record(params, ['draftId', 'expectedRevision']); selected(input);
+            if (!authority && savedRevision !== editor.documentView().revision) live?.stop();
+            await save(); return;
+          }
           case 'publish': case 'favorite': {
             const input = record(params, ['draftId', 'expectedRevision']); selected(input); await save();
             let label = '';
@@ -307,8 +322,7 @@ export async function createScoreWindowState(options: {
           default: throw invalid();
         }
       }).then(state => {
-        if (candidate && candidate.version !== 3) live?.accepted(candidate, authority);
-        return { ...state, ...(responseSource && state.workspace.sources?.some(item => item.id === responseSource) ? { workspace: scoreWorkspaceState(editor, responseSource) } : {}), ...(live ? { live: live.view(), sequence } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}), ...(clipboard ? { clipboard } : {}) };
+        return { ...state, ...(responseSource && state.workspace.sources?.some(item => item.id === responseSource) ? { workspace: scoreWorkspaceState(editor, responseSource) } : {}), ...(edit ? { edit } : {}), ...(favoriteId ? { favoriteId } : {}), ...(clipboard ? { clipboard } : {}) };
       });
     }
   async function openCapture(capture: ScoreClipCapture, forceNew: boolean, authority?: () => void) {
@@ -347,6 +361,11 @@ export async function createScoreWindowState(options: {
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
       current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.leaf(), saved: savedRevision === editor.documentView().revision }),
+      ownsPendingSave: document => {
+        const pending = pendingSave;
+        // An exact on-disk match identifies a reserved save even before its acknowledgement.
+        return pending?.gesture?.isAuthorized() === true && isDeepStrictEqual(pending.document, document);
+      },
       changed: () => { sequence++; options.changed?.(); } });
     await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), options.initialClip);
   }
@@ -444,7 +463,7 @@ export async function createScoreWindowState(options: {
       if (closeWork) await closeWork.catch(() => {});
       if ((await listSessions(storageDirectory)).some(session => session.id === sessionId)) throw new UiMessageError(uiMessage('The owning Session still exists. Save this score before closing.'));
       closing = true; liveGeneration++; preparation.abort(); await live?.close(); await tail;
-      pendingCreation = undefined; pendingSave = undefined; savedRevision = editor.documentView().revision;
+      pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; savedRevision = editor.documentView().revision;
     },
     close(): Promise<void> {
       if (closeWork) return closeWork;

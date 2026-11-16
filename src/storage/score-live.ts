@@ -3,12 +3,13 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
-import type { ClipScoreSource } from '../score/types.js';
+import type { ScoreOwnerDocument } from '../score/project.js';
+import type { ClipScoreSource, ScoreDocument } from '../score/types.js';
 import { captureClipNote } from '../score/clip-validation.js';
 import { projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
-import { withStorageTransaction } from './persistence.js';
+import { withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 
 /** Saved identity is comparison evidence. A fresh explicit capture supplies runtime authority. */
@@ -42,6 +43,10 @@ export interface ScoreLiveRecord {
   baseline: ScoreLiveBaseline;
   pending?: ScoreLiveIntent;
   receipts: ScoreLiveReceipt[];
+}
+interface ScoreLiveDraftMutation extends ScoreDraftMutation {
+  /** A window-owned snapshot captured after save, with evidence for later saves by the same owner. */
+  acceptedDraft?: { document: ScoreDocument; ownsHead(document: ScoreDocument): boolean };
 }
 const integer: Schema = { type: 'integer', minimum: 0 };
 const identitySchema: Schema = { type: 'object', additionalProperties: false, required: ['song', 'track', 'parent', 'clip'],
@@ -98,11 +103,26 @@ async function write(directory: string, sessionId: string, draftId: string, reco
   await writeStoredBytes(directory, key(sessionId, draftId), bytes, { storage: 'file', ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
   return validate(JSON.parse(bytes.toString()));
 }
-export async function readScoreLiveRecord(directory: string, sessionId: string, draftId: string, options: ScoreDraftMutation = {}) {
+function assertAcceptedDraft(head: ScoreOwnerDocument, accepted?: ScoreLiveDraftMutation['acceptedDraft']) {
+  if (!accepted) return;
+  if (head.version === 3) throw new ScoreDraftRevisionError();
+  const { document } = accepted;
+  const owned = head.revision === document.revision ? isDeepStrictEqual(head, document)
+    : head.revision > document.revision && accepted.ownsHead(head);
+  if (!owned) throw new ScoreDraftRevisionError();
+}
+/** Inspect the accepted draft and its Live record while storage writes are serialized. */
+export function withScoreLiveRecord<T>(directory: string, sessionId: string, draftId: string, options: ScoreLiveDraftMutation,
+  inspect: (record: ScoreLiveRecord | undefined, document: ScoreOwnerDocument, transaction: StorageTransactionContext) => T | Promise<T>): Promise<T> {
   return withStorageTransaction(directory, async transaction => {
-    await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
-    return read(directory, sessionId, draftId);
+    const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
+    assertAcceptedDraft(draft.document, options.acceptedDraft);
+    const document = options.acceptedDraft?.document ?? draft.document;
+    return inspect(await read(directory, sessionId, draftId), document, transaction);
   });
+}
+export function readScoreLiveRecord(directory: string, sessionId: string, draftId: string, options: ScoreLiveDraftMutation = {}) {
+  return withScoreLiveRecord(directory, sessionId, draftId, options, record => record);
 }
 export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string; targetPartId?: string } = {}) {
   return withStorageTransaction(directory, async transaction => {
@@ -119,7 +139,7 @@ export async function captureScoreLiveBaseline(directory: string, sessionId: str
     return write(directory, sessionId, draftId, { version: 1, targetGroupId, targetPartId, baseline, receipts: [] }, options);
   });
 }
-export async function beginScoreLiveIntent(directory: string, sessionId: string, draftId: string, intent: ScoreLiveIntent, options: ScoreDraftMutation = {}) {
+export async function beginScoreLiveIntent(directory: string, sessionId: string, draftId: string, intent: ScoreLiveIntent, options: ScoreLiveDraftMutation = {}) {
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
     const record = await read(directory, sessionId, draftId);
@@ -129,12 +149,29 @@ export async function beginScoreLiveIntent(directory: string, sessionId: string,
       if (previous.digest !== intent.digest) throw new ScoreDraftRevisionError();
       return record;
     }
+    assertAcceptedDraft(draft.document, options.acceptedDraft);
+    const document = options.acceptedDraft?.document ?? draft.document;
     if (record.pending || record.receipts.some(receipt => !receipt.eventRecorded) || !isDeepStrictEqual(record.baseline, intent.baseline) ||
-      draft.document.revision !== intent.documentRevision || !isDeepStrictEqual(await projectLinkedClip(draft.document, record.targetGroupId ?? 'legacy-clip', resolveLinkedPart(draft.document, record.targetGroupId ?? 'legacy-clip', record.targetPartId)), intent.sources)) throw new ScoreDraftRevisionError();
+      intent.documentRevision < record.baseline.documentRevision || document.revision !== intent.documentRevision) throw new ScoreDraftRevisionError();
+    const groupId = record.targetGroupId ?? 'legacy-clip';
+    const partId = resolveLinkedPart(document, groupId, record.targetPartId);
+    if (!isDeepStrictEqual(await projectLinkedClip(document, groupId, partId, options.signal), intent.sources)) throw new ScoreDraftRevisionError();
     options.assertCurrent?.();
     return write(directory, sessionId, draftId, { ...record, pending: intent }, options);
   });
 }
+
+/** Serialize final draft validation and the Live setter/readback against other draft writes. */
+export async function withPendingScoreLiveIntent<T>(directory: string, sessionId: string, draftId: string, intent: ScoreLiveIntent,
+  options: ScoreLiveDraftMutation, apply: (transaction: StorageTransactionContext) => Promise<T>): Promise<T> {
+  return withScoreLiveRecord(directory, sessionId, draftId, options, (record, document, transaction) => {
+    if (document.version === 3 || document.revision !== intent.documentRevision || record?.pending?.operationId !== intent.operationId ||
+      record.pending.digest !== intent.digest || !isDeepStrictEqual(record.baseline, intent.baseline)) throw new ScoreDraftRevisionError();
+    options.assertCurrent?.();
+    return apply(transaction);
+  });
+}
+
 export async function finishScoreLiveIntent(directory: string, sessionId: string, draftId: string, intent: ScoreLiveIntent,
   result: { snapshot: ScoreClipSnapshot; sources: ClipScoreSource[] } | undefined, options: ScoreDraftMutation = {}) {
   return withStorageTransaction(directory, async transaction => {

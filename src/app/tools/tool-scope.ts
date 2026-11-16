@@ -1,6 +1,6 @@
 import { EditScopeDeniedError, resolveEditScopes, type EditScope } from "../../agent/edit-scopes.js";
 import { throwIfAborted } from "../../runtime/host.js";
-import { withStorageTransaction } from "../../storage/persistence.js";
+import { withStorageTransaction, type StorageTransactionContext } from "../../storage/persistence.js";
 import { listSessionsInTransaction, type AgentSession } from "../../storage/sessions.js";
 import { subscribeSessionEditScopesChanges, subscribeSessionEditScopesInvalidations } from "../session/session-edit-scope-events.js";
 
@@ -14,14 +14,12 @@ export function createToolScope(input: { storageDirectory: string | undefined; p
     if (!activeEditScopes) throw new EditScopeDeniedError([]);
     return activeEditScopes;
   };
-  const readEditScopes = async () => {
+  const readScopedSession = async (transaction: StorageTransactionContext) => (await listSessionsInTransaction(
+    transaction, storageDirectory, projectKey,
+  )).find((candidate) => candidate.id === session.id && !candidate.archivedAt);
+  const readEditScopes = async (transaction?: StorageTransactionContext) => {
     const generation = editScopesGeneration;
-    const current = await withStorageTransaction(
-      storageDirectory,
-      async (transaction) => (await listSessionsInTransaction(
-        transaction, storageDirectory, projectKey,
-      )).find((candidate) => candidate.id === session.id && !candidate.archivedAt),
-    );
+    const current = transaction ? await readScopedSession(transaction) : await withStorageTransaction(storageDirectory, readScopedSession);
     if (!current) throw new Error("That Session is not available in this Live Set.");
     throwIfAborted(signal);
     if (generation === editScopesGeneration) {

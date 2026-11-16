@@ -15,28 +15,29 @@ import { sessionMutationFence } from '../../../src/app/session/session-fences.js
 import { sessionMutationFenceKey } from '../../../src/app/session/session-mutation-fence.js';
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
 import { createSession, updateSession } from '../../../src/storage/sessions.js';
-import { listScoreDrafts } from '../../../src/storage/score-drafts.js';
+import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
 import { writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
 import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreEditor } from '../../../src/score/editor.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
-async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement') {
+async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement', changed?: () => void) {
   const f = scoreEditFixture(kind, [{ pitch: 60, startTime: -0.25, duration: 1.125, velocity: 87.5, muted: true, probability: 0.5, velocityDeviation: -3.5, releaseVelocity: 17.5, selected: true }]);
   const directory = await mkdtemp(join(tmpdir(), 'score-live-'));
   const session = await createSession(directory, { title: 'Score', projectKey: 'score', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const queue = new LiveMutationQueue();
   const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'score',
     live: { context: f.context, mutationQueue: queue, interaction: { target: {} } as never, track: f.track },
-    initialClip: await captureWindowScoreClip(f.context, f.clip) };
+    initialClip: await captureWindowScoreClip(f.context, f.clip), ...(changed ? { changed } : {}) };
   const state = await createScoreWindowState(options);
   t.after(async () => { await state.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
   const input = () => ({ draftId: state.snapshot().draft.id, expectedRevision: state.snapshot().workspace.document.revision });
-  const edit = (step: 'C' | 'D' | 'E', trusted = true) => state[trusted ? 'trustedOperate' : 'operate']('edit', { ...input(), edits: [{ type: 'set-pitch', noteId: inspectScoreDocument(state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }] });
+  const edit = (step: 'C' | 'D' | 'E' | 'F', trusted = true) => state[trusted ? 'trustedOperate' : 'operate']('edit', { ...input(), edits: [{ type: 'set-pitch', noteId: inspectScoreDocument(state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }] });
   const liveRecord = () => readScoreLiveRecord(directory, session.id, state.snapshot().draft.id);
   return { ...f, directory, session, queue, options, state, input, edit, liveRecord,
     enable: () => state.trustedOperate('live_enable', input()),
@@ -182,13 +183,101 @@ test('linked edits, undo, redo and notation-only commits share source diff with 
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-lyric', noteId: id, verse: '1', text: 'phrase' }] }); await h.synced(); assert.equal(h.writes(), 3);
 });
 
-test('local confirmations continue while shared Live queue is held and supersede an unstarted candidate', async t => {
-  const h = await fixture(t); await h.enable();
+test('saved gestures reach Live and settle their own revisions in admission order', async t => {
+  const pitches: number[] = [], prematureSyncs: number[] = [];
+  let h: Awaited<ReturnType<typeof fixture>>;
+  h = await fixture(t, 'arrangement', () => {
+    if (!h) return;
+    const state = h.state.snapshot();
+    if (state.live?.status === 'synced' && pitches.length < 3 && state.draft.revision > 0) prematureSyncs.push(state.draft.revision);
+  });
+  await h.enable();
+  h.setWrite(notes => { h.clipData.notes = notes; pitches.push(notes[0]!.pitch); });
   let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
   await waitForScore(() => Boolean(release));
-  const first = await h.edit('D'); assert.equal(first.saveState, 'saved'); assert.ok(first.edit?.selection.length); assert.equal(h.writes(), 0);
-  const second = await h.edit('E'); assert.equal(second.saveState, 'saved'); assert.ok(second.workspace.document.revision > first.workspace.document.revision);
-  release(); await held; await h.synced(); assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 64);
+  try {
+    for (const [index, step] of (['D', 'E', 'F'] as const).entries()) {
+      const result = await h.edit(step);
+      assert.equal(result.draft.revision, index + 1); assert.equal(result.saveState, 'saved');
+      assert.ok(result.edit?.selection.length); assert.equal(result.live?.status, 'pending'); assert.equal(h.writes(), 0);
+    }
+  } finally { release(); await held; }
+  await h.synced();
+  assert.deepEqual(pitches, [62, 64, 65]);
+  assert.deepEqual(prematureSyncs, []);
+  const saved = (await h.liveRecord())!;
+  assert.equal(saved.baseline.sourceRevision, 3); assert.equal(saved.baseline.documentRevision, 3);
+  assert.deepEqual(saved.receipts.map(({ documentRevision, status, eventRecorded }) => [documentRevision, status, eventRecorded]),
+    [[1, 'applied', true], [2, 'applied', true], [3, 'applied', true]]);
+});
+
+test('queued notation, undo and redo are evaluated against the last confirmed Live music', async t => {
+  const h = await fixture(t); await h.enable();
+  const pitches: number[] = [];
+  h.setWrite(notes => { h.clipData.notes = notes; pitches.push(notes[0]!.pitch); });
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try {
+    await h.edit('D');
+    const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+    await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-lyric', noteId, verse: '1', text: 'phrase' }] });
+    await h.edit('E');
+    await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
+    await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' });
+    assert.equal(h.writes(), 0);
+  } finally { release(); await held; }
+  await h.synced();
+  assert.deepEqual(pitches, [62, 64, 62, 64]);
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => receipt.documentRevision), [1, 3, 4, 5]);
+});
+
+for (const phase of ['before intent', 'after intent'] as const) test(`a newer draft saved by another writer ${phase} revokes the queued Link`, async t => {
+  const h = await fixture(t); await h.enable();
+  let externalSave: Promise<unknown> | undefined;
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try {
+    await h.edit('D');
+    const { draftId, expectedRevision } = h.input();
+    const editor = await createScoreEditor((await readScoreDraft(h.directory, h.session.id, draftId)).document);
+    const noteId = inspectScoreDocument(editor.documentView()).notes.find(note => note.kind === 'pitched')!.id;
+    const { document } = await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'E', octave: 4 } }], expectedRevision);
+    const saveOther = () => saveScoreDraft(h.directory, h.session.id, draftId, { expectedRevision, document, projectKey: 'score' });
+    if (phase === 'before intent') await saveOther();
+    else interceptStoredWrites(t, { afterCommit(writes) {
+      if (!externalSave && writes.some(write => write.key.includes('/live/') && JSON.parse(write.bytes.toString()).pending)) {
+        externalSave = saveOther();
+      }
+    } });
+  } finally { release(); await held; }
+  await waitForScore(() => ['synced', 'conflict', 'unconfirmed'].includes(h.state.snapshot().live!.status));
+  assert.equal(h.writes(), 0);
+  assert.equal(h.state.snapshot().live?.status, 'conflict');
+  assert.equal(h.state.snapshot().live?.linked, false);
+  if (phase === 'after intent') { assert.ok(externalSave); await externalSave; }
+  const saved = (await h.liveRecord())!;
+  assert.equal(saved.pending, undefined);
+  assert.equal(saved.baseline.documentRevision, 0);
+  assert.deepEqual(saved.receipts.map(({ documentRevision, status, eventRecorded }) => [documentRevision, status, eventRecorded]),
+    phase === 'before intent' ? [] : [[1, 'cancelled', true]]);
+  assert.equal(activeRecoveryLedgerFromEvents(await loadSessionRecoveryEvents(h.directory, h.session.id)), undefined);
+});
+
+test('scope saved after the intent still blocks the score setter', async t => {
+  const h = await fixture(t); await h.enable();
+  let scopeSave: Promise<unknown> | undefined;
+  interceptStoredWrites(t, { afterCommit(writes) {
+    if (!scopeSave && writes.some(write => write.key.includes('/live/') && JSON.parse(write.bytes.toString()).pending)) {
+      scopeSave = updateSession(h.directory, h.session.id, { editScopes: [] });
+    }
+  } });
+  await h.edit('D');
+  await waitForScore(() => ['synced', 'conflict', 'unconfirmed'].includes(h.state.snapshot().live!.status));
+  assert.ok(scopeSave); await scopeSave;
+  assert.equal(h.writes(), 0);
+  assert.equal(h.state.snapshot().live?.status, 'conflict');
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => [receipt.documentRevision, receipt.status, receipt.eventRecorded]),
+    [[1, 'cancelled', true]]);
 });
 
 test('model-held Session fence can query and edit local state without inheriting a UI grant', async t => {
@@ -204,10 +293,11 @@ test('model-held Session fence can query and edit local state without inheriting
 test('Link off cancels queued writes immediately and retains the locally accepted draft', async t => {
   const h = await fixture(t); await h.enable();
   let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
-  await waitForScore(() => Boolean(release)); await h.edit('D');
+  await waitForScore(() => Boolean(release)); await h.edit('D'); await h.edit('E');
   await h.state.trustedOperate('live_off', { draftId: h.input().draftId });
   assert.equal(h.state.snapshot().live?.linked, false); assert.equal(h.state.snapshot().saveState, 'saved');
   release(); await held; await h.state.close(); assert.equal(h.writes(), 0);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document.revision, 2);
 });
 
 for (const drift of ['scope', 'notes', 'geometry', 'set'] as const) test(`${drift} changed while queued preserves local edit and prevents setter`, async t => {
@@ -285,9 +375,14 @@ test('lost result acknowledgement rechecks the committed receipt without duplica
 test('unknown readback keeps pending when current music differs and recheck never writes', async t => {
   const h = await fixture(t); await h.enable();
   h.setWrite(notes => { h.clipData.notes = notes.map(note => ({ ...note, pitch: 65 })); });
-  await h.edit('D'); await h.settled();
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try { await h.edit('D'); await h.edit('E'); }
+  finally { release(); await held; }
+  await h.settled();
   await assert.rejects(h.state.trustedOperate('live_recheck', { draftId: h.input().draftId }));
-  assert.equal(h.writes(), 1); assert.ok((await h.liveRecord())!.pending);
+  assert.equal(h.writes(), 1); assert.equal((await h.liveRecord())!.pending?.documentRevision, 1);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document.revision, 2);
 });
 
 test('explicit reread preserves the edited draft and creates a fresh offline capture', async t => {
@@ -419,6 +514,112 @@ test('trusted Retry save submits the previously unsaved edit through the same Li
   const restore = interceptStoredWrites(t, { beforeWrite(write) { if (write.key.includes('/drafts/')) throw new Error('save failed'); } });
   await assert.rejects(h.edit('D')); restore(); assert.equal(h.writes(), 0);
   await h.state.trustedOperate('save', h.input()); await h.synced(); assert.equal(h.writes(), 1); assert.equal(h.clipData.notes[0]!.pitch, 62);
+});
+
+for (const phase of ['before commit', 'after commit'] as const) test(`an edit save retry ${phase} submits each confirmed revision once`, async t => {
+  const h = await fixture(t); await h.enable();
+  const pitches: number[] = [];
+  h.setWrite(notes => { h.clipData.notes = notes; pitches.push(notes[0]!.pitch); });
+  const restore = interceptStoredWrites(t, phase === 'before commit' ? { beforeWrite(write) {
+    if (write.key.includes('/drafts/')) throw new Error('save failed');
+  } } : { afterCommit(writes) {
+    if (writes.some(write => write.key.includes('/drafts/'))) throw new Error('lost save acknowledgement');
+  } });
+  await assert.rejects(h.edit('D'));
+  assert.equal(h.state.snapshot().saveState, 'unsaved');
+  restore();
+  const result = await h.edit('E');
+  assert.equal(result.saveState, 'saved'); assert.equal(result.draft.revision, 2);
+  await h.synced();
+  assert.deepEqual(pitches, [62, 64]);
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => receipt.documentRevision), [1, 2]);
+  const noChange = await h.state.trustedOperate('save', h.input());
+  assert.equal(noChange.live?.status, 'synced');
+  assert.deepEqual(pitches, [62, 64]);
+});
+
+for (const owner of ['local editor', 'another writer'] as const) test(`a queued gesture checks the exact head at a pending save revision from ${owner}`, async t => {
+  const h = await fixture(t); await h.enable();
+  const pitches: number[] = [];
+  h.setWrite(notes => { h.clipData.notes = notes; pitches.push(notes[0]!.pitch); });
+  let release!: () => void;
+  const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try {
+    await h.edit('D');
+    const restore = interceptStoredWrites(t, owner === 'local editor' ? { afterCommit(writes) {
+      if (writes.some(write => write.key.includes('/drafts/'))) throw new Error('lost save acknowledgement');
+    } } : { beforeWrite(write) {
+      if (write.key.includes('/drafts/')) throw new Error('save failed');
+    } });
+    await assert.rejects(h.edit('E')); restore();
+    assert.equal(h.state.snapshot().saveState, 'unsaved');
+    const { draftId } = h.input();
+    if (owner === 'another writer') {
+      const editor = await createScoreEditor((await readScoreDraft(h.directory, h.session.id, draftId)).document);
+      const noteId = inspectScoreDocument(editor.documentView()).notes.find(note => note.kind === 'pitched')!.id;
+      const { document } = await editor.apply([{ type: 'set-pitch', noteId, pitch: { step: 'F', octave: 4 } }], 1);
+      await saveScoreDraft(h.directory, h.session.id, draftId, { expectedRevision: 1, document, projectKey: 'score' });
+    }
+    assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 2);
+  } finally { release(); await held; }
+  const fenceKey = sessionMutationFenceKey(h.directory, h.session.id);
+  await waitForScore(() => !sessionMutationFence.hasQueuedOrActive(fenceKey, 'score-live'));
+  if (owner === 'another writer') {
+    assert.deepEqual(pitches, []);
+    assert.equal(h.state.snapshot().live?.status, 'conflict');
+    assert.equal(h.state.snapshot().live?.linked, false);
+    return;
+  }
+  assert.deepEqual(pitches, [62]);
+  assert.equal(h.state.snapshot().saveState, 'unsaved');
+  assert.equal(h.state.snapshot().live?.linked, true);
+  assert.equal(h.state.snapshot().live?.status, 'pending');
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => [receipt.documentRevision, receipt.eventRecorded]), [[1, true]]);
+  await h.state.trustedOperate('save', h.input()); await h.synced();
+  assert.deepEqual(pitches, [62, 64]);
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => [receipt.documentRevision, receipt.eventRecorded]), [[1, true], [2, true]]);
+  assert.equal(h.state.snapshot().live?.status, 'synced');
+});
+
+test('an edit saved on retry after Link off keeps its original authorization', async t => {
+  const h = await fixture(t); await h.enable();
+  const restore = interceptStoredWrites(t, { beforeWrite(write) { if (write.key.includes('/drafts/')) throw new Error('save failed'); } });
+  await assert.rejects(h.edit('D')); restore();
+  await h.state.trustedOperate('live_off', { draftId: h.input().draftId });
+  const edited = await h.edit('E');
+  assert.equal(edited.saveState, 'saved'); assert.equal(edited.draft.revision, 2);
+  assert.equal(edited.live?.linked, false); assert.equal(h.writes(), 0);
+  assert.deepEqual((await h.liveRecord())!.receipts, []);
+  await h.enable();
+  assert.equal(h.state.snapshot().live?.status, 'review');
+  assert.equal(h.writes(), 0);
+});
+
+test('undo matching the Clip still requires a read-only recheck of the pending intent', async t => {
+  const h = await fixture(t); await h.enable();
+  h.setWrite(() => { throw new Error('cannot confirm note write'); });
+  let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
+  await waitForScore(() => Boolean(release));
+  try {
+    await h.edit('D');
+    await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
+  } finally { release(); await held; }
+  await h.settled();
+  assert.equal(h.clipData.notes[0]!.pitch, 60);
+  const pending = (await h.liveRecord())!.pending!;
+  assert.equal(pending.documentRevision, 1);
+  await assert.rejects(h.enable(), /previous Live score operation/);
+  assert.equal(h.state.snapshot().live?.status, 'unconfirmed');
+  assert.equal(h.state.snapshot().live?.canReadSource, true);
+  assert.equal(h.state.snapshot().live?.linked, false);
+  await h.state.trustedOperate('live_recheck', { draftId: h.input().draftId });
+  const saved = (await h.liveRecord())!;
+  assert.equal(saved.pending, undefined);
+  assert.deepEqual(saved.receipts.map(receipt => [receipt.operationId, receipt.status]), [[pending.operationId, 'cancelled']]);
+  await h.enable();
+  assert.equal(h.state.snapshot().live?.status, 'synced');
+  assert.equal(h.writes(), 1);
 });
 
 for (const reopen of [false, true]) test(`pending original draft keeps its recovery target after reread${reopen ? ' and reopen' : ''}`, async t => {

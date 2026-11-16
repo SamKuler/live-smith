@@ -16,7 +16,7 @@ import { createHostAbortController, throwIfAborted } from '../../runtime/host.js
 import { createStorageId } from '../../storage/id.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
 import { listSessions } from '../../storage/sessions.js';
-import { readScoreLiveRecord, beginScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
+import { readScoreLiveRecord, withScoreLiveRecord, beginScoreLiveIntent, withPendingScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
   type ScoreLiveBaseline, type ScoreLiveRecord, type ScoreLiveIntent } from '../../storage/score-live.js';
 import type { ScoreLiveView, ScoreLiveClipChoice } from '../../ui/score-state.js';
 import { activeRecoveryLedgerFromEvents } from '../context/session-context.js';
@@ -28,6 +28,15 @@ import { preflightAgentPlan } from '../agent-request.js';
 import type { LiveMutationQueue } from '../live-mutation-queue.js';
 
 type Api = ExtensionContext<'1.0.0'>;
+type ScoreLiveGrant = { assertCurrent(): void };
+type ScoreLiveCandidate = {
+  draftId: string;
+  document: ScoreDocument;
+  targetPartId: string;
+  binding: ScoreClipBinding;
+  grant: ScoreLiveGrant;
+  assertCurrent(): void;
+};
 export interface ScoreClipCapture { binding: ScoreClipBinding; baseline: ScoreLiveBaseline; document: ScoreDocument; targetGroupId: string; targetPartId: string }
 export async function captureWindowScoreClip(context: Api, clip: MidiClip<'1.0.0'>): Promise<ScoreClipCapture> {
   const { binding, snapshot } = captureScoreClip(context, clip);
@@ -45,6 +54,7 @@ const problem = (message: string) => new UiMessageError(uiMessage(message));
 export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   storageDirectory: string; sessionId: string; projectKey: string;
   current(): { draftId: string; revision: number; document(): ScoreDocument; saved: boolean };
+  ownsPendingSave?(document: ScoreDocument): boolean;
   changed(): void;
 }) {
   const { context, storageDirectory, sessionId, projectKey } = input;
@@ -53,11 +63,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   const eventSource = Symbol('score-live');
   let track = input.track;
   let binding: ScoreClipBinding | undefined, record: ScoreLiveRecord | undefined, draftId: string | undefined;
-  let grant: { assertCurrent(): void } | undefined, closed = false, setRetired = false;
+  let grant: ScoreLiveGrant | undefined, closed = false, setRetired = false;
   let status: ScoreLiveView['status'] = 'offline', error: UiMessage | undefined;
   let preparing: AbortController | undefined;
   let preview: { token: string; revision: number; previews: AgentActionPreview[]; assertCurrent(): void } | undefined;
-  let latest: { draftId: string; document: ScoreDocument; targetPartId: string; grant: { assertCurrent(): void }; assertCurrent(): void } | undefined;
+  const queued: ScoreLiveCandidate[] = [];
   let active: { controller: AbortController; started: boolean; work: Promise<void> } | undefined;
   const choices = new Map<string, MidiClip<'1.0.0'>>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
@@ -78,7 +88,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   const notify = () => input.changed();
   function stop() {
-    grant = undefined; latest = undefined; preview = undefined; preparing?.abort();
+    grant = undefined; queued.length = 0; preview = undefined; preparing?.abort();
     if (active && !active.started) active.controller.abort();
     if (status !== 'unconfirmed' && status !== 'conflict') status = 'offline';
     notify();
@@ -97,7 +107,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   function view(): ScoreLiveView {
     const current = input.current();
     const readable = Boolean(binding && !closed && !setRetired && draftId === current.draftId);
-    return { status, linked: Boolean(grant), canChoose: Boolean(track) && !closed && !setRetired,
+    const waitingForSave = readable && grant && status === 'synced' && !current.saved;
+    return { status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: Boolean(track) && !closed && !setRetired,
       ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: readable && targetAvailable(current), canReadSource: readable } : {}),
       ...(error ? { error } : {}), ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}) };
   }
@@ -162,45 +173,80 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   function accepted(document: ScoreDocument, authority?: () => void) {
     if (!authority) { stop(); return; }
-    try { authority(); } catch { return; }
+    try { authority(); } catch { stop(); return; }
     preview = undefined;
     if (record && draftId === input.current().draftId && !targetAvailable({ draftId, revision: document.revision, document: () => document })) { stop(); return; }
     if (!grant || !binding || !record || !targetPartId || draftId !== input.current().draftId) return;
-    grant.assertCurrent();
-    latest = { draftId, document, targetPartId, grant, assertCurrent: authority };
-    if (active && !active.started) active.controller.abort();
-    status = 'pending'; error = undefined; notify(); pump();
+    try { grant.assertCurrent(); } catch { stop(); return; }
+    queued.push({ draftId, document, targetPartId, binding, grant, assertCurrent: authority });
+    status = 'pending'; error = undefined; pump();
+  }
+  function prepareGesture(authority?: () => void) {
+    const ownedDraftId = draftId, ownedGrant = grant;
+    const sameOwner = () => draftId === ownedDraftId && grant === ownedGrant;
+    return {
+      accept(document: ScoreDocument) { if (sameOwner()) accepted(document, authority); },
+      isAuthorized() {
+        if (!sameOwner() || !authority || !ownedGrant) return false;
+        try { authority(); ownedGrant.assertCurrent(); return true; }
+        catch { return false; }
+      },
+    };
   }
   function pump() {
-    if (active || !latest || closed) return;
-    const candidate = latest; latest = undefined;
+    if (active || closed) return;
+    const candidate = queued.shift();
+    if (!candidate) return;
+    const { binding: ownedBinding } = candidate;
     const controller = createHostAbortController();
     const job = { controller, started: false, uncertain: false, work: Promise.resolve() };
+    const assertCurrent = () => {
+      throwIfAborted(controller.signal); candidate.assertCurrent(); candidate.grant.assertCurrent();
+      if (context.application.song.handle.id !== songId) retireSet();
+      if (setRetired || binding !== ownedBinding || grant !== candidate.grant || candidate.draftId !== draftId || candidate.draftId !== input.current().draftId || closed) throw problem('The source Clip is no longer linked. Open it again to continue editing.');
+      readBoundScoreClip(context, ownedBinding);
+    };
+    // The saved head can advance while this candidate waits. Its exact contents must
+    // still belong to this editor, while projection uses the candidate's own snapshot.
+    const acceptedDraft = {
+      document: candidate.document,
+      ownsHead(document: ScoreDocument) {
+        if (isDeepStrictEqual(queued.at(-1)?.document, document) || input.ownsPendingSave?.(document)) return true;
+        const current = input.current();
+        return current.draftId === candidate.draftId && current.saved && current.revision === document.revision
+          && isDeepStrictEqual(current.document(), document);
+      },
+    };
+    const candidateOptions = { ...storageOptions, acceptedDraft, signal: controller.signal, assertCurrent };
+    const updateAfterCandidate = (saved: ScoreLiveRecord) => {
+      if (draftId !== candidate.draftId || binding !== ownedBinding) return;
+      record = saved; status = grant ? queued.length ? 'pending' : 'synced' : 'offline';
+      error = undefined; notify();
+    };
     active = job;
     job.work = sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory, sessionId), 'score-live', controller.signal, async () => {
-      const saved = await readScoreLiveRecord(storageDirectory, sessionId, candidate.draftId, storageOptions);
+      const saved = await readScoreLiveRecord(storageDirectory, sessionId, candidate.draftId, candidateOptions);
       if (!saved || saved.pending || saved.receipts.some(receipt => !receipt.eventRecorded)) throw problem('Check the previous Live score operation before syncing again.');
+      if (candidate.document.revision < saved.baseline.documentRevision) throw problem('The score changed. Review its current changes.');
       await recoveryAvailable();
       const currentSession = await session();
-      const ownedBinding = binding;
-      const assertCurrent = () => {
-        throwIfAborted(controller.signal); candidate.assertCurrent(); candidate.grant.assertCurrent();
-        if (context.application.song.handle.id !== songId) retireSet();
-        if (setRetired || !ownedBinding || binding !== ownedBinding || grant !== candidate.grant || candidate.draftId !== draftId || closed) throw problem('The source Clip is no longer linked. Open it again to continue editing.');
-        if (!job.started && input.current().revision !== candidate.document.revision) { controller.abort(); throwIfAborted(controller.signal); }
-        readBoundScoreClip(context, ownedBinding);
-      };
       assertCurrent();
       const candidateSources = await projectLinkedClip(candidate.document, saved.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidate.document, saved.targetGroupId ?? 'legacy-clip', candidate.targetPartId), controller.signal);
       assertCurrent();
       const action = deriveScoreClipEditAction('score-window', saved.baseline.sourceRevision, saved.baseline.sources, candidateSources);
       if (!action.changes.length) {
-        const observed = readBoundScoreClip(context, ownedBinding!);
-        if (!scoreClipSnapshotMatches(observed, saved.baseline.snapshot, saved.baseline.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
-        record = saved; status = 'synced'; notify(); return;
+        await withScoreLiveRecord(storageDirectory, sessionId, candidate.draftId, candidateOptions, current => {
+          if (!current || current.pending || current.receipts.some(receipt => !receipt.eventRecorded) ||
+            !isDeepStrictEqual(current.baseline, saved.baseline)) throw problem('Check the previous Live score operation before syncing again.');
+          assertCurrent();
+          const observed = readBoundScoreClip(context, ownedBinding);
+          if (!scoreClipSnapshotMatches(observed, current.baseline.snapshot, current.baseline.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
+          updateAfterCandidate(current);
+        });
+        return;
       }
       const plan = validateAgentPlan({ message: 'Edit linked score', actions: [action] });
-      const resolver: ScoreClipEditResolver = id => id === 'score-window' ? { binding: ownedBinding!, baseline: saved.baseline.snapshot,
+      const resolver: ScoreClipEditResolver = id => id === 'score-window' ? { binding: ownedBinding, baseline: saved.baseline.snapshot,
         sources: saved.baseline.sources, candidateSources: candidateSources, sourceRevision: saved.baseline.sourceRevision, assertCurrent } : undefined;
       const scope = createToolScope({ storageDirectory, projectKey, session: currentSession, signal: controller.signal }); scope.subscribe();
       let intent: ScoreLiveIntent | undefined, observed: ScoreClipSnapshot | undefined;
@@ -215,21 +261,24 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
             baseline: saved.baseline, sources: candidateSources };
           intent = { ...value, digest: intentDigest(value) };
           job.uncertain = true;
-          await beginScoreLiveIntent(storageDirectory, sessionId, candidate.draftId, intent, { ...storageOptions, assertCurrent });
+          await beginScoreLiveIntent(storageDirectory, sessionId, candidate.draftId, intent, candidateOptions);
           await appendSessionEvent(storageDirectory, sessionId, { kind: 'apply_requested', content: 'Sync score notes to Live.', applyOperation: { id: intent.operationId, status: 'proposed' } });
-          assertCurrent();
-          const outcome = await executeAgentPlanWithProgress(context, plan, input.interaction.target, controller.signal, bindings, (index, current) => {
-            assertCurrent(); assertEditScopesAllow(requiredEditScopesForAction(context, current, index, bindings), scope.currentEditScopes());
-            job.started = true;
-          });
+          const outcome = await withPendingScoreLiveIntent(storageDirectory, sessionId, candidate.draftId, intent, candidateOptions,
+            async transaction => {
+              await scope.readEditScopes(transaction);
+              return executeAgentPlanWithProgress(context, plan, input.interaction.target, controller.signal, bindings, (index, current) => {
+                assertCurrent(); assertEditScopesAllow(requiredEditScopesForAction(context, current, index, bindings), scope.currentEditScopes());
+                job.started = true;
+              });
+            });
           // Score setters and readback are synchronous. Cancellation after this point only stops later candidates.
           job.started = true;
           const result = outcome.scoreEdits?.[0];
           if (!result) throw problem('Live did not return a score edit result.');
           observed = result.snapshot;
           const settled = await finishScoreLiveIntent(storageDirectory, sessionId, candidate.draftId, intent, result, storageOptions);
-          await settleEvent(candidate.draftId, settled, intent.operationId); job.uncertain = false;
-          if (draftId === candidate.draftId && binding === ownedBinding) { record = await readScoreLiveRecord(storageDirectory, sessionId, candidate.draftId, storageOptions); status = grant ? latest ? 'pending' : 'synced' : 'offline'; error = undefined; notify(); }
+          const recorded = await settleEvent(candidate.draftId, settled, intent.operationId); job.uncertain = false;
+          updateAfterCandidate(recorded);
         });
       } catch (reason) {
         const cause = reason instanceof AgentPlanExecutionError ? reason.cause : reason;
@@ -248,8 +297,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       } finally { scope.close(); }
     }).catch(reason => {
       if (controller.signal.aborted && !job.started && !job.uncertain) return;
-      if (draftId === candidate.draftId) {
-        grant = undefined; latest = undefined; status = job.started || job.uncertain ? 'unconfirmed' : 'conflict';
+      if (draftId === candidate.draftId && binding === ownedBinding) {
+        grant = undefined; queued.length = 0; status = job.started || job.uncertain ? 'unconfirmed' : 'conflict';
         error = reason instanceof UiMessageError ? reason.displayMessage : reason instanceof AgentPlanExecutionError && reason.cause instanceof UiMessageError ? reason.cause.displayMessage : uiMessage('The Live score operation needs checking. Your score is saved locally.');
         notify();
       }
@@ -271,11 +320,21 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     authority();
     if (active) throw problem('Wait for the current Live score operation to finish.');
     const current = input.current();
-    if (!current.saved || !record || !binding || record.pending || record.receipts.some(receipt => !receipt.eventRecorded)) throw problem('Check the previous Live score operation before syncing again.');
+    if (!current.saved || !record || !binding) throw problem('Check the previous Live score operation before syncing again.');
+    const owned = binding;
+    const savedRecord = await readScoreLiveRecord(storageDirectory, sessionId, current.draftId, storageOptions);
+    authority();
+    if (binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
+    if (!savedRecord) throw problem('The source Clip is no longer linked. Open it again to continue editing.');
+    record = savedRecord;
+    if (status === 'unconfirmed' || savedRecord.pending || savedRecord.receipts.some(receipt => !receipt.eventRecorded)) {
+      status = 'unconfirmed'; stop();
+      throw problem('Check the previous Live score operation before syncing again.');
+    }
     if (!targetAvailable(current)) throw problem('The linked score part cannot be identified. Capture the Clip again.');
     const observed = assertBinding();
     if (!scoreClipSnapshotMatches(observed, record.baseline.snapshot, record.baseline.sources)) { status = 'conflict'; notify(); throw problem('The source Clip notes changed in Live. Reconcile the draft with Live before applying it.'); }
-    const candidateDocument = current.document(), savedRecord = record, owned = binding;
+    const candidateDocument = current.document();
     const candidateSources = await projectLinkedClip(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', resolveLinkedPart(candidateDocument, savedRecord.targetGroupId ?? 'legacy-clip', targetPartId));
     await session(); authority();
     if (record !== savedRecord || binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
@@ -338,7 +397,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     })().finally(() => { invalidateSessionState(storageDirectory, { sessionId, source: eventSource }); if (active === job) active = undefined; });
     return job.work;
   }
-  return { view, attach, choose, select, accepted, enable, confirm, recheck, stop,
+  return { view, attach, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
     refresh() { if (context.application.song.handle.id !== songId) retireSet(); },
     reusable(clip: MidiClip<'1.0.0'>) {
       if (setRetired || !draftId) return;

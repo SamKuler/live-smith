@@ -341,8 +341,8 @@ MIDI 导出等待已接纳的编辑队列，核对草稿身份和修订后取得
 保存对话框只接受受信任顶层文档。文件编辑使用草稿存储边界，Live 写入继续由独立的
 目标观察、权限和变更队列负责。
 
-`app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、最新待提交
-候选与当前 Live 操作。轨道列表只读取明确 Track 下的 Arrangement、Session Slot 和
+`app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、按保存顺序
+排队的修订快照与当前 Live 操作。轨道列表只读取明确 Track 下的 Arrangement、Session Slot 和
 Take Lane 元数据，选择后通过 `captureScoreClip` 读取完整来源。重复打开已有来源保留
 修改稿；明确重新读取建立新草稿。运行期 binding 按草稿保留，同来源新稿各自持有绑定；
 明确再次捕获优先恢复当前选中且来源身份相符的草稿，关闭重开后同样遵循这一规则。
@@ -352,16 +352,20 @@ Take Lane 元数据，选择后通过 `captureScoreClip` 读取完整来源。�
 grant 绑定当前窗口、草稿和运行期对象，
 关闭、断线、切稿、Session 失效或已观察到的 Set 切换会将其撤销。
 
-本地队列先保存已接受修订并返回 selection/cursor，再异步提交 Live 候选。Live 操作按
-Session mutation fence → activation LiveMutationQueue 顺序运行。尚未开始的旧候选可被
-新修订替换；已开始的操作独立完成读回和回执，再处理最新保存稿。`createToolScope`
-订阅范围变化，canonical preflight 在队列内重新观察，executor 在同步 setter 边界复查
-精确 binding、source revision、grant、Set 和当前范围。只有音乐 source diff 产生 Live
-写入；本地保存、发布与导出继续使用草稿生命周期。
+本地队列保存已接受的修订后提交对应的 Live 候选，并返回 selection/cursor。Live 操作按
+Session mutation fence → activation LiveMutationQueue 顺序运行。每次编辑或撤销、重做使用
+其已保存的快照与最近确认的 Live baseline 计算差量。补存时，各修订在确认保存后沿用
+原手势的连接和 grant 接纳。存储事务校验当前草稿及其保存归属，
+再确认该修订的投影。待确认保存的正文与磁盘精确一致且仍持有原授权时，排队中的先前修订
+可以继续同步。音乐差量产生一次 setter 和对应修订的回执，纯记谱修改仅检查来源。
+`createToolScope` 订阅范围变化，canonical preflight 在队列内重新观察，executor 在同步
+setter 边界复查精确 binding、source revision、grant、Set 和当前范围。撤销 Link 或遇到
+冲突会清空等待项，已开始的操作独立完成读回与结果记录。
 
 `storage/score-live.ts` 在 Score Session 根目录的 `live/<draft>.json` 保存已确认完整
 baseline、固定 pending candidate 和紧凑回执。大正文使用既有 file-backed SQLite 引用，
-草稿摘要保持有界。写前依次确认 pending 与精确 operationId 的 `apply_requested` 记录；
+草稿摘要保持有界。写前依次确认 pending 与精确 operationId 的 `apply_requested` 记录，
+在存储串行区间内复核草稿归属、pending 与已保存权限，并完成同步 setter 和读回。
 结果先在单条 Live 正文中推进 baseline、释放 pending 并记录回执，再写对应 `apply_result`。
 存储串行边界覆盖各次记录修改；跨记录提交由持久身份协调。未知结果保留未解决 Apply，
 聊天和 MCP 共用既有恢复阻挡。显式重新检查只读取新鲜且明确选择的 binding，比较固定候选
