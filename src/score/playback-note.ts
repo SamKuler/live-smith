@@ -17,9 +17,12 @@ export interface ResolvedPlaybackNote extends PlaybackNoteContext {
   velocity: number; release: number;
   authoredRelease?: number;
 }
+export const DEFAULT_SCORE_VELOCITY = 80;
+const dynamicsScale = 0.9;
+export const velocityToSoundDynamics = (velocity: number) => String(velocity / dynamicsScale);
 function dynamicValue(value: string): number | undefined {
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? Math.max(0, Math.min(127, Math.round(parsed * 0.9))) : undefined;
+  return Number.isFinite(parsed) ? Math.max(0, Math.min(127, Math.round(parsed * dynamicsScale))) : undefined;
 }
 export function playbackDynamics(value: string): number {
   const parsed = dynamicValue(value);

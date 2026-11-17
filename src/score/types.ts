@@ -118,6 +118,16 @@ export type ScoreEdit = ScoreStructureEdit | AnnotationEdit
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }
   | { type: 'set-articulation'; noteId: string; articulation: ScoreArticulation; enabled: boolean };
 
+export type ScoreArrangementEdit =
+  | { type: 'place-occurrence'; sourceId: string; at: string; laneId?: string }
+  | { type: 'move-occurrence'; occurrenceId: string; at: string }
+  | { type: 'remove-occurrence'; occurrenceId: string };
+export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit;
+
+export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
+  return edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence';
+}
+
 export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;

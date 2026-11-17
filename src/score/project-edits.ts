@@ -11,16 +11,19 @@ interface RoutedEdit {
 }
 
 /** A position or span belongs to one written occurrence. Its beat coordinates are already source-local. */
-function localEdit(edit: ScoreEdit, local: (id: string) => string): ScoreEdit {
-  const position = <T extends { partId: string }>(value: T): T => ({ ...value, partId: local(value.partId) });
+function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => string, measures: ProjectNotation['measures']): ScoreEdit {
+  const position = <T extends { partId: string }>(value: T): T => {
+    const origin = 'measureIndex' in value ? measures.local(value.partId, value.measureIndex as number) : undefined;
+    return { ...value, partId: local(value.partId, origin?.occurrence), ...(origin ? { measureIndex: origin.index } : {}) };
+  };
   switch (edit.type) {
     case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
-    case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(local) };
+    case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'insert-event': return { ...edit, position: position(edit.position) };
     case 'transform-events':
-      return { ...edit, noteIds: edit.noteIds.map(local), anchorNoteId: local(edit.anchorNoteId), target: position(edit.target),
+      return { ...edit, noteIds: edit.noteIds.map(id => local(id)), anchorNoteId: local(edit.anchorNoteId), target: position(edit.target),
         ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
     case 'insert-annotation': {
       const a = edit.annotation;
@@ -41,7 +44,7 @@ function localEdit(edit: ScoreEdit, local: (id: string) => string): ScoreEdit {
     case 'update-direction': return { ...edit, directionId: local(edit.directionId), ...(edit.position ? { position: position(edit.position) } : {}) };
     case 'delete-direction': return { ...edit, directionId: local(edit.directionId) };
     case 'move-harmony': return { ...edit, harmonyId: local(edit.harmonyId), position: position(edit.position) };
-    case 'resolve-annotation-span': return { ...edit, startEndpointId: local(edit.startEndpointId), endEndpointId: local(edit.endEndpointId), continueEndpointIds: edit.continueEndpointIds.map(local) };
+    case 'resolve-annotation-span': return { ...edit, startEndpointId: local(edit.startEndpointId), endEndpointId: local(edit.endEndpointId), continueEndpointIds: edit.continueEndpointIds.map(id => local(id)) };
     case 'delete-annotation-endpoint': return { ...edit, endpointId: local(edit.endpointId) };
     default: return { ...edit, noteId: local(edit.noteId) };
   }
@@ -138,13 +141,13 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
   function route(edit: ScoreEdit, order: number) {
     const refs: ProjectNode[] = [];
     const written = edit.type === 'transform-events' ? { ...edit, target: projection.writtenTarget(edit.target) } : edit;
-    const command = localEdit(written, id => {
-      const node = projection.resolve(id);
+    const command = localEdit(written, (id, occurrence) => {
+      const node = projection.resolve(id, occurrence ?? refs[0]?.occurrenceId);
       if (refs.length && refs[0]!.occurrenceId !== node.occurrenceId) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
       if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note');
       if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, false);
       refs.push(node); return node.localId;
-    });
+    }, projection.measures);
     const primary = refs[0]!, view = { occurrence: primary.occurrenceId, order };
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
@@ -201,7 +204,8 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
       if (visible) selection.add(visible);
     }
     const pos = entry.feedback.cursor, partId = pos && display(pos.partId);
-    if (pos && partId) cursor = { ...pos, partId };
+    const measureIndex = pos && partId ? projection.measures.display(entry.occurrence, partId, pos.measureIndex) : undefined;
+    if (pos && partId && measureIndex !== undefined) cursor = { ...pos, partId, measureIndex };
     annotationSelection = entry.feedback.annotationSelection && display(entry.feedback.annotationSelection);
     if (annotationSelection) { selection.clear(); cursor = undefined; }
   }

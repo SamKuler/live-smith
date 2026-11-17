@@ -1,3 +1,5 @@
+import { placedSourceNotation } from './project-source-tail.js';
+import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
@@ -16,12 +18,13 @@ export interface ProjectNode {
 }
 
 /** The rendered IDs and their owners are assigned together while copying written notation. */
-export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'legacy' = 'stable') {
+export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'legacy' = 'stable', legacyBody = false) {
   const nodes = new Map<string, ProjectNode>();
   const displays = new Map<string, Map<string, string>>();
   const inputs = new Map(owner.sources.map(source => {
-    const root = parseMusicXml(source.document.xml).documentElement!;
-    const { notes, view, annotations } = indexMusicXml(root.ownerDocument!);
+    const root = parseMusicXml(legacyBody ? source.document.xml : placedSourceNotation(source.document).xml).documentElement!;
+    const index = indexMusicXml(root.ownerDocument!), { notes, view, annotations } = index;
+    const clock = measureTimeline(index);
     const boundIds = new Set(source.document.bindings.map(binding => binding.noteId));
     const ties = indexScoreTies([...notes.values()].filter(note => !boundIds.has(note.view.id)));
     const sustains = new Map([...ties.groups].map(([id, group]) => [id, JSON.stringify(['note', group[0]!.view.id])]));
@@ -37,37 +40,50 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       for (const id of hosts) required.add(sustains.get(id)!);
       markingSustains.set(marking.id, required);
     }
-    return [source.id, { root, notes, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
+    return [source.id, { root, index, clock, notes, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
   }));
   const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
   const root = xml.documentElement!, list = child(root, 'part-list')!;
   appendElement(child(root, 'work')!, 'work-title', owner.title);
+  const parts: PlacedPart[] = [], writtenLanes = new Set<string>();
+  const laneIds = new Map<string, Set<string>>();
   for (const occurrence of owner.occurrences) {
-    const { root: input, notes, sustains, markingSustains } = inputs.get(occurrence.sourceId)!;
+    const { root: input, index, clock, notes, sustains, markingSustains } = inputs.get(occurrence.sourceId)!;
     // Storage IDs permit hyphens and exclude periods. The separator stays outside the encoded occurrence.
     const prefix = (idStyle === 'stable' ? occurrence.id.replaceAll('-', '.') : occurrence.id) + '-';
+    const lane = occurrence.laneId ?? occurrence.id;
+    const lanePrefix = (idStyle === 'stable' ? lane.replaceAll('-', '.') : lane) + '-';
+    const listElements = childElements(child(input, 'part-list')!);
+    const declarations = new Set(listElements.flatMap(declaration => [declaration, ...Array.from(declaration.getElementsByTagName('*'))])
+      .flatMap(element => element.hasAttribute('id') ? [element.getAttribute('id')!] : []));
+    const prefixFor = (id: string) => (declarations.has(id) ? lanePrefix : prefix) + id;
     const ids = new Map<string, string>();
     displays.set(occurrence.id, ids);
 
-    for (const element of [...childElements(child(input, 'part-list')!), ...childElements(input, 'part')]) {
+    for (const element of [...listElements, ...childElements(input, 'part')]) {
       const copy = xml.importNode(element, true);
       for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
         for (const attribute of Array.from(node.attributes)) {
-          if (attribute.localName === 'href' && attribute.value.startsWith('#')) attribute.value = '#' + prefix + attribute.value.slice(1);
-          if (attribute.name === 'startid' || attribute.name === 'endid') attribute.value = prefix + attribute.value;
+          if (attribute.localName === 'href' && attribute.value.startsWith('#')) attribute.value = '#' + prefixFor(attribute.value.slice(1));
+          if (attribute.name === 'startid' || attribute.name === 'endid') attribute.value = prefixFor(attribute.value);
         }
         const id = node.getAttribute('id');
         if (id) {
-          const display = prefix + id;
+          const display = prefixFor(id);
+          if (declarations.has(id)) { const owners = laneIds.get(display) ?? new Set(); owners.add(occurrence.id); laneIds.set(display, owners); }
           ids.set(id, display);
           const note = notes.get(id);
-          nodes.set(display, { occurrenceId: occurrence.id, sourceId: occurrence.sourceId, localId: id, sustainId: sustains.get(id), markingSustains: markingSustains.get(id), ...(note ? { pitchContext: { transpose: note.transpose, tuning: note.tuning } } : {}) });
+          if (!nodes.has(display)) nodes.set(display, { occurrenceId: occurrence.id, sourceId: occurrence.sourceId, localId: id, sustainId: sustains.get(id), markingSustains: markingSustains.get(id), ...(note ? { pitchContext: { transpose: note.transpose, tuning: note.tuning } } : {}) });
           node.setAttribute('id', display);
         }
       }
-      (element.localName === 'part' ? root : list).appendChild(copy);
+      if (!writtenLanes.has(lane)) (element.localName === 'part' ? root : list).appendChild(copy);
+      if (element.localName === 'part') parts.push({ occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0') });
     }
+    writtenLanes.add(lane);
   }
+  const reference = inputs.get(owner.sources[0]!.id)!;
+  const measures = placeProjectMeasures(parts, legacyBody, { measures: reference.index.measures, clock: reference.clock });
   const view: ScoreDocumentView = { format: 'musicxml', version: 1, revision: owner.revision, xml: serializeMusicXml(xml) };
   let clock: MeasureTimeline | undefined;
   function writtenTarget(target: ScoreTransformTarget): ScoreTransformTarget {
@@ -79,11 +95,11 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, writtenTarget, displayId: (occurrence: string, id: string) => displays.get(occurrence)?.get(id),
-    resolve(id: string): ProjectNode {
+  return { view, sources, writtenTarget, measures, displayId: (occurrence: string, id: string) => displays.get(occurrence)?.get(id),
+    resolve(id: string, occurrence?: string): ProjectNode {
       const node = nodes.get(id);
       if (!node) throw new ScoreError('invalid-edit', 'Choose an item in the current full score.');
-      return node;
+      return occurrence && laneIds.get(id)?.has(occurrence) ? { ...node, occurrenceId: occurrence } : node;
     } };
 }
 

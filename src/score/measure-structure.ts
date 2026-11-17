@@ -24,7 +24,7 @@ function connect(left:Element,right:Element) {
 }
 
 /** Split a bar at ordered local boundaries, retaining source and continuation identities. */
-function splitMeasureAtCuts(newId:()=>string,document:Document,measure:IndexedScoreMeasure,cuts:readonly Fraction[],notes:Map<Element,IndexedScoreNote>,next:IndexedScoreMeasure|undefined,aligned=false,labels?:Set<string|null>):MeasureSegment[] {
+export function splitMeasureAtCuts(newId:()=>string,document:Document,measure:IndexedScoreMeasure,cuts:readonly Fraction[],notes:Map<Element,IndexedScoreNote>,next:IndexedScoreMeasure|undefined,aligned=false,labels?:Set<string|null>):MeasureSegment[] {
   if(next)restoreInheritedDivisions(next);
   const divisions=measureDivisions(measure,cuts);normalizeMeasureDivisions(measure,divisions);
   const body=measure.element.parentNode as Element, targets:Element[]=[measure.element], offsets=[new Fraction(0),...cuts], segments:MeasureSegment[]=[];

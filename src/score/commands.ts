@@ -2,7 +2,7 @@ import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, type ScoreEdit } from './types.js';
+import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -19,7 +19,10 @@ const duration: Schema = { type: 'object', additionalProperties: false, required
 const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
-const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'place-occurrence': { sourceId: noteId, at: rational, laneId: noteId },
+  'move-occurrence': { occurrenceId: noteId, at: rational },
+  'remove-occurrence': { occurrenceId: noteId },
   'insert-measures': { partId: noteId, staff: { type: 'integer', minimum: 1 }, voice: noteId, beforeMeasureIndex: { type: 'integer', minimum: 0, description: 'Reference-part boundary; omit to append at the complete score end.' }, count: { type: 'integer', minimum: 1, maximum: 4096 }, durationBeats: rational },
   'delete-part': { partId: noteId },
   'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
@@ -52,16 +55,23 @@ const fields: Record<Exclude<ScoreEdit['type'], AnnotationEdit['type']>, Record<
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'place-occurrence' && name === 'laneId') && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
   }))] },
 };
 const validator = new Validator(SCORE_EDITS_SCHEMA);
 
-export function parseScoreEdits(value: unknown): ScoreEdit[] {
+export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
   let captured: unknown;
   try { captured = cloneJsonValue(value); }
   catch { throw new ScoreError('invalid-edit', 'Choose a valid score edit.'); }
   if (!validator.validate(captured).valid) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
-  return captured as ScoreEdit[];
+  return captured as ScoreOwnerEdit[];
+}
+
+export function parseScoreEdits(value: unknown): ScoreEdit[] {
+  return parseScoreOwnerEdits(value).map(edit => {
+    if (isArrangementEdit(edit)) throw new ScoreError('invalid-edit', 'Choose a score project to arrange occurrences.');
+    return edit;
+  });
 }

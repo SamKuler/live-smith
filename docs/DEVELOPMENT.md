@@ -193,9 +193,11 @@ await editor.saveVersion(state.workspace.document.revision);
 
 多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
 
+`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
+
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
 `getSourceView`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
-编辑采用 `ScoreEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
+编辑采用 `ScoreOwnerEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
 `redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
 `set-part-name` 与 `set-part-abbreviation` 使用分部 ID 编辑普通文字，后者接受 `null` 删除缩写；
 目标存在全局格式化显示时，设置 `resetDisplay: true` 可移除该字段的显示覆盖。

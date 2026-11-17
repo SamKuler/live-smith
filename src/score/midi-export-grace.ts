@@ -129,6 +129,18 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
 /** Grace timing works in score beats before one shared make-time transformation. */
 export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
   const { insertions, made } = prepareGraceTiming(notes, signal);
+  const map = makeTimeClock(insertions);
+  for (const note of notes) {
+    if (made.has(note)) {
+      // Made-time notes occupy the inserted interval and exclude its own shift.
+      const at = made.get(note)!, shift = map(at, true).sub(at);
+      note.start = note.start.add(shift); note.end = note.end.add(shift);
+    } else { note.start = map(note.start); note.end = map(note.end, true); }
+  }
+  return map;
+}
+
+export function makeTimeClock(insertions: readonly Insertion[]) {
   const shifts: Fraction[] = [new Fraction(0)];
   for (const insertion of insertions) shifts.push(shifts.at(-1)!.add(insertion.duration));
   const shiftAt = (at: Fraction, endpoint = false): Fraction => {
@@ -139,13 +151,5 @@ export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at
     }
     return shifts[low]!;
   };
-  const map = (at: Fraction, endpoint = false): Fraction => at.add(shiftAt(at, endpoint));
-  for (const note of notes) {
-    if (made.has(note)) {
-      // Made-time notes occupy the inserted interval and exclude its own shift.
-      const shift = shiftAt(made.get(note)!, true);
-      note.start = note.start.add(shift); note.end = note.end.add(shift);
-    } else { note.start = map(note.start); note.end = map(note.end, true); }
-  }
-  return map;
+  return (at: Fraction, endpoint = false): Fraction => at.add(shiftAt(at, endpoint));
 }

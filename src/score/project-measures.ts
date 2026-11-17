@@ -1,0 +1,168 @@
+import { repeatWrittenControls } from './project-written-controls.js';
+import Fraction from 'fraction.js';
+import type { Element } from '@xmldom/xmldom';
+import type { IndexedScoreMeasure } from './index.js';
+import { declarationCopy, measureDeclarations, completeMeterDuration } from './measure-declarations.js';
+import { measureKey, type MeasureTimeline } from './measure-timeline.js';
+import { decimalText } from './rhythm-time.js';
+import { movement, setInitialDivisions } from './rhythm-xml.js';
+import { appendElement, childElements } from './xml.js';
+import { ScoreError } from './types.js';
+
+export interface PlacedPart {
+  occurrence: string;
+  element: Element;
+  measures: IndexedScoreMeasure[];
+  clock: MeasureTimeline;
+  at: Fraction;
+}
+
+function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, controlling: boolean, opening: IndexedScoreMeasure[] | undefined, barline: boolean) {
+  const gap = appendElement(part, 'measure'); gap.setAttribute('number', ''); gap.setAttribute('implicit', 'yes');
+  if (!controlling) gap.setAttribute('non-controlling', 'yes');
+  const divisions = new Fraction(duration.d);
+  setInitialDivisions(gap, divisions);
+  if (opening) {
+    const attributes = childElements(gap, 'attributes')[0]!;
+    for (const value of measureDeclarations(opening, 0, true).values.values()) {
+      if (['time', 'staves', 'clef', 'staff-details'].includes(value.localName!)) attributes.appendChild(declarationCopy(value));
+    }
+  }
+  movement(gap, null, new Fraction(0), duration, divisions);
+  appendElement(appendElement(gap, 'attributes'), 'divisions', decimalText(after.divisions));
+  appendElement(appendElement(gap, 'barline'), 'bar-style', barline ? 'regular' : 'none');
+}
+
+/** Use the conductor's written bars through its ending, then continue its last complete meter. */
+function gapBarlines(reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }, parts: PlacedPart[], end: Fraction) {
+  const firstPart = reference.measures[0]?.partId, measures = reference.measures.filter(m => m.partId === firstPart);
+  if (!measures.length) return [];
+  const meters = new Set(parts.flatMap(part => part.measures.map(m => JSON.stringify(m.meterGroups))));
+  const final = measureDeclarations(measures, measures.length).time(1), period = completeMeterDuration(final);
+  if (meters.size !== 1 || !period || period.compare(0) <= 0) return [];
+  const times = new Map<string, Fraction>();
+  for (const measure of measures) {
+    const at = reference.clock.start(measure); times.set(at.toFraction(), at);
+  }
+  const last = measures.at(-1)!, tail = reference.clock.start(last).add(last.span);
+  if (end.sub(tail).div(period).compare(4096) > 0) throw new ScoreError('invalid-edit', 'The arrangement exceeds 4096 additional written bars.');
+  for (let at = tail; at.compare(end) <= 0; at = at.add(period)) times.set(at.toFraction(), at);
+  return [...times.values()].sort((a,b) => a.compare(b));
+}
+
+function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof measureDeclarations>, previous: ReturnType<typeof measureDeclarations>) {
+  for (const entry of childElements(measure)) {
+    if (['note', 'forward', 'backup'].includes(entry.localName!)) break;
+    if (entry.localName !== 'attributes') continue;
+    for (const time of childElements(entry, 'time')) {
+      const staff = Number(time.getAttribute('number') ?? 1), from = previous.time(staff), to = initial.time(staff);
+      if (from && to && declarationCopy(from).isEqualNode(declarationCopy(to))) time.setAttribute('print-object', 'no');
+    }
+  }
+}
+
+/** At a new take the source re-enters with its own initial staff and reading context. */
+function reenter(measure: Element, source: IndexedScoreMeasure[]) {
+  const initial = measureDeclarations(source, 0, true), end = measureDeclarations(source, source.length);
+  suppressRepeatedMeter(measure, initial, end);
+  const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
+  appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
+  for (const key of new Set([...end.values.keys(), ...initial.values.keys()])) {
+    const before = end.values.get(key), after = initial.values.get(key);
+    if (!before || after) continue;
+    const kind = before.localName!, reset = appendElement(attrs, kind);
+    if (before.hasAttribute('number')) reset.setAttribute('number', before.getAttribute('number')!);
+    switch (kind) {
+      case 'key': appendElement(reset, 'fifths', '0'); break;
+      case 'time': appendElement(reset, 'senza-misura'); break;
+      case 'staves': reset.textContent = '1'; break;
+      case 'clef': appendElement(reset, 'sign', 'G'); appendElement(reset, 'line', '2'); break;
+      case 'transpose': appendElement(reset, 'diatonic', '0'); appendElement(reset, 'chromatic', '0'); break;
+      case 'staff-details': appendElement(reset, 'staff-type', 'regular'); appendElement(reset, 'staff-lines', '5'); break;
+    }
+  }
+  const order = ['divisions', 'key', 'time', 'staves', 'clef', 'staff-details', 'transpose'];
+  for (const value of childElements(attrs).sort((a,b) => order.indexOf(a.localName!) - order.indexOf(b.localName!))) attrs.appendChild(value);
+  measure.insertBefore(attrs, childElements(measure).find(value => !['print', 'bookmark', 'link'].includes(value.localName!)) ?? null);
+}
+
+/** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
+export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }) {
+  const local = new Map<string, { occurrence: string; index: number }>(), display = new Map<string, number>();
+  const lanes = new Map<string, PlacedPart[]>();
+  for (const part of parts) {
+    const id = part.element.getAttribute('id')!, lane = lanes.get(id) ?? [];
+    lane.push(part); lanes.set(id, lane);
+  }
+  const common = new Set<string>();
+  for (const [i, lane] of [...lanes.values()].entries()) {
+    const anchors = new Set<string>(), multiple = new Set<string>();
+    for (const part of lane) for (const m of part.measures) if (m.element.getAttribute('non-controlling') !== 'yes') {
+      const at = part.at.add(part.clock.start(m)).toFraction();
+      if (anchors.has(at)) multiple.add(at); anchors.add(at);
+    }
+    for (const point of multiple) anchors.delete(point);
+    if (!i) for (const point of anchors) common.add(point);
+    else for (const point of common) if (!anchors.has(point)) common.delete(point);
+  }
+  const longest = parts.reduce<MeasureTimeline | undefined>((clock, part) => !clock || part.clock.groups.length > clock.groups.length ? part.clock : clock, undefined);
+  const unchanged = legacyBody || lanes.size === parts.length && parts.every(part => part.at.equals(0) && part.clock.groups.every((group, i) => {
+    const matching = longest!.groups[i]!;
+    return matching.start.equals(group.start) && matching.end.equals(group.end);
+  }));
+  const scoreEnd = parts.reduce((end, item) => {
+    const finish = item.at.add(item.clock.scoreEnd); return end.compare(finish) < 0 ? finish : end;
+  }, new Fraction(0));
+  const grid = unchanged ? [] : gapBarlines(reference, parts, scoreEnd);
+  const gridKeys = new Set(grid.map(at => at.toFraction()));
+  const nativeMeasures = new Map(parts.map(part => [part, childElements(part.element, 'measure')]));
+  for (const [id, lane] of lanes) {
+    const destination = lane[0]!.element;
+    let cursor = new Fraction(0), previousEnd = cursor, column = 0;
+    let gridIndex = 0;
+    function fill(until: Fraction, next: IndexedScoreMeasure, opening?: IndexedScoreMeasure[]) {
+      while (gridIndex < grid.length && grid[gridIndex]!.compare(cursor) <= 0) gridIndex++;
+      while (cursor.compare(until) < 0) {
+        const line = grid[gridIndex], boundary = line && line.compare(until) <= 0 ? line : until;
+        spacer(destination, next, boundary.sub(cursor), !column || common.has(cursor.toFraction()), !column ? opening : undefined, gridKeys.has(boundary.toFraction()) || boundary.equals(scoreEnd));
+        column++; cursor = boundary;
+        if (line?.equals(boundary)) gridIndex++;
+      }
+    }
+    for (const [ordinal, part] of lane.sort((a,b) => a.at.compare(b.at)).entries()) {
+      if (ordinal && part.at.compare(previousEnd) < 0) throw new ScoreError('invalid-edit', 'These occurrences overlap on one staff. Choose another beat or a separate staff.');
+      previousEnd = part.at.add(part.clock.scoreEnd);
+      const copies = nativeMeasures.get(part)!;
+      if (ordinal) repeatWrittenControls(part, copies[0]!, nativeMeasures.get(lane[ordinal-1]!)!.at(-1)!, copies);
+      for (const source of part.measures) {
+        const copy = copies[source.measureIndex]!, start = part.at.add(part.clock.start(source));
+        if (!unchanged) {
+          if (start.compare(cursor) > 0) {
+            const opening = !column && !source.measureIndex;
+            fill(start, source, part.measures);
+            if (opening) {
+              const declarations = measureDeclarations(part.measures, 0, true);
+              suppressRepeatedMeter(copy, declarations, declarations);
+            }
+          }
+          if (ordinal && !source.measureIndex) reenter(copy, part.measures);
+          if (column && !common.has(start.toFraction())) copy.setAttribute('non-controlling', 'yes');
+          else if (!column) copy.removeAttribute('non-controlling');
+          destination.appendChild(copy);
+        }
+        display.set(JSON.stringify([part.occurrence, id, source.measureIndex]), column);
+        local.set(measureKey(id, column++), { occurrence: part.occurrence, index: source.measureIndex });
+        cursor = start.add(source.span);
+      }
+    }
+    if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, lane.at(-1)!.measures.at(-1)!);
+  }
+  return {
+    local(part: string, index: number) {
+      const result = local.get(measureKey(part, index));
+      if (!result) throw new ScoreError('invalid-edit', 'Choose a measure within the score occurrence.');
+      return result;
+    },
+    display: (occurrence: string, part: string, index: number) => display.get(JSON.stringify([occurrence, part, index])),
+  };
+}

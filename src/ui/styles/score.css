@@ -67,6 +67,22 @@
   max-width: 100%;
 }
 
+.score-arrangement label { max-width: 100%; min-width: 0; }
+.score-arrangement select[name='score-occurrence'] {
+  width: auto;
+  min-width: 0;
+  max-width: min(30em, 72vw);
+  text-overflow: ellipsis;
+}
+.score-arrangement-repeat { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }
+.score-arrangement input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--color-accent);
+}
+
 .score-note-properties input[name='cursor-beat'] {
   font-variant-numeric: tabular-nums;
 }

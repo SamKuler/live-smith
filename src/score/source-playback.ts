@@ -53,8 +53,17 @@ export function authorMidiEvent(event: MidiEvent, id: string): MidiPerformanceEv
   return { ...base, kind: 'meta', metaType, dataBase64: bytes.toString('base64') };
 }
 
+export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | undefined {
+  const event = value.event;
+  if (event.kind === 'meta' && event.metaType === 0x51) return { ...value, event: authorMidiEvent({ type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, event.id) };
+  if (event.kind !== 'channel') return undefined;
+  const kind = event.status & 0xf0;
+  const data = kind === 0xc0 || kind === 0xd0 ? [0] : kind === 0xe0 ? [0, 64] : kind === 0xb0 && [0, 32, 7, 10, 64, 66, 67].includes(event.data[0]!) ? [event.data[0]!, event.data[0] === 7 ? 100 : event.data[0] === 10 ? 64 : 0] : undefined;
+  return data ? { ...value, event: { ...event, data } } : undefined;
+}
+
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocumentV2, xml: XmlPlayback, signal?: AbortSignal): Promise<PlaybackTrack> {
+export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocumentV2, xml: Pick<XmlPlayback, 'index' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal): Promise<PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
@@ -67,14 +76,6 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
   }
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
-  const initialState = (value: PlaybackEvent): PlaybackEvent | undefined => {
-    const event = value.event;
-    if (event.kind === 'meta' && event.metaType === 0x51) return { ...value, event: authorMidiEvent({ type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, event.id) };
-    if (event.kind !== 'channel') return undefined;
-    const kind = event.status & 0xf0;
-    const data = kind === 0xc0 || kind === 0xd0 ? [0] : kind === 0xe0 ? [0, 64] : kind === 0xb0 && [0, 32, 7, 10, 64, 66, 67].includes(event.data[0]!) ? [event.data[0]!, event.data[0] === 7 ? 100 : event.data[0] === 10 ? 64 : 0] : undefined;
-    return data ? { ...value, event: { ...event, data } } : undefined;
-  };
   const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
   let count = 0;
   const checkpoint = async () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); if (count % 256 === 0) await yieldToHost(signal); };
@@ -99,7 +100,7 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
       const immediate = new Set(chronological.filter(value => value.at.equals(run.start)).map(value => playbackStateKey(value.event, value.port)));
       for (const [key, prior] of state) {
         if (immediate.has(key)) continue;
-        const target = wanted.get(key) ?? initialState(prior);
+        const target = wanted.get(key) ?? initialPlaybackState(prior);
         if (!target) {
           if (!wanted.has(key)) throw new ScoreError('unsupported-musicxml', uiMessage('Source {source}, beat {beat}: a playback jump cannot restore MIDI state {field}.', { source: track.id, beat: run.start.toFraction(), field: key }));
         } else if (JSON.stringify(target.event.kind === 'channel' ? target.event.data : target.event.dataBase64) !== JSON.stringify(prior.event.kind === 'channel' ? prior.event.data : prior.event.dataBase64)) {

@@ -7,10 +7,11 @@ export interface ScoreWorkspaceState {
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
+  occurrences?: { id: string; sourceId: string; at: string; laneId?: string }[];
   sources?: { id: string; title: string }[];
 }
 
-export function scoreWorkspaceState(editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & { readonly projectSources?: ScoreWorkspaceState['sources'] }, sourceId?: string): ScoreWorkspaceState {
+export function scoreWorkspaceState(editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & { readonly projectSources?: ScoreWorkspaceState['sources']; readonly occurrences?: ScoreWorkspaceState['occurrences'] }, sourceId?: string): ScoreWorkspaceState {
   const sources = editor.projectSources;
-  return { ...(sources ? { sources } : {}), ...(sourceId ? { sourceId } : {}), document: editor.documentView(sourceId), canUndo: editor.canUndo, canRedo: editor.canRedo };
+  return { ...(sources ? { sources, ...(editor.occurrences ? { occurrences: editor.occurrences } : {}) } : {}), ...(sourceId ? { sourceId } : {}), document: editor.documentView(sourceId), canUndo: editor.canUndo, canRedo: editor.canRedo };
 }

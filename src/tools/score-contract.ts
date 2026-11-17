@@ -1,5 +1,5 @@
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
-import type { ScoreEdit, ScoreEditFeedback } from '../score/types.js';
+import type { ScoreOwnerEdit, ScoreEditFeedback } from '../score/types.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 
 export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
@@ -22,7 +22,7 @@ export interface ToolScoreEditor {
   getState(): ToolScoreState;
   onStateChange(listener: (state: ToolScoreState) => void): () => void;
   getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
-  edit(edits: readonly ScoreEdit[], expectedRevision: number, sourceId?: string): Promise<ToolScoreUpdate>;
+  edit(edits: readonly ScoreOwnerEdit[], expectedRevision: number, sourceId?: string): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;

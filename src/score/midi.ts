@@ -23,9 +23,7 @@ function trackName(state: MidiPerformanceState, trackId: string): string {
   catch { return new TextDecoder('latin1').decode(bytes); }
 }
 
-/** A score projection owns stable segment identities; its performance retains the original event timeline. */
-export async function importMidiScore(bytes: Uint8Array, options: { title: string; grid?: StaffScoreGrid; signal?: AbortSignal }): Promise<ImportedMidiScore> {
-  const performance = parseMidiPerformance(bytes, options);
+export function midiNotationInputs(performance: MidiPerformanceState) {
   const notes = performanceNotes(performance);
   const timing: MidiNotationTiming = { ticksPerQuarterNote: performance.ticksPerQuarterNote, timeSignatures: [] };
   let endTick = 0;
@@ -40,6 +38,13 @@ export async function importMidiScore(bytes: Uint8Array, options: { title: strin
   const groups = performance.tracks.flatMap((track, sourceTrackIndex) => [...new Set(notes.filter(note => note.trackId === track.id).map(note => note.channel))]
     .map(channel => ({ trackId: track.id, sourceTrackIndex, channel, notes: notes.filter(note => note.trackId === track.id && note.channel === channel) })));
   if (!groups.length) groups.push({ trackId: performance.tracks[0]!.id, sourceTrackIndex: 0, channel: 1, notes: [] });
+  return { groups, endTick, timing };
+}
+
+/** A score projection owns stable segment identities; its performance retains the original event timeline. */
+export async function importMidiScore(bytes: Uint8Array, options: { title: string; grid?: StaffScoreGrid; signal?: AbortSignal }): Promise<ImportedMidiScore> {
+  const performance = parseMidiPerformance(bytes, options);
+  const { groups, endTick, timing } = midiNotationInputs(performance);
   const bindings: ScoreProjectionBinding[] = [], parts: MidiScoreBacking['parts'] = [];
   let document: ReturnType<typeof parseMusicXml> | undefined, quantized = false;
   for (const [index, group] of groups.entries()) {

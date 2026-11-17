@@ -3,6 +3,7 @@ import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
 import type { IndexedScoreNote } from './index.js';
 import type { Instrument, SourceEvent, TimedEvent } from './midi-export.js';
+import { DEFAULT_SCORE_VELOCITY } from './playback-note.js';
 import { child } from './xml.js';
 import { ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -30,7 +31,7 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
   applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal: AbortSignal | undefined, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Promise<SourceTimeline> {
   const current = new Map(declarations.map(value => [value.id, value]));
   const resolved = new Map<string, SourceNoteState>(), controls: SourceEvent[] = [];
-  let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: 80, sequence: -1 };
+  let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: DEFAULT_SCORE_VELOCITY, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
   const applicable = events.filter(applies);
   const ordered = notes.map(note => ({ note, ...notePosition(note) })).sort((a, b) => a.at.compare(b.at)||a.intervalIndex-b.intervalIndex);

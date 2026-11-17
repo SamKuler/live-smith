@@ -7,7 +7,7 @@ import { createScoreEditor } from '../../../src/score/editor.js';
 import { indexMusicXml } from '../../../src/score/index.js';
 import { measureDeclarations } from '../../../src/score/measure-declarations.js';
 import { childElements, parseMusicXml } from '../../../src/score/xml.js';
-import type { ScoreDocument, ScoreEdit, ScorePosition } from '../../../src/score/types.js';
+import type { ScoreDocument, ScoreOwnerEdit, ScoreEdit, ScorePosition } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { createScoreWorkspace, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -17,7 +17,7 @@ const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'],
 async function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
-  const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreEdit[]; revision: number }[] = [];
+  const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreOwnerEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;

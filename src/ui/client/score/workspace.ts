@@ -15,7 +15,7 @@ import type { ScoreClipboardInspection } from '../../../score/clipboard-inspect.
 import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js';
 import { parseMusicXml, child, childElements, childText } from '../../../score/xml.js';
-import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
+import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
 import { rational } from '../../../score/rhythm-time.js';
@@ -46,7 +46,7 @@ export interface ScoreCanvas {
 }
 export interface ScoreWorkspaceActions {
   sourceView?(id: string, revision: number): Promise<ScoreWorkspaceState>;
-  edit(edits: readonly ScoreEdit[], revision: number): Promise<ScoreWorkspaceUpdate>;
+  edit(edits: readonly ScoreOwnerEdit[], revision: number): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
   clipboard?: {
     write(input: { revision: number; noteIds: string[]; anchorNoteId: string }): Promise<void>;
@@ -112,7 +112,8 @@ export function createScoreWorkspace(options: {
   if (options.toolbar) toolbar.append(options.toolbar);
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
-  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const arrange = button('Arrange sources…');
+  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -124,7 +125,19 @@ export function createScoreWorkspace(options: {
   const positionContent = document.createElement('div'); positionContent.className = 'score-position-fields'; positionContent.append(...positionFields);
   position.append(positionSummary, positionContent);
   properties.append(selectedLabel, pitchGroup, durationGroup, apply, insertRest, position);
-  element.append(toolbar, properties, canvas.element, error);
+  const propertyRow = document.createElement('div'); propertyRow.append(properties);
+  element.append(toolbar, propertyRow, canvas.element, error);
+  const arrangement = document.createElement('div'); arrangement.className = 'score-note-properties score-arrangement'; arrangement.hidden = true;
+  const occurrence = document.createElement('select'); occurrence.name = 'score-occurrence';
+  const startBeat = document.createElement('input'); startBeat.name = 'occurrence-start';
+  const moveOccurrence = button('Move occurrence'), placeOccurrence = button('Place another occurrence'), removeOccurrence = button('Remove occurrence'), closeArrangement = button('Close');
+  const separate = document.createElement('input'); separate.type = 'checkbox'; separate.name = 'separate-occurrence-staff';
+  const separateField = field('Place on a separate staff', separate);
+  separateField.prepend(separate);
+  const repeatControls = document.createElement('div'); repeatControls.className = 'score-arrangement-repeat';
+  repeatControls.append(placeOccurrence, separateField);
+  arrangement.append(field('Occurrence', occurrence), field('Project start beat', startBeat), moveOccurrence, repeatControls, removeOccurrence, closeArrangement);
+  propertyRow.append(arrangement);
   type ViewSelection = { kind: 'notes'; ids: Set<string>; anchor?: string | undefined } | { kind: 'annotation'; id: string };
   let pendingView: { id: string; revision: number; task: Promise<void> } | undefined;
   let sourceCache: { id: string; document: ScoreWorkspaceState['document'] } | undefined;
@@ -252,6 +265,9 @@ export function createScoreWorkspace(options: {
     if (transformDraft) { addChord.disabled = true; split.disabled = true; remove.disabled = true; }
     addAnnotation.disabled = busy || readOnly || !inputPosition(); chooseAnnotation.disabled = busy || !annotationTargets().length;
     for (const control of [cutClipboard, copyClipboard, pasteClipboard, insertMeasuresButton, deletePartButton, addPartButton]) control.hidden = fullProject();
+    arrange.hidden = !fullProject() || !owner.occurrences?.length;
+    arrange.disabled = busy || readOnly || !!historyPending;
+    if (arrange.hidden) arrangement.hidden = true;
     cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
@@ -259,7 +275,7 @@ export function createScoreWorkspace(options: {
     insertMeasuresButton.disabled = busy || readOnly || !!historyPending || !insertPosition();
     insertMeasuresButton.title = insertMeasuresButton.disabled && !insertPosition() ? t('Select a score position first.') : '';
     deletePartButton.disabled = busy || readOnly || !!historyPending || index.parts.length < 2;
-    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
@@ -718,6 +734,7 @@ export function createScoreWorkspace(options: {
     const sources = owner.sources ?? [];
     sourcePicker.hidden = !sources.length;
     if (!sources.some(source => source.id === selectedSource)) selectedSource = undefined;
+    if (selectedSource || !owner.occurrences?.length) arrangement.hidden = true;
     sourcePicker.replaceChildren();
     if (sources.length) {
       const all = document.createElement('option'); all.value = ''; all.textContent = t('Full score'); sourcePicker.append(all);
@@ -767,6 +784,7 @@ export function createScoreWorkspace(options: {
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
     }
     if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); }
+    if (advanced || replaced) arrangement.hidden = true;
     state = next;
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
     if (!activeOperation) historyRevision = state.document.revision;
@@ -810,7 +828,7 @@ export function createScoreWorkspace(options: {
     const previous = selectionDuration(ties, notes);
     return previous?.value !== noteValue.value || previous?.dots !== Number(dots.value);
   }
-  function edit(edits: ScoreEdit[], committedDraft?: 'pitch' | 'duration' | 'properties') {
+  function edit(edits: ScoreOwnerEdit[], committedDraft?: 'pitch' | 'duration' | 'properties') {
     const pitchGeneration = inputDraftGeneration, rhythmGeneration = durationDraftGeneration;
     const commitPitch = committedDraft === 'pitch' || committedDraft === 'properties' && pitchChanged();
     const commitDuration = committedDraft === 'duration' || committedDraft === 'properties' && durationChanged();
@@ -1005,6 +1023,38 @@ export function createScoreWorkspace(options: {
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
   insertMeasuresButton.addEventListener('click', openInsert);
+  function selectedOccurrence() { return owner.occurrences?.find(item => item.id === occurrence.value); }
+  function chooseOccurrence() {
+    const item = selectedOccurrence();
+    startBeat.value = item?.at ?? '0'; separate.checked = false; separateField.hidden = !item;
+    moveOccurrence.hidden = removeOccurrence.hidden = !item;
+    removeOccurrence.disabled = (owner.occurrences?.length ?? 0) < 2;
+  }
+  arrange.addEventListener('click', () => {
+    closeContextDrafts(); occurrence.replaceChildren();
+    for (const [i, source] of (owner.sources ?? []).entries()) {
+      const items = owner.occurrences?.filter(item => item.sourceId === source.id) ?? [];
+      const title = source.title || t('Untitled score');
+      for (const [copy, item] of items.entries()) {
+        const option = document.createElement('option'); option.value = item.id;
+        const number = items.length > 1 ? (i + 1) + '.' + (copy + 1) : String(i + 1);
+        option.textContent = t('Beat {beat} · {source}', { source: number + ' · ' + title, beat: item.at }); occurrence.append(option);
+      }
+      if (!items.length) {
+        const option = document.createElement('option'); option.value = 'source:' + source.id; option.textContent = title; occurrence.append(option);
+      }
+    }
+    chooseOccurrence(); arrangement.hidden = false; occurrence.focus();
+  });
+  occurrence.addEventListener('change', chooseOccurrence);
+  closeArrangement.addEventListener('click', () => { arrangement.hidden = true; arrange.focus(); });
+  moveOccurrence.addEventListener('click', () => { const item = selectedOccurrence(); if (item) edit([{ type: 'move-occurrence', occurrenceId: item.id, at: startBeat.value.trim() }]); });
+  placeOccurrence.addEventListener('click', () => {
+    const item = selectedOccurrence();
+    edit([{ type: 'place-occurrence', sourceId: item?.sourceId ?? occurrence.value.slice(7), at: startBeat.value.trim(),
+      ...(item && !separate.checked ? { laneId: item.laneId ?? item.id } : {}) }]);
+  });
+  removeOccurrence.addEventListener('click', () => { const item = selectedOccurrence(); if (item) edit([{ type: 'remove-occurrence', occurrenceId: item.id }]); });
   partsButton.addEventListener('click', () => openParts());
   addPartButton.addEventListener('click', openAddPart);
   deletePartButton.addEventListener('click', openDeletePart);

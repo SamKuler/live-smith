@@ -2,6 +2,8 @@ import { Buffer } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { MAX_SCORE_FILE_BYTES } from './files.js';
 import type { Element } from '@xmldom/xmldom';
+import { rational } from './rhythm-time.js';
+import type { ScoreArrangementEdit } from './types.js';
 import { projectNotation } from './project-notation.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { createStorageId, hasUniqueStorageIds, isSafeStorageId } from '../storage/id.js';
@@ -20,6 +22,8 @@ export interface ScoreProjectSource {
 export interface ScoreProjectOccurrence {
   id: string;
   sourceId: string;
+  at?: string;
+  laneId?: string;
 }
 export interface ScoreProjectV3 {
   format: 'score-project';
@@ -27,7 +31,6 @@ export interface ScoreProjectV3 {
   revision: number;
   title: string;
   sources: ScoreProjectSource[];
-  /** Each imported occurrence places the complete source at the beginning of the project. */
   occurrences: ScoreProjectOccurrence[];
 }
 export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
@@ -48,10 +51,47 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   const ids = new Set(sources.map(source => source.id));
   const occurrences = value.occurrences.map((item: unknown) => {
     if (!isPlainJsonObject(item) || !isSafeStorageId(item.id) || !isSafeStorageId(item.sourceId) || !ids.has(item.sourceId)) invalid();
-    return { id: item.id, sourceId: item.sourceId };
+    if (item.laneId !== undefined && !isSafeStorageId(item.laneId)) invalid();
+    const at = item.at === undefined ? '0' : occurrenceBeat(item.at);
+    return { id: item.id, sourceId: item.sourceId, ...(item.laneId ? { laneId: item.laneId } : {}), ...(at !== '0' ? { at } : {}) };
   });
+  const lanes = new Map<string, string>();
+  for (const occurrence of occurrences) {
+    const lane = occurrence.laneId ?? occurrence.id;
+    if (lanes.has(lane) && lanes.get(lane) !== occurrence.sourceId) invalid();
+    lanes.set(lane, occurrence.sourceId);
+  }
   if (!hasUniqueStorageIds(sources) || !hasUniqueStorageIds(occurrences)) invalid();
   return { format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences };
+}
+
+function occurrenceBeat(value: unknown): string {
+  if (typeof value !== 'string') invalid();
+  const beat = rational(value);
+  if (beat.compare(0) < 0) throw new ScoreError('invalid-edit', 'Choose a project beat at or after zero.');
+  return beat.toFraction();
+}
+
+export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[]): ScoreProjectV3 {
+  let occurrences = [...project.occurrences];
+  for (const edit of edits) {
+    if (edit.type === 'place-occurrence') {
+      projectSource(project, edit.sourceId);
+      const at = occurrenceBeat(edit.at);
+      if (edit.laneId && !occurrences.some(item => (item.laneId ?? item.id) === edit.laneId && item.sourceId === edit.sourceId)) throw new ScoreError('invalid-edit', 'Choose a staff belonging to this source.');
+      occurrences.push({ id: createStorageId('occurrence'), sourceId: edit.sourceId, ...(edit.laneId ? { laneId: edit.laneId } : {}), ...(at !== '0' ? { at } : {}) });
+    } else {
+      const index = occurrences.findIndex(item => item.id === edit.occurrenceId);
+      if (index < 0) throw new ScoreError('invalid-edit', 'Choose an occurrence in this score project.');
+      if (edit.type === 'remove-occurrence') occurrences.splice(index, 1);
+      else {
+        const at = occurrenceBeat(edit.at), { at: _previous, ...item } = occurrences[index]!;
+        occurrences[index] = { ...item, ...(at !== '0' ? { at } : {}) };
+      }
+    }
+  }
+  if (!occurrences.length) throw new ScoreError('invalid-edit', 'Keep at least one occurrence in the score project.');
+  return { ...project, occurrences };
 }
 
 export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, originalIds?: { current?: string; addition: string }): ScoreProjectV3 {
@@ -118,6 +158,11 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
     if (admitted.version !== 3) return visible;
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
+  try { return reconcilePortableBody(visible, project); }
+  catch { return visible; }
+}
+
+function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3): ScoreOwnerDocument {
   const body = notationTree(visible.xml);
   let idStyle: 'stable' | 'legacy' = 'stable';
   let projected = projectNotation(project);
@@ -129,6 +174,8 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
     expected = notationTree(projected.view.xml);
   }
   if (body.isEqualNode(expected)) return project;
+  const matchesLegacyBody = () => project.occurrences.every(item => !item.at && !item.laneId) && body.isEqualNode(notationTree(projectNotation(project, idStyle, true).view.xml));
+  if (matchesLegacyBody()) return project;
   const actual = new Map(inspectScoreDocument(visible).notes.map(note => [note.id, note]));
   try {
     for (const source of project.sources) {
@@ -141,7 +188,7 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
       }
       if (edits.size) source.document = scorePerformanceView(applyLeafScoreEdits(source.document, [...edits.values()]).document);
     }
-    if (body.isEqualNode(notationTree(projectNotation(project, idStyle).view.xml))) return project;
+    if (body.isEqualNode(notationTree(projectNotation(project, idStyle).view.xml)) || matchesLegacyBody()) return project;
   } catch { /* Keep the complete visible score if the source cannot express the external edit. */ }
   return visible;
 }

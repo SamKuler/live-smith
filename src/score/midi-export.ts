@@ -1,6 +1,6 @@
 import { isSoundingPlaybackNote, playbackNoteContext, resolvePlaybackNote, playbackDynamics as percent, type PlaybackNoteContext } from './playback-note.js';
 import { indexPlaybackTies, tieNumber } from './ties.js';
-import { allocatePlaybackLanes } from './playback-routing.js';
+import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
 import { soundInstruction, unsupportedPlayback } from './playback-diagnostic.js';
 import { performancePosition } from './annotation-time.js';
 import { scorePerformanceView } from './performance-groups.js';
@@ -65,7 +65,7 @@ function instrumentEvents(value: Instrument): MidiEvent[] {
   }
   return result;
 }
-async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal, includeMeter = true): Promise<SourceEvent[]> {
+async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal, includeMeter = true, meterPart?: string): Promise<SourceEvent[]> {
   const result: SourceEvent[] = [];
   let work = 0;
   for (const measure of measures) {
@@ -76,7 +76,7 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
       const element = entry.node as Element;
       if (element.namespaceURI !== measure.element.namespaceURI) continue;
       const base = measure.start.add(entry.before);
-      result.push(...globalControlsAt(measure, entry, includeMeter));
+      result.push(...globalControlsAt(measure, entry, includeMeter && (!meterPart || meterPart === measure.partId)));
       if (element.localName === 'attributes') {
         for (const transpose of childElements(element, 'transpose')) if (child(transpose, 'double')) fail('MIDI export does not yet interpret doubled instrument transposition.');
         if (child(element, 'measure-style') && childElements(child(element, 'measure-style')!).some(value => ['measure-repeat', 'beat-repeat'].includes(value.localName ?? ''))) fail('MIDI export does not yet expand measure or beat repeat shorthand.');
@@ -159,30 +159,31 @@ export async function exportScoreMidi(document: import('./project.js').ScoreOwne
 }
 
 interface MixedXmlContext { excluded: ReadonlySet<string> }
-async function prepareXmlPlayback(document: ScoreDocument, options: { signal?: AbortSignal }, mixed: boolean, projection = false) {
+export interface ScorePlaybackOptions { signal?: AbortSignal; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit' }
+async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed: boolean, projection = false) {
   const { signal } = options;
   await yieldToHost(signal);
   const xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
   const partList = child(xml.documentElement!, 'part-list')!;
-  const instruments = new Map<string, Instrument[]>(), occupied = new Set<number>();
-  for (const declaration of childElements(partList, 'score-part')) for (const value of childElements(declaration, 'midi-instrument')) {
-    const channel = childText(value, 'midi-channel'); if (channel !== undefined) occupied.add(Number(channel) - 1);
+  const instruments = new Map<string, Instrument[]>(), bound = new Map<string, number>();
+  if (document.version === 2) for (const group of document.groups) if (group.kind === 'midi' && !group.routing) {
+    for (const part of group.parts) if (!bound.has(part.partId)) bound.set(part.partId, part.channel - 1);
   }
+  const { channels, occupied } = declaredInstrumentChannels(partList, bound);
   for (const declaration of childElements(partList, 'score-part')) {
-    const id = declaration.getAttribute('id')!, boundRoute = document.version === 2 ? document.groups.flatMap(group => group.kind === 'midi' && !group.routing ? group.parts : []).find(part => part.partId === id) : undefined, definitions = childElements(declaration, 'midi-instrument');
+    const id = declaration.getAttribute('id')!, definitions = childElements(declaration, 'midi-instrument');
     const ports = childElements(declaration, 'midi-device').flatMap(device => device.hasAttribute('port') ? [integer(Number(device.getAttribute('port')), 1, 16, 'MIDI device port') - 1] : []);
     if (new Set(ports).size > 1) fail('MIDI export requires one explicit MIDI device port per part.');
     const port = ports[0] ?? 0;
     const values: Instrument[] = [];
     for (const definition of definitions.length ? definitions : [declaration]) {
-      let channel = childText(definition, 'midi-channel') === undefined ? boundRoute ? boundRoute.channel - 1 : Array.from({ length: 16 }, (_, i) => i).find(value => value !== 9 && !occupied.has(value)) : Number(childText(definition, 'midi-channel')) - 1;
+      const channel = channels.get(definition);
       if (channel === undefined) fail('MIDI export has exhausted the available instrument channels.');
-      occupied.add(channel!);
       values.push(instrument(definition, { id: definition.getAttribute('id') ?? id, port, channel: channel!, explicit: false, program: 0 }));
     }
     instruments.set(id, values);
   }
-  const events = await sourceEvents(index.measures, instruments, signal, !projection);
+  const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' ? index.view.parts[0]?.id : undefined);
   if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   const clock = measureTimeline(index);
   for (const event of events) {
@@ -196,7 +197,7 @@ async function prepareXmlPlayback(document: ScoreDocument, options: { signal?: A
 }
 
 /** Parse the canonical tempo and meter timeline without assigning MIDI channels. */
-async function preparePlaybackMaps(document: ScoreDocument, index: ReturnType<typeof indexMusicXml>, events: SourceEvent[], mixed: boolean, signal?: AbortSignal) {
+export async function preparePlaybackMaps(document: ScoreDocument, index: ReturnType<typeof indexMusicXml>, events: SourceEvent[], mixed: boolean, signal?: AbortSignal) {
   const clock=measureTimeline(index);
   const itinerary = await derivePlaybackItinerary(clock, signal);
   let maps = events.filter(value => value.event?.type === 'setTempo' || value.event?.type === 'timeSignature');
@@ -212,7 +213,7 @@ async function preparePlaybackMaps(document: ScoreDocument, index: ReturnType<ty
   return { itinerary, clock, maps };
 }
 
-export async function deriveXmlPlayback(document: ScoreDocument, options: { signal?: AbortSignal }, mixed?: MixedXmlContext, projection = false) {
+export async function deriveXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed?: MixedXmlContext, projection = false) {
   const { signal } = options;
   const { index, instruments, events, eventsByPart, occupied, itinerary, clock, maps } = await prepareXmlPlayback(document, options, !!mixed, projection);
   const notesByPart = new Map<string, IndexedScoreNote[]>(index.view.parts.map(part => [part.id, []]));
