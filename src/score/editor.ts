@@ -1,8 +1,11 @@
+import { isDeepStrictEqual } from 'node:util';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
+import { parseScoreEdits } from './commands.js';
+import { projectNotation } from './project-notation.js';
+import { routeProjectEdits, projectedFeedback } from './project-edits.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
-import { inspectScoreDocument } from './document.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { appendScoreSource, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
@@ -45,7 +48,8 @@ export async function createScoreEditor(initial: ScoreDocument, work: ScoreEdito
 export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: ScoreEditorWork = {}) {
   assertWorkCurrent(work);
   let score = snapshotScoreOwner(initial);
-  let view = await Promise.resolve(scoreOwnerView(score));
+  const prepare = (owner: ScoreOwnerDocument) => owner.version === 3 ? projectNotation(owner) : { view: scoreOwnerView(owner) };
+  let prepared = await Promise.resolve(prepare(score));
   assertWorkCurrent(work);
   const history: ScoreOwnerDocument[] = [], future: ScoreOwnerDocument[] = [];
   const snapshot = () => cloneJsonValue(score);
@@ -64,13 +68,13 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>) {
     candidate = { ...candidate, revision: nextRevision() };
-    const candidateView = await Promise.resolve(scoreOwnerView(candidate));
+    const candidateView = await Promise.resolve(prepare(candidate));
     assertWorkCurrent(work); current(expectedRevision);
     if (save) {
       publishing = true;
       try { await save(candidate); } finally { publishing = false; }
     }
-    history.push(score); future.length = 0; score = candidate; view = candidateView;
+    history.push(score); future.length = 0; score = candidate; prepared = candidateView;
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork, alwaysChanged = false) {
     if (alwaysChanged || comparable(old) !== comparable(result.document)) {
@@ -86,25 +90,42 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const restored = from.at(-1);
     if (restored === undefined) return snapshot();
     const candidate = { ...restored, revision: nextRevision() };
-    const candidateView = await Promise.resolve(scoreOwnerView(candidate));
+    const candidateView = await Promise.resolve(prepare(candidate));
     assertWorkCurrent(work); current(revision);
-    from.pop(); into.push(score); score = candidate; view = candidateView;
+    from.pop(); into.push(score); score = candidate; prepared = candidateView;
     return snapshot();
   }
   function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], revision: number, work?: ScoreEditorWork): Promise<{ document: ScoreOwnerDocument } & ScoreEditFeedback>;
   function apply(edits: readonly ScoreEdit[], revision: number, work?: ScoreEditorWork): Promise<{ document: ScoreOwnerDocument } & Partial<ScoreEditFeedback>>;
   async function apply(edits: readonly ScoreEdit[], revision: number, work: ScoreEditorWork = {}) {
     assertWorkCurrent(work); current(revision);
+    const commands = Array.isArray(edits) && edits.length === 0 ? [] : parseScoreEdits(edits);
+    if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
+      if (!commands.length) return { document: snapshot(), selection: [] };
+      const routed = routeProjectEdits(prepared, commands);
+      let changed = false;
+      const sources = score.sources.map(source => {
+        const operations = routed.get(source.id);
+        if (!operations) return source;
+        const result = applyLeafScoreEdits(source.document, operations.map(op => op.edit), (i, feedback) => { operations[i]!.feedback = feedback; });
+        if (isDeepStrictEqual(source.document, result.document)) return source;
+        changed = true;
+        return { ...source, document: result.document };
+      });
+      if (changed) await commit({ ...score, sources }, revision, work);
+      else { await Promise.resolve(); assertWorkCurrent(work); current(revision); }
+      return { ...projectedFeedback(prepared, routed), document: snapshot() };
+    }
     const document = leaf(work.sourceId);
-    return edit(document, applyLeafScoreEdits(document, edits), revision, work);
+    return edit(document, applyLeafScoreEdits(document, commands), revision, work);
   }
   return {
     snapshot, apply, leaf,
     get projectSources() {
-      return score.version === 3 ? score.sources.map(source => { const index = inspectScoreDocument(source.document); return { id: source.id, title: index.title || index.parts[0]?.name || '' }; }) : undefined;
+      return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;
     },
     get isProject() { return score.version === 3; },
-    documentView: (sourceId?: string) => sourceId === undefined ? { ...view } : scoreOwnerView(score, sourceId),
+    documentView: (sourceId?: string) => sourceId === undefined ? { ...prepared.view } : scoreOwnerView(score, sourceId),
     async append(document: ScoreDocument, revision: number, save: (candidate: ScoreProjectV3) => Promise<void>, work: ScoreEditorWork = {}, originalIds?: { current?: string; addition: string }) {
       assertWorkCurrent(work); current(revision);
       await commit(appendScoreSource(score, document, originalIds), revision, work, save);

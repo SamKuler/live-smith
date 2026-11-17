@@ -145,7 +145,7 @@ export function createScoreWorkspace(options: {
   properties.append(annotationPicker);
   const notePropertyNodes = [selectedLabel, pitchGroup, durationGroup, apply, insertRest, position];
   let ties = indexScoreTies(indexed.notes.values());
-  let busy = false, readOnly = !!owner.sources, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
+  let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
   let entering = false, cursor: ScorePosition | undefined, durationDirty = false, durationKey = '', positionDirty = false;
@@ -196,6 +196,7 @@ export function createScoreWorkspace(options: {
     const note = selectedNotes()[0] ?? index.notes[0];
     return note ? notePosition(indexed, note) : firstWritablePosition(indexed);
   }
+  const fullProject = () => !!owner.sources && !selectedSource;
   function refreshControls() {
     heading.textContent = index.title || t('Untitled score');
     sourcePicker.disabled = busy || !!historyPending || hostReadOnly;
@@ -250,6 +251,7 @@ export function createScoreWorkspace(options: {
     apply.disabled ||= !entering && !pitchChanged(notes) && !durationChanged(notes);
     if (transformDraft) { addChord.disabled = true; split.disabled = true; remove.disabled = true; }
     addAnnotation.disabled = busy || readOnly || !inputPosition(); chooseAnnotation.disabled = busy || !annotationTargets().length;
+    for (const control of [cutClipboard, copyClipboard, pasteClipboard, insertMeasuresButton, deletePartButton, addPartButton]) control.hidden = fullProject();
     cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
@@ -601,7 +603,7 @@ export function createScoreWorkspace(options: {
     })()) ?? (index.parts.length === 1 ? index.parts[0]!.id : undefined);
     closeContextDrafts();
     entering = false; entryIntent++; inputs.length = 0; partRevision = state.document.revision;
-    partForm = createPartProperties({ parts: index.parts, ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
+    partForm = createPartProperties({ parts: index.parts, allowReorder: !fullProject(), ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
       onSubmit: submitParts, onCancel: () => { closeParts(); render(); canvas.element.focus({ preventScroll: true }); },
       onReload: id => { closeParts(); openParts(id && index.parts.some(part => part.id === id) ? id : ''); partForm?.focus(); },
     });
@@ -724,7 +726,7 @@ export function createScoreWorkspace(options: {
       }
       sourcePicker.value = selectedSource ?? '';
     }
-    readOnly = hostReadOnly || !!sources.length && (!selectedSource || pendingView !== undefined);
+    readOnly = hostReadOnly || pendingView !== undefined;
   }
   sourcePicker.addEventListener('change', () => {
     if (busy || historyPending) { sourcePicker.value = selectedSource ?? ''; return; }
@@ -998,7 +1000,7 @@ export function createScoreWorkspace(options: {
   copyClipboard.addEventListener('click', event => { if (event.isTrusted) void copyOrCut(false); });
   pasteClipboard.addEventListener('click', event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); });
   for (const type of ['copy', 'cut', 'paste'] as const) element.addEventListener(type, event => {
-    if (!event.isTrusted || event.defaultPrevented || !(event.target instanceof Node) || !canvas.element.contains(event.target) || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
+    if (fullProject() || !event.isTrusted || event.defaultPrevented || !(event.target instanceof Node) || !canvas.element.contains(event.target) || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     if (type === 'paste') { const text = event.clipboardData?.getData('text/plain') ?? ''; if (!isScoreClipboard(text)) return; event.preventDefault(); acceptPaste(Promise.resolve(text)); }
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
@@ -1091,7 +1093,7 @@ export function createScoreWorkspace(options: {
       return;
     }
     if (!(event.target instanceof Node) || !canvas.element.contains(event.target)) return;
-    if (event.isTrusted && modifier && !event.altKey && !event.shiftKey && options.actions.clipboard && ['x', 'c', 'v'].includes(event.key.toLowerCase())) {
+    if (!fullProject() && event.isTrusted && modifier && !event.altKey && !event.shiftKey && options.actions.clipboard && ['x', 'c', 'v'].includes(event.key.toLowerCase())) {
       event.preventDefault();
       if (busy || readOnly || disposed || historyPending) return;
       if (event.key.toLowerCase() === 'v') acceptPaste(options.actions.clipboard.read());
@@ -1120,7 +1122,7 @@ export function createScoreWorkspace(options: {
     get sourceId() { return selectedSource; },
     element, update, showError, clearError,
     cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? annotationPrior; closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
-    setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!owner.sources && (!selectedSource || !!pendingView); if (value) { closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
+    setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!pendingView; if (value) { closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
     whenIdle,
     selection: () => [...selectedIds()],
     translate() {

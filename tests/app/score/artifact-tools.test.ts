@@ -374,6 +374,12 @@ test('inspecting a project source supplies local editable note IDs and preserves
   assert.equal(result.failed, undefined, result.content);
   const id = result.artifacts![0]!.id;
   for (const [source, pitch] of [[left, 64], [right, 65]]) assert.equal((await readNotes(id, source)).find((entry: { id: string }) => entry.id === note.id).midiPitch, pitch);
+  const overview = JSON.parse((await h.inspect(id, 'notes')).content);
+  const visible = overview.notes.filter((entry: { tab?: { string: number } }) => entry.tab?.string === 2);
+  const revised = await h.save({ revisionOf: id, expectedRevision: 2, edits: visible.map((entry: { id: string }) =>
+    ({ type: 'set-pitch', noteId: entry.id, pitch: { step: 'G', octave: 4 } })) });
+  assert.equal(revised.failed, undefined, revised.content);
+  for (const source of [left, right]) assert.equal((await readNotes(revised.artifacts![0]!.id, source)).find((entry: { id: string }) => entry.id === note.id).midiPitch, 67);
   const { readScoreArtifactOriginal } = await import('../../../src/storage/score-artifacts.js');
   for (const [index, file] of project.draft.originals!.entries())
     assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id, undefined, file.id))!.bytes, index ? secondBytes : firstBytes);

@@ -15,7 +15,6 @@ import type { UiLanguage } from '../../i18n/languages.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from '../../runtime/host.js';
 import { createScoreDocument, inspectScoreDocument } from '../../score/document.js';
-import { parseScoreEdits } from '../../score/commands.js';
 import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreOwnerXml, importPortableScore, type ScoreOwnerDocument } from '../../score/project.js';
@@ -238,7 +237,8 @@ export async function createScoreWindowState(options: {
           case 'state': record(params, []); live?.refresh(); drafts = await listScoreDrafts(storageDirectory, sessionId); return;
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits', ...viewField]); selected(input);
-            const result = await editor.apply(parseScoreEdits(input.edits), input.expectedRevision as number, work);
+            if (!Array.isArray(input.edits) || !input.edits.length) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
+            const result = await editor.apply(input.edits, input.expectedRevision as number, work);
             if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             await saveGesture(input.expectedRevision as number, authority); return;
           }

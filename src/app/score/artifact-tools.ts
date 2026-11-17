@@ -5,7 +5,7 @@ import type { ToolActor } from '../../agent/tool-actor.js';
 import type { ModelTool } from '../../model/provider.js';
 import type { Toolset } from '../../plugins/registry.js';
 import { throwIfAborted } from '../../runtime/host.js';
-import { SCORE_EDITS_SCHEMA, parseScoreEdits } from '../../score/commands.js';
+import { SCORE_EDITS_SCHEMA } from '../../score/commands.js';
 import { importScoreDocument, inspectScoreDocument } from '../../score/document.js';
 import { importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { createScoreOwnerEditor } from '../../score/editor.js';
@@ -34,7 +34,7 @@ const saveValidator = new Validator(saveSchema), inspectValidator = new Validato
 
 export const scoreArtifactTools = [{ type: 'function', function: {
   name: 'save_score_artifact',
-  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. For a score project, list sources, inspect its notes using sourceId, and send the same sourceId with edits. Read note, annotation and direction IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
+  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. For a project, inspect the full score and use those IDs to edit one or more parts in one batch. To edit source-local notation or change its structure, list sources, inspect with sourceId and send the same sourceId with edits. Read note, annotation and direction IDs and the documentRevision with inspect_score_artifact. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
@@ -87,7 +87,7 @@ export function createScoreArtifactToolset(input: {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
           const work = { signal: input.signal, assertCurrent: current, ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}) };
           const editor = await createScoreOwnerEditor(source.document, work);
-          document = (await editor.apply(parseScoreEdits(args.edits), args.expectedRevision as number, work)).document;
+          document = (await editor.apply(args.edits as import('../../score/types.js').ScoreEdit[], args.expectedRevision as number, work)).document;
           if (document.revision === source.document.revision) {
             current();
             return savedResult(source.artifact, true);

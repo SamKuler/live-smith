@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
-import { ScoreError, type ScoreSourceEdit, type WrittenPitch } from './types.js';
+import { ScoreError, type ScoreSourceEdit, type ScoreNoteInput, type WrittenPitch } from './types.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
@@ -42,12 +42,20 @@ export function setTab(note: Element, string: number, fret: number): void {
     else setChildText(containers[0] ?? ensureElement(orderedNoteChild(note, 'notations'), 'technical'), name, String(value));
   }
 }
-function tabPitch(note: IndexedScoreNote, string: number, fret: number): number {
+function tabPitch(note: Pick<IndexedScoreNote, 'tuning'>, string: number, fret: number): number {
   if (!Number.isSafeInteger(string) || string < 1 || !Number.isSafeInteger(fret) || fret < 0) {
     throw new ScoreError('invalid-edit', 'Choose a valid string and fret.');
   }
   if (note.tuning?.[string - 1] === undefined) throw new ScoreError('invalid-edit', 'Set the string tuning before changing this TAB position.');
   return note.tuning[string - 1]! + fret;
+}
+
+export function noteInputSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: ScoreNoteInput): number {
+  return input.kind === 'pitched' ? pitchToMidi(input.pitch) + note.transpose : tabPitch(note, input.string, input.fret);
+}
+
+export function editSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, edit: Extract<ScoreSourceEdit, { type: 'set-pitch' | 'set-tab' }>): number {
+  return noteInputSoundingPitch(note, edit.type === 'set-pitch' ? { kind: 'pitched', pitch: edit.pitch } : { kind: 'tab', string: edit.string, fret: edit.fret });
 }
 
 function availableTabPositions(note: IndexedScoreNote, midi: number, notes: Iterable<IndexedScoreNote>): { string: number; fret: number }[] {
@@ -70,7 +78,7 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
 }
 
 export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[] }
-export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit, { type: 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' }>, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
+export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit, { type: 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' }> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -83,7 +91,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit
   switch (edit.type) {
     case 'add-chord-note': {
       const input = edit.input, insertedNoteIds: string[] = [];
-      const midi = input.kind === 'tab' ? tabPitch(entry, input.string, input.fret) : pitchToMidi(input.pitch) + entry.transpose;
+      const midi = noteInputSoundingPitch(entry, input);
       const group = peers(), tabPeers = group.filter(peer => peer.clef === 'TAB');
       let string = input.kind === 'tab' ? input.string : undefined;
       if (input.kind === 'pitched' && tabPeers.length) {
@@ -112,25 +120,28 @@ export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit
       return { removedNoteIds: removed.filter(peer => !peer.element.parentNode).map(peer => peer.view.id), insertedNoteIds: [] };
     }
     case 'set-pitch': {
-      const midi = pitchToMidi(edit.pitch) + entry.transpose;
+      const midi = editSoundingPitch(entry, edit);
       for (const peer of peers()) {
         const tab = peer.view.tab;
-        if (tab && peer.view.midiPitch !== midi) {
-          const fret = midi - tabPitch(peer, tab.string, 0);
+        const string = edit.requestedTabString ?? tab?.string;
+        if (string !== undefined && (edit.requestedTabString !== undefined || peer.view.midiPitch !== midi)) {
+          const fret = midi - tabPitch(peer, string, 0);
           if (!Number.isSafeInteger(fret) || fret < 0) throw new ScoreError('invalid-edit', 'Choose another string for this pitch.');
-          setTab(peer.element, tab.string, fret);
+          setTab(peer.element, string, fret);
         } else if (!tab && peer.view.kind === 'rest' && peer.clef === 'TAB') {
           const position = availableTabPositions(peer, midi, index.notes.values())[0];
           if (!position) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
           setTab(peer.element, position.string, position.fret);
         }
-        setPitch(peer.element, peer.transpose === entry.transpose ? edit.pitch : midiToPitch(midi - peer.transpose));
+        const spelling = peer.transpose === entry.transpose ? edit.pitch
+          : peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(midi - peer.transpose);
+        setPitch(peer.element, spelling);
       }
       return;
     }
     case 'set-tab': {
       if (entry.view.tab?.string === edit.string && entry.view.tab.fret === edit.fret) return;
-      const midi = tabPitch(entry, edit.string, edit.fret);
+      const midi = editSoundingPitch(entry, edit);
       for (const peer of peers()) {
         const fret = midi - tabPitch(peer, edit.string, 0);
         if (!Number.isSafeInteger(fret) || fret < 0) throw new ScoreError('invalid-edit', 'Choose another string for this pitch.');

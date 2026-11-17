@@ -1,0 +1,209 @@
+import { editSoundingPitch, noteInputSoundingPitch } from './operations.js';
+import { isDeepStrictEqual } from 'node:util';
+import type { LeafEditFeedback } from './rhythm-edit.js';
+import type { ProjectNode, ProjectNotation } from './project-notation.js';
+import { ScoreError, type ScoreEdit, type ScoreEditFeedback } from './types.js';
+
+interface RoutedEdit {
+  edit: ScoreEdit & { requestedTabString?: number };
+  views: { occurrence: string; order: number; member?: number; durationNote?: string; selectedId?: string }[];
+  feedback?: LeafEditFeedback;
+}
+
+/** A position or span belongs to one written occurrence. Its beat coordinates are already source-local. */
+function localEdit(edit: ScoreEdit, local: (id: string) => string): ScoreEdit {
+  const position = <T extends { partId: string }>(value: T): T => ({ ...value, partId: local(value.partId) });
+  switch (edit.type) {
+    case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
+      throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
+    case 'set-part-name': case 'set-part-abbreviation': return position(edit);
+    case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(local) };
+    case 'insert-event': return { ...edit, position: position(edit.position) };
+    case 'transform-events':
+      return { ...edit, noteIds: edit.noteIds.map(local), anchorNoteId: local(edit.anchorNoteId), target: position(edit.target),
+        ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
+    case 'insert-annotation': {
+      const a = edit.annotation;
+      if (a.kind === 'slur') return { ...edit, annotation: { ...a, startNoteId: local(a.startNoteId), endNoteId: local(a.endNoteId) } };
+      if (a.kind === 'wedge') return { ...edit, annotation: { ...a, start: position(a.start), end: position(a.end) } };
+      if (a.kind === 'harmony') return { ...edit, annotation: { ...a, position: position(a.position) } };
+      return { ...edit, annotation: { ...a, position: position(a.position) } };
+    }
+    case 'update-annotation': {
+      const annotationId = local(edit.annotationId), change = edit.change;
+      if (change.kind === 'slur') return { ...edit, annotationId, change: { ...change,
+        ...(change.startNoteId ? { startNoteId: local(change.startNoteId) } : {}), ...(change.endNoteId ? { endNoteId: local(change.endNoteId) } : {}) } };
+      if (change.kind === 'wedge') return { ...edit, annotationId, change: { ...change,
+        ...(change.start ? { start: position(change.start) } : {}), ...(change.end ? { end: position(change.end) } : {}) } };
+      return { ...edit, annotationId };
+    }
+    case 'delete-annotation': return { ...edit, annotationId: local(edit.annotationId) };
+    case 'update-direction': return { ...edit, directionId: local(edit.directionId), ...(edit.position ? { position: position(edit.position) } : {}) };
+    case 'delete-direction': return { ...edit, directionId: local(edit.directionId) };
+    case 'move-harmony': return { ...edit, harmonyId: local(edit.harmonyId), position: position(edit.position) };
+    case 'resolve-annotation-span': return { ...edit, startEndpointId: local(edit.startEndpointId), endEndpointId: local(edit.endEndpointId), continueEndpointIds: edit.continueEndpointIds.map(local) };
+    case 'delete-annotation-endpoint': return { ...edit, endpointId: local(edit.endpointId) };
+    default: return { ...edit, noteId: local(edit.noteId) };
+  }
+}
+
+/** Values keyed by the source property they set. Destination IDs are values, not target identity. */
+function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown][] | undefined {
+  switch (command.type) {
+    case 'set-pitch': case 'set-tab': {
+      if (!node.pitchContext) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
+      const sounding = editSoundingPitch(node.pitchContext, command);
+      return [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
+        : ['spelling:' + node.pitchContext.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
+    }
+    case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
+    case 'move-harmony': return [['position', command.position]];
+    case 'update-annotation': {
+      const patch = command.change;
+      const fields: [string, unknown][] = [];
+      for (const [field, value] of Object.entries(patch)) {
+        if (field === 'kind' || field === 'chordIndex') continue;
+        if (patch.kind === 'lyric' && field === 'runs') {
+          for (const run of patch.runs!) fields.push(['run:' + run.index, run.text]);
+        } else if (patch.kind === 'lyric' && field === 'syllabics') {
+          for (const syllable of patch.syllabics!) fields.push(['syllabic:' + syllable.syllableIndex, syllable.value]);
+        } else fields.push([patch.kind === 'harmony' ? patch.chordIndex + ':' + field : field, value]);
+      }
+      return fields;
+    }
+  }
+}
+
+export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[]) {
+  const sources = new Map<string, RoutedEdit[]>();
+  const durationClaims = new Map<string, { occurrence: string; operation: RoutedEdit }>();
+  function operationsFor(sourceId: string) {
+    let operations = sources.get(sourceId);
+    if (!operations) { operations = []; sources.set(sourceId, operations); }
+    return operations;
+  }
+  function conflict(): never {
+    throw new ScoreError('invalid-edit', 'These occurrences request different edits to the same source item. Choose one value or edit the source.');
+  }
+  const lifetimes = new Map<string, { used: Set<string>; deleted: Set<string> }>();
+  function claimSustain(node: ProjectNode, id: string, deleting: boolean) {
+    const key = JSON.stringify([node.sourceId, id]);
+    const claims = lifetimes.get(key) ?? { used: new Set<string>(), deleted: new Set<string>() };
+    const other = deleting ? claims.used : claims.deleted;
+    if (other.size > 1 || (other.size === 1 && !other.has(node.occurrenceId))) conflict();
+    (deleting ? claims.deleted : claims.used).add(node.occurrenceId);
+    lifetimes.set(key, claims);
+  }
+  function duration(edit: Extract<ScoreEdit, { type: 'set-duration' }>, order: number) {
+    const batch = new Map<string, RoutedEdit & { edit: typeof edit }>();
+    const selected = new Map<string, Set<string>>();
+    for (const [member, id] of edit.noteIds.entries()) {
+      const node = projection.resolve(id);
+      if (!node.sustainId) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
+      const seen = selected.get(node.occurrenceId) ?? new Set<string>();
+      if (seen.has(node.sustainId)) continue;
+      seen.add(node.sustainId); selected.set(node.occurrenceId, seen);
+      claimSustain(node, node.sustainId, false);
+      const key = JSON.stringify([node.sourceId, node.sustainId]), previous = durationClaims.get(key);
+      let operation: RoutedEdit;
+      if (previous && previous.occurrence !== node.occurrenceId) {
+        if (previous.operation.edit.type !== 'set-duration' || !isDeepStrictEqual(previous.operation.edit.duration, edit.duration)) conflict();
+        operation = previous.operation;
+      } else {
+        let group = batch.get(node.sourceId);
+        if (!group) {
+          group = { edit: { ...edit, noteIds: [] }, views: [] };
+          batch.set(node.sourceId, group); operationsFor(node.sourceId).push(group);
+        }
+        if (previous?.operation !== group) group.edit.noteIds.push(node.localId);
+        operation = group;
+        durationClaims.set(key, { occurrence: node.occurrenceId, operation });
+      }
+      operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote: node.localId });
+    }
+  }
+  const properties = new Map<string, { occurrences: Set<string>; value: unknown }>();
+  function assign(node: ProjectNode, target: string, fields: [string, unknown][]) {
+    for (const [field, value] of fields) {
+      const key = JSON.stringify([node.sourceId, target, field]);
+      const previous = properties.get(key);
+      if (previous && !isDeepStrictEqual(previous.value, value) &&
+          (previous.occurrences.size > 1 || !previous.occurrences.has(node.occurrenceId))) conflict();
+      const occurrences = previous?.occurrences ?? new Set<string>();
+      occurrences.add(node.occurrenceId); properties.set(key, { occurrences, value });
+    }
+  }
+  const pitchRequests: { operation: RoutedEdit; node: ProjectNode }[] = [];
+  const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
+  function route(edit: ScoreEdit, order: number) {
+    const refs: ProjectNode[] = [];
+    const written = edit.type === 'transform-events' ? { ...edit, target: projection.writtenTarget(edit.target) } : edit;
+    const command = localEdit(written, id => {
+      const node = projection.resolve(id);
+      if (refs.length && refs[0]!.occurrenceId !== node.occurrenceId) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
+      if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note');
+      if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, false);
+      refs.push(node); return node.localId;
+    });
+    const primary = refs[0]!, view = { occurrence: primary.occurrenceId, order };
+    const operations = operationsFor(primary.sourceId);
+    // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
+    const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
+    const targets = refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
+    const fields = assignedFields(command, primary);
+    if (fields) assign(primary, targets[0]!, fields);
+    let value: unknown = command;
+    if (sustained && 'noteId' in command) value = { ...command, noteId: targets[0]! };
+    if (command.type === 'add-chord-note' && primary.pitchContext) {
+      value = { noteId: targets[0], input: command.input, sounding: noteInputSoundingPitch(primary.pitchContext, command.input) };
+    }
+    const key = JSON.stringify([primary.sourceId, command.type, targets,
+      command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation :
+      command.type === 'insert-event' ? command.position : command.type === 'insert-annotation' ? command.annotation : null]);
+    const prior = aliases.get(key);
+    if (prior && prior.occurrence !== view.occurrence && (!fields || isDeepStrictEqual(value, prior.value))) {
+      if (!isDeepStrictEqual(value, prior.value)) conflict();
+      prior.operation.views.push({ ...view, ...('noteId' in command ? { selectedId: command.noteId } : {}) }); return;
+    }
+    const operation = { edit: command, views: [view] };
+    aliases.set(key, { occurrence: view.occurrence, value, operation });
+    operations.push(operation);
+    if (command.type === 'set-pitch') pitchRequests.push({ operation, node: primary });
+  }
+  for (const [order, edit] of edits.entries()) {
+    if (edit.type === 'set-duration') duration(edit, order);
+    else route(edit, order);
+  }
+  // A simultaneous fingering supplies the string even when the old string cannot play the new pitch.
+  for (const { operation, node } of pitchRequests) {
+    const fingering = properties.get(JSON.stringify([node.sourceId, node.sustainId, 'string']));
+    if (fingering && typeof fingering.value === 'number' &&
+        (fingering.occurrences.size > 1 || !fingering.occurrences.has(node.occurrenceId))) {
+      operation.edit = { ...operation.edit, requestedTabString: fingering.value };
+    }
+  }
+  return sources;
+}
+
+export function projectedFeedback(projection: ProjectNotation, edits: Map<string, RoutedEdit[]>): Partial<ScoreEditFeedback> {
+  const feedback = [...edits.values()].flatMap(operations => operations.flatMap(operation => operation.views.flatMap(view => {
+    const result = view.durationNote ? operation.feedback?.byOriginalNote?.get(view.durationNote) : operation.feedback;
+    return result ? [{ ...view, feedback: result, command: operation.edit }] : [];
+  }))).sort((a, b) => a.order - b.order || (a.member ?? 0) - (b.member ?? 0));
+  if (!feedback.length) return {};
+  const selection = new Set<string>();
+  let cursor: ScoreEditFeedback['cursor'], annotationSelection: string | undefined;
+  for (const entry of feedback) {
+    const display = (id: string) => projection.displayId(entry.occurrence, id);
+    for (const id of entry.feedback.selection) {
+      const localId = entry.selectedId && 'noteId' in entry.command && id === entry.command.noteId ? entry.selectedId : id;
+      const visible = display(localId);
+      if (visible) selection.add(visible);
+    }
+    const pos = entry.feedback.cursor, partId = pos && display(pos.partId);
+    if (pos && partId) cursor = { ...pos, partId };
+    annotationSelection = entry.feedback.annotationSelection && display(entry.feedback.annotationSelection);
+    if (annotationSelection) { selection.clear(); cursor = undefined; }
+  }
+  return { selection: [...selection], ...(cursor ? { cursor } : {}), ...(annotationSelection ? { annotationSelection } : {}) };
+}

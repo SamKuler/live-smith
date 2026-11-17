@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { MAX_SCORE_FILE_BYTES } from './files.js';
 import type { Element } from '@xmldom/xmldom';
+import { projectNotation } from './project-notation.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { createStorageId, hasUniqueStorageIds, isSafeStorageId } from '../storage/id.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
@@ -75,26 +76,7 @@ export function projectSource(project: ScoreProjectV3, id: string): ScoreProject
 export function scoreOwnerView(owner: ScoreOwnerDocument, sourceId?: string): ScoreDocumentView {
   if (owner.version !== 3) return scoreDocumentView(owner);
   if (sourceId !== undefined) return { ...scoreDocumentView(projectSource(owner, sourceId).document), revision: owner.revision };
-  const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
-  const root = xml.documentElement!, list = child(root, 'part-list')!;
-  appendElement(child(root, 'work')!, 'work-title', owner.title);
-  for (const occurrence of owner.occurrences) {
-    const source = projectSource(owner, occurrence.sourceId);
-    const input = parseMusicXml(source.document.xml).documentElement!;
-    for (const element of [...childElements(child(input, 'part-list')!), ...childElements(input, 'part')]) {
-      const copy = xml.importNode(element, true);
-      for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
-        for (const attribute of Array.from(node.attributes)) {
-          if (attribute.localName === 'href' && attribute.value.startsWith('#')) attribute.value = '#' + occurrence.id + '-' + attribute.value.slice(1);
-          if (attribute.name === 'startid' || attribute.name === 'endid') attribute.value = occurrence.id + '-' + attribute.value;
-        }
-        const id = node.getAttribute('id');
-        if (id) node.setAttribute('id', occurrence.id + '-' + id);
-      }
-      (element.localName === 'part' ? root : list).appendChild(copy);
-    }
-  }
-  return { format: 'musicxml', version: 1, revision: owner.revision, xml: serializeMusicXml(xml) };
+  return projectNotation(owner).view;
 }
 
 const projectField = 'Live Smith score project v3';
@@ -137,21 +119,29 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
   const body = notationTree(visible.xml);
-  const matches = (candidate: ScoreProjectV3) => body.isEqualNode(notationTree(scoreOwnerView(candidate).xml));
-  if (matches(project)) return project;
+  let idStyle: 'stable' | 'legacy' = 'stable';
+  let projected = projectNotation(project);
+  let expected = notationTree(projected.view.xml);
+  const partIds = (root: Element) => childElements(root, 'part').map(part => part.getAttribute('id'));
+  if (JSON.stringify(partIds(body)) !== JSON.stringify(partIds(expected)) && project.occurrences.some(item => item.id.includes('-'))) {
+    idStyle = 'legacy';
+    projected = projectNotation(project, idStyle);
+    expected = notationTree(projected.view.xml);
+  }
+  if (body.isEqualNode(expected)) return project;
   const actual = new Map(inspectScoreDocument(visible).notes.map(note => [note.id, note]));
   try {
     for (const source of project.sources) {
       const edits = new Map<string, ScoreEdit>();
       for (const occurrence of project.occurrences.filter(item => item.sourceId === source.id)) {
         for (const note of inspectScoreDocument(source.document).notes) {
-          const changed = actual.get(occurrence.id + '-' + note.id);
+          const changed = actual.get(projected.displayId(occurrence.id, note.id)!);
           if (note.pitch && changed?.pitch && JSON.stringify(note.pitch) !== JSON.stringify(changed.pitch)) edits.set(note.id, { type: 'set-pitch', noteId: note.id, pitch: changed.pitch });
         }
       }
       if (edits.size) source.document = scorePerformanceView(applyLeafScoreEdits(source.document, [...edits.values()]).document);
     }
-    if (matches(project)) return project;
+    if (body.isEqualNode(notationTree(projectNotation(project, idStyle).view.xml))) return project;
   } catch { /* Keep the complete visible score if the source cannot express the external edit. */ }
   return visible;
 }

@@ -2,7 +2,7 @@ import type { ScoreEdit, ScorePart } from '../../../score/types.js';
 import { scorePartLabel } from './labels.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 
-export function createPartProperties(options: { parts: readonly ScorePart[]; selected?: string; onSubmit(): void; onCancel(): void; onReload(id?: string): void }) {
+export function createPartProperties(options: { parts: readonly ScorePart[]; allowReorder?: boolean; selected?: string; onSubmit(): void; onCancel(): void; onReload(id?: string): void }) {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
   const element = document.createElement('div'); element.className = 'score-annotation-properties score-part-properties';
   const originals = options.parts;
@@ -15,7 +15,7 @@ export function createPartProperties(options: { parts: readonly ScorePart[]; sel
   const resetName = document.createElement('input'); resetName.type = 'checkbox'; resetName.name = 'part-properties-reset-name';
   const resetAbbreviation = document.createElement('input'); resetAbbreviation.type = 'checkbox'; resetAbbreviation.name = 'part-properties-reset-abbreviation';
   function label(text: string, control: HTMLElement) { const node = document.createElement('label'), caption = document.createElement('span'); caption.dataset.label = text; caption.textContent = t(text); node.append(caption, control); element.append(node); return node; }
-  label('Part', select); label('Name', name); const nameResetLabel = label('Use plain name', resetName); label('Abbreviation', abbreviation); const abbreviationResetLabel = label('Use plain abbreviation', resetAbbreviation); label('Position', position);
+  label('Part', select); label('Name', name); const nameResetLabel = label('Use plain name', resetName); label('Abbreviation', abbreviation); const abbreviationResetLabel = label('Use plain abbreviation', resetAbbreviation); label('Position', position).hidden = options.allowReorder === false;
   function button(text: string, action: () => void) { const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = text; node.textContent = t(text); node.addEventListener('click', action); element.append(node); return node; }
   const apply = button('Apply', options.onSubmit), cancel = button('Cancel', options.onCancel), reload = button('Reload part fields', () => options.onReload(selected || undefined)); reload.hidden = true;
   apply.dataset.scoreAction = 'apply-parts'; cancel.dataset.scoreAction = 'cancel-parts';

@@ -3,26 +3,26 @@ import Fraction from 'fraction.js';
 import { projectedMeterMaps } from './meter-projection.js';
 import { deleteScorePart } from './delete-part.js';
 import { applyStructureEdit, isStructureEdit } from './structure.js';
-import { parseScoreEdits } from './commands.js';
 import { selectScoreClipboard } from './clipboard-fragment.js';
 import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
 import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
 import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
-import type { RhythmEffect } from './rhythm-edit.js';
+import type { RhythmEffect, LeafEditFeedback } from './rhythm-edit.js';
 import { createSourceScoreTransaction } from './source-sync.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
+import type { ScoreDocument, ScoreDocumentV2, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Compute a complete candidate without publishing content, revision or history. */
+export function applyLeafScoreEdits(document: ScoreDocumentV2, edits: readonly ScoreEdit[], feedback: (index: number, value: LeafEditFeedback) => void): ScoreEditResult & { document: ScoreDocumentV2 };
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[]): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[]): ScoreEditResult {
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void): ScoreEditResult {
   if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
   const next = parseMusicXml(document.xml);
   const working = scorePerformanceView(document);
@@ -39,7 +39,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   let annotationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
-  for (const edit of parseScoreEdits(edits)) {
+  for (const [index, edit] of edits.entries()) {
     if (isStructureEdit(edit)) {
       if (edit.type === 'insert-measures') {
         const meters = working.meterProjections?.length ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
@@ -83,12 +83,14 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     hasFeedback = true;
     annotationSelection = undefined;
     if (isAnnotationEdit(edit)) {
-      const feedback = applyAnnotationEdit(next, edit); annotationSelection = feedback.annotationSelection;
-      effect = { removedNoteIds: [], sustains: [], selection: feedback.selection }; continue;
+      const marking = applyAnnotationEdit(next, edit); annotationSelection = marking.annotationSelection;
+      feedback?.(index, marking);
+      effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; continue;
     }
     const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
     effect = sourceTransaction.apply(next, edit);
+    feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}) });
     if (slurs.length) reconcileRemovedSlurs(next, slurs);
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
