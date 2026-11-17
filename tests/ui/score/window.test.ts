@@ -581,3 +581,28 @@ test('asynchronous SVG export preserves authored XML and renders original part m
   assert.equal(hidden.documentView().xml, hiddenCanonical);
   (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[1]!.id, status: 'saved' });
 });
+
+test('the Live picker appends the selected Session Clip to its listed draft at a chosen project beat', async t => {
+  const h = await harness(t), state = h.state({ live: { status: 'offline', linked: false, canChoose: true } });
+  h.socket.receive({ state }); h.button('File').click(); h.button('Read Live Clip').click();
+  const list = await h.next('live_list');
+  h.reply(list, { ...state, liveClips: [
+    { token: 'arrangement', name: 'Phrase', trackName: 'Lead', trackIndex: 0, location: { kind: 'arrangement', clipIndex: 0 } },
+    { token: 'session', name: 'Phrase', trackName: 'Strings', trackIndex: 1, location: { kind: 'session', slotIndex: 2 } },
+  ] });
+  const picker = h.field<HTMLSelectElement>('live-clip'); await wait(() => picker.options.length === 2);
+  picker.value = 'session'; picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.field<HTMLInputElement>('project-beat').value = '12.5'; h.button('Add Clip to score').click();
+  const append = await h.next('live_append');
+  assert.deepEqual(append.params, { draftId: state.draft.id, expectedRevision: state.draft.revision, token: 'session', projectBeat: 12.5 }); h.reply(append);
+});
+
+
+test('a settled project receipt exposes Check Live result when both source Clips have been deleted', async t => {
+  const h = await harness(t);
+  const state = h.state({ live: { status: 'unconfirmed', linked: false, canChoose: true, canReadSource: false, canRecheck: true,
+    sources: [{ sourceId: 'removed', trackName: 'Lead', clipName: 'Phrase', projectBeat: 0, available: false }] } });
+  h.socket.receive({ state });
+  const check = h.button('Check Live result'); await wait(() => !check.hidden && !check.disabled);
+  check.click(); const op = await h.next('live_recheck'); assert.deepEqual(op.params, { draftId: state.draft.id }); h.reply(op);
+});

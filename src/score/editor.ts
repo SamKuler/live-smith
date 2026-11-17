@@ -8,7 +8,7 @@ import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { arrangeScore, appendScoreSource, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
+import { arrangeScore, appendScoreSource, type AppendScoreSourceOptions, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isArrangementEdit, ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 export type ScoreEditorWork = { signal?: AbortSignal; assertCurrent?: () => void; sourceId?: string };
@@ -135,9 +135,9 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     get occurrences() { return score.version === 3 ? score.occurrences.map(item => ({ ...item, at: item.at ?? '0' })) : undefined; },
     get isProject() { return score.version === 3; },
     documentView: (sourceId?: string) => sourceId === undefined ? { ...prepared.view } : scoreOwnerView(score, sourceId),
-    async append(document: ScoreDocument, revision: number, save: (candidate: ScoreProjectV3) => Promise<void>, work: ScoreEditorWork = {}, originalIds?: { current?: string; addition: string }) {
+    async append(document: ScoreDocument, revision: number, save: (candidate: ScoreProjectV3) => Promise<void>, work: ScoreEditorWork = {}, options?: AppendScoreSourceOptions) {
       assertWorkCurrent(work); current(revision);
-      await commit(appendScoreSource(score, document, originalIds), revision, work, save);
+      await commit(appendScoreSource(score, document, options), revision, work, save);
     },
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },

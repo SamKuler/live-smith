@@ -130,6 +130,8 @@ export interface CreateScoreDraftInput extends ScoreDraftMutation {
 export type ScoreOriginalSource = { metadata: ScoreOriginalMetadata } & ({ bytes: Buffer } | { key: string });
 
 export interface SaveScoreDraftInput extends ScoreDraftMutation {
+  /** The captured source ledger and its new source document share the draft's SQLite commit. */
+  liveCapture?(transaction: StorageTransactionContext, previous: ScoreOwnerDocument): Promise<{ key: string; bytes: Uint8Array } | undefined>;
   addedOriginal?: { id: string; file: NonNullable<CreateScoreDraftInput['original']> };
   document: ScoreOwnerDocument;
   expectedRevision: number;
@@ -284,7 +286,8 @@ export async function saveScoreDraft(directory: string | undefined, sessionId: s
         if (await storedEntry(directory, manifestKey)) await verifyStoredFile({ storageDirectory: directory, key: manifestKey, ...pointer, assertCurrent: current });
         else { await writeStoredBytes(directory, manifestKey, manifestBytes, { storage: 'file', createOnly: true, assertCurrent: current }); createdManifest = true; }
       }
-      await writeStoredBytes(directory, key, bytes, { storage: 'file', assertCurrent: current });
+      const companion = await input.liveCapture?.(transaction, previous.document);
+      await writeStoredBytes(directory, key, bytes, { storage: 'file', assertCurrent: current, ...(companion ? { companion } : {}) });
     } catch (error) {
       if (!isStorageCommitOutcomeUnknownError(error)) {
         if (created && target) await removeStoredEntry(directory, target);

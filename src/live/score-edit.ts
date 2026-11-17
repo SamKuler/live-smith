@@ -214,6 +214,10 @@ function matchSources(sources: readonly ClipScoreSource[], notes: readonly NoteD
   }
   return result;
 }
+export function sourcesFromScoreClipReadback(sources: readonly ClipScoreSource[], observed: ScoreClipSnapshot): ClipScoreSource[] {
+  const occurrences = matchSources(sources, observed.notes, new Set(), observed);
+  return sources.map(source => ({ ...observed.notes[occurrences.get(source.id)!]!, id: source.id }));
+}
 function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | undefined {
   try { return readBoundScoreClip(context, binding); } catch { return undefined; }
 }

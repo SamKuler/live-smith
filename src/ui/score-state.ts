@@ -41,6 +41,8 @@ export interface ScoreDocumentConfiguration { token: string; instanceId: string;
 export interface ScoreLiveClipChoice {
   token: string;
   name: string;
+  trackName?: string;
+  trackIndex?: number;
   location: { kind: 'arrangement'; clipIndex: number } | { kind: 'session'; slotIndex: number } |
     { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
 }
@@ -50,6 +52,9 @@ export interface ScoreLiveView {
   canChoose: boolean;
   canLink?: boolean;
   canReadSource?: boolean;
+  canRecheck?: boolean;
+  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { sourceId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
+  sources?: { sourceId: string; trackName: string; clipName: string; projectBeat: number; available: boolean }[];
   source?: { clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
   preview?: { token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };

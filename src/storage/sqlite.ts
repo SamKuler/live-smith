@@ -365,6 +365,7 @@ export interface StoredRangeReader {
 }
 interface StoredWriteOptions { createOnly?: boolean; assertCurrent?(): void }
 interface StoredFilePublicationOptions extends StoredWriteOptions {
+  companion?: { key: string; bytes: Uint8Array };
   retain?: { source: StoredEntry; targetKey: string } | { source: StoredEntry; targetKey: string }[];
 }
 export interface StoredFileWriter {
@@ -554,6 +555,7 @@ export async function createStoredFileWriter(directory:string,expected:{expected
     publish(key,options={}) {
       if(publishing)return Promise.reject(new StorageDatabaseError());
       const normalized=keyOf(directory,key);
+      const companion = options.companion && { key: keyOf(directory, options.companion.key), bytes: options.companion.bytes };
       const retained = (Array.isArray(options.retain) ? options.retain : options.retain ? [options.retain] : []).map(ref => ({ source: ref.source, targetKey: keyOf(directory, ref.targetKey) }));
       publishing=true;
       return mutate(root,async()=>{
@@ -572,6 +574,7 @@ export async function createStoredFileWriter(directory:string,expected:{expected
           }
           return await withStorageDatabase(root,db=>transaction(db,()=>{
             options.assertCurrent?.();
+            if (companion) insertEntry(db, companion.key, companion.bytes, false);
             for (const ref of retained) {
               requireReferenceSource(db, ref.source);
               registerMedia(db, ref.targetKey, ref.source, true);

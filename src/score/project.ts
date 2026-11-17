@@ -3,6 +3,7 @@ import { gzipSync, gunzipSync } from 'node:zlib';
 import { MAX_SCORE_FILE_BYTES } from './files.js';
 import type { Element } from '@xmldom/xmldom';
 import { rational } from './rhythm-time.js';
+import { clipNumberFraction } from './clip-time.js';
 import type { ScoreArrangementEdit } from './types.js';
 import { projectNotation } from './project-notation.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
@@ -94,17 +95,32 @@ export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArran
   return { ...project, occurrences };
 }
 
-export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, originalIds?: { current?: string; addition: string }): ScoreProjectV3 {
+export interface AppendScoreSourceOptions {
+  currentSourceId?: string;
+  originals?: { current?: string; addition?: string };
+  placement?: { at: number; shift: number };
+}
+
+export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, { originals: originalIds, currentSourceId, placement }: AppendScoreSourceOptions = {}): ScoreProjectV3 {
   const source = (document: ScoreDocument, role: 'base' | 'added', originalId?: string): ScoreProjectSource => ({
-    id: originalIds ? 'source_' + originalIds.addition + '_' + role : createStorageId('source'),
+    id: role === 'base' && currentSourceId ? currentSourceId : originalIds?.addition ? 'source_' + originalIds.addition + '_' + role : createStorageId('source'),
     document: scorePerformanceView(document), ...(originalId ? { originalId } : {})
   });
-  const occurrence = (item: ScoreProjectSource): ScoreProjectOccurrence => ({ id: 'occurrence_' + item.id, sourceId: item.id });
+  const occurrence = (item: ScoreProjectSource, beat = 0): ScoreProjectOccurrence => ({
+    id: 'occurrence_' + item.id, sourceId: item.id, ...(beat ? { at: clipNumberFraction(beat).toFraction() } : {})
+  });
   const added = source(addition, 'added', originalIds?.addition);
-  if (current.version === 3) return { ...current, sources: [...current.sources, added], occurrences: [...current.occurrences, occurrence(added)] };
+  const placed = occurrence(added, placement?.at);
+  if (current.version === 3) {
+    const shift = clipNumberFraction(placement?.shift ?? 0);
+    const existing = shift.equals(0) ? current.occurrences : current.occurrences.map(item => ({
+      ...item, at: rational(item.at ?? '0').add(shift).toFraction()
+    }));
+    return { ...current, sources: [...current.sources, added], occurrences: [...existing, placed] };
+  }
   const original = source(current, 'base', originalIds?.current);
   return { format: 'score-project', version: 3, revision: current.revision, title: inspectScoreDocument(current).title,
-    sources: [original, added], occurrences: [occurrence(original), occurrence(added)] };
+    sources: [original, added], occurrences: [occurrence(original, placement?.shift), placed] };
 }
 
 export function projectSource(project: ScoreProjectV3, id: string): ScoreProjectSource {

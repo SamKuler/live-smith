@@ -342,7 +342,7 @@ MIDI 导出等待已接纳的编辑队列，核对草稿身份和修订后取得
 目标观察、权限和变更队列负责。
 
 `app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、按保存顺序
-排队的修订快照与当前 Live 操作。轨道列表只读取明确 Track 下的 Arrangement、Session Slot 和
+排队的修订快照与当前 Live 操作。候选列表遍历当前 Song 中 MIDI Track 的 Arrangement、Session Slot 和
 Take Lane 元数据，选择后通过 `captureScoreClip` 读取完整来源。重复打开已有来源保留
 修改稿；明确重新读取建立新草稿。运行期 binding 按草稿保留，同来源新稿各自持有绑定；
 明确再次捕获优先恢复当前选中且来源身份相符的草稿，关闭重开后同样遵循这一规则。
@@ -351,6 +351,10 @@ Take Lane 元数据，选择后通过 `captureScoreClip` 读取完整来源。�
 最终写入复核该代际及实际连接；旧连接已接纳的本地保存和已开始的 setter 回执继续完成。
 grant 绑定当前窗口、草稿和运行期对象，
 关闭、断线、切稿、Session 失效或已观察到的 Set 切换会将其撤销。
+
+向当前草稿追加 Live Clip 时，窗口同时保存来源文档、工程片段的位置和私有来源绑定。Arrangement 以首个定位来源为参照；前移工程起点时，同一修订平移全部已有出现项，包含手动重复的片段。Session 位置由捕获者指定。工程历史、总谱和导出都读取文档中的出现项。来源账本保留宿主身份和原始位置；重开草稿时从当前 Song 重新枚举宿主提供的对象，核对 Song、Track、父对象和 Clip 身份。MusicXML、产物版本和素材库副本只携带文档内容。
+
+多来源手势先校验整个计划、授权和作用域，再用同步的 SDK `withinTransaction` 为有变化的 Clip 建立同一撤销组。各目标单独记录 setter 和读回结果；已确认目标推进基线，部分成功会撤销联动。待确认的完整候选与最终紧凑回执由 `storage/score-live-project.ts` 保存，补记 Session 事件沿用同一操作 ID。
 
 本地队列保存已接受的修订后提交对应的 Live 候选，并返回 selection/cursor。Live 操作按
 Session mutation fence → activation LiveMutationQueue 顺序运行。每次编辑或撤销、重做使用

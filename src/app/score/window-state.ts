@@ -4,6 +4,9 @@ import { materialIdentity } from '../../storage/material-reference.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { MidiClip } from '@ableton-extensions/sdk';
 import { captureWindowScoreClip, createScoreLiveWindow, type ScoreClipCapture, type ScoreLiveDependencies, type ScoreLiveWindow } from './live-window.js';
+import { prepareProjectClipCapture, readProjectClipLedger } from '../../storage/score-live-project.js';
+import { readBoundScoreClip } from '../../live/score-binding.js';
+import { scoreClipSnapshotMatches } from '../../live/score-edit.js';
 import { captureScoreLiveBaseline, readScoreLiveRecord } from '../../storage/score-live.js';
 import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { mutateMaterialLibrary } from '../session/material-library-events.js';
@@ -152,7 +155,7 @@ export async function createScoreWindowState(options: {
       await reconcilePublication(); remember(await persist());
     }
     pendingSave = undefined;
-    if (document.version !== 3) gesture?.accept(document);
+    gesture?.accept(document);
     invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
   }
   async function save() {
@@ -173,7 +176,7 @@ export async function createScoreWindowState(options: {
     }
   }
   function saveGesture(previousRevision: number, authority?: () => void) {
-    if (editor.documentView().revision !== previousRevision) unsavedGesture = editor.isProject ? undefined : live?.prepareGesture(authority);
+    if (editor.documentView().revision !== previousRevision) unsavedGesture = live?.prepareGesture(authority);
     return save();
   }
   function selected(params: Record<string, unknown>, revision = true) {
@@ -204,6 +207,11 @@ export async function createScoreWindowState(options: {
     const ready = await createScoreOwnerEditor(loaded.document, work);
     work.assertCurrent?.(); throwIfAborted(work.signal);
     editor = ready; pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; remember(loaded.summary); files = await draftOriginalFiles(storageDirectory, summary);
+  }
+  async function attachDraft(capture?: ScoreClipCapture) {
+    if (!live) return;
+    if (await live.attachProject(summary.id, editor.snapshot)) return;
+    await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), capture);
   }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
       if (method === 'source_view') {
@@ -262,7 +270,11 @@ export async function createScoreWindowState(options: {
           case 'history': {
             const input = record(params, ['draftId', 'expectedRevision', 'direction', ...viewField]); selected(input);
             if (input.direction !== 'undo' && input.direction !== 'redo') throw invalid();
+            const before = editor.projectSources?.map(source => source.id);
             await editor[input.direction](input.expectedRevision as number, work);
+            if (!isDeepStrictEqual(before, editor.projectSources?.map(source => source.id))) {
+              await live?.drain(); await save(); await attachDraft(); return;
+            }
             await saveGesture(input.expectedRevision as number, authority); return;
           }
           case 'save': {
@@ -298,20 +310,20 @@ export async function createScoreWindowState(options: {
             live?.stop(); await save();
             const loaded = await openScoreArtifactDraft(storageDirectory, sessionId, input.artifactId,
               { projectKey, signal: preparation.signal, ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
-            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await attachDraft(); return;
           }
           case 'open': {
             const input = record(params, ['draftId']); if (!isSafeStorageId(input.draftId)) throw invalid();
             if (input.draftId !== summary.id) live?.stop();
             await save(); if (input.draftId === summary.id) return;
             const loaded = await readScoreDraft(storageDirectory, sessionId, input.draftId);
-            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await attachDraft(); return;
           }
           case 'reload': {
             const input = record(params, ['draftId']); selected(input, false);
             live?.stop();
             const loaded = await readScoreDraft(storageDirectory, sessionId, summary.id);
-            await loadDraft(loaded, work); await live?.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey })); return;
+            await loadDraft(loaded, work); await attachDraft(); return;
           }
           case 'create': {
             if (!newScoreValidator.validate(params).valid) throw invalid();
@@ -333,7 +345,7 @@ export async function createScoreWindowState(options: {
       authority?.();
       if (!editor.isProject && currentRecord && (currentRecord.targetGroupId ?? 'legacy-clip') === capture.targetGroupId &&
           (!currentRecord.targetPartId || currentRecord.targetPartId === capture.targetPartId) && isDeepStrictEqual(currentRecord.baseline.identity, capture.baseline.identity)) {
-        await live!.attach(summary.id, currentRecord, capture); return;
+        await attachDraft(capture); return;
       }
       const savedDrafts = await listScoreDrafts(storageDirectory, sessionId);
       const currentDraft = savedDrafts.find(draft => draft.id === summary.id);
@@ -348,7 +360,7 @@ export async function createScoreWindowState(options: {
           authority?.();
           await loadDraft(loaded, work);
         }
-        authority?.(); await live!.attach(summary.id, saved, capture); return;
+        authority?.(); await attachDraft(capture); return;
       }
     }
     authority?.(); await replace(capture.document, undefined, work);
@@ -361,13 +373,14 @@ export async function createScoreWindowState(options: {
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
       current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.leaf(), saved: savedRevision === editor.documentView().revision }),
+      ownerDocument: () => editor.snapshot(),
       ownsPendingSave: document => {
         const pending = pendingSave;
         // An exact on-disk match identifies a reserved save even before its acknowledgement.
         return pending?.gesture?.isAuthorized() === true && isDeepStrictEqual(pending.document, document);
       },
       changed: () => { sequence++; options.changed?.(); } });
-    await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), options.initialClip);
+    await attachDraft(options.initialClip);
   }
   return {
     snapshot,
@@ -391,13 +404,46 @@ export async function createScoreWindowState(options: {
       if (!live) return Promise.reject(invalid());
       try {
         if (method === 'live_off') { const input = record(value, ['draftId']); selected(input, false); authority(); liveGeneration++; live.stop(); return Promise.resolve(snapshot()); }
-        if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => snapshot()); }
+        if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => run(async () => { authority(); if (summary.id === input.draftId && live!.view().sources) await attachDraft(); })); }
       } catch (error) { return Promise.reject(error); }
       let liveClips: ScoreWindowCommandResult['liveClips'];
       return run(async () => {
         await ensureOwner();
         authority();
         if (method === 'live_list') { record(value, []); liveClips = live!.choose(); return; }
+        if (method === 'live_append') {
+          const input = record(value, ['draftId', 'expectedRevision', 'token', ...(Object.hasOwn(value as object, 'projectBeat') ? ['projectBeat'] : [])]);
+          selected(input);
+          if (typeof input.token !== 'string' || input.projectBeat !== undefined && (typeof input.projectBeat !== 'number' || !Number.isFinite(input.projectBeat) || input.projectBeat < 0)) throw invalid();
+          await save(); authority();
+          const capture = await live!.select(input.token), revision = input.expectedRevision as number;
+          if (capture.baseline.snapshot.location.kind === 'session' && input.projectBeat === undefined) throw invalid();
+          await live!.drain();
+          const check = () => {
+            authority(); selected(input);
+            const observed = readBoundScoreClip(options.live!.context, capture.binding);
+            if (!scoreClipSnapshotMatches(observed, capture.baseline.snapshot, capture.baseline.sources)) throw invalid();
+          };
+          const work = editorWork(check); check();
+          const base = !editor.isProject && (await readProjectClipLedger(storageDirectory, sessionId, summary.id, { projectKey }))?.leafSourceId;
+          await editor.append(capture.document, revision, async document => {
+            try {
+              remember(await saveScoreDraft(storageDirectory, sessionId, summary.id, { projectKey, expectedRevision: revision, document,
+                assertCurrent: check, liveCapture: (tx, previous) => prepareProjectClipCapture(tx, storageDirectory, sessionId, summary.id, previous, document,
+                  { ...capture, ...(typeof input.projectBeat === 'number' ? { projectBeat: input.projectBeat } : {}) }) }));
+            } catch (error) {
+              if (!isStorageCommitOutcomeUnknownError(error)) throw error;
+              const committed = await readScoreDraft(storageDirectory, sessionId, summary.id);
+              if (!isDeepStrictEqual(committed.document, document)) throw error;
+              remember(committed.summary);
+            }
+          }, work, {
+            ...(summary.original ? { originals: { current: 'original' } } : {}),
+            ...(base ? { currentSourceId: base } : {}),
+            placement: live!.placement(capture.baseline.snapshot, input.projectBeat as number | undefined)
+          });
+          await attachDraft(); invalidateSessionState(storageDirectory, { sessionId, source: publicationSource }); return;
+        }
         if (method === 'live_import') { const input = record(value, ['token']); if (typeof input.token !== 'string') throw invalid(); await save(); authority(); await openCapture(await live!.select(input.token), false, authority); return; }
         if (method === 'live_reload') { const input = record(value, ['draftId']); selected(input, false); await save(); authority(); await openCapture(await live!.recapture(), true, authority); return; }
         throw invalid();
@@ -443,9 +489,12 @@ export async function createScoreWindowState(options: {
         if (!appendTo) { await replace(document, file, work); return; }
         if (document.version === 3) throw new ScoreError('invalid-edit', 'Open this score project with Import score.');
         const fileId = materialIdentity([summary.id, String(appendTo.expectedRevision), name, createHash('sha256').update(bytes).digest('hex')]);
+        await live?.drain();
+        const base = !editor.isProject && (await readProjectClipLedger(storageDirectory, sessionId, summary.id, { projectKey }))?.leafSourceId;
         await editor.append(document, appendTo.expectedRevision, async candidate => {
           try {
             remember(await saveScoreDraft(storageDirectory, sessionId, summary.id, { document: candidate, expectedRevision: appendTo.expectedRevision,
+              liveCapture: (tx, previous) => prepareProjectClipCapture(tx, storageDirectory, sessionId, summary.id, previous, candidate),
               addedOriginal: { id: fileId, file }, projectKey, assertCurrent: work.assertCurrent! }));
           } catch (error) {
             if (!isStorageCommitOutcomeUnknownError(error)) throw error;
@@ -453,9 +502,12 @@ export async function createScoreWindowState(options: {
             if (!isDeepStrictEqual(committed.document, candidate) || !(await draftOriginalFiles(storageDirectory, committed.summary)).some(item => item.id === fileId)) throw error;
             remember(committed.summary);
           }
-        }, work, { ...(summary.original ? { current: 'original' } : {}), addition: fileId });
+        }, work, {
+          originals: { ...(summary.original ? { current: 'original' } : {}), addition: fileId },
+          ...(base ? { currentSourceId: base } : {})
+        });
         files = await draftOriginalFiles(storageDirectory, summary);
-        await live?.attach(summary.id, undefined);
+        await attachDraft();
         invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
       });
     },

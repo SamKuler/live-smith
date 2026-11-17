@@ -9,7 +9,7 @@ import { captureClipNote } from '../score/clip-validation.js';
 import { projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
-import { withStorageTransaction, type StorageTransactionContext } from './persistence.js';
+import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 
 /** Saved identity is comparison evidence. A fresh explicit capture supplies runtime authority. */
@@ -69,7 +69,7 @@ const validator = new Validator({ type: 'object', additionalProperties: false, r
   pending: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'baseline', 'sources'], properties: { ...intentProperties, baseline: baselineSchema, sources: sourcesSchema, observed: snapshotSchema } },
   receipts: { type: 'array', items: { type: 'object', additionalProperties: false, required: [...Object.keys(intentProperties), 'status', 'eventRecorded'], properties: { ...intentProperties, status: { enum: ['applied', 'cancelled'] }, eventRecorded: { type: 'boolean' } } } },
 } });
-function validate(value: unknown): ScoreLiveRecord {
+export function validateScoreLiveRecord(value: unknown): ScoreLiveRecord {
   if (!validator.validate(value).valid) throw new Error('Saved Live score state is invalid.');
   const record = value as ScoreLiveRecord;
   for (const baseline of [record.baseline, ...(record.pending ? [record.pending.baseline] : [])]) {
@@ -96,12 +96,16 @@ function key(sessionId: string, draftId: string) {
   return `${SCORE_DRAFT_ROOT}/${sessionId}/live/${draftId}.json`;
 }
 async function read(directory: string, sessionId: string, draftId: string) {
-  return await storedEntry(directory, key(sessionId, draftId)) ? validate(JSON.parse(await readStoredText(directory, key(sessionId, draftId)))) : undefined;
+  return await storedEntry(directory, key(sessionId, draftId)) ? validateScoreLiveRecord(JSON.parse(await readStoredText(directory, key(sessionId, draftId)))) : undefined;
+}
+export function readScoreLiveRecordInDraft(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string) {
+  requireActiveStorageTransaction(transaction, directory);
+  return read(directory, sessionId, draftId);
 }
 async function write(directory: string, sessionId: string, draftId: string, record: ScoreLiveRecord, options: ScoreDraftMutation) {
-  const bytes = Buffer.from(JSON.stringify(validate(record)));
+  const bytes = Buffer.from(JSON.stringify(validateScoreLiveRecord(record)));
   await writeStoredBytes(directory, key(sessionId, draftId), bytes, { storage: 'file', ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
-  return validate(JSON.parse(bytes.toString()));
+  return validateScoreLiveRecord(JSON.parse(bytes.toString()));
 }
 function assertAcceptedDraft(head: ScoreOwnerDocument, accepted?: ScoreLiveDraftMutation['acceptedDraft']) {
   if (!accepted) return;

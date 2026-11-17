@@ -64,12 +64,22 @@ const liveActions = document.createElement('div'); liveActions.className = 'scor
 const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); liveActions.append(chooseLive, rereadLive);
 const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
 const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
-const readLive = button('Open Clip'); readLive.hidden = true;
+const readLive = button('Open Clip'), appendLive = button('Add Clip to score');
+const projectBeat = numberInput('project-beat', '0', 0, Number.MAX_SAFE_INTEGER); projectBeat.step = 'any';
+const beatField = field('Project beat', projectBeat); beatField.hidden = true;
+const showBeat = () => {
+  beatField.hidden = liveChoiceField.hidden;
+  const session = liveChoices.selectedOptions[0]?.dataset.location === 'session';
+  projectBeat.value = session ? '0' : ''; projectBeat.placeholder = session ? '0' : t('Automatic');
+};
+liveChoices.addEventListener('change', showBeat);
+readLive.hidden = appendLive.hidden = true;
+let clipChoiceDraft: { draftId: string; expectedRevision: number } | undefined;
 const liveReview = document.createElement('div'); liveReview.className = 'score-live-review'; liveReview.hidden = true;
 const actionPreview = createActionPreview(), previewContent = document.createElement('div');
 const syncLive = button('Sync current changes'), keepOffline = button('Continue offline');
 const reviewActions = document.createElement('div'); reviewActions.className = 'score-file-actions'; reviewActions.append(syncLive, keepOffline);
-liveReview.append(previewContent, reviewActions); panel.append(liveActions, liveChoiceField, readLive, liveReview);
+liveReview.append(previewContent, reviewActions); panel.append(liveActions, liveChoiceField, beatField, readLive, appendLive, liveReview);
 const linkLive = button('Linked editing'); linkLive.setAttribute('aria-pressed', 'false');
 const liveState = document.createElement('span'); liveState.className = 'score-live-state'; liveState.setAttribute('role', 'status');
 const checkLive = button('Check Live result');
@@ -111,14 +121,26 @@ function updateControls() {
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
   liveActions.hidden = !live?.canChoose && !live?.canReadSource;
-  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource;
-  linkLive.hidden = !live?.source; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.source || !live.canReadSource;
+  linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
   const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
-  liveState.hidden = !live?.source;
-  liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : '';
-  liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
-  checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !live?.canReadSource || closing;
+  liveState.hidden = !live?.source && !live?.sources?.length;
+  const outcomeLabels = { candidate: 'Matches score change', baseline: 'Matches previous Clip', external: 'Changed externally', unavailable: 'Unavailable' };
+  if (live?.sources) {
+    const checked = live.lastResult, summary = live.status === 'offline' && checked?.status === 'partial' ? t('Partially synced') : t(labels[live.status]);
+    liveState.textContent = localization.format({ source: '{count} Live Clips', values: { count: live.sources.length } }) + ' · ' + summary;
+    const targets = live.sources.map(source => {
+      const result = checked?.targets.find(target => target.sourceId === source.sourceId)?.outcome;
+      return [source.trackName, source.clipName, result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
+    });
+    if (live.error) targets.push(localization.format(live.error));
+    liveState.title = targets.join('\n');
+  } else {
+    liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : '';
+    liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
+  }
+  checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
   liveReview.hidden = !live?.preview;
   if (live?.preview && live.preview.token !== previewToken) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
@@ -196,7 +218,7 @@ async function mutate(method: string, params: unknown) {
 }
 function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  panel.hidden = true; form.hidden = true; liveChoiceField.hidden = true; readLive.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
+  panel.hidden = true; form.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
   fileButton.setAttribute('aria-expanded', 'false'); if (focus) fileButton.focus();
 }
 function openPanel() {
@@ -282,17 +304,24 @@ function requestClose(): Promise<void> {
 chooseLive.addEventListener('click', () => {
   chooseLive.disabled = true;
   void request('live_list').then(result => {
+    clipChoiceDraft = { draftId: result.draft.id, expectedRevision: result.draft.revision };
     liveChoices.replaceChildren(...(result.liveClips ?? []).map(choice => {
       const option = document.createElement('option'); option.value = choice.token;
       const place = choice.location.kind === 'arrangement' ? `${t('Arrangement')} ${choice.location.clipIndex + 1}`
         : choice.location.kind === 'session' ? `${t('Session Slot')} ${choice.location.slotIndex + 1}`
         : `${choice.location.laneName} · ${choice.location.clipIndex + 1}`;
-      option.textContent = `${choice.name} · ${place}`; return option;
+      option.dataset.location = choice.location.kind;
+      option.textContent = [choice.trackName === undefined ? '' : String((choice.trackIndex ?? 0) + 1) + ' · ' + choice.trackName, choice.name, place].filter(Boolean).join(' · '); return option;
     }));
-    liveChoiceField.hidden = false; readLive.hidden = false; readLive.disabled = !liveChoices.options.length; liveChoices.focus();
+    liveChoiceField.hidden = readLive.hidden = appendLive.hidden = false; showBeat(); readLive.disabled = appendLive.disabled = !liveChoices.options.length; liveChoices.focus();
   }).catch(showError).finally(() => { chooseLive.disabled = false; });
 });
 readLive.addEventListener('click', () => { if (liveChoices.value) void fileOperation(() => request('live_import', { token: liveChoices.value }), true); });
+appendLive.addEventListener('click', () => {
+  if (!clipChoiceDraft || !liveChoices.value) return;
+  const params = { ...clipChoiceDraft, token: liveChoices.value, ...(projectBeat.value === '' ? {} : { projectBeat: projectBeat.valueAsNumber }) };
+  void fileOperation(() => request('live_append', params), true);
+});
 rereadLive.addEventListener('click', () => { if (snapshot) void fileOperation(() => request('live_reload', { draftId: snapshot!.draft.id }), true); });
 linkLive.addEventListener('click', () => {
   if (!snapshot) return;
