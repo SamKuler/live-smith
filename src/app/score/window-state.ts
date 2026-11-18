@@ -279,7 +279,7 @@ export async function createScoreWindowState(options: {
               work.savePromotion = doc=>storeSectionProject(doc,input.expectedRevision as number,()=>{work.assertCurrent?.(); selected(input);});
             }
             const result = await editor.apply(input.edits, input.expectedRevision as number, work);
-            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
+            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.tupletSelection ? { tupletSelection:result.tupletSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             if (converting) { await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
             else if (sectionOnly) await save();
             else await saveGesture(input.expectedRevision as number, authority);

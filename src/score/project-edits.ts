@@ -22,7 +22,8 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => 
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
-    case 'insert-event': return { ...edit, position: position(edit.position) };
+    case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
+    case 'create-tuplet': case 'insert-event': return { ...edit, position: position(edit.position) };
     case 'transform-events': {
       const noteIds = [...new Set(edit.noteIds.map(id => local(id)))], anchorNoteId = local(edit.anchorNoteId);
       let target = position(edit.target);
@@ -175,7 +176,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     }
     const key = JSON.stringify([primary.sourceId, command.type, targets,
       command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation :
-      command.type === 'insert-event' ? command.position : command.type === 'insert-annotation' ? command.annotation : null]);
+      command.type === 'insert-event' || command.type === 'create-tuplet' ? command.position : command.type === 'insert-annotation' ? command.annotation : null]);
     const prior = aliases.get(key);
     if (prior && prior.occurrence !== visit && (!fields || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();
@@ -208,7 +209,7 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
   }))).sort((a, b) => a.order - b.order || (a.member ?? 0) - (b.member ?? 0));
   if (!feedback.length) return {};
   const selection = new Set<string>();
-  let cursor: ScoreEditFeedback['cursor'], annotationSelection: string | undefined;
+  let cursor: ScoreEditFeedback['cursor'], annotationSelection: string | undefined, tupletSelection: string | undefined;
   for (const entry of feedback) {
     const display = (id: string) => projection.displayId(entry.occurrence, id, entry.traversal);
     for (const id of entry.feedback.selection) {
@@ -220,7 +221,9 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
     const location = pos && partId ? projection.measures.display(entry.occurrence, partId, pos.measureIndex, pos.offset, entry.traversal) : undefined;
     if (pos && partId && location) cursor = { ...pos, partId, ...location };
     annotationSelection = entry.feedback.annotationSelection && display(entry.feedback.annotationSelection);
+    tupletSelection = entry.feedback.tupletSelection && display(entry.feedback.tupletSelection);
     if (annotationSelection) { selection.clear(); cursor = undefined; }
+    if (tupletSelection) selection.clear();
   }
-  return { selection: [...selection], ...(cursor ? { cursor } : {}), ...(annotationSelection ? { annotationSelection } : {}) };
+  return { selection: [...selection], ...(cursor ? { cursor } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(tupletSelection ? { tupletSelection } : {}) };
 }

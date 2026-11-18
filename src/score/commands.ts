@@ -19,6 +19,7 @@ const duration: Schema = { type: 'object', additionalProperties: false, required
 const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
+const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
   'add-section': { at:rational, text:{type:'string',minLength:1,maxLength:256} },
   'update-section': { sectionId:noteId, at:rational, text:{type:'string',minLength:1,maxLength:256} },
@@ -41,6 +42,12 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
     }])) } },
     pitch: { type: 'object', additionalProperties: false, required: ['basis', 'chromatic', 'diatonic'], properties: { basis: { enum: ['sounding', 'written'] }, chromatic: { type: 'number' }, diatonic: { type: 'integer' } } },
   },
+  'create-tuplet': { position, actual, normal, unit:duration },
+  'edit-tuplet': { tupletId:noteId, change:{oneOf:[
+    {type:'object',additionalProperties:false,required:['kind','visible'],properties:{kind:{const:'bracket'},visible:{type:'boolean'}}},
+    {type:'object',additionalProperties:false,required:['kind','actual','normal'],properties:{kind:{const:'ratio'},actual,normal}},
+    {type:'object',additionalProperties:false,required:['kind'],properties:{kind:{const:'dissolve'}}},
+  ]} },
   'set-duration': { noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, duration },
   'split-event': { noteId, offset: rational },
   'insert-event': { position, duration, content: { oneOf: [

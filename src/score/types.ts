@@ -107,8 +107,13 @@ export type ScoreStructureEdit =
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }
   | { type: 'reorder-parts'; partIds: string[] };
-export type ScoreEdit = ScoreStructureEdit | AnnotationEdit
+export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
+  | { kind:'bracket'; visible: boolean }
+  | { kind:'ratio'; actual: number; normal: number }
+  | { kind:'dissolve' } };
+export type ScoreEdit = ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform
+  | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
   | { type: 'insert-event'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
@@ -136,7 +141,7 @@ export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangemen
   return edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string }
+export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;

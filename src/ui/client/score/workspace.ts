@@ -1,4 +1,6 @@
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
+import { markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
+import { createTupletProperties } from './tuplet-properties.js';
 import { formatUiMessage } from '../../../i18n/ui-message.js';
 import { measureTimeline } from '../../../score/measure-timeline.js';
 import { createInsertMeasuresProperties } from './insert-measures-properties.js';
@@ -17,14 +19,14 @@ import type { ScoreClipboardInspection } from '../../../score/clipboard-inspect.
 import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { indexMusicXml, midiToPitch, pitchToMidi } from '../../../score/index.js';
 import { parseMusicXml, child, childElements, childText } from '../../../score/xml.js';
-import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
+import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreTupletEdit, type ScoreNote, type ScoreNoteInput, type ScorePosition, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
 import { indexScoreTies } from '../../../score/ties.js';
 import { rational } from '../../../score/rhythm-time.js';
 import { firstWritablePosition, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 
-export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] };
-export interface ScoreCanvasDecoration { annotationId?: string; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { tupletId:string };
+export interface ScoreCanvasDecoration { tupletId?: string; annotationId?: string; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 export interface ScoreTransformTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string; mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
 export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
 export interface ScoreTransformPreview { target: ProjectedTransformNote['position']; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
@@ -115,8 +117,8 @@ export function createScoreWorkspace(options: {
   if (options.toolbar) toolbar.append(options.toolbar);
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
-  const arrange = button('Arrange sources…');
-  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation]);
+  const arrange = button('Arrange sources…'), createTuplet = button('Create tuplet…'), editTuplet = button('Edit tuplet…');
+  const editMenu = createScoreActionMenu('Edit', [cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addChord, split, remove, addAnnotation, chooseAnnotation]);
   toolbar.append(noteList, undo, redo, entryToggle, editMenu.element);
   const modeField = field('Input', inputMode);
   const pitchFields = [field('Pitch', pitch), field('Accidental', accidental), field('Octave', octave)];
@@ -151,7 +153,7 @@ export function createScoreWorkspace(options: {
   repeatControls.append(placeOccurrence, separateField);
   arrangement.append(field('Occurrence', occurrence), field('Project start beat', startBeat), moveOccurrence, repeatControls, removeOccurrence, windowRange, closeArrangement);
   propertyRow.append(arrangement);
-  type ViewSelection = { kind: 'notes'; ids: Set<string>; anchor?: string | undefined } | { kind: 'annotation'; id: string };
+  type ViewSelection = { kind: 'notes'; ids: Set<string>; anchor?: string | undefined } | { kind: 'annotation' | 'tuplet'; id: string };
   let pendingView: { id: string; revision: number; task: Promise<void> } | undefined;
   let sourceCache: { id: string; document: ScoreWorkspaceState['document'] } | undefined;
   let owner = options.initial, selectedSource: string | undefined, hostReadOnly = false;
@@ -170,7 +172,7 @@ export function createScoreWorkspace(options: {
   const annotationPicker = document.createElement('div'); annotationPicker.className = 'score-property-group'; annotationPicker.hidden = true;
   properties.append(annotationPicker);
   const notePropertyNodes = [selectedLabel, pitchGroup, durationGroup, apply, insertRest, position];
-  let ties = indexScoreTies(indexed.notes.values());
+  let ties = indexScoreTies(indexed.notes.values()), tuplets = markedTuplets(indexed.notes.values());
   let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
@@ -178,10 +180,11 @@ export function createScoreWorkspace(options: {
   let inputDraftGeneration = 0, durationDraftGeneration = 0;
   let draining: Promise<void> | undefined, inserting = false;
   let entryIntent = 0;
-  type ViewPosition = { cursor: ScorePosition | undefined; selection: { kind: 'notes'; ids: string[]; anchor?: string | undefined } | { kind: 'annotation'; id: string } };
+  type ViewPosition = { cursor: ScorePosition | undefined; selection: { kind: 'notes'; ids: string[]; anchor?: string | undefined } | { kind: 'annotation' | 'tuplet'; id: string } };
   let snapValue = '1';
   const snap = createScoreSnap(snapValue, value => { snapValue = value; }); positionContent.append(snap.element);
   let transformDraft: { ticket: ScoreTransformTicket; prior: ViewPosition; form: ReturnType<typeof createTransformProperties> } | undefined;
+  let tupletDraft: ReturnType<typeof createTupletProperties> | undefined;
   let contextIntent = 0;
   let dragTicket: ScoreTransformTicket | undefined;
   let dragPrior: ViewPosition | undefined;
@@ -222,6 +225,12 @@ export function createScoreWorkspace(options: {
     const note = selectedNotes()[0] ?? index.notes[0];
     return note ? notePosition(indexed, note) : firstWritablePosition(indexed);
   }
+  function selectedTuplet() {
+    if (selection.kind==='tuplet') return tuplets.get(selection.id)?.view;
+    if (selection.kind!=='notes' || !selection.ids.size) return undefined;
+    const ids=selection.ids, groups=[...tuplets.values()].filter(group=>[...ids].every(id=>group.view.noteIds.includes(id)));
+    return groups.length===1 ? groups[0]!.view : undefined;
+  }
   const fullProject = () => !!owner.sources && !selectedSource;
   function refreshControls() {
     const currentDiagnostics = state.document.diagnostics ?? [];
@@ -234,7 +243,7 @@ export function createScoreWorkspace(options: {
     undo.disabled = !!pendingView || (busy && !inserting) || hostReadOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = !!pendingView || busy || hostReadOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
-    const contextDraftActive = !!partForm || !!addPartForm || !!deletePartForm || !!insertForm || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
+    const contextDraftActive = !!partForm || !!addPartForm || !!deletePartForm || !!insertForm || !!tupletDraft || !!annotationForm || !annotationPicker.hidden || !!transformDraft || !!clipboardForm;
     properties.hidden = !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -290,10 +299,13 @@ export function createScoreWorkspace(options: {
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
+    editTuplet.hidden = !selectedTuplet(); editTuplet.disabled = busy || readOnly || !!historyPending;
+    createTuplet.disabled = busy || readOnly || !!historyPending || !inputPosition();
+    for (const control of tupletDraft?.element.querySelectorAll('input,select,button') ?? []) (control as HTMLInputElement).disabled = busy || readOnly;
     insertMeasuresButton.disabled = busy || readOnly || !!historyPending || !insertPosition();
     insertMeasuresButton.title = insertMeasuresButton.disabled && !insertPosition() ? t('Select a score position first.') : '';
     deletePartButton.disabled = busy || readOnly || !!historyPending || index.parts.length < 2;
-    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
+    editMenu.button.disabled = !busy && ![cutClipboard, copyClipboard, pasteClipboard, move, copy, arrange, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addChord, split, remove, addAnnotation, chooseAnnotation].some(item => !item.hidden && !item.disabled);
     editMenu.setBusy(busy);
     for (const label of positionFields) label.hidden = !cursor;
     if (cursor) {
@@ -352,7 +364,7 @@ export function createScoreWorkspace(options: {
     work = work.catch(() => {}).then(async () => {
       if (disposed) return;
       try {
-        await canvas.update(state.document, [...selectedIds()], { ...(selection.kind === 'annotation' ? { annotationId: selection.id } : {}), ...(annotationForm && !annotationStale ? { endpointNoteIds: annotationForm.preview() } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
+        await canvas.update(state.document, [...selectedIds()], { ...(selection.kind === 'annotation' ? { annotationId: selection.id } : selection.kind === 'tuplet' ? { tupletId:selection.id } : {}), ...(annotationForm && !annotationStale ? { endpointNoteIds: annotationForm.preview() } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
         revealAnnotation = undefined;
         if (disposed) return;
         const unresolved = canvas.unresolvedNotes();
@@ -439,7 +451,7 @@ export function createScoreWorkspace(options: {
     try { commitTransform(transformDraft.form.command(), transformDraft.ticket); } catch (reason) { showError(reason); }
   }
   function beginDrag(noteId: string, mode: 'move' | 'copy', fragmentOffset = '0') {
-    if (entering || partForm || addPartForm || deletePartForm || annotationForm || !annotationPicker.hidden || transformDraft || clipboardForm) return;
+    if (entering || tupletDraft || partForm || addPartForm || deletePartForm || annotationForm || !annotationPicker.hidden || transformDraft || clipboardForm) return;
     const ticket = frozenTransform(mode, noteId); if (!ticket || !validTicket(ticket)) return;
     ticket.fragmentOffset = fragmentOffset; dragTicket = ticket; dragPrior = capturePosition(); return ticket;
   }
@@ -532,7 +544,8 @@ export function createScoreWorkspace(options: {
   function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
   function closeAddPart() { addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
-  function closeContextDrafts() { arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeAnnotation(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
+  function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
+  function closeContextDrafts() { closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeAnnotation(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
   function referencePart(): string | undefined {
     const target = selection.kind === 'annotation' ? selectedTarget()?.position.partId : (() => {
       const ids = new Set(selectedNotes().map(note => note.partId));
@@ -692,6 +705,11 @@ export function createScoreWorkspace(options: {
   }
   function select(hit: ScoreCanvasSelection) {
     if (busy || readOnly || disposed) return;
+    if ('tupletId' in hit) {
+      const group=tuplets.get(hit.tupletId)?.view;
+      if (group) openTuplet(group);
+      return;
+    }
     if ('annotationIds' in hit) {
       const target = hit.annotationIds.length === 1 ? uniqueTarget(hit.annotationIds[0]!) : undefined;
       if (target) openAnnotation('words', target); else chooseAnnotations(hit.annotationIds);
@@ -715,13 +733,13 @@ export function createScoreWorkspace(options: {
     cursor = notePosition(indexed, indexed.notes.get(hit.noteId)!.view); positionDirty = false;
     durationDirty = false; durationKey = ''; render();
   }
-  function capturePosition(): ViewPosition { return { cursor: cursor ? { ...cursor } : undefined, selection: selection.kind === 'annotation' ? { ...selection } : { kind: 'notes', ids: [...selection.ids], anchor: selection.anchor } }; }
+  function capturePosition(): ViewPosition { return { cursor: cursor ? { ...cursor } : undefined, selection: selection.kind !== 'notes' ? { ...selection } : { kind: 'notes', ids: [...selection.ids], anchor: selection.anchor } }; }
   function clearCursorHistory() { cursorHistory.length = 0; cursorFuture.length = 0; historyRevision = state.document.revision; }
   function restorePosition(position: ViewPosition | undefined, openFields = true) {
     cursor = position?.cursor && positionMeasure(indexed, position.cursor) ? { ...position.cursor } : undefined; positionDirty = false;
     if (position) {
       const previous = position.selection;
-      selection = previous.kind === 'annotation' && uniqueTarget(previous.id) ? { ...previous } : previous.kind === 'notes' ? { kind: 'notes', ids: expandSelection(previous.ids), ...(previous.anchor && indexed.notes.has(previous.anchor) ? { anchor: previous.anchor } : {}) } : { kind: 'notes', ids: new Set() };
+      selection = (previous.kind === 'annotation' && uniqueTarget(previous.id) || previous.kind==='tuplet' && tuplets.has(previous.id)) ? { ...previous } : previous.kind === 'notes' ? { kind: 'notes', ids: expandSelection(previous.ids), ...(previous.anchor && indexed.notes.has(previous.anchor) ? { anchor: previous.anchor } : {}) } : { kind: 'notes', ids: new Set() };
       if (openFields && selection.kind === 'annotation') openAnnotation('words', uniqueTarget(selection.id));
     } else if (entering) { entering = false; entryIntent++; inputs.length = 0; }
   }
@@ -810,8 +828,8 @@ export function createScoreWorkspace(options: {
       const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
     }
-    if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); }
-    if (advanced || replaced) arrangement.hidden = true;
+    if (next.document.xml !== state.document.xml) { indexed = indexMusicXml(parseMusicXml(next.document.xml)); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); }
+    if (advanced || replaced) { arrangement.hidden = true; closeTuplet(); }
     state = next;
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
     if (!activeOperation) historyRevision = state.document.revision;
@@ -823,7 +841,9 @@ export function createScoreWorkspace(options: {
     if ((advanced || replaced) && annotationForm) { annotationStale = true; pickingEndpoint = false; annotationForm.invalidate(); }
     const keepDraft = annotationForm && annotationSubmission?.form === annotationForm && annotationForm.generation() !== annotationSubmission.generation;
     if (next.edit) {
-      if (next.edit.annotationSelection && uniqueTarget(next.edit.annotationSelection)) {
+      if (next.edit.tupletSelection && tuplets.has(next.edit.tupletSelection)) {
+        closeAnnotation(); selection={kind:'tuplet',id:next.edit.tupletSelection};
+      } else if (next.edit.annotationSelection && uniqueTarget(next.edit.annotationSelection)) {
         const same = selection.kind === 'annotation' && selection.id === next.edit.annotationSelection && annotationForm && !annotationStale;
         selection = { kind: 'annotation', id: next.edit.annotationSelection };
         if (!same && !keepDraft) openAnnotation('words', uniqueTarget(next.edit.annotationSelection));
@@ -833,7 +853,7 @@ export function createScoreWorkspace(options: {
         selection = { kind: 'notes', ids: expandSelection(next.edit.selection), anchor: next.edit.cursor ? next.edit.selection.find(id => indexed.notes.has(id)) : anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
       }
     } else if (selection.kind === 'notes') selection = { kind: 'notes', ids: expandSelection(selection.ids), ...(selection.anchor && indexed.notes.has(selection.anchor) ? { anchor: selection.anchor } : {}) };
-    else if (!uniqueTarget(selection.id)) { selection = { kind: 'notes', ids: new Set() }; }
+    else if (selection.kind==='annotation' ? !uniqueTarget(selection.id) : !tuplets.has(selection.id)) { selection = { kind: 'notes', ids: new Set() }; }
     if (next.edit?.cursor) { cursor = { ...next.edit.cursor }; positionDirty = false; }
     render();
   }
@@ -871,6 +891,7 @@ export function createScoreWorkspace(options: {
     if (value && !inputPosition()) return;
     closeContextDrafts(); entering = value; entryIntent++; inputs.length = 0;
     if (entering) {
+      if (selection.kind==='tuplet') selection={kind:'notes',ids:new Set()};
       cursor ??= inputPosition();
       if (!noteValue.value) { noteValue.value = 'quarter'; dots.value = '0'; }
       if (!octave.value) octave.value = '4';
@@ -1052,6 +1073,26 @@ export function createScoreWorkspace(options: {
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
   insertMeasuresButton.addEventListener('click', openInsert);
+  function openTuplet(group?: ScoreTupletGroup) {
+    const target=inputPosition(); if ((!target && !group) || busy || readOnly) return;
+    const unit=group?.unit ?? (entering ? chosenDuration() : undefined) ?? {value:'eighth',dots:0} as const;
+    closeContextDrafts(); entering=false; entryIntent++; inputs.length=0;
+    if (group) selection={kind:'tuplet',id:group.id};
+    const initial={actual:group?.actual??3,normal:group?.normal??2,unit};
+    const changeTuplet = (change:ScoreTupletEdit['change']) => {
+      if (group) edit([{type:'edit-tuplet',tupletId:group.id,change}]);
+    };
+    tupletDraft=createTupletProperties(initial,{t,field,button}, async value => {
+      if (group) { changeTuplet({kind:'ratio',actual:value.actual,normal:value.normal}); return; }
+      if (await run(async () => await options.actions.edit([{type:'create-tuplet',position:target!,...value}],state.document.revision))) {
+        noteValue.value=value.unit.value; dots.value=String(value.unit.dots); toggleEntry(true); canvas.element.focus({preventScroll:true});
+      }
+    },() => { closeTuplet(); render(); canvas.element.focus({preventScroll:true}); },
+    group && {bracket:group.bracket,canReshape:group.canReshape,edit:changeTuplet});
+    propertyRow.append(tupletDraft.element); render(); tupletDraft.focus();
+  }
+  createTuplet.addEventListener('click', () => openTuplet());
+  editTuplet.addEventListener('click', () => { const group=selectedTuplet(); if (group) openTuplet(group); });
   function selectedOccurrence() { return owner.occurrences?.find(item => item.id === occurrence.value); }
   function updateWindowSummary() {
     const item = selectedOccurrence();
@@ -1190,7 +1231,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (partForm || addPartForm || deletePartForm || insertForm) { if (insertForm || deletePartForm) closeContextDrafts(); else if (partForm) closeParts(); else closeAddPart(); canvas.element.focus({ preventScroll: true }); } else if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
+    if (event.key === 'Escape' && !isImeKeyboardEvent(event) && (tupletDraft || partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) { event.preventDefault(); event.stopPropagation(); if (tupletDraft) { closeTuplet(); canvas.element.focus({preventScroll:true}); } else if (partForm || addPartForm || deletePartForm || insertForm) { if (insertForm || deletePartForm) closeContextDrafts(); else if (partForm) closeParts(); else closeAddPart(); canvas.element.focus({ preventScroll: true }); } else if (dragTicket) cancelInteractions(); else if (clipboardForm) closeClipboard(); else closeTransform(true); render(); return; }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }

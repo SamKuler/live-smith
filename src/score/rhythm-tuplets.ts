@@ -1,12 +1,28 @@
 import Fraction from 'fraction.js';
-import type { Element } from '@xmldom/xmldom';
+import type { Document, Element } from '@xmldom/xmldom';
 import type { IndexedScoreNote } from './index.js';
-import { child, childElements, childText } from './xml.js';
+import { appendElement, child, childElements, childText } from './xml.js';
 import { durationBeats } from './rhythm-time.js';
-import { ScoreError, type WrittenDuration } from './types.js';
+import { NOTE_VALUES, ScoreError, type WrittenDuration } from './types.js';
 import type { Change } from './rhythm-edit.js';
 import { uiMessage } from '../i18n/ui-message.js';
 export interface RhythmTuplet { start: Fraction; end: Fraction; template: Element; complete?: boolean }
+export function tupletRatio(actual: number, normal: number): Fraction {
+  if (!Number.isSafeInteger(actual) || actual < 2 || actual > 32 || !Number.isSafeInteger(normal) || normal < 1 || normal > 32 || actual === normal) {
+    throw new ScoreError('invalid-edit', 'Choose different tuplet counts with 2–32 actual and 1–32 normal notes.');
+  }
+  return new Fraction(normal, actual);
+}
+
+export function tupletTemplate(document: Document, actual: number, normal: number, unit: WrittenDuration) {
+  const template = document.createElement('time-modification');
+  appendElement(template,'actual-notes',String(actual));
+  appendElement(template,'normal-notes',String(normal));
+  appendElement(template,'normal-type',unit.value);
+  for (let i=0;i<unit.dots;i++) appendElement(template,'normal-dot');
+  return template;
+}
+
 const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
 export function tupletAt(notes: IndexedScoreNote[], partId: string, voice: string, at: Fraction): RhythmTuplet | undefined {
   const events = notes.filter(note => note.view.partId === partId && note.view.voice === voice && !note.view.chord && !note.view.grace).sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
@@ -74,4 +90,78 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
     }
     return { source, partId: root.view.partId, voice: root.view.voice, changes: members, complete, target, targetPartId: first.partId, targetVoice: first.voice, reuseTarget };
   });
+}
+
+export interface ScoreTupletGroup {
+  id: string;
+  partId: string;
+  staff: number;
+  voice: string;
+  noteIds: string[];
+  actual: number;
+  normal: number;
+  unit?: WrittenDuration;
+  bracket: boolean | null;
+  canReshape: boolean;
+}
+export interface MarkedTuplet {
+  view: ScoreTupletGroup;
+  start: Element;
+  stop?: Element;
+  notes: IndexedScoreNote[];
+}
+
+const tupletMarks = (note: IndexedScoreNote) => childElements(note.element,'notations').flatMap(container=>childElements(container,'tuplet'));
+const number = (mark: Element) => mark.getAttribute('number') ?? '1';
+
+/** A written bracket has its own MusicXML identity and covers whole rhythmic events, including chord heads. */
+export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, MarkedTuplet> {
+  const cohorts = new Map<string,IndexedScoreNote[]>();
+  for (const note of notes) {
+    const members=cohorts.get(note.chordLeaderId) ?? [];
+    members.push(note); cohorts.set(note.chordLeaderId,members);
+  }
+  const groups=new Map<string,MarkedTuplet>(), duplicates=new Set<string>(), active=new Map<string,MarkedTuplet[]>(), nested=new Set<MarkedTuplet>();
+  const events=[...cohorts.values()].map(members=>({ members, note:members[0]!, at:new Fraction(members[0]!.view.at) }))
+    .sort((a,b)=>a.at.compare(b.at));
+  for (const {members,note} of events) {
+    const {partId,voice,staff}=note.view,lane=JSON.stringify([partId,voice]);
+    let open=active.get(lane); if (!open) { open=[]; active.set(lane,open); }
+    const marks=members.flatMap(tupletMarks);
+    for (const mark of marks.filter(value=>value.getAttribute('type')==='start')) {
+      const id=mark.getAttribute('id')!, time=child(note.element,'time-modification');
+      const a=child(mark,'tuplet-actual'), n=child(mark,'tuplet-normal');
+      const actual=Number(a&&childText(a,'tuplet-number') || time&&childText(time,'actual-notes'));
+      const normal=Number(n&&childText(n,'tuplet-number') || time&&childText(time,'normal-notes'));
+      const type=time&&childText(time,'normal-type') || childText(note.element,'type');
+      const unit=NOTE_VALUES.includes(type as WrittenDuration['value']) ? {value:type as WrittenDuration['value'],
+        dots:time&&child(time,'normal-type') ? childElements(time,'normal-dot').length : childElements(note.element,'dot').length } : undefined;
+      const bracket=mark.getAttribute('bracket'), group:MarkedTuplet={start:mark,notes:[],view:{id,partId,voice,staff,noteIds:[],actual,normal,
+        ...(unit ? {unit} : {}),bracket:bracket==='yes' ? true : bracket==='no' ? false : null,canReshape:false}};
+      if (groups.has(id)) duplicates.add(id); else groups.set(id,group);
+      open.push(group);
+      if (open.length>1) for (const member of open) nested.add(member);
+    }
+    for (const group of open) for (const member of members) {
+      group.notes.push(member); group.view.noteIds.push(member.view.id);
+    }
+    for (const mark of marks.filter(value=>value.getAttribute('type')==='stop')) {
+      const index=open.findLastIndex(group=>number(group.start)===number(mark));
+      if (index>=0) { open[index]!.stop=mark; open.splice(index,1); }
+    }
+  }
+  for (const id of duplicates) groups.delete(id);
+  for (const group of groups.values()) {
+    const {unit,actual,normal,staff}=group.view, members=group.notes;
+    if (!group.stop || nested.has(group) || !unit || unit.dots>3 || !Number.isSafeInteger(actual) || !Number.isSafeInteger(normal) || actual<2 || normal<1) continue;
+    const leaders=members.filter(note=>!note.view.chord&&!note.view.grace), start=leaders[0] && new Fraction(leaders[0].view.at);
+    if (!start || leaders.length!==actual) continue;
+    const step=durationBeats(unit).mul(normal).div(actual);
+    group.view.canReshape=leaders.every((note,i)=>start.add(step.mul(i)).equals(note.view.at)) && members.every(note=>{
+      const time=child(note.element,'time-modification');
+      return note.view.measureIndex===leaders[0]!.view.measureIndex && note.view.staff===staff && !note.view.grace && step.equals(note.view.duration) &&
+        !!time && Number(childText(time,'actual-notes'))===actual && Number(childText(time,'normal-notes'))===normal;
+    });
+  }
+  return groups;
 }

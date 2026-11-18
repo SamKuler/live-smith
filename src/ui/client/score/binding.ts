@@ -1,3 +1,4 @@
+import { markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
@@ -13,6 +14,7 @@ import { appendElement, child, childElements, childText, parseMusicXml, serializ
 export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
   index: ScoreIndex;
+  tuplets: ScoreTupletGroup[];
   xml: string;
   voices: Map<string, Map<number, string>>;
   renderIndex: ScoreIndex;
@@ -245,7 +247,7 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
       }
     }
   }
-  return { index, xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { index, tuplets:[...markedTuplets(canonical.notes.values()).values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();

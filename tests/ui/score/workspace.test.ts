@@ -1610,3 +1610,20 @@ test('mixed meter preview groups denominators and additive beats while insertion
     assert.deepEqual(childElements(time).map(element=>[element.localName,element.textContent]),[['beats','2'],['beat-type','4'],['beats','3+2'],['beat-type','8']]);
   }
 });
+
+test('creating a triplet in the score Edit menu starts normal keyboard entry on its first slot', async t => {
+  const h=await harness(t,blankScore()); await h.view.whenIdle();
+  h.control('Create tuplet…').click();
+  const form=h.view.element.querySelector<HTMLFormElement>('.score-tuplet-properties')!;
+  assert.equal(h.dom.window.document.activeElement?.getAttribute('name'),'tuplet-actual');
+  form.requestSubmit(h.control('Create tuplet'));
+  await h.view.whenIdle();
+  await Promise.resolve();
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'),'true');
+  for (const key of ['c','d','e']) sendKey(h,key);
+  await h.view.whenIdle();
+  assert.deepEqual(h.calls.map(call=>call.revision),[0,1,2,3]);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note=>note.kind==='pitched').map(n=>[n.midiPitch,n.at,n.duration]),[
+    [60,'0','1/3'],[62,'1/3','1/3'],[64,'2/3','1/3'],
+  ]);
+});

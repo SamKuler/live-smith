@@ -124,7 +124,9 @@
   cursor: pointer;
 }
 
-.score-canvas [data-note-id]:focus-visible {
+.score-canvas [data-tuplet-id] { cursor: pointer; }
+.score-canvas [data-note-id]:focus-visible,
+.score-canvas [data-tuplet-id]:focus-visible {
   outline: 1px solid var(--color-focus);
   outline-offset: 3px;
 }

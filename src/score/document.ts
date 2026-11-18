@@ -5,7 +5,7 @@ import { ScoreError, type ScoreDocument, type ScoreDocumentV1, type ScoreDocumen
 export type { ScoreDocument, ScoreIndex, ScoreEdit, ScoreNote, WrittenPitch } from './types.js';
 
 export function importScoreDocument(xml: string): ScoreDocumentV1 {
-  const document = parseMusicXml(xml); indexMusicXml(document);
+  const document = parseMusicXml(xml,'project-body'); indexMusicXml(document);
   return { format: 'musicxml', version: 1, revision: 0, xml: serializeMusicXml(document) };
 }
 export function inspectScoreDocument(score: Pick<ScoreDocument, 'xml'>): ScoreIndex {

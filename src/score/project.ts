@@ -16,7 +16,7 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from './
 import { scorePerformanceView } from './performance-groups.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2, type ScoreDocumentView, type ScoreEdit } from './types.js';
-import { appendElement, child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, parseMusicXml, scoreProjectFields, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
 
 export interface ScoreProjectSource {
   id: string;
@@ -162,7 +162,6 @@ export function scoreOwnerView(owner: ScoreOwnerDocument, sourceId?: string): Sc
   return projectNotation(owner).view;
 }
 
-const projectField = 'Live Smith score project v3';
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
 /** The standard body is readable by notation software. The portable payload contains source documents only. */
@@ -176,37 +175,57 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument): string {
   if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
   const data = 'gzip-base64:' + gzipSync(json).toString('base64');
   const field = appendElement(appendElement(identification, 'miscellaneous'), 'miscellaneous-field', data);
-  field.setAttribute('name', projectField);
+  field.setAttribute('name', SCORE_PROJECT_FIELD);
   const xml = serializeMusicXml(document);
   if (Buffer.byteLength(xml) > MAX_SCORE_FILE_BYTES) throw new ScoreError('unsupported-musicxml', 'The portable MusicXML file exceeds the 32 MiB import limit.');
   return xml;
 }
 
 export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
-  const root = parseMusicXml(leaf.xml).documentElement!;
+  const root = parseMusicXml(leaf.xml,true).documentElement!;
   const identification = child(root, 'identification');
   const miscellaneous = identification && child(identification, 'miscellaneous');
-  const fields = miscellaneous ? childElements(miscellaneous, 'miscellaneous-field').filter(field => field.getAttribute('name') === projectField) : [];
+  const fields = scoreProjectFields(root);
   if (!fields.length) return leaf;
   const raw = fields[0]!.textContent ?? '';
   for (const field of fields) miscellaneous!.removeChild(field);
   if (!childElements(miscellaneous!).length) identification!.removeChild(miscellaneous!);
   if (!childElements(identification!).length) root.removeChild(identification!);
-  const visible = importScoreDocument(serializeMusicXml(root.ownerDocument!));
+  const standard = serializeMusicXml(root.ownerDocument!), visible = importScoreDocument(standard);
   if (fields.length !== 1) return visible;
   let project: ScoreProjectV3;
+  const missingTupletIds = new Map<string,Set<string>>();
   try {
     const data = raw.startsWith('gzip-base64:') ? gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length), 'base64'), { maxOutputLength: maxUnpackedProjectBytes }).toString('utf8') : raw;
-    const admitted = snapshotScoreOwner(JSON.parse(data));
+    const decoded:unknown = JSON.parse(data), admitted = snapshotScoreOwner(decoded);
     if (admitted.version !== 3) return visible;
+    for (const [i,source] of admitted.sources.entries()) {
+      // Snapshot admission has validated the original source shape. Keep evidence of absent IDs before normalization.
+      const original=(decoded as ScoreProjectV3).sources[i]!.document.xml;
+      if (original===source.document.xml) continue;
+      const markers = (xml:string) => Array.from(parseMusicXml(xml,true).getElementsByTagName('tuplet'));
+      const raw=markers(original), canonical=markers(source.document.xml);
+      const missing=new Set(raw.flatMap((mark,index)=>mark.hasAttribute('id') ? [] : [canonical[index]?.getAttribute('id')]).filter((id):id is string=>!!id));
+      if (missing.size) missingTupletIds.set(source.id,missing);
+    }
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
-  try { return reconcilePortableBody(visible, project); }
+  try { return reconcilePortableBody(visible, project, standard, missingTupletIds); }
   catch { return visible; }
 }
 
-function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3): ScoreOwnerDocument {
-  const body = notationTree(visible.xml);
+function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingTupletIds: ReadonlyMap<string,ReadonlySet<string>>): ScoreOwnerDocument {
+  const body = notationTree(standard);
+  function matches(projection: ReturnType<typeof projectNotation>, expected = notationTree(projection.view.xml)) {
+    if (body.isEqualNode(expected)) return true;
+    if (!missingTupletIds.size) return false;
+    for (const mark of Array.from(expected.getElementsByTagName('tuplet'))) {
+      const id=mark.getAttribute('id'); if (!id) continue;
+      const origin=projection.resolve(id);
+      if (missingTupletIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');
+    }
+    return body.isEqualNode(expected);
+  }
   let idStyle: 'stable' | 'legacy' = 'stable';
   let projected = projectNotation(project);
   let expected = notationTree(projected.view.xml);
@@ -216,8 +235,8 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3):
     projected = projectNotation(project, idStyle);
     expected = notationTree(projected.view.xml);
   }
-  if (body.isEqualNode(expected)) return project;
-  const matchesLegacyBody = () => project.occurrences.every(item => !item.at && !item.laneId && item.sourceStart === undefined) && body.isEqualNode(notationTree(projectNotation(project, idStyle, true).view.xml));
+  if (matches(projected, expected)) return project;
+  const matchesLegacyBody = () => project.occurrences.every(item => !item.at && !item.laneId && item.sourceStart === undefined) && matches(projectNotation(project,idStyle,true));
   if (matchesLegacyBody()) return project;
   const actual = new Map(inspectScoreDocument(visible).notes.map(note => [note.id, note]));
   try {
@@ -231,7 +250,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3):
       }
       if (edits.size) source.document = scorePerformanceView(applyLeafScoreEdits(source.document, [...edits.values()]).document);
     }
-    if (body.isEqualNode(notationTree(projectNotation(project, idStyle).view.xml)) || matchesLegacyBody()) return project;
+    if (matches(projectNotation(project,idStyle)) || matchesLegacyBody()) return project;
   } catch { /* Keep the complete visible score if the source cannot express the external edit. */ }
   return visible;
 }
@@ -239,7 +258,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3):
 
 /** XML indentation between elements is independent of the words and lyrics they contain. */
 function notationTree(xml: string): Element {
-  const root = parseMusicXml(xml).documentElement!;
+  const root = parseMusicXml(xml,true).documentElement!;
   for (const parent of [root, ...Array.from(root.getElementsByTagName('*'))]) {
     if (!childElements(parent).length) continue;
     for (const node of Array.from(parent.childNodes)) {

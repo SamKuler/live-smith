@@ -421,3 +421,26 @@ test('model authors section batches with stable identities in paged immutable pr
   assert.deepEqual(JSON.parse((await h.inspect(changed.artifacts![0]!.id,'sections')).content).sections,[{id:b.id,at:'1',text:'Theme'}]);
   assert.deepEqual(JSON.parse((await h.inspect(first,'sections')).content).sections,[]);
 });
+
+test('model tool tuplets are independently paged and remain addressable through fill and ratio edits', async t => {
+  const h=await setup(t);
+  const source=createScoreDocument({title:'Ratio',parts:[{id:'P',name:'Staff',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const artifact=await h.save({label:'Ratio',xml:source.xml});
+  const first=artifact.artifacts![0]!.id;
+  const position={partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1}, unit={value:'eighth',dots:0};
+  const created=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'create-tuplet',position,actual:3,normal:2,unit}]});
+  assert.equal(created.failed,undefined,created.content);
+  const edition=created.artifacts![0]!.id;
+  const [group]=JSON.parse((await h.inspect(edition,'tuplets')).content).tuplets;
+  assert.deepEqual([group.actual,group.normal,group.noteIds.length],[3,2,3]);
+  const changed=await h.save({revisionOf:edition,expectedRevision:1,edits:[
+    {type:'insert-event',position,duration:unit,content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}},
+    {type:'edit-tuplet',tupletId:group.id,change:{kind:'ratio',actual:5,normal:4}},
+  ]});
+  assert.equal(changed.failed,undefined,changed.content);
+  const changedId=changed.artifacts![0]!.id;
+  const [updated]=JSON.parse((await h.inspect(changedId,'tuplets')).content).tuplets;
+  assert.deepEqual([updated.id,updated.actual,updated.normal,updated.noteIds.length],[group.id,5,4,5]);
+  const pitched=JSON.parse((await h.inspect(changedId,'notes')).content).notes.find((note:{kind:string})=>note.kind==='pitched');
+  assert.deepEqual([pitched.at,pitched.duration],['0','2/5']);
+});

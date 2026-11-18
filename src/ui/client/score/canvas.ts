@@ -31,7 +31,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [];
   let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
-  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph };
+  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph; tuplet?: {id:string;label:string} };
   let focusTargets: FocusTarget[] = [];
   const focusByElement = new Map<Element, FocusTarget>();
   const paintOwners = new Map<Element, { ids: Set<string>; all: boolean }>(), painted = new Map<Element, string | null>();
@@ -52,6 +52,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const direction = source?.index.directions.find(value => value.id === decoration.annotationId);
     if (direction) for (const annotation of source!.index.annotations) if (direction.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => direction.childIds.includes(endpoint.id))) selectedAnnotations.add(annotation.id);
     for (const glyph of annotationBindings.glyphs) { glyph.element.setAttribute('aria-pressed', String(glyph.ids.some(id => selectedAnnotations.has(id)))); glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.annotations.find(value => value.id === id)).filter(value => value !== undefined).map(target => annotationLabel(target, source!.index)).join(' / ')); }
+    for (const target of focusTargets) if (target.tuplet) {
+      target.element.setAttribute('aria-label',t('Tuplet')+' '+target.tuplet.label);
+      target.element.setAttribute('aria-pressed',String(target.tuplet.id===decoration.tupletId));
+      if (accent && target.tuplet.id===decoration.tupletId) paintElement(target.element,accent);
+    }
     if (!accent) return;
     const paintIds = new Set([...selected, ...(decoration.endpointNoteIds ?? [])]);
     for (const [part, { ids, all }] of paintOwners) {
@@ -110,6 +115,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (beam?.getNotes().every(member => completeVex.has(member))) for (const part of graphical.getBeamSVGs()) addPaint(part, beamMembers, true);
     }
     for (const glyph of glyphs) {
+      if (glyph.kind==='tuplet') continue;
       const ids = glyph.heads.map(head => byHead.get(head.note)?.get(head.index));
       if (ids.every((id): id is string => id !== undefined)) addPaint(glyph.element, ids, glyph.kind === 'tie');
     }
@@ -125,6 +131,27 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const key = JSON.stringify(glyph.ids), segment = segments.get(key) ?? 0; segments.set(key, segment + 1);
       focusTargets.push({ key: `annotation:${key}:${segment}`, element: glyph.element, annotation: glyph });
     }
+    const groupsByNote=new Map<string,ScoreEngravingSource['tuplets']>();
+    for (const group of source!.tuplets) for (const id of group.noteIds) {
+      const matches=groupsByNote.get(id)??[]; matches.push(group); groupsByNote.set(id,matches);
+    }
+    const groupGlyphs=new Map<string,number>();
+    const headBounds = glyphs.some(glyph=>glyph.kind==='tuplet') ? bindings.map(binding=>binding.element.getBoundingClientRect()) : [];
+    for (const glyph of glyphs) {
+      if (glyph.kind!=='tuplet' || !(glyph.element instanceof SVGElement)) continue;
+      if (!glyph.element.querySelector('path,text,line,rect,polyline,polygon')) continue;
+      const rendered=glyph.heads.map(head=>byVex.get(head.note));
+      if (!rendered.length || rendered.some(ids=>!ids?.length)) continue;
+      const notes=new Set(rendered.flatMap(ids=>ids!)), first=notes.values().next().value!;
+      const candidates=(groupsByNote.get(first)??[]).filter(group=>[...notes].every(id=>group.noteIds.includes(id)));
+      const exact=candidates.filter(group=>group.noteIds.length===notes.size);
+      const group=exact.length===1 ? exact[0] : candidates.length===1 ? candidates[0] : undefined;
+      if (!group) continue;
+      const ordinal=groupGlyphs.get(group.id)??0; groupGlyphs.set(group.id,ordinal+1);
+      addTupletHitArea(glyph.element as SVGGraphicsElement,headBounds);
+      glyph.element.dataset.tupletId=group.id; glyph.element.setAttribute('role','button');
+      focusTargets.push({key:`tuplet:${group.id}:${ordinal}`,element:glyph.element,tuplet:{id:group.id,label:`${group.actual}:${group.normal}`}});
+    }
     for (const target of focusTargets) focusByElement.set(target.element, target);
     for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
     geometry = options.transform ? createTransformGeometry(renderer!, source!, bindings, library) : undefined;
@@ -139,7 +166,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   }
   function select(target: FocusTarget, event: MouseEvent | KeyboardEvent) {
     setRoving(target.key);
-    if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
+    if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
+    else if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
     else if (target.note) onSelect?.({ noteId: target.note.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
   }
   const click = (event: MouseEvent) => {
@@ -307,4 +335,39 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       paintOwners.clear(); focusByElement.clear(); annotationBindings = { glyphs: [], unrendered: [], unresolved: [] }; focusTargets = []; drawnExpressions.length = 0; glyphs.length = 0; bindings = []; unresolved = []; drag = undefined; current = undefined; source = undefined; canvas.replaceChildren(); canvas.style.minHeight = '';
     },
   };
+}
+
+type HitBounds = { left:number; top:number; right:number; bottom:number };
+
+/** Use the actual engraved bounds. Keep note heads reachable even when a manual placement overlaps the bracket. */
+function addTupletHitArea(glyph: SVGGraphicsElement, heads: readonly DOMRect[]) {
+  const bounds = glyph.getBBox?.(), screen = glyph.getScreenCTM?.();
+  if (!bounds || !screen || bounds.width <= 0 || bounds.height <= 0) return;
+  const inverse = screen.inverse(), client = glyph.getBoundingClientRect();
+  let areas: HitBounds[] = [{ left:bounds.x-2, top:bounds.y-2, right:bounds.x+bounds.width+2, bottom:bounds.y+bounds.height+2 }];
+  for (const note of heads) {
+    if (note.width<=0 || note.height<=0 || note.right<client.left-4 || note.left>client.right+4 ||
+        note.bottom<client.top-4 || note.top>client.bottom+4) continue;
+    const corners = [note.left,note.right].flatMap(x=>[note.top,note.bottom].map(y=>({
+      x:inverse.a*x+inverse.c*y+inverse.e, y:inverse.b*x+inverse.d*y+inverse.f,
+    })));
+    const head = {
+      left:Math.min(...corners.map(point=>point.x)), right:Math.max(...corners.map(point=>point.x)),
+      top:Math.min(...corners.map(point=>point.y)), bottom:Math.max(...corners.map(point=>point.y)),
+    };
+    areas=areas.flatMap(area=>{
+      const left=Math.max(area.left,head.left), top=Math.max(area.top,head.top);
+      const right=Math.min(area.right,head.right), bottom=Math.min(area.bottom,head.bottom);
+      if (left>=right || top>=bottom) return [area];
+      return [
+        {...area,bottom:top}, {...area,top:bottom},
+        {left:area.left,top,right:left,bottom}, {left:right,top,right:area.right,bottom},
+      ].filter(piece=>piece.left<piece.right && piece.top<piece.bottom);
+    });
+  }
+  if (!areas.length) return;
+  const hit=document.createElementNS('http://www.w3.org/2000/svg','path');
+  hit.setAttribute('d',areas.map(({left,top,right,bottom})=>`M ${left} ${top} H ${right} V ${bottom} H ${left} Z`).join(' '));
+  hit.setAttribute('fill','none'); hit.setAttribute('pointer-events','fill'); hit.setAttribute('aria-hidden','true');
+  glyph.insertBefore(hit,glyph.firstChild);
 }

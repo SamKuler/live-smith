@@ -113,7 +113,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       pitchIdentity=undefined;return effect;
     },
     apply(document: Document, edit: ScoreSourceEdit): RhythmEffect {
-      if (edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
+      if (edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
         pitchIdentity = undefined;
         const index = indexMusicXml(document);
         const ties = indexScoreTies([...index.notes.values()].filter(note => !bindings.has(note.view.id)));

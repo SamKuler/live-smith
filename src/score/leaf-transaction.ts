@@ -90,7 +90,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
     effect = sourceTransaction.apply(next, edit);
-    feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}) });
+    feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}) });
     if (slurs.length) reconcileRemovedSlurs(next, slurs);
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
@@ -107,7 +107,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   });
   const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
   const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-  return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+  return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
 }
 
 export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined): ScoreEditResultWithFeedback {

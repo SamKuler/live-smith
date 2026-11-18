@@ -204,6 +204,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `reorder-parts` 的 `partIds` 包含全部分部 ID，调整顺序时保留分部组成员。
 `delete-part` 使用 `partId` 删除分部及其演奏绑定；每个命令执行后至少保留一个分部。批次可先新增再删除，已保留的全谱控制随结构迁移。
 `insert-measures` 使用 `partId`、`staff` 和可选 `voice` 选择参照谱表；`beforeMeasureIndex` 为参照分部的原小节边界，等于小节数时使用该部最后右小节线，省略时追加至完整乐谱末尾。可选 `count` 默认 1，自由节拍使用 `durationBeats` 指定每小节四分音符拍数。
+`create-tuplet` 使用 `position`、`actual`、`normal` 与 `unit`（`WrittenDuration`）建立完整的一组休止占位，回执给出 `tupletSelection` 和第一个输入游标。用相同单位的普通 `insert-event` 填充，按回执游标前进。`edit-tuplet` 使用组 ID `tupletId` 与 `change`。可设 `{kind:"ratio",actual,normal}`、`{kind:"bracket",visible}` 或 `{kind:"dissolve"}`。前者重排完整等分组，后者恢复各单位的普通时值。通过 `inspect_score_artifact` 的 `tuplets` 段读取组 ID 和音符成员。
 `transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，

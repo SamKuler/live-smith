@@ -10,11 +10,12 @@ interface Drawable {
   getContext(): { openGroup(name: string, id: string): Node | undefined; closeGroup(): void };
 }
 interface Modifier extends Drawable { getNote(): VexNote; getIndex(): number }
+interface RenderedTuplet extends Drawable { getNotes(): VexNote[] }
 interface Tie extends Drawable { first_note?: VexNote; last_note?: VexNote; first_indices: number[]; last_indices: number[] }
 export interface EngravingGlyph {
   element: Element;
   heads: { note: VexNote; index: number }[];
-  kind: 'modifier' | 'tie';
+  kind: 'modifier' | 'tie' | 'tuplet';
 }
 
 export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] });
@@ -181,6 +182,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
                 ...(tie.last_note ? tie.last_indices.map(index => ({ note: tie.last_note!, index })) : []),
               ];
               capture(tie, 'tie', heads);
+            }
+            for (const tuplet of Object.values((measure as unknown as { vftuplets: Record<string,RenderedTuplet[]> }).vftuplets).flat()) {
+              capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));
             }
           }
           return drawSheet.call(this, sheet);

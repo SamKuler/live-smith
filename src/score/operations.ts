@@ -78,7 +78,7 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
 }
 
 export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[] }
-export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit, { type: 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' }> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
+export function applyScoreEdit(document: Document, edit: Exclude<ScoreSourceEdit, { type: 'edit-tuplet' | 'create-tuplet' | 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' }> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');

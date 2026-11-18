@@ -1166,3 +1166,25 @@ test('unequal parts engrave their final source measures in either staff order', 
     assert.deepEqual(inspectScoreDocument(document).parts.map(part => part.measures.length), first === 'Keys' ? [1, 2] : [2, 1]);
   }
 });
+
+test('the real tuplet engraving selects the group independently of its note heads', async t => {
+  const h=harness(t);
+  const editor=await createScoreEditor(createScoreDocument({title:'Rhythm',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const position={partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1}, unit={value:'eighth',dots:0} as const;
+  const created=await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit}],0);
+  let next=created;
+  for (const [i,step] of (['C','D','E'] as const).entries()) {
+    next=await editor.apply([{type:'insert-event',position:next.cursor!,duration:unit,content:{kind:'chord',notes:[{kind:'pitched',pitch:{step,octave:4}}]}}],i+1);
+  }
+  const id=created.tupletSelection!;
+  await h.canvas.update(editor.snapshot(),[],{tupletId:id});
+  const bracket=h.canvas.element.querySelector<SVGElement>(`[data-tuplet-id="${id}"]`)!;
+  assert.ok(bracket,'OSMD bracket is bound to its tuplet identity');
+  bracket.querySelector('path,text,line')!.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+  assert.deepEqual(h.selections.at(-1),{tupletId:id});
+  assert.equal(bracket.getAttribute('aria-pressed'),'true');
+  const first=inspectScoreDocument(editor.snapshot()).notes.find(note=>note.kind==='pitched')!;
+  h.click(first.id);
+  assert.deepEqual(h.selections.at(-1),{noteId:first.id,additive:false,range:false});
+  assert.equal(h.head(first.id).getAttribute('aria-pressed'),'false');
+});
