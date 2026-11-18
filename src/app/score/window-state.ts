@@ -1,3 +1,4 @@
+import { capturedOccurrencePlayback } from '../../score/occurrence-playback.js';
 import { createHash } from 'node:crypto';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
 import { materialIdentity } from '../../storage/material-reference.js';
@@ -213,6 +214,14 @@ export async function createScoreWindowState(options: {
     if (await live.attachProject(summary.id, editor.snapshot)) return;
     await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), capture);
   }
+  async function leafPlacement() {
+    if (editor.isProject) return {};
+    const ledger = await readProjectClipLedger(storageDirectory, sessionId, summary.id, { projectKey });
+    const base = ledger?.targets.find(t => t.sourceId === ledger.leafSourceId);
+    if (base) return { currentSourceId: base.sourceId, current: capturedOccurrencePlayback(base.baseline.snapshot, editor.leaf(), base.groupId) };
+    const record = await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey });
+    return record ? { current: capturedOccurrencePlayback(record.baseline.snapshot, editor.leaf(), record.targetGroupId ?? 'legacy-clip') } : {};
+  }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
       if (method === 'source_view') {
         return (async () => {
@@ -425,7 +434,7 @@ export async function createScoreWindowState(options: {
             if (!scoreClipSnapshotMatches(observed, capture.baseline.snapshot, capture.baseline.sources)) throw invalid();
           };
           const work = editorWork(check); check();
-          const base = !editor.isProject && (await readProjectClipLedger(storageDirectory, sessionId, summary.id, { projectKey }))?.leafSourceId;
+          const base = await leafPlacement();
           await editor.append(capture.document, revision, async document => {
             try {
               remember(await saveScoreDraft(storageDirectory, sessionId, summary.id, { projectKey, expectedRevision: revision, document,
@@ -439,7 +448,8 @@ export async function createScoreWindowState(options: {
             }
           }, work, {
             ...(summary.original ? { originals: { current: 'original' } } : {}),
-            ...(base ? { currentSourceId: base } : {}),
+            ...(base.currentSourceId ? { currentSourceId: base.currentSourceId } : {}),
+            playback: { ...(base.current ? { current: base.current } : {}), addition: capturedOccurrencePlayback(capture.baseline.snapshot, capture.document, capture.targetGroupId) },
             placement: live!.placement(capture.baseline.snapshot, input.projectBeat as number | undefined)
           });
           await attachDraft(); invalidateSessionState(storageDirectory, { sessionId, source: publicationSource }); return;
@@ -490,7 +500,7 @@ export async function createScoreWindowState(options: {
         if (document.version === 3) throw new ScoreError('invalid-edit', 'Open this score project with Import score.');
         const fileId = materialIdentity([summary.id, String(appendTo.expectedRevision), name, createHash('sha256').update(bytes).digest('hex')]);
         await live?.drain();
-        const base = !editor.isProject && (await readProjectClipLedger(storageDirectory, sessionId, summary.id, { projectKey }))?.leafSourceId;
+        const base = await leafPlacement();
         await editor.append(document, appendTo.expectedRevision, async candidate => {
           try {
             remember(await saveScoreDraft(storageDirectory, sessionId, summary.id, { document: candidate, expectedRevision: appendTo.expectedRevision,
@@ -504,7 +514,7 @@ export async function createScoreWindowState(options: {
           }
         }, work, {
           originals: { ...(summary.original ? { current: 'original' } : {}), addition: fileId },
-          ...(base ? { currentSourceId: base } : {})
+          ...(base.currentSourceId ? { currentSourceId: base.currentSourceId } : {}), ...(base.current ? { playback: { current: base.current } } : {})
         });
         files = await draftOriginalFiles(storageDirectory, summary);
         await attachDraft();

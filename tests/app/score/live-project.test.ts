@@ -62,7 +62,8 @@ test('same-draft capture keeps exact cross-track sources through a cold reopen a
 
 function update(h: Awaited<ReturnType<typeof fixture>>, steps: ('C' | 'D' | 'E' | 'F' | 'G' | 'A')[]) {
   const pitched = inspectScoreDocument(h.window.snapshot().workspace.document).notes.filter(note => note.kind === 'pitched');
-  const edits = steps.map((step, index) => ({ type: 'set-pitch', noteId: pitched[index]!.id, pitch: { step, octave: 4 } }));
+  const parts = [...new Set(pitched.map(note => note.partId))];
+  const edits = steps.map((step, index) => ({ type: 'set-pitch', noteId: pitched.find(note => note.partId === parts[index])!.id, pitch: { step, octave: 4 } }));
   return h.window.trustedOperate('edit', { ...h.params(), edits });
 }
 async function status(h: Awaited<ReturnType<typeof fixture>>, expected: string) {
@@ -368,7 +369,9 @@ test('recheck reacquires a returning Clip through SDK-issued handles and publish
 test('settled source selection follows the observed Clip when an edit creates duplicate notes', async t => {
   const h = await fixture(t,[{ pitch:60,startTime:0,duration:1,velocity:80,selected:true },{ pitch:62,startTime:0,duration:1,velocity:80,selected:false }]);
   await h.window.trustedOperate('live_enable',h.params()); h.host.clipData.notes[0]!.selected = false;
-  await update(h,['C','C']); await status(h,'synced');
+  const changed = inspectScoreDocument(h.window.snapshot().workspace.document).notes.find(note => note.midiPitch === 62)!;
+  await h.window.trustedOperate('edit',{ ...h.params(), edits: [{ type: 'set-pitch', noteId: changed.id, pitch: { step:'C', octave:4 } }] });
+  await status(h,'synced');
   assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n => n.selected),[false,false]);
   await update(h,['F']); await status(h,'synced'); assert.equal(h.host.writes(),2);
 });

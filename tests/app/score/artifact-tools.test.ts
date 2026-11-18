@@ -384,3 +384,20 @@ test('inspecting a project source supplies local editable note IDs and preserves
   for (const [index, file] of project.draft.originals!.entries())
     assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory, h.input.sessionId, id, undefined, file.id))!.bytes, index ? secondBytes : firstBytes);
 });
+
+test('model tools crop a single occurrence in a new artifact revision and page the canonical source bounds', async t => {
+  const h=await setup(t);
+  const leaf=importScoreFile(new TextEncoder().encode(annotatedScore),'theme.musicxml');
+  const source=scorePerformanceView(leaf);
+  const artifact=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{
+    projectKey:h.input.projectKey,label:'Theme',source:h.input.actor,
+    document:{format:'score-project',version:3,revision:0,title:'Theme',sources:[{id:'s',document:source}],occurrences:[{id:'take',sourceId:'s'}]},
+  });
+  const changed=await h.save({revisionOf:artifact.id,expectedRevision:0,edits:[{type:'set-occurrence-window',occurrenceId:'take',sourceStart:'2/2',sourceEnd:'7/2'}]});
+  assert.equal(changed.failed,undefined,changed.content);
+  const next=changed.artifacts![0]!.id;
+  assert.deepEqual(JSON.parse((await h.inspect(next,'occurrences')).content).occurrences,[{id:'take',sourceId:'s',at:'0',sourceStart:'1',sourceEnd:'7/2'}]);
+  assert.deepEqual(JSON.parse((await h.inspect(artifact.id,'occurrences')).content).occurrences,[{id:'take',sourceId:'s',at:'0'}]);
+  const rejected=await h.save({revisionOf:next,expectedRevision:1,edits:[{type:'place-occurrence',sourceId:'s',at:'12',sourceStart:'1'}]});
+  assert.equal(rejected.invalidArguments,true);
+});

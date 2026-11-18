@@ -2,14 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { createScoreEditor } from '../../../src/score/editor.js';
-import type { ScoreEdit } from '../../../src/score/types.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreOwnerEditor, createScoreEditor } from '../../../src/score/editor.js';
+import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
+import type { ScoreEdit, ScoreOwnerEdit } from '../../../src/score/types.js';
 import type { createToolScoreEditor } from '../../../src/ui/client/tool-score-editor.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/tool-score-editor.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'Carrier', write: false,
   plugins: [{ name: 'dom-canvas', setup(build) { build.onLoad({ filter: /\/score\/canvas\.ts$/ }, () => ({ loader: 'ts', contents: `
-    export function createScoreCanvas(select) {
+    export function createScoreCanvas(select, options) {
+      globalThis.testTransform = options.transform;
       const element = document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true'; let xml = '';
       return { element, async update(documentView, selected) {
         if (xml !== documentView.xml) { xml = documentView.xml; element.replaceChildren(); const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -86,4 +89,67 @@ test('tool editor accepts a cancelled delete part without feedback and keeps sur
   assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 1); assert.equal(h.dom.window.document.activeElement, outside);
   assert.equal(h.carrier.handle.element.querySelector('[name=delete-part]'), null);
   h.button('Undo').click(); await until(() => h.carrier.handle.getState().workspace.document.revision === 3); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 2);
+});
+
+test('embedded score arrangement and SDK commands crop an occurrence and independently route a grabbed engraving fragment', async t => {
+  const source = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions></attributes><forward><duration>6</duration></forward><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note><forward><duration>6</duration></forward></measure></part></score-partwise>');
+  const editor = await createScoreOwnerEditor({ format:'score-project',version:3,revision:0,title:'Cuts',
+    sources:[{id:'s',document:scorePerformanceView(source)}],occurrences:[{id:'o',sourceId:'s'}] });
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts:'outside-only' });
+  dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
+  const create = (dom.window as unknown as { createCarrier:typeof createToolScoreEditor }).createCarrier;
+  let sequence = 0;
+  const published = () => ({ editorId:'e',draftId:'d',sequence:sequence++,workspace:scoreWorkspaceState(editor),saveState:'saved' as const });
+  const calls: ScoreOwnerEdit[][] = [];
+  const carrier = create({ source:{source:{kind:'score-draft',draftId:'d'}}, async call(method, params) {
+    const input = JSON.parse(JSON.stringify(params)) as { edits:ScoreOwnerEdit[]; expectedRevision:number; direction:'undo'|'redo' };
+    if (method === 'scoreOpen') return published();
+    if (method === 'scoreHistory') { await editor[input.direction](input.expectedRevision); return published(); }
+    assert.equal(method,'scoreEdit'); calls.push(input.edits);
+    const result = await editor.apply(input.edits,input.expectedRevision);
+    return { ...published(), edit:{selection:result.selection ?? [],...(result.cursor ? {cursor:result.cursor} : {})} };
+  }, subscribe() { return ()=>{}; }, opened() {}, release() {} });
+  t.after(() => { carrier.handle.dispose(); dom.window.close(); });
+  dom.window.document.body.append(carrier.handle.element); await carrier.handle.ready();
+  const button = (name: string) => carrier.handle.element.querySelector<HTMLButtonElement>(`[data-label="${name}"],[data-icon-label="${name}"]`)!;
+  const field = (name:string) => carrier.handle.element.querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  button('Arrange sources…').click();
+  const range = carrier.handle.element.querySelector<HTMLDetailsElement>('.score-arrangement-window')!;
+  const summary = range.querySelector('summary')!, form = range.querySelector('form')!;
+  assert.equal(range.open,false);
+  summary.focus(); summary.click(); assert.equal(range.open,true);
+  for (const [fieldName,value] of [['occurrence-source-start','4'],['occurrence-source-end','8']] as const) {
+    const input = field(fieldName); input.focus(); input.value = value; input.dispatchEvent(new dom.window.InputEvent('input',{ bubbles:true,data:value }));
+  }
+  form.requestSubmit(button('Apply source window'));
+  await until(()=>carrier.handle.getState().workspace.document.revision===1);
+  assert.deepEqual(calls[0],[{type:'set-occurrence-window',occurrenceId:'o',sourceStart:'4',sourceEnd:'8'}]);
+  const display = inspectScoreDocument(carrier.handle.getState().workspace.document).notes[0]!;
+  assert.deepEqual([display.at,display.duration],['0','1']);
+  const transform = (dom.window as unknown as { testTransform:NonNullable<import('../../../src/ui/client/score/workspace.js').ScoreCanvasInteractions['transform']> }).testTransform;
+  const ticket = transform.begin(display.id,'move','1/2')!;
+  assert.ok(ticket);
+  transform.commit(ticket,{partId:display.partId,staff:1,sharedAt:'5/2',pitchIntent:'preserve'});
+  await until(()=>carrier.handle.getState().workspace.document.revision===2);
+  assert.deepEqual(inspectScoreDocument(editor.leaf('s')).notes.filter(note=>note.kind==='pitched').map(note=>[note.at,note.duration]),[['5','2']]);
+  assert.deepEqual(inspectScoreDocument(carrier.handle.getState().workspace.document).notes.filter(note=>note.kind==='pitched').map(note=>[note.at,note.duration]),[['1','2']]);
+  await carrier.handle.history('undo',2);
+  await until(()=>carrier.handle.getState().workspace.document.revision===3);
+  button('Arrange sources…').click();
+  assert.equal(range.open,false); assert.equal(summary.textContent,'Source range · 4–8');
+  summary.click(); assert.equal(field('occurrence-source-start').value,'4');
+  button('Use full source').click();
+  await until(()=>carrier.handle.getState().workspace.document.revision===4);
+  assert.deepEqual(calls[2],[{type:'set-occurrence-window',occurrenceId:'o',sourceStart:null,sourceEnd:null}]);
+  assert.equal(inspectScoreDocument(carrier.handle.getState().workspace.document).notes[0]!.at,'3');
+  await carrier.handle.edit([{type:'place-occurrence',sourceId:'s',laneId:'o',at:'8',sourceStart:'4',sourceEnd:'5'}],4);
+  const placed = carrier.handle.getState().workspace.occurrences![1]!;
+  assert.deepEqual([placed.at,placed.laneId,placed.sourceStart,placed.sourceEnd],['8','o','4','5']);
+  button('Arrange sources…').click();
+  const occurrence = carrier.handle.element.querySelector<HTMLSelectElement>('[name=score-occurrence]')!;
+  assert.equal(button('Use full source').hidden,true);
+  occurrence.value=placed.id; occurrence.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  assert.equal(range.open,false); assert.equal(summary.textContent,'Source range · 4–5');
+  summary.click(); assert.equal(button('Use full source').hidden,false);
+  assert.equal(field('occurrence-source-end').value,'5');
 });

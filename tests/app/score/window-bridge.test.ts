@@ -311,7 +311,8 @@ test('connection retirement after the setter starts preserves its exact durable 
   });
   let next: Awaited<ReturnType<typeof connectScoreWindow>> | undefined;
   try {
-    await old.call('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial), 'D') });
+    const existing = inspectScoreDocument(initial.workspace.document).notes.find(note => note.kind === 'pitched')!;
+    await old.call('edit', { ...selected(initial), edits: pitchEdit(existing.id, 'D') });
     await entered.promise; await waitForScore(() => !h.state.snapshot().live?.linked);
     next = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); const refreshed = next.call('state');
     release.resolve(); await held; await refreshed;

@@ -1,3 +1,4 @@
+import { notationPosition, performancePosition } from './annotation-time.js';
 import Fraction from 'fraction.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
@@ -63,8 +64,21 @@ export function splitMeasureAtCuts(newId:()=>string,document:Document,measure:In
       }
       emit(current,cursor,side,note.view.grace?new Fraction(0):end.sub(cursor),note.view.chord);
     }else {
-      const side=name==='barline'?(element!.getAttribute('location')==='left'?0:element!.getAttribute('location')==='middle'?sideFor(entry.before):targets.length-1):sideFor(entry.before);
-      const at=name==='barline'&&element!.getAttribute('location')!=='left'&&element!.getAttribute('location')!=='middle'?measure.span:entry.before;
+      let at = entry.before;
+      const offset = element && child(element,'offset');
+      if (offset && ['harmony','sound','direction'].includes(name!)) {
+        const visual = notationPosition(element!,entry.before,divisions);
+        const sound = name==='direction' ? child(element!,'sound') : undefined;
+        const pedal = name==='direction' && childElements(element!,'direction-type').some(type=>child(type,'pedal'));
+        const played = sound || pedal ? performancePosition(sound ?? element!,entry.before,divisions,element!) : visual;
+        // Prefer the timed position when moving the cursor preserves both visual and playback anchors.
+        if (visual.equals(played) && visual.compare(0)>=0 && visual.compare(measure.span)<=0) {
+          at = visual; offset.textContent = '0';
+          const inner = sound && child(sound,'offset'); if (inner) inner.textContent = '0';
+        }
+      }
+      const side=name==='barline'?(element!.getAttribute('location')==='left'?0:element!.getAttribute('location')==='middle'?sideFor(at):targets.length-1):sideFor(at);
+      if(name==='barline'&&element!.getAttribute('location')!=='left'&&element!.getAttribute('location')!=='middle') at=measure.span;
       emit(node,at,side);
     }
   }

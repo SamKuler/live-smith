@@ -193,7 +193,7 @@ await editor.saveVersion(state.workspace.document.revision);
 
 多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
 
-`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
+`state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
 
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
 `getSourceView`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。

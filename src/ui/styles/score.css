@@ -74,6 +74,14 @@
   max-width: min(30em, 72vw);
   text-overflow: ellipsis;
 }
+.score-arrangement-window[open] { flex-basis: 100%; }
+.score-arrangement-window > summary {
+  width: fit-content;
+  cursor: pointer;
+  color: var(--color-muted);
+  font-size: var(--text-label);
+}
+.score-arrangement-window > form { margin-block-start: var(--spacing-2); }
 .score-arrangement-repeat { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); }
 .score-arrangement input[type='checkbox'] {
   width: 14px;
@@ -93,7 +101,8 @@
   border-color: var(--color-focus);
 }
 
-.score-error {
+.score-error,
+.score-diagnostic {
   margin: 0;
   padding: var(--spacing-2) var(--spacing-4);
   color: var(--color-danger);

@@ -55,6 +55,7 @@ test('tiny negative doubles keep exact source values and residuals through bar p
   const note = { pitch: 60, startTime: -1e-120, duration: 1 }, initial = await imported([note], 0);
   const sourceId = clipBacking(initial).sources[0]!.id, residual = `-1/1${'0'.repeat(120)}`;
   assert.equal(clipBacking(initial).sourceOrigin, '-4');
+  assert.equal(clipBacking(initial).sourceEnd,`4${'9'.repeat(120)}/1${'0'.repeat(120)}`);
   assert.deepEqual(boundNotes(initial, 0).map(note => [note.at, note.duration]), [['4', '1']]);
   assert.deepEqual(clipBacking(initial).endpointResiduals, [{ sourceId, startBeats: residual, endBeats: residual }]);
   assert.deepEqual(reopen(initial), initial);

@@ -6,15 +6,16 @@ import { ScoreError, type ScoreEdit, type ScoreEditFeedback } from './types.js';
 
 interface RoutedEdit {
   edit: ScoreEdit & { requestedTabString?: number };
-  views: { occurrence: string; order: number; member?: number; durationNote?: string; selectedId?: string }[];
+  views: { occurrence: string; order: number; member?: number; durationNote?: string; selectedId?: string; traversal?: number }[];
   feedback?: LeafEditFeedback;
 }
 
-/** A position or span belongs to one written occurrence. Its beat coordinates are already source-local. */
-function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => string, measures: ProjectNotation['measures']): ScoreEdit {
+/** Translate a displayed position back to its source measure. A dragged crop anchor also has a source offset. */
+function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
   const position = <T extends { partId: string }>(value: T): T => {
     const origin = 'measureIndex' in value ? measures.local(value.partId, value.measureIndex as number) : undefined;
-    return { ...value, partId: local(value.partId, origin?.occurrence), ...(origin ? { measureIndex: origin.index } : {}) };
+    return { ...value, partId: local(value.partId, origin?.occurrence), ...(origin ? { measureIndex: origin.index } : {}),
+      ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
   switch (edit.type) {
     case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
@@ -22,9 +23,18 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => 
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'insert-event': return { ...edit, position: position(edit.position) };
-    case 'transform-events':
-      return { ...edit, noteIds: edit.noteIds.map(id => local(id)), anchorNoteId: local(edit.anchorNoteId), target: position(edit.target),
+    case 'transform-events': {
+      const noteIds = [...new Set(edit.noteIds.map(id => local(id)))], anchorNoteId = local(edit.anchorNoteId);
+      let target = position(edit.target);
+      if (anchor?.cropOffset && 'measureIndex' in edit.target) {
+        const origin = measures.local(edit.target.partId,edit.target.measureIndex);
+        if (!origin.window || origin.window.traversal !== anchor.traversal) throw new ScoreError('invalid-edit', 'Move notes within the same written visit or open the source.');
+        target = { partId:target.partId, sharedAt:origin.window.start.add(edit.target.offset).sub(anchor.cropOffset).toFraction() };
+      }
+      return { ...edit, noteIds, anchorNoteId, target,
         ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
+    }
+    case 'split-event': return { ...edit, noteId:local(edit.noteId), ...(anchor?.sustainOffset ? { offset:anchor.sustainOffset.add(edit.offset).toFraction() } : {}) };
     case 'insert-annotation': {
       const a = edit.annotation;
       if (a.kind === 'slur') return { ...edit, annotation: { ...a, startNoteId: local(a.startNoteId), endNoteId: local(a.endNoteId) } };
@@ -77,6 +87,8 @@ function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown
   }
 }
 
+const visitKey = (node: ProjectNode) => JSON.stringify([node.occurrenceId,node.traversal ?? null]);
+
 export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[]) {
   const sources = new Map<string, RoutedEdit[]>();
   const durationClaims = new Map<string, { occurrence: string; operation: RoutedEdit }>();
@@ -93,8 +105,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     const key = JSON.stringify([node.sourceId, id]);
     const claims = lifetimes.get(key) ?? { used: new Set<string>(), deleted: new Set<string>() };
     const other = deleting ? claims.used : claims.deleted;
-    if (other.size > 1 || (other.size === 1 && !other.has(node.occurrenceId))) conflict();
-    (deleting ? claims.deleted : claims.used).add(node.occurrenceId);
+    if (other.size > 1 || (other.size === 1 && !other.has(visitKey(node)))) conflict();
+    (deleting ? claims.deleted : claims.used).add(visitKey(node));
     lifetimes.set(key, claims);
   }
   function duration(edit: Extract<ScoreEdit, { type: 'set-duration' }>, order: number) {
@@ -103,13 +115,13 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     for (const [member, id] of edit.noteIds.entries()) {
       const node = projection.resolve(id);
       if (!node.sustainId) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
-      const seen = selected.get(node.occurrenceId) ?? new Set<string>();
+      const visit=visitKey(node), seen = selected.get(visit) ?? new Set<string>();
       if (seen.has(node.sustainId)) continue;
-      seen.add(node.sustainId); selected.set(node.occurrenceId, seen);
+      seen.add(node.sustainId); selected.set(visit, seen);
       claimSustain(node, node.sustainId, false);
       const key = JSON.stringify([node.sourceId, node.sustainId]), previous = durationClaims.get(key);
       let operation: RoutedEdit;
-      if (previous && previous.occurrence !== node.occurrenceId) {
+      if (previous && previous.occurrence !== visit) {
         if (previous.operation.edit.type !== 'set-duration' || !isDeepStrictEqual(previous.operation.edit.duration, edit.duration)) conflict();
         operation = previous.operation;
       } else {
@@ -120,9 +132,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
         }
         if (previous?.operation !== group) group.edit.noteIds.push(node.localId);
         operation = group;
-        durationClaims.set(key, { occurrence: node.occurrenceId, operation });
+        durationClaims.set(key, { occurrence: visit, operation });
       }
-      operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote: node.localId });
+      operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote: node.localId, ...(node.traversal === undefined ? {} : { traversal:node.traversal }) });
     }
   }
   const properties = new Map<string, { occurrences: Set<string>; value: unknown }>();
@@ -131,24 +143,25 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       const key = JSON.stringify([node.sourceId, target, field]);
       const previous = properties.get(key);
       if (previous && !isDeepStrictEqual(previous.value, value) &&
-          (previous.occurrences.size > 1 || !previous.occurrences.has(node.occurrenceId))) conflict();
+          (previous.occurrences.size > 1 || !previous.occurrences.has(visitKey(node)))) conflict();
       const occurrences = previous?.occurrences ?? new Set<string>();
-      occurrences.add(node.occurrenceId); properties.set(key, { occurrences, value });
+      occurrences.add(visitKey(node)); properties.set(key, { occurrences, value });
     }
   }
   const pitchRequests: { operation: RoutedEdit; node: ProjectNode }[] = [];
   const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
   function route(edit: ScoreEdit, order: number) {
     const refs: ProjectNode[] = [];
+    const anchor = edit.type === 'transform-events' ? projection.resolve(edit.anchorNoteId) : edit.type === 'split-event' ? projection.resolve(edit.noteId) : undefined;
     const written = edit.type === 'transform-events' ? { ...edit, target: projection.writtenTarget(edit.target) } : edit;
     const command = localEdit(written, (id, occurrence) => {
       const node = projection.resolve(id, occurrence ?? refs[0]?.occurrenceId);
-      if (refs.length && refs[0]!.occurrenceId !== node.occurrenceId) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
+      if (refs.length && (refs[0]!.occurrenceId !== node.occurrenceId || refs[0]!.traversal!==undefined && node.traversal!==undefined && refs[0]!.traversal!==node.traversal)) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
       if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note');
       if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, false);
       refs.push(node); return node.localId;
-    }, projection.measures);
-    const primary = refs[0]!, view = { occurrence: primary.occurrenceId, order };
+    }, projection.measures, anchor);
+    const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
     const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
@@ -164,12 +177,12 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation :
       command.type === 'insert-event' ? command.position : command.type === 'insert-annotation' ? command.annotation : null]);
     const prior = aliases.get(key);
-    if (prior && prior.occurrence !== view.occurrence && (!fields || isDeepStrictEqual(value, prior.value))) {
+    if (prior && prior.occurrence !== visit && (!fields || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();
       prior.operation.views.push({ ...view, ...('noteId' in command ? { selectedId: command.noteId } : {}) }); return;
     }
     const operation = { edit: command, views: [view] };
-    aliases.set(key, { occurrence: view.occurrence, value, operation });
+    aliases.set(key, { occurrence: visit, value, operation });
     operations.push(operation);
     if (command.type === 'set-pitch') pitchRequests.push({ operation, node: primary });
   }
@@ -181,7 +194,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
   for (const { operation, node } of pitchRequests) {
     const fingering = properties.get(JSON.stringify([node.sourceId, node.sustainId, 'string']));
     if (fingering && typeof fingering.value === 'number' &&
-        (fingering.occurrences.size > 1 || !fingering.occurrences.has(node.occurrenceId))) {
+        (fingering.occurrences.size > 1 || !fingering.occurrences.has(visitKey(node)))) {
       operation.edit = { ...operation.edit, requestedTabString: fingering.value };
     }
   }
@@ -197,15 +210,15 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
   const selection = new Set<string>();
   let cursor: ScoreEditFeedback['cursor'], annotationSelection: string | undefined;
   for (const entry of feedback) {
-    const display = (id: string) => projection.displayId(entry.occurrence, id);
+    const display = (id: string) => projection.displayId(entry.occurrence, id, entry.traversal);
     for (const id of entry.feedback.selection) {
       const localId = entry.selectedId && 'noteId' in entry.command && id === entry.command.noteId ? entry.selectedId : id;
       const visible = display(localId);
       if (visible) selection.add(visible);
     }
     const pos = entry.feedback.cursor, partId = pos && display(pos.partId);
-    const measureIndex = pos && partId ? projection.measures.display(entry.occurrence, partId, pos.measureIndex) : undefined;
-    if (pos && partId && measureIndex !== undefined) cursor = { ...pos, partId, measureIndex };
+    const location = pos && partId ? projection.measures.display(entry.occurrence, partId, pos.measureIndex, pos.offset, entry.traversal) : undefined;
+    if (pos && partId && location) cursor = { ...pos, partId, ...location };
     annotationSelection = entry.feedback.annotationSelection && display(entry.feedback.annotationSelection);
     if (annotationSelection) { selection.clear(); cursor = undefined; }
   }

@@ -16,8 +16,22 @@ export function clipNumberFraction(value: number): Fraction {
   if (!Number.isFinite(value)) unsupported();
   return clipRational(new Fraction(new BeatDecimal(value.toString()).toFixed()));
 }
+/** Adding a source origin to an exact endpoint can double its persisted fraction width. */
+export function clipExtent(value: string | Fraction): Fraction {
+  if (typeof value === 'string' && (value.length > 512 || !/^-?\d+(?:\/\d+)?$/u.test(value))) unsupported();
+  try {
+    const extent = typeof value === 'string' ? new Fraction(value) : value;
+    if (extent.toFraction().length <= 512) return extent;
+  } catch { /* Malformed fractions are rejected through the score timing contract. */ }
+  return unsupported();
+}
+export function clipExtentNumber(value: Fraction): number {
+  return fractionNumber(clipExtent(value));
+}
 export function clipFractionNumber(value: Fraction): number {
-  clipRational(value);
+  return fractionNumber(clipRational(value));
+}
+function fractionNumber(value: Fraction): number {
   const result = new BeatDecimal((value.s * value.n).toString()).div(value.d.toString()).toNumber();
   if (!Number.isFinite(result)) unsupported();
   return result;

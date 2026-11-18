@@ -1,6 +1,6 @@
 import Fraction from 'fraction.js';
 import type { indexMusicXml } from './index.js';
-import { clipNumberFraction, clipFractionNumber, clipRational } from './clip-time.js';
+import { clipNumberFraction, clipFractionNumber, clipRational, clipExtent } from './clip-time.js';
 import { sourceSpans } from './source-spans.js';
 import { ScoreError, type ClipScoreBacking, type ClipSourceNote } from './types.js';
 
@@ -43,6 +43,9 @@ export function snapshotClipBacking(value: unknown, index: ReturnType<typeof ind
       typeof raw.partId !== 'string' || (!sparse && (index.view.parts.length !== 1 || index.view.parts[0]!.id !== raw.partId))) invalid();
   const origin = clipRational(raw.sourceOrigin);
   if (origin.compare(0) > 0) invalid();
+  if (raw.sourceEnd !== undefined && typeof raw.sourceEnd !== 'string') invalid();
+  const end = raw.sourceEnd === undefined ? undefined : clipExtent(raw.sourceEnd);
+  if (end && end.compare(0) < 0) invalid();
   const sources: ClipScoreBacking['sources'] = [], sourceIds = new Set<string>();
   for (const value of raw.sources) {
     const source = object(value);
@@ -75,5 +78,5 @@ export function snapshotClipBacking(value: unknown, index: ReturnType<typeof ind
     residuals.set(source.id, { sourceId: source.id, startBeats: startOffset.toFraction(), endBeats: endOffset.toFraction() });
   }
   if (residuals.size !== sources.length) invalid();
-  return { sources, bindings, partId: raw.partId, sourceOrigin: origin.toFraction(), endpointResiduals: [...residuals.values()] };
+  return { sources, bindings, partId: raw.partId, sourceOrigin: origin.toFraction(), ...(end ? { sourceEnd: end.toFraction() } : {}), endpointResiduals: [...residuals.values()] };
 }

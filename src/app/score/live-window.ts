@@ -44,6 +44,7 @@ export async function captureWindowScoreClip(context: Api, clip: MidiClip<'1.0.0
   const identity = { song: String(context.application.song.handle.id), track: String(binding.track.handle.id),
     parent: String(binding.clip.parent!.handle.id), clip: String(binding.clip.handle.id) };
   const imported = await importClipScore(snapshot.notes, { title: snapshot.clipName, partName: snapshot.trackName,
+    sourceStartBeat: Math.min(snapshot.startMarker, snapshot.loopStart),
     sourceEndBeat: Math.max(snapshot.startMarker, snapshot.endMarker, snapshot.loopStart, snapshot.loopEnd) });
   return { binding, document: imported.document, targetGroupId: 'legacy-clip', targetPartId: imported.clipSource.partId, baseline: { identity, sourceRevision: 0, documentRevision: imported.document.revision,
     snapshot, sources: imported.clipSource.sources } };

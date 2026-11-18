@@ -1,3 +1,4 @@
+import type { ScoreProjectOccurrence } from './project.js';
 import type { ScoreDocumentView } from './types.js';
 import type { ScoreEditor } from './editor.js';
 
@@ -7,7 +8,7 @@ export interface ScoreWorkspaceState {
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
-  occurrences?: { id: string; sourceId: string; at: string; laneId?: string }[];
+  occurrences?: (ScoreProjectOccurrence & { at: string })[];
   sources?: { id: string; title: string }[];
 }
 

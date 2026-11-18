@@ -1,3 +1,4 @@
+import type { WrittenWindowMeasure } from './project-written-window.js';
 import { repeatWrittenControls } from './project-written-controls.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
@@ -15,6 +16,8 @@ export interface PlacedPart {
   measures: IndexedScoreMeasure[];
   clock: MeasureTimeline;
   at: Fraction;
+  positions?: Map<Element, WrittenWindowMeasure>;
+  playbackSpan?: Fraction;
 }
 
 function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, controlling: boolean, opening: IndexedScoreMeasure[] | undefined, barline: boolean) {
@@ -62,8 +65,8 @@ function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof meas
 }
 
 /** At a new take the source re-enters with its own initial staff and reading context. */
-function reenter(measure: Element, source: IndexedScoreMeasure[]) {
-  const initial = measureDeclarations(source, 0, true), end = measureDeclarations(source, source.length);
+function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[]) {
+  const initial = measureDeclarations(source, 0, true), end = measureDeclarations(previous, previous.length);
   suppressRepeatedMeter(measure, initial, end);
   const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
   appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
@@ -88,17 +91,28 @@ function reenter(measure: Element, source: IndexedScoreMeasure[]) {
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
 export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }) {
-  const local = new Map<string, { occurrence: string; index: number }>(), display = new Map<string, number>();
+  const local = new Map<string, { occurrence: string; index: number; window?: WrittenWindowMeasure }>();
+  const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
   const lanes = new Map<string, PlacedPart[]>();
   for (const part of parts) {
     const id = part.element.getAttribute('id')!, lane = lanes.get(id) ?? [];
     lane.push(part); lanes.set(id, lane);
   }
+  const placements = new Map<PlacedPart,Fraction>();
+  for (const lane of lanes.values()) {
+    let audibleEnd=new Fraction(0), writtenEnd=new Fraction(0);
+    for (const part of [...lane].sort((a,b)=>a.at.compare(b.at))) {
+      if (part.at.compare(audibleEnd)<0) throw new ScoreError('invalid-edit', 'These occurrences overlap on one staff. Choose another beat or a separate staff.');
+      audibleEnd=part.at.add(part.playbackSpan??part.clock.scoreEnd);
+      const at=part.at.compare(writtenEnd)<0 ? writtenEnd : part.at;
+      placements.set(part,at); writtenEnd=at.add(part.clock.scoreEnd);
+    }
+  }
   const common = new Set<string>();
   for (const [i, lane] of [...lanes.values()].entries()) {
     const anchors = new Set<string>(), multiple = new Set<string>();
     for (const part of lane) for (const m of part.measures) if (m.element.getAttribute('non-controlling') !== 'yes') {
-      const at = part.at.add(part.clock.start(m)).toFraction();
+      const at = placements.get(part)!.add(part.clock.start(m)).toFraction();
       if (anchors.has(at)) multiple.add(at); anchors.add(at);
     }
     for (const point of multiple) anchors.delete(point);
@@ -106,19 +120,19 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
     else for (const point of common) if (!anchors.has(point)) common.delete(point);
   }
   const longest = parts.reduce<MeasureTimeline | undefined>((clock, part) => !clock || part.clock.groups.length > clock.groups.length ? part.clock : clock, undefined);
-  const unchanged = legacyBody || lanes.size === parts.length && parts.every(part => part.at.equals(0) && part.clock.groups.every((group, i) => {
+  const unchanged = legacyBody || lanes.size === parts.length && parts.every(part => placements.get(part)!.equals(0) && part.clock.groups.every((group, i) => {
     const matching = longest!.groups[i]!;
     return matching.start.equals(group.start) && matching.end.equals(group.end);
   }));
   const scoreEnd = parts.reduce((end, item) => {
-    const finish = item.at.add(item.clock.scoreEnd); return end.compare(finish) < 0 ? finish : end;
+    const finish = placements.get(item)!.add(item.clock.scoreEnd); return end.compare(finish) < 0 ? finish : end;
   }, new Fraction(0));
   const grid = unchanged ? [] : gapBarlines(reference, parts, scoreEnd);
   const gridKeys = new Set(grid.map(at => at.toFraction()));
   const nativeMeasures = new Map(parts.map(part => [part, childElements(part.element, 'measure')]));
   for (const [id, lane] of lanes) {
     const destination = lane[0]!.element;
-    let cursor = new Fraction(0), previousEnd = cursor, column = 0;
+    let cursor = new Fraction(0), column = 0;
     let gridIndex = 0;
     function fill(until: Fraction, next: IndexedScoreMeasure, opening?: IndexedScoreMeasure[]) {
       while (gridIndex < grid.length && grid[gridIndex]!.compare(cursor) <= 0) gridIndex++;
@@ -129,13 +143,17 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
         if (line?.equals(boundary)) gridIndex++;
       }
     }
-    for (const [ordinal, part] of lane.sort((a,b) => a.at.compare(b.at)).entries()) {
-      if (ordinal && part.at.compare(previousEnd) < 0) throw new ScoreError('invalid-edit', 'These occurrences overlap on one staff. Choose another beat or a separate staff.');
-      previousEnd = part.at.add(part.clock.scoreEnd);
-      const copies = nativeMeasures.get(part)!;
-      if (ordinal) repeatWrittenControls(part, copies[0]!, nativeMeasures.get(lane[ordinal-1]!)!.at(-1)!, copies);
+    const ordered = [...lane].sort((a,b)=>a.at.compare(b.at));
+    for (const [ordinal, part] of ordered.entries()) {
+      const copies = nativeMeasures.get(part)!, previous = ordered[ordinal-1];
+      if (previous) {
+        const last=previous.measures.at(-1)!, entry=last.entries.at(-1);
+        repeatWrittenControls(previous.element,copies[0]!,nativeMeasures.get(previous)!,{
+          cursor:entry?.after??new Fraction(0), end:previous.clock.scoreEnd.sub(previous.clock.start(last)), divisions:entry?.divisions??last.divisions,
+        });
+      }
       for (const source of part.measures) {
-        const copy = copies[source.measureIndex]!, start = part.at.add(part.clock.start(source));
+        const copy = copies[source.measureIndex]!, start = placements.get(part)!.add(part.clock.start(source));
         if (!unchanged) {
           if (start.compare(cursor) > 0) {
             const opening = !column && !source.measureIndex;
@@ -143,19 +161,34 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
             if (opening) {
               const declarations = measureDeclarations(part.measures, 0, true);
               suppressRepeatedMeter(copy, declarations, declarations);
+              for (const entry of childElements(copy)) {
+                if (['note','forward','backup'].includes(entry.localName!)) break;
+                if (entry.localName !== 'attributes') continue;
+                for (const clef of childElements(entry,'clef')) {
+                  const initial = declarations.values.get('clef:' + (clef.getAttribute('number') ?? '1'));
+                  if (initial && declarationCopy(initial).isEqualNode(declarationCopy(clef))) entry.removeChild(clef);
+                }
+              }
             }
           }
-          if (ordinal && !source.measureIndex) reenter(copy, part.measures);
+          if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures);
           if (column && !common.has(start.toFraction())) copy.setAttribute('non-controlling', 'yes');
           else if (!column) copy.removeAttribute('non-controlling');
           destination.appendChild(copy);
         }
-        display.set(JSON.stringify([part.occurrence, id, source.measureIndex]), column);
-        local.set(measureKey(id, column++), { occurrence: part.occurrence, index: source.measureIndex });
+        const origin = part.positions?.get(source.element);
+        if (!part.positions || origin) {
+          const index = origin?.index ?? source.measureIndex, offset = origin?.offset ?? new Fraction(0);
+          const key = JSON.stringify([part.occurrence, id, index]), views = display.get(key) ?? [];
+          views.push({ column, start:offset, end:offset.add(source.span), ...(origin ? { traversal:origin.traversal } : {}) });
+          display.set(key, views);
+          local.set(measureKey(id, column), { occurrence: part.occurrence, index, ...(origin ? { window:origin } : {}) });
+        }
+        column++;
         cursor = start.add(source.span);
       }
     }
-    if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, lane.at(-1)!.measures.at(-1)!);
+    if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, ordered.at(-1)!.measures.at(-1)!);
   }
   return {
     local(part: string, index: number) {
@@ -163,6 +196,12 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
       if (!result) throw new ScoreError('invalid-edit', 'Choose a measure within the score occurrence.');
       return result;
     },
-    display: (occurrence: string, part: string, index: number) => display.get(JSON.stringify([occurrence, part, index])),
+    display(occurrence: string, part: string, index: number, offset: string, traversal?: number) {
+      const at = new Fraction(offset);
+      const candidates = (display.get(JSON.stringify([occurrence, part, index])) ?? [])
+        .filter(item => at.compare(item.start) >= 0 && at.compare(item.end) <= 0);
+      const match = candidates.find(value => value.traversal === traversal) ?? candidates[0];
+      return match && { measureIndex:match.column, offset:at.sub(match.start).toFraction() };
+    },
   };
 }

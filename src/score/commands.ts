@@ -20,7 +20,8 @@ const position: Schema = { type: 'object', additionalProperties: false, required
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
-  'place-occurrence': { sourceId: noteId, at: rational, laneId: noteId },
+  'place-occurrence': { playLength: rational, repeatFrom: rational, sourcePadding: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
+  'set-occurrence-window': { occurrenceId: noteId, sourceStart: { anyOf: [rational, { type: 'null' }] }, sourceEnd: { anyOf: [rational, { type: 'null' }] } },
   'move-occurrence': { occurrenceId: noteId, at: rational },
   'remove-occurrence': { occurrenceId: noteId },
   'insert-measures': { partId: noteId, staff: { type: 'integer', minimum: 1 }, voice: noteId, beforeMeasureIndex: { type: 'integer', minimum: 0, description: 'Reference-part boundary; omit to append at the complete score end.' }, count: { type: 'integer', minimum: 1, maximum: 4096 }, durationBeats: rational },
@@ -55,8 +56,9 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'place-occurrence' && name === 'laneId') && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
+    ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
   }))] },
 };
 const validator = new Validator(SCORE_EDITS_SCHEMA);

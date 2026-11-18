@@ -1,0 +1,277 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import Fraction from 'fraction.js';
+import { parseMidi, writeMidi, type MidiEvent } from 'midi-file';
+import { importClipScore } from '../../src/score/clip-source.js';
+import { exportClipMidi } from '../../src/score/clip-midi-export.js';
+import { importScoreDocument } from '../../src/score/document.js';
+import { createScoreOwnerEditor } from '../../src/score/editor.js';
+import { indexMusicXml } from '../../src/score/index.js';
+import { measureKey, measureTimeline } from '../../src/score/measure-timeline.js';
+import { exportScoreMidi } from '../../src/score/midi-export.js';
+import { importMidiScore } from '../../src/score/midi.js';
+import { performanceNotes } from '../../src/score/midi-performance.js';
+import { scorePerformanceView } from '../../src/score/performance-groups.js';
+import { exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
+import { childElements, parseMusicXml } from '../../src/score/xml.js';
+
+function smf(events: MidiEvent[]) {
+  return Uint8Array.from(writeMidi({ header:{ format:0, ticksPerBeat:480, numTracks:1 }, tracks:[events] }));
+}
+function decode(bytes: Uint8Array) {
+  const midi = parseMidi(bytes), ppq = midi.header.ticksPerBeat!;
+  const tracks = midi.tracks.map(track => {
+    let tick = 0;
+    return track.map(event => ({ ...event, at:(tick += event.deltaTime)/ppq }));
+  });
+  return { ppq, tracks, end:Math.max(...tracks.map(track=>track.at(-1)!.at)) };
+}
+const attacks = (bytes: Uint8Array) => decode(bytes).tracks.flat().filter(e=>e.type==='noteOn'||e.type==='noteOff').map(e=>[e.type,e.at,e.velocity]);
+function project(document: Parameters<typeof scorePerformanceView>[0], ...occurrences: ScoreProjectV3['occurrences']): ScoreProjectV3 {
+  return { format:'score-project', version:3, title:'Takes', revision:0, sources:[{ id:'take', document:scorePerformanceView(document), originalId:'source-file' }],
+    occurrences:occurrences.length ? occurrences : [{ id:'crop',sourceId:'take' }] };
+}
+function written(xml: string) {
+  const index = indexMusicXml(parseMusicXml(xml)), clock = measureTimeline(index);
+  return [...index.notes.values()].map(({view:n,element}) => ({
+    ...n, sharedAt:clock.at(clock.measureMap.get(measureKey(n.partId,n.measureIndex))!,new Fraction(n.at)).toFraction(),
+    ties:childElements(element,'tie').map(tie=>tie.getAttribute('type')),
+  }));
+}
+const exact = () => importMidiScore(smf([
+  { type:'controller',deltaTime:0,channel:5,controllerType:0,value:1 },
+  { type:'controller',deltaTime:0,channel:5,controllerType:32,value:2 },
+  { type:'programChange',deltaTime:0,channel:5,programNumber:3 },
+  { type:'controller',deltaTime:480,channel:5,controllerType:0,value:4 },
+  { type:'pitchBend',deltaTime:480,channel:5,value:200 },
+  { type:'noteOn',deltaTime:480,channel:5,noteNumber:60,velocity:83 },
+  { type:'noteOff',deltaTime:960,channel:5,noteNumber:60,velocity:27 },
+  { type:'controller',deltaTime:480,channel:5,controllerType:10,value:79 },
+  { type:'endOfTrack',deltaTime:960 },
+]),{ title:'Take',grid:'1/16' });
+
+test('occurrence window slices actual performance and score while the same source retains its full backing and undo', async () => {
+  const { document } = await exact();
+  const editor = await createScoreOwnerEditor(project(document,{id:'crop',sourceId:'take'}, {id:'full',sourceId:'take',laneId:'crop',at:'9'}));
+  const trimmed = await editor.apply([{ type:'set-occurrence-window',occurrenceId:'crop',sourceStart:'8/2',sourceEnd:'16/2' }],0);
+  if (trimmed.document.version !== 3) assert.fail();
+  assert.deepEqual(trimmed.document.occurrences[0],{ id:'crop',sourceId:'take',sourceStart:'4',sourceEnd:'8' });
+  assert.equal(trimmed.document.sources[0]!.originalId,'source-file');
+  const visible = written(editor.documentView().xml).filter(n=>n.kind==='pitched');
+  assert.deepEqual(visible.map(n=>[n.sharedAt,n.duration]),[['0','1'],['12','1'],['13','1']]);
+  assert.deepEqual(visible[0]!.ties,[]);
+  const bytes = await exportScoreMidi(trimmed.document);
+  assert.equal(decode(bytes).ppq,480);
+  assert.deepEqual(attacks(bytes),[['noteOn',0,83],['noteOff',1,27],['noteOn',12,83],['noteOff',14,27]]);
+  const track = decode(bytes).tracks.find(t=>t.some(e=>e.type==='noteOn'))!;
+  assert.deepEqual(track.filter(e=>e.at < 4).flatMap(e => e.type==='controller' ? [[e.at,e.controllerType,e.value]] :
+    e.type==='programChange' ? [[e.at,'program',e.programNumber]] : e.type==='pitchBend' ? [[e.at,'bend',e.value]] : []),
+    [[0,0,1],[0,32,2],[0,'program',3],[0,0,4],[0,'bend',200],[2,10,79]]);
+  const projectXml = importPortableScore(importScoreDocument(exportScoreOwnerXml(trimmed.document)));
+  assert.equal(projectXml.version,3);
+  assert.equal(projectXml.occurrences[0]!.sourceStart,'4');
+  assert.deepEqual(written(scoreOwnerView(projectXml).xml),written(editor.documentView().xml));
+  const moved = await editor.apply([{ type:'move-occurrence',occurrenceId:'crop',at:'2' }],1);
+  assert.deepEqual(attacks(await exportScoreMidi(moved.document)),[['noteOn',2,83],['noteOff',3,27],['noteOn',12,83],['noteOff',14,27]]);
+  assert.deepEqual(attacks(await exportScoreMidi(await editor.undo(2))),attacks(bytes));
+  const rejoined = await editor.apply([{ type:'set-occurrence-window',occurrenceId:'crop',sourceStart:null,sourceEnd:null }],3);
+  assert.deepEqual(attacks(await exportScoreMidi(rejoined.document)),[['noteOn',3,83],['noteOff',5,27],['noteOn',12,83],['noteOff',14,27]]);
+  assert.deepEqual(editor.leaf('take'),scorePerformanceView(document));
+});
+
+test('crop gesture routes a displayed tied fragment to the complete raw note and moves absolute endpoints once', async () => {
+  const take = await importMidiScore(smf([
+    {type:'noteOn',deltaTime:1457,channel:5,noteNumber:60,velocity:83},
+    {type:'noteOff',deltaTime:942,channel:5,noteNumber:60,velocity:27},
+    {type:'endOfTrack',deltaTime:1441},
+  ]), {title:'Human',grid:'1/16'});
+  const editor = await createScoreOwnerEditor(project(take.document,{id:'crop',sourceId:'take',sourceStart:'4',sourceEnd:'8'}));
+  const visible = written(editor.documentView().xml).find(n=>n.kind==='pitched')!;
+  assert.deepEqual([visible.sharedAt,visible.duration],['0','1']);
+  assert.deepEqual(attacks(await exportScoreMidi(editor.snapshot())),[['noteOn',0,83],['noteOff',479/480,27]]);
+  await editor.apply([{type:'transform-events',mode:'move',noteIds:[visible.id],anchorNoteId:visible.id,target:{partId:visible.partId,sharedAt:'2'}}],0);
+  const leaf = editor.leaf('take');
+  if (leaf.version !== 2 || leaf.groups[0]?.kind !== 'midi') assert.fail();
+  const backing = performanceNotes(leaf.groups[0].performance)[0]!;
+  assert.deepEqual([backing.startTick,backing.endTick],[2417,3359]);
+  assert.deepEqual(attacks(await exportScoreMidi(editor.snapshot())),[['noteOn',497/480,83],['noteOff',1439/480,27]]);
+  assert.deepEqual(attacks(await exportScoreMidi(await editor.undo(1))),[['noteOn',0,83],['noteOff',479/480,27]]);
+  assert.equal(decode(await exportScoreMidi(editor.snapshot())).end,4);
+});
+
+test('new Clip captures retain silent negative pickup and exact trailing time through V1, V2 and a project', async () => {
+  const first = await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Capture',sourceStartBeat:-2,sourceEndBeat:1.5});
+  const second = await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Capture',sourceStartBeat:-2,sourceEndBeat:3});
+  assert.deepEqual([first.clipSource.sourceOrigin,first.clipSource.sourceEnd,second.clipSource.sourceEnd],['-4','11/2','7']);
+  const leaf = await createScoreOwnerEditor(first.document);
+  const snapshot = leaf.snapshot(); assert.notEqual(snapshot.version,3);
+  if (snapshot.version === 3) assert.fail();
+  const v2 = scorePerformanceView(snapshot);
+  for (const [capture,end] of [[first,5.5],[second,7]] as const) {
+    assert.equal(decode(await exportClipMidi(capture.clipSource)).end,end);
+    assert.equal(decode(await exportScoreMidi(capture.document)).end,end);
+    assert.equal(decode(await exportScoreMidi(project(capture.document))).end,end);
+    const degree = written(scoreOwnerView(project(capture.document)).xml).find(n=>n.kind==='pitched');
+    assert.equal(degree?.sharedAt,'4');
+  }
+  const group = v2.groups[0]; assert.equal(group?.kind,'clip'); assert.equal(group.sourceEnd,'11/2');
+  const wrapped = project(v2,{id:'crop',sourceId:'take',sourceStart:'3',sourceEnd:'11/2'});
+  const midi = await exportScoreMidi(wrapped);
+  assert.deepEqual(attacks(midi).map(([kind,at])=>[kind,at]),[['noteOn',1],['noteOff',2]]);
+  assert.equal(decode(midi).end,2.5);
+});
+
+function authored(body: string) {
+  return importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Staff</part-name></score-part></part-list><part id="P">'+body+'</part></score-partwise>');
+}
+const head = (id: string, step: string, duration: number, rest = '') => `<note id="${id}"${rest}><pitch><step>${step}</step><octave>4</octave></pitch><duration>${duration}</duration></note>`;
+
+test('a window crossing a real repeat creates two written visits and points back to the same source', async () => {
+  const source = authored(`<measure number="1"><attributes><divisions>1</divisions><time><beats>2</beats><beat-type>4</beat-type></time></attributes>
+    <barline location="left"><repeat direction="forward"/></barline>${head('first','C',2)}<barline location="right"><repeat direction="backward"/></barline></measure>
+    <measure number="2">${head('second','G',2)}</measure>`);
+  const editor = await createScoreOwnerEditor(project(source,{id:'crop',sourceId:'take',sourceStart:'1',sourceEnd:'5'}));
+  const visible = written(editor.documentView().xml).filter(note=>note.kind==='pitched');
+  assert.deepEqual(visible.map(note=>[note.midiPitch,note.sharedAt,note.duration]),[[60,'0','1'],[60,'1','2'],[67,'3','1']]);
+  assert.deepEqual(attacks(await exportScoreMidi(editor.snapshot())),[
+    ['noteOn',0,80],['noteOff',1,64],['noteOn',1,80],['noteOff',3,64],['noteOn',3,80],['noteOff',4,64],
+  ]);
+  assert.notEqual(visible[0]!.id,visible[1]!.id);
+  const changed = await editor.apply([{type:'set-pitch',noteId:visible[1]!.id,pitch:{step:'D',octave:4}}],0);
+  assert.deepEqual(written(editor.documentView().xml).map(note=>note.midiPitch),[62,62,67]);
+  assert.deepEqual(changed.selection,[visible[1]!.id]);
+  await assert.rejects(editor.apply([{type:'set-pitch',noteId:'crop-second',pitch:{step:'A',octave:4}}],1), /current full score/);
+  const portable = importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot())));
+  assert.equal(portable.version,3);
+});
+
+test('a partial Staff tie and rest use exact boundary cuts and a cropped TAB note retains string and fret', async () => {
+  const staff = authored(`<measure number="1"><attributes><divisions>4</divisions><clef><sign>F</sign><line>4</line></clef></attributes>
+    ${head('hidden','E',4)}<forward><duration>8</duration></forward>
+    ${head('first','C',8).replace('</note>','<tie type="start"/><notations><tied type="start"/></notations></note>')}
+    ${head('second','C',4).replace('</note>','<tie type="stop"/><notations><tied type="stop"/></notations></note>')}
+    <note id="rest"><rest/><duration>8</duration></note></measure>`);
+  const editor = await createScoreOwnerEditor(project(staff,{id:'crop',sourceId:'take',at:'2',sourceStart:'4',sourceEnd:'15/2'}));
+  const visible = written(editor.documentView().xml);
+  assert.deepEqual(visible.map(note=>[note.kind,note.sharedAt,note.duration,note.ties]),[['pitched','2','1',['start']],['pitched','3','1',['stop']],['rest','4','3/2',[]]]);
+  const displayXml = parseMusicXml(editor.documentView().xml);
+  assert.equal(displayXml.getElementsByTagName('clef').length,1);
+  const exactStaff = (await import('../../src/ui/client/score/binding.js')).prepareScoreEngraving(editor.documentView().xml);
+  assert.equal(exactStaff.index.notes.length,3);
+  await assert.rejects(editor.apply([{type:'set-pitch',noteId:'crop-hidden',pitch:{step:'F',octave:4}}],0),/current full score/);
+
+  const guitar = authored(`<measure number="1"><attributes><divisions>1</divisions><clef><sign>TAB</sign><line>5</line></clef>
+    <staff-details><staff-lines>6</staff-lines></staff-details></attributes><forward><duration>3</duration></forward>
+    ${head('guitar','A',2).replace('<octave>4','<octave>2').replace('</note>','<notations><technical><string>6</string><fret>5</fret></technical></notations></note>')}
+    <forward><duration>3</duration></forward></measure>`);
+  const cropped = project(guitar,{id:'crop',sourceId:'take',sourceStart:'4',sourceEnd:'8'});
+  const tab = written(scoreOwnerView(cropped).xml)[0]!;
+  assert.deepEqual([tab.sharedAt,tab.duration,tab.tab],['0','1',{string:6,fret:5}]);
+});
+
+test('make-time grace separates a main note written at zero from the actual window clock, including a grace-only selection', async () => {
+  const source = authored(`<measure number="1"><attributes><divisions>2</divisions></attributes>
+    <note id="grace"><grace make-time="1"/><pitch><step>B</step><octave>3</octave></pitch><type>eighth</type></note>${head('main','C',8)}</measure>`);
+  const full = project(source);
+  assert.equal(decode(await exportScoreMidi(full)).end,4.5);
+  const lower = project(source,{id:'crop',sourceId:'take',sourceStart:'1/2',sourceEnd:'3/2'});
+  assert.deepEqual(written(scoreOwnerView(lower).xml).map(n=>[n.midiPitch,n.grace,n.sharedAt,n.duration]),[[60,false,'0','1']]);
+  assert.deepEqual(attacks(await exportScoreMidi(lower)),[['noteOn',0,80],['noteOff',1,64]]);
+  const onlyGrace = project(source,{id:'crop',sourceId:'take',sourceStart:'1/4',sourceEnd:'1/2'});
+  assert.deepEqual(written(scoreOwnerView(onlyGrace).xml).map(n=>[n.midiPitch,n.grace,n.sharedAt,n.duration]),[[59,true,'0','0']]);
+  assert.deepEqual(attacks(await exportScoreMidi(onlyGrace)),[['noteOn',0,80],['noteOff',.25,64]]);
+});
+
+test('a window uses the executed Fine return and preserves its full source through portable XML', async () => {
+  const source = authored(`<measure number="1"><attributes><divisions>1</divisions></attributes>${head('first','C',2)}<sound fine="yes"/></measure>
+    <measure number="2">${head('second','D',2)}<sound dacapo="yes"/></measure>`);
+  const owner = project(source,{id:'crop',sourceId:'take',sourceStart:'5',sourceEnd:'7'});
+  assert.deepEqual(written(scoreOwnerView(owner).xml).map(n=>[n.midiPitch,n.sharedAt,n.duration]),[[60,'0','1']]);
+  assert.deepEqual(attacks(await exportScoreMidi(owner)),[['noteOn',0,80],['noteOff',1,64]]);
+  assert.equal(decode(await exportScoreMidi(owner)).end,2);
+  const restored = importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)));
+  assert.equal(restored.version,3);
+  assert.deepEqual(written(scoreOwnerView(restored,'take').xml).map(n=>n.midiPitch),[60,62]);
+});
+
+test('raw attacks and releases outside quantized notation still render and route from their audible slices', async () => {
+  for (const {attack,tail,start,end,display} of [
+    {attack:450,tail:930,start:'3/4',end:'1',display:['3/16','1/16']},
+    {attack:480,tail:990,start:'2',end:'9/4',display:['0','1/16']},
+  ]) {
+    const take = await importMidiScore(smf([
+      {type:'noteOn',deltaTime:attack,channel:0,noteNumber:60,velocity:83},
+      {type:'noteOff',deltaTime:tail-attack,channel:0,noteNumber:60,velocity:47},
+      {type:'endOfTrack',deltaTime:1920-tail},
+    ]),{title:'Residual',grid:'1/16'});
+    const editor = await createScoreOwnerEditor(project(take.document,{id:'crop',sourceId:'take',sourceStart:start,sourceEnd:end}));
+    const visible = written(editor.documentView().xml).find(note=>note.kind==='pitched')!;
+    assert.deepEqual([visible.sharedAt,visible.duration],display);
+    await editor.apply([{type:'set-pitch',noteId:visible.id,pitch:{step:'D',octave:4}}],0);
+    const midi = decode(await exportScoreMidi(editor.snapshot()));
+    assert.equal(midi.tracks.flat().find(event=>event.type==='noteOn')?.noteNumber,62);
+    assert.equal(midi.end,.25);
+  }
+});
+
+test('portable cropped notation keeps source-authored entry dynamics, program, pedal and condition per unfolded visit', async () => {
+  const source = authored(`<measure number="1"><attributes><divisions>1</divisions></attributes>
+    <sound dynamics="30" damper-pedal="yes"><midi-instrument id="I"><midi-program>42</midi-program></midi-instrument></sound>
+    <forward><duration>4</duration></forward></measure><measure number="2">${head('note','C',4)}</measure>`);
+  const book = importScoreDocument(source.xml.replace('</part-name>','</part-name><score-instrument id="I"><instrument-name>Flute</instrument-name></score-instrument><midi-instrument id="I"><midi-channel>1</midi-channel><midi-program>3</midi-program></midi-instrument>'));
+  const owner=project(book,{id:'crop',sourceId:'take',sourceStart:'4',sourceEnd:'8'});
+  const body=importScoreDocument(scoreOwnerView(owner).xml);
+  for (const bytes of [await exportScoreMidi(owner),await exportScoreMidi(body)]) {
+    const events=decode(bytes).tracks.flat(), program=events.flatMap(e=>e.type==='programChange'&&e.at===0?[e.programNumber]:[]).at(-1);
+    assert.equal(program,41);
+    assert.deepEqual(events.flatMap(e=>e.type==='controller'&&e.controllerType===64?[[e.at,e.value]]:[]),[[0,127],[4,0]]);
+    assert.deepEqual(attacks(bytes),[['noteOn',0,27],['noteOff',4,64]]);
+  }
+  for (const pass of [1,2]) {
+    const repeat=authored(`<measure number="1"><attributes><divisions>1</divisions></attributes>
+      <barline location="left"><repeat direction="forward"/></barline><sound time-only="${pass}" dynamics="30"/>${head('loop','C',4)}
+      <barline location="right"><repeat direction="backward"/></barline></measure>`);
+    const repeated=project(repeat,{id:'crop',sourceId:'take',sourceStart:'0',sourceEnd:'8'});
+    const unfolded=importScoreDocument(scoreOwnerView(repeated).xml);
+    assert.deepEqual(attacks(await exportScoreMidi(unfolded)),attacks(await exportScoreMidi(repeated)));
+    assert.equal(scoreOwnerView(repeated,'take').xml,repeat.xml);
+  }
+});
+
+test('a pure UI-authored annotation at a crop entry follows its effective written position across the cut', async () => {
+  const capture=await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Pickup',sourceStartBeat:-.5,sourceEndBeat:4.25});
+  const editor=await createScoreOwnerEditor(project(capture.document,{id:'crop',sourceId:'take',sourceStart:'7/2',sourceEnd:'33/4'}));
+  const partId=written(editor.documentView().xml)[0]!.partId;
+  await editor.apply([{type:'insert-annotation',annotation:{kind:'words',text:'piano',placement:'above',position:{partId,measureIndex:0,offset:'0',staff:1,voice:'1'}}}],0);
+  const annotations=indexMusicXml(parseMusicXml(editor.documentView().xml)).view.annotations;
+  const words=annotations.find(annotation=>annotation.kind==='words');
+  assert.ok(words && words.text==='piano');
+  assert.equal(words.position.offset,'0');
+});
+
+test('numeric Fine changes the actual terminal length of a revisited source event and leaves written duration and later source intact', async () => {
+  const source=authored(`<measure number="1"><attributes><divisions>2</divisions></attributes>${head('first','C',4)}<sound fine="6"/></measure>
+    <measure number="2">${head('second','D',4)}<sound dacapo="yes"/></measure>`);
+  assert.deepEqual(attacks(await exportScoreMidi(project(source))),[
+    ['noteOn',0,80],['noteOff',2,64],['noteOn',2,80],['noteOff',4,64],['noteOn',4,80],['noteOff',7,64],
+  ]);
+  const bounded=project(source,{id:'crop',sourceId:'take',sourceStart:'6',sourceEnd:'7'});
+  assert.deepEqual(written(scoreOwnerView(bounded).xml).map(n=>[n.midiPitch,n.sharedAt,n.duration]),[[60,'0','2/3']]);
+  assert.deepEqual(attacks(await exportScoreMidi(bounded)),[['noteOn',0,80],['noteOff',1,64]]);
+  assert.deepEqual(written(scoreOwnerView(bounded,'take').xml).map(n=>n.duration),['2','2']);
+});
+
+test('unrestorable window entry keeps an editable source and gives a source-beat-specific MIDI diagnosis', async () => {
+  const patch=await importMidiScore(smf([
+    {type:'programChange',deltaTime:0,channel:0,programNumber:2},
+    {type:'noteOn',deltaTime:0,channel:0,noteNumber:60,velocity:80},
+    {type:'programChange',deltaTime:480,channel:0,programNumber:41},
+    {type:'noteOff',deltaTime:960,channel:0,noteNumber:60,velocity:64},
+    {type:'endOfTrack',deltaTime:480},
+  ]),{title:'Program',grid:'1/16'});
+  const open=project(patch.document,{id:'crop',sourceId:'take',sourceStart:'2',sourceEnd:'5/2'});
+  const editor=await createScoreOwnerEditor(open);
+  assert.equal(written(editor.documentView().xml).filter(n=>n.kind==='pitched').length,1);
+  assert.equal(written(editor.documentView('take').xml).filter(n=>n.kind==='pitched').length,1);
+  await assert.rejects(exportScoreMidi(open), /Source take, beat 2.*earlier patch/);
+});

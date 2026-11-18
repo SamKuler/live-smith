@@ -1,6 +1,6 @@
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
 import type { MidiPerformanceState } from './midi-performance.js';
-import { UiMessageError, uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
+import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
 export interface MidiScoreBacking {
   performance: MidiPerformanceState;
@@ -26,6 +26,7 @@ export interface ClipScoreBacking {
   bindings: { noteId: string; sourceIds: string[] }[];
   partId: string;
   sourceOrigin: string;
+  sourceEnd?: string;
   endpointResiduals: { sourceId: string; startBeats: string; endBeats: string }[];
 }
 
@@ -39,7 +40,7 @@ export interface ScoreDocumentV1 {
 }
 export type ScorePerformanceGroup =
   | { id: string; kind: 'midi'; routing?: 'part'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
-  | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
+  | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; sourceEnd?: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
 export interface ScoreDocumentV2 {
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];
@@ -50,7 +51,7 @@ export interface ScoreDocumentV2 {
   clipSource?: never;
 }
 export type ScoreDocument = ScoreDocumentV1 | ScoreDocumentV2;
-export interface ScoreDocumentView { format: 'musicxml'; version: 1; revision: number; xml: string }
+export interface ScoreDocumentView { format: 'musicxml'; version: 1; revision: number; xml: string; diagnostics?: UiMessage[] }
 
 
 export const WRITTEN_PITCH_STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const;
@@ -118,14 +119,17 @@ export type ScoreEdit = ScoreStructureEdit | AnnotationEdit
   | { type: 'set-lyric'; noteId: string; verse: string; text: string }
   | { type: 'set-articulation'; noteId: string; articulation: ScoreArticulation; enabled: boolean };
 
+export interface ScoreOccurrenceWindow { sourceStart: string; sourceEnd: string }
+
 export type ScoreArrangementEdit =
-  | { type: 'place-occurrence'; sourceId: string; at: string; laneId?: string }
+  | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourcePadding?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
+  | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
   | { type: 'remove-occurrence'; occurrenceId: string };
 export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
-  return edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence';
+  return edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
 export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string }

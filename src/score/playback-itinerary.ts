@@ -8,21 +8,22 @@ import type { MeasureTimeline } from './measure-timeline.js';
 import { performancePosition } from './annotation-time.js';
 import { playbackPasses } from './global-controls.js';
 import { playbackLocation } from './playback-diagnostic.js';
-import { child } from './xml.js';
+import { child, childText } from './xml.js';
 import { ScoreError } from './types.js';
 
 export interface PlaybackPoint { at: Fraction; intervalIndex: number; phase: number; order: number }
 export interface PlaybackContext { passes: ReadonlyMap<string, number>; movementPass: number }
 export interface PlaybackVisit { from: PlaybackPoint; to: PlaybackPoint; cursor: Fraction; context: PlaybackContext; exit: 'next' | 'repeat' | 'dc' | 'ds' | 'coda' | 'fine' | 'end' }
 interface Origin { measure: IndexedScoreMeasure; order: number; start: Fraction }
-interface Instruction { kind: 'forward' | 'backward' | 'ending' | 'ending-end' | 'segno' | 'coda' | 'dc' | 'ds' | 'tocoda' | 'fine'; value: string; passes?: number[]; afterJump?: boolean; origin: Origin }
+export interface PlaybackFine { measure: IndexedScoreMeasure; divisions: Fraction; value: string; voice?: string; staff?: number }
+interface Instruction { fine?: PlaybackFine; kind: 'forward' | 'backward' | 'ending' | 'ending-end' | 'segno' | 'coda' | 'dc' | 'ds' | 'tocoda' | 'fine'; value: string; passes?: number[]; afterJump?: boolean; origin: Origin }
 interface Node { point: PlaybackPoint; instructions: Instruction[] }
 interface Scope { id: string; start: number; end: number; extent: number; times: number; afterJump: boolean; origin: Origin }
 interface Ending { start: number; end: number; passes: number[]; owner: string; origin: Origin }
 interface Region { id: string; start: number; end: number; maximumPass: number; origin: Origin; instruction: Instruction; target: Instruction | undefined }
 export interface PlaybackItinerary {
   visits: PlaybackVisit[];
-  terminal: { reason: 'fine' | 'end'; point: PlaybackPoint; cursor: Fraction };
+  terminal: { reason: 'fine' | 'end'; point: PlaybackPoint; cursor: Fraction; fine?: PlaybackFine[] };
   point(measure: IndexedScoreMeasure, at: Fraction, element?: Element): PlaybackPoint;
   pass(point: PlaybackPoint, context: PlaybackContext): number;
   applies(passes: readonly number[] | undefined, point: PlaybackPoint, context: PlaybackContext): boolean;
@@ -151,7 +152,12 @@ function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<voi
         if (!sound.hasAttribute(attribute) || ['forward-repeat', 'dacapo'].includes(attribute) && sound.getAttribute(attribute) !== 'yes') continue;
         // Labels and forward-repeat include controls on the same sound at their entry.
         const position = { ...at, order: at.order + (['segno', 'coda', 'forward'].includes(kind) ? -1 : 1) };
-        add(position, { kind, value: token(sound.getAttribute(attribute)!), ...(passes ? { passes } : {}), origin });
+        const value = token(sound.getAttribute(attribute)!);
+        const voice = direction && childText(direction,'voice'), staff = direction && childText(direction,'staff');
+        const fine = kind === 'fine' && value !== 'yes' ? {
+          measure, divisions: entry.divisions, value, ...(voice ? { voice } : {}), ...(staff ? { staff:Number(staff) } : {}),
+        } : undefined;
+        add(position, { kind, value, ...(fine ? { fine } : {}), ...(passes ? { passes } : {}), origin });
       }
     }
   }
@@ -411,9 +417,9 @@ function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<voi
   }
   const visits: PlaybackVisit[] = [], counters = new Map<string, number>(), seen = new Set<string>(), transitions: string[] = [];
   let cursor = new Fraction(0), index = 0, steps = 0, movementPass = 1, skipped: number | undefined;
-  const terminal = (reason: 'fine' | 'end'): PlaybackItinerary => {
+  const terminal = (reason: 'fine' | 'end', fine?: PlaybackFine[]): PlaybackItinerary => {
     if (visits.length) visits.at(-1)!.exit = reason;
-    return { visits, terminal: { reason, point: nodes[index]!.point, cursor }, point, pass, applies: (only, position, context) => !only || only.includes(pass(position, context)) };
+    return { visits, terminal: { reason, point: nodes[index]!.point, cursor, ...(fine?.length ? { fine } : {}) }, point, pass, applies: (only, position, context) => !only || only.includes(pass(position, context)) };
   };
   while (index < nodes.length) {
     throwIfAborted(signal);
@@ -435,7 +441,6 @@ function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<voi
       if (!active) continue;
       yield* assertSourceOrder(instruction, context);
       if (instruction.kind === 'fine') {
-        if (instruction.value !== 'yes') diagnostic(instruction.origin, current.point, uiMessage('This Fine duration ({value}) is not yet supported. Export MusicXML to preserve it.', { value: instruction.value }));
         transfers.push({ target: index, kind: 'fine', instruction });
       } else transfers.push({ target: targets.get(instruction)!, kind: instruction.kind === 'tocoda' ? 'coda' : instruction.kind as 'dc' | 'ds', instruction, ...(region ? { region } : {}) });
     }
@@ -449,7 +454,7 @@ function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<voi
       diagnostic(origins[0]!, current.point, uiMessage('Conflicting playback navigation transfers: {transfers}.', { transfers: transfers.map(value => uiMessage('{instruction} → {target}', { instruction: navigationName(value.instruction?.kind ?? 'backward'), target: nodes[value.target]!.point.at.toFraction() })).reduce((first, second) => uiMessage('{first}; {second}', { first, second })) }), { origin: origins[1]!, point: current.point });
     }
     const transfer = transfers[0];
-    if (transfer?.kind === 'fine') return terminal('fine');
+    if (transfer?.kind === 'fine') return terminal('fine', transfers.flatMap(item => item.instruction?.fine ? [item.instruction.fine] : []));
     if (transfer) {
       const from = transfer.instruction?.origin ?? transfer.scope!.origin;
       const target = nodes[transfer.target]!, to = target.instructions[0]?.origin ?? { measure: timeline.measureMap.values().next().value!, start: timeline.start(timeline.measureMap.values().next().value!) };

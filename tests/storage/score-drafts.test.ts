@@ -11,6 +11,7 @@ import { createSessionLifecycle } from '../../src/app/session/session-lifecycle.
 import { sessionSummaries } from '../../src/app/context/session-context.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
 import { createScoreDocument } from '../../src/score/document.js';
+import { appendScoreSource } from '../../src/score/project.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import type { ScoreDocument } from '../../src/score/types.js';
@@ -37,6 +38,23 @@ async function setup(t: test.TestContext) {
 const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const draftKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/drafts/${id}.jsonl`;
 const originalKey = (sessionId: string, id = 'draft-1') => `${SCORE_DRAFT_ROOT}/${sessionId}/originals/${id}.bin`;
+
+test('repeated project reads revalidate changed content and summary at the same draft revision', async t => {
+  const h = await setup(t), leaf = emptyScore(), project = appendScoreSource(leaf, leaf);
+  const id = 'draft-1', key = draftKey(h.session.id, id);
+  const summary = await createScoreDraft(h.directory, h.session.id, { id, document: project });
+  const read = () => readScoreDraft(h.directory, h.session.id, id);
+  assert.deepEqual((await read()).document, project);
+  const write = (header: typeof summary, body: typeof project) => writeStoredBytes(h.directory, key,
+    Buffer.from(JSON.stringify(header) + '\n' + JSON.stringify(body)));
+  await write({ ...summary, title: 'Different title' }, project);
+  await assert.rejects(read, /draft data/);
+  const first = project.occurrences[0]!, second = project.occurrences[1]!;
+  await write(summary, { ...project, occurrences: [first, { ...second, sourceId:first.sourceId, laneId:first.id }] });
+  await assert.rejects(read, /overlap/);
+  await write(summary, project);
+  assert.deepEqual((await read()).document, project);
+});
 
 test('a draft owns exact XML and complete MIDI backing across reopen while preserving original bytes', async t => {
   const h = await setup(t);

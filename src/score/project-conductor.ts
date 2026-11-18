@@ -1,3 +1,4 @@
+import { playbackFine } from './playback-fine.js';
 import Fraction from 'fraction.js';
 import { child, parseMusicXml } from './xml.js';
 import { indexMusicXml } from './index.js';
@@ -42,16 +43,18 @@ export async function retainedConductorTracks(document: ScoreDocumentV2, type: 0
     for (const map of present) emit(map, run.cursor.add(map.at.sub(run.start)));
   }
   await validatePlaybackMaps(xmlEvents, signal, clock);
-  let end = mapTime(itinerary.terminal.cursor,true);
+  const fine = playbackFine(index,clock,itinerary,runs.at(-1));
+  let end = mapTime(fine?.terminal ?? itinerary.terminal.cursor,true);
+  if (fine) for(let i=authored.length-1;i>=0;i--) if (authored[i]!.at.compare(end)>0) authored.splice(i,1);
   const tracks: PlaybackTrack[] = [{ id: 'conductor', events: authored, notes: [] }];
   for (const group of document.groups) if (group.kind === 'midi' && !group.routing) for (const track of group.performance.tracks) {
     const id = group.id + ':' + track.id;
     const tail = new Fraction(track.events.at(-1)?.tick ?? 0, group.performance.ticksPerQuarterNote);
-    if (tail.compare(end) > 0) end = tail;
+    if (itinerary.terminal.reason === 'end' && tail.compare(end) > 0) end = tail;
     const points = track.events.flatMap((event, order) => event.kind === 'meta' && event.metaType === type ? [{
       event, order, at: new Fraction(event.tick, group.performance.ticksPerQuarterNote), source: group.id, exact: true, port: 0, traversal: 0, intervalIndex: 0,
     }] : []);
     if (points.length) tracks.push(await projectSourceTrack({ id, events: points, notes: [] }, document, { index, clock, runs, itinerary, expressions: [], mapTime }, signal));
   }
-  return { tracks, end };
+  return { tracks:fine ? tracks.map(track=>({...track,events:track.events.filter(event=>event.at.compare(end)<=0)})) : tracks, end };
 }

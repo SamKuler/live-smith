@@ -31,7 +31,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       .map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
     return group.kind === 'midi'
       ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next, group.routing === 'part')
-      : createClipScoreTransaction(group.id, { sources: group.sources, sourceOrigin: group.sourceOrigin, endpointResiduals: group.endpointResiduals, partId: '', bindings }, next);
+      : createClipScoreTransaction(group.id, { ...group, partId: '', bindings }, next);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
   const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults);
@@ -102,8 +102,8 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       const midi = result as import('./types.js').MidiScoreBacking;
       return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
     }
-    const clip = result as import('./types.js').ClipScoreBacking;
-    return { id: group.id, kind: 'clip' as const, ...(group.routing ? { routing: group.routing } : {}), sources: clip.sources, sourceOrigin: clip.sourceOrigin, endpointResiduals: clip.endpointResiduals };
+    const { partId: _partId, bindings: _bindings, ...clip } = result as import('./types.js').ClipScoreBacking;
+    return { ...group, ...clip };
   });
   const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
   const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });

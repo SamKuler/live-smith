@@ -1,9 +1,8 @@
-import Fraction from 'fraction.js';
 import { writeMidi, type MidiEvent } from 'midi-file';
 import { MAX_MIDI_ATTACHMENT_BYTES } from '../attachments/contracts.js';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
-import { clipNumberFraction, clipRational } from './clip-time.js';
+import { clipNumberFraction, clipRational, clipExtent } from './clip-time.js';
 import { midiTickGrid } from './midi-tick-grid.js';
 import { ScoreError, type ClipScoreBacking } from './types.js';
 
@@ -26,7 +25,7 @@ export function clipPlaybackNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin'
 export async function exportClipMidi(backing: ClipScoreBacking, signal?: AbortSignal): Promise<Uint8Array> {
   const notes = clipPlaybackNotes(backing);
   if (notes.length * 2 + 1 > MAX_STANDARD_MIDI_EVENTS) fail('MIDI performance may contain at most 200000 events.');
-  let end = new Fraction(0);
+  let end = clipExtent(backing.sourceEnd ?? '0');
   for (const note of notes) if (note.end.compare(end) > 0) end = note.end;
   const { division, tick } = midiTickGrid(notes.flatMap(note => [note.start, note.end]), end);
   const events = notes.flatMap((note, order) => {
@@ -47,7 +46,9 @@ export async function exportClipMidi(backing: ClipScoreBacking, signal?: AbortSi
     track.push({ type: value.attack ? 'noteOn' : 'noteOff', deltaTime, channel: 0, noteNumber: source.pitch, velocity: value.attack ? value.note.velocity : value.note.release });
     previous = value.tick;
   }
-  track.push({ type: 'endOfTrack', deltaTime: 0 });
+  const tail = tick(end) - previous;
+  if (tail > 0x0fffffff) fail('MIDI export cannot represent this event delta.');
+  track.push({ type: 'endOfTrack', deltaTime: tail });
   throwIfAborted(signal);
   const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: division }, tracks: [track] }));
   if (bytes.byteLength > MAX_MIDI_ATTACHMENT_BYTES) fail('MIDI performance output exceeds 8 MiB.');

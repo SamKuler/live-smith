@@ -107,7 +107,8 @@ function snapshotV2(input: Record<string, unknown>, index: ReturnType<typeof ind
       groups.push({ id, kind: 'midi', ...routing, performance: backing.performance, parts: backing.parts, endpointResiduals: backing.endpointResiduals! });
     } else {
       const backing = snapshotClipBacking({ ...group, partId: '', bindings: local }, index, true);
-      groups.push({ id, kind: 'clip', ...routing, sources: backing.sources, sourceOrigin: backing.sourceOrigin, endpointResiduals: backing.endpointResiduals });
+      const { partId: _partId, bindings: _bindings, ...performance } = backing;
+      groups.push({ id, kind: 'clip', ...routing, ...performance });
     }
   }
   const partIds = new Set(index.view.parts.map(part => part.id)), defaultParts = new Set<string>();

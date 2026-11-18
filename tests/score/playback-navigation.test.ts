@@ -75,13 +75,14 @@ test('identical cross-part targets keep all notes at their shared entry despite 
 test('a standalone forward-repeat sound participates in the canonical repeat scope', async () => {
   assert.deepEqual((await performance(score([sound('forward-repeat="yes"') + note(1), note(2) + back()]))).path, [1, 2, 1, 2]);
 });
-test('a named jump and Fine preserve the original XML on both successful and failed output', async () => {
-  for (const command of ['dalsegno="missing"', 'fine="3.5"']) {
-    const document = score([note(1) + sound(command)]), before = JSON.stringify(document);
-    await assert.rejects(exportScoreMidi(document), /matching named target|Fine duration/u);
-    assert.equal(JSON.stringify(document), before);
-    assert.ok(document.xml.includes(command));
-  }
+test('a numeric Fine overrides the final event duration and preserves the complete original XML', async () => {
+  const document = score([note(1) + sound('fine="3.5"')]), before = JSON.stringify(document);
+  const performed = await performance(document);
+  assert.deepEqual(performed.path,[1]); assert.equal(performed.end,3.5);
+  assert.equal(JSON.stringify(document),before);
+  const missing = score([note(1) + sound('dalsegno="missing"')]), original = JSON.stringify(missing);
+  await assert.rejects(exportScoreMidi(missing),/matching named target/u);
+  assert.equal(JSON.stringify(missing),original);
 });
 
 test('a repeated shared target restores and emits entry controls independently of part order', async () => {

@@ -1,3 +1,4 @@
+import { playbackFine } from './playback-fine.js';
 import { isSoundingPlaybackNote, playbackNoteContext, resolvePlaybackNote, playbackDynamics as percent, type PlaybackNoteContext } from './playback-note.js';
 import { indexPlaybackTies, tieNumber } from './ties.js';
 import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
@@ -285,7 +286,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   }
   if (!mixed) timed.push({ at: new Fraction(0), event: { type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, part: '', order: 0 });
   let cursor = new Fraction(0);
-  const runs=playbackRuns(itinerary);
+  const runs=playbackRuns(itinerary), fine=playbackFine(index,clock,itinerary,runs.at(-1));
   const occurrences=new Map<number,ReturnType<typeof playbackNoteOccurrences>>();
   for(const note of playbackNoteOccurrences(index,clock,itinerary)){const values=occurrences.get(note.runIndex)??[];values.push(note);occurrences.set(note.runIndex,values);}
   for (const [runIndex,run] of runs.entries()) {
@@ -312,13 +313,14 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
       for(const occurrence of (occurrences.get(runIndex)??[]).filter(value=>value.part===part.id)) {
         throwIfAborted(signal);
         const {source,start,end:stop}=occurrence,element=source.element;
+        const fineEnd = runIndex===runs.length-1 ? fine?.ends.get(source.view.id) : undefined;
         const expression = resolvePlaybackNote(context.notes.get(source.view.id)!);
         expressions.push({ note: source, traversal: runIndex, ...(expression.instrument.explicit ? { channel: expression.instrument.channel } : {}),
           ...(expression.authoredVelocity === undefined ? {} : { velocity: expression.authoredVelocity }),
           ...(expression.authoredRelease === undefined ? {} : { release: expression.authoredRelease }) });
         if(played.length>=200000)fail('Expanded score exceeds the MIDI event processing budget.');
         const measure=clock.measureMap.get(JSON.stringify([source.view.partId,source.view.measureIndex]))!,originalStart=clock.at(measure,new Fraction(source.view.at)),originalEnd=originalStart.add(source.view.duration);
-        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...(runIndex>0&&originalStart.compare(run.start)<=0?{tieStop:false}:{}),...(!final&&originalEnd.compare(run.end)>=0?{tieStart:false}:{}),part:part.id,pass:occurrence.pass};
+        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...(runIndex>0&&originalStart.compare(run.start)<=0?{tieStop:false}:{}),...(!final&&originalEnd.compare(run.end)>=0?{tieStart:false}:{}),part:part.id,pass:occurrence.pass};
         const attack=new Fraction(element.getAttribute('attack')??'0').div(source.divisions),release=new Fraction(element.getAttribute('release')??'0').div(source.divisions);
         const shiftedStart=originalStart.add(attack),shiftedEnd=originalEnd.add(release);
         const performedAttack=runIndex>0&&shiftedStart.compare(run.start)<0?(originalStart.compare(run.start)<0?new Fraction(0):run.start.sub(originalStart)):originalStart.compare(run.start)<0?(shiftedStart.compare(run.start)>0?shiftedStart.sub(run.start):new Fraction(0)):attack;
@@ -346,11 +348,11 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
     timing.expression.startOffset = note.start.sub(mapTime(timing.start));
     timing.expression.endOffset = note.end.sub(mapTime(timing.end, true));
   }
-  cursor = mapTime(itinerary.terminal.cursor, true);
+  cursor = mapTime(fine?.terminal ?? itinerary.terminal.cursor, true);
   if (cursor.compare(100000) > 0) fail('Expanded MIDI playback exceeds 100000 quarter notes.');
   const notes = mergeTies(played);
   if (notes.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
-  return { notes, timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps };
+  return { notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps };
 }
 
 /** Shared rational playback before MIDI channel allocation and tick quantization. */

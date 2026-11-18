@@ -376,9 +376,17 @@ export function snapshotScoreOriginal(value: CreateScoreDraftInput['original']):
   if (!isScoreOriginalMetadata(metadata)) throw new ScoreDraftStorageError('The original score file is invalid.');
   return { metadata, bytes };
 }
-function summarize(sessionId: string, id: string, document: ScoreOwnerDocument, original?: ScoreOriginalMetadata): ScoreDraftSummary {
+// Linked writeback re-reads the same immutable score for each receipt. Reuse only the fully validated body.
+let lastVerifiedProject: { digest: string; title: string } | undefined;
+function draftTitle(document: ScoreOwnerDocument, body?: Buffer): string {
+  const digest = document.version === 3 ? hash(body ?? Buffer.from(JSON.stringify(document))) : undefined;
+  if (digest && lastVerifiedProject?.digest === digest) return lastVerifiedProject.title;
   const title = Array.from(inspectScoreDocument(scoreOwnerView(document)).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join('');
-  return { id, sessionId, title, revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
+  if (digest) lastVerifiedProject = { digest, title };
+  return title;
+}
+function summarize(sessionId: string, id: string, document: ScoreOwnerDocument, original?: ScoreOriginalMetadata): ScoreDraftSummary {
+  return { id, sessionId, title: draftTitle(document), revision: document.revision, updatedAt: new Date().toISOString(), ...(original ? { original } : {}) };
 }
 function parseSummary(value: unknown, sessionId: string, id: string): ScoreDraftSummary {
   if (!isPlainJsonObject(value) || !hasExactKeys(value, ['id', 'sessionId', 'title', 'revision', 'updatedAt', ...['original', 'originalManifest', 'lastPublished', 'pendingPublication', 'toolSource'].filter(key => Object.hasOwn(value, key))]) ||
@@ -411,10 +419,11 @@ async function readDraftRecord(directory: string, sessionId: string, id: string)
   const bytes = await readStoredBytes(directory, key);
   const split = splitRecord(bytes);
   const summary = parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
-  const document = snapshotScoreOwner(parseJson(bytes.subarray(split + 1)));
-  if (summary.revision !== document.revision || summary.title !== summarize(sessionId, id, document).title) throw new ScoreDraftStorageError();
+  const body = bytes.subarray(split + 1);
+  const document = snapshotScoreOwner(parseJson(body));
+  if (summary.revision !== document.revision || summary.title !== draftTitle(document, body)) throw new ScoreDraftStorageError();
   // A publication reservation identifies the stored body before XML admission normalizes it.
-  if (summary.pendingPublication && summary.pendingPublication.sha256 !== hash(bytes.subarray(split + 1))) throw new ScoreDraftStorageError();
+  if (summary.pendingPublication && summary.pendingPublication.sha256 !== hash(body)) throw new ScoreDraftStorageError();
   return { summary, document };
 }
 async function readDraftSummary(directory: string, sessionId: string, id: string): Promise<ScoreDraftSummary> {

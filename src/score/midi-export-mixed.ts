@@ -1,3 +1,5 @@
+import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
+import { windowPlaybackMap, windowPlaybackTracks } from './project-midi-window.js';
 import { projectChannelAssignments, restoreProjectRouteEntries, type RouteRegion } from './project-midi-routing.js';
 import { placedSourceNotation } from './project-source-tail.js';
 import { retainedConductorTracks } from './project-conductor.js';
@@ -232,7 +234,10 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     track.events.push(on, off); track.notes.push({ on, off, groupId: `xml:${note.part}`, sourceId: note.logicalId, partId: note.part });
   }
   const expanded = xml.runs.length !== 1 || !xml.runs[0]!.start.equals(0) || !xml.runs[0]!.end.equals(xml.clock.scoreEnd) || xml.itinerary.terminal.reason !== 'end';
-  const clipGroups = new Set(score.groups.filter(group => group.kind === 'clip').map(group => group.id));
+  const clipGroups = new Map(score.groups.flatMap(group => group.kind === 'clip' ? [[group.id, group] as const] : []));
+  const capturedEnd = !expanded && !options.authoredRestTail && score.groups.length === 1 && score.groups[0]?.kind === 'clip'
+    ? score.groups[0].sourceEnd : undefined;
+  const clipEnd = capturedEnd === undefined ? xml.cursor : xml.mapTime(new Fraction(capturedEnd), true);
   if (!tracks.size && clipGroups.size) trackFor('clip:silent');
   if (!tracks.size && !score.groups.length) trackFor('xml:silent');
   if (options.authoredRestTail) {
@@ -240,9 +245,13 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     destination.events.push({ event: { id: 'written-rest-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' },
       at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   }
-  for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
+  for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: clipEnd, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   if (options.projectMeter === 'omit') {
     for (const track of tracks.values()) track.events = track.events.filter(point => !isMapEvent(point, 0x58));
+  }
+  if (xml.itinerary.terminal.fine) for (const track of tracks.values()) {
+    const endpoints = new Set(track.notes.flatMap(note=>[note.on,note.off]));
+    track.events = track.events.filter(event=>endpoints.has(event) || event.at.compare(xml.cursor)<=0);
   }
   const result = [...tracks.values()].filter(track => track.events.length);
   for (const track of result) track.events.sort(comparePlaybackEvents);
@@ -360,16 +369,22 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
   const regions = new Map<string, RouteRegion[]>();
   const ends = new Map<string, Fraction>(), traversals = new Map<string, number>();
   let end = new Fraction(0), noteCount = 0, eventCount = events.length;
-  for (const occurrence of [...project.occurrences].sort((a,b) => new Fraction(a.at ?? 0).compare(b.at ?? 0))) {
+  for (const occurrence of [...occurrenceVisits(project.occurrences)].sort((a,b) => new Fraction(a.at ?? 0).compare(b.at ?? 0))) {
     const lane = occurrence.laneId ?? occurrence.id, traversal = traversals.get(lane) ?? 0;
-    const performance = projected.get(occurrence.sourceId)!, at = new Fraction(occurrence.at ?? '0'), terminal = at.add(performance.end);
+    const performance = projected.get(occurrence.sourceId)!, at = new Fraction(occurrence.at ?? '0');
+    const window = visitSourceWindow(occurrence);
+    const terminal = at.add(occurrence.playLength ? new Fraction(occurrence.playLength) : window ? window.end.sub(window.start) : performance.end);
     const previousEnd = ends.get(lane);
     if (previousEnd && previousEnd.compare(at) > 0) fail('These performances overlap on one MIDI staff. Choose another beat or a separate staff.');
     ends.set(lane, terminal); let nextTraversal = traversal + 1;
     if (terminal.compare(end) > 0) end = terminal;
-    if (occurrence.sourceId !== tempoSource) compareOccurrenceTempo(projectMap(performance.tracks, 0x51), tempo, at, terminal);
+    if (occurrence.sourceId !== tempoSource) {
+      const own = projectMap(performance.tracks, 0x51);
+      compareOccurrenceTempo(window ? windowPlaybackMap(own, window.start, window.end) : own, tempo, at, terminal);
+    }
     const occurrenceRoutes = new Map<string, RouteRegion>();
-    for (const track of performance.tracks) {
+    const sourceTracks = window ? windowPlaybackTracks(performance.tracks, window.start, window.end, occurrence.sourceId) : performance.tracks;
+    for (const track of sourceTracks) {
       const points = track.events.filter(point => !isMapEvent(point, 0x51) && !isMapEvent(point, 0x58));
       if (track.id === 'conductor' && points.every(point => isEnd(point.event))) continue;
       noteCount += track.notes.length; eventCount += points.length;
@@ -413,11 +428,16 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
     tracks.unshift({ id: 'conductor', events: global, notes: [] });
   }
   validateRoutes(tracks);
-  return encodeTracks(tracks, end, options);
+  const divisions = [...projected.values()].flatMap(source => source.score.groups.flatMap(group => group.kind === 'midi' ? [group.performance.ticksPerQuarterNote] : []));
+  const preferred = divisions.reduce((grid, division) => grid.compare(32767)>0 ? grid : grid.lcm(division), new Fraction(1));
+  const useSourceGrid = project.occurrences.some(occurrence => occurrence.sourceStart !== undefined) && preferred.compare(32767) <= 0;
+  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1);
 }
 
-async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState) {
-  const positions = tracks.flatMap(track => track.events.map(value => value.at)), grid = midiTickGrid(positions, end, 1);
+async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1) {
+  const positions = tracks.flatMap(track => track.events.map(value => value.at));
+  const exactPreferred = preferredDivision === 1 || positions.reduce((division, at) => division.compare(32767) > 0 ? division : division.lcm(at.d), new Fraction(preferredDivision)).compare(32767) <= 0;
+  const grid = midiTickGrid(positions, end, exactPreferred ? preferredDivision : 1);
   if (positions.length + tracks.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32) fail('Mixed MIDI export exceeds track or event limits.');
   const mapTicks = new Map<string, PlaybackEvent>();
   for (const value of tracks.flatMap(track => track.events).sort(comparePlaybackEvents)) if (value.event.kind === 'meta' && [0x51, 0x58].includes(value.event.metaType)) {

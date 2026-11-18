@@ -606,3 +606,17 @@ test('a settled project receipt exposes Check Live result when both source Clips
   const check = h.button('Check Live result'); await wait(() => !check.hidden && !check.disabled);
   check.click(); const op = await h.next('live_recheck'); assert.deepEqual(op.params, { draftId: state.draft.id }); h.reply(op);
 });
+
+
+test('placing a captured loop keeps one source row and sends its complete repeated playback geometry',async t=>{
+  const h=await harness(t), original=h.state(), loop={id:'occ',sourceId:'source',at:'0',sourceStart:'1/2',sourceEnd:'5',repeatFrom:'2',playLength:'8'};
+  const snapshot=h.state({workspace:{...original.workspace,sources:[{id:'source',title:'Take'}],occurrences:[loop]}});
+  h.socket.receive({state:snapshot});
+  h.button('Arrange sources…').click();
+  const picker=h.field<HTMLSelectElement>('score-occurrence'); await wait(()=>picker.options.length===1);
+  assert.equal(picker.value,loop.id);
+  h.field<HTMLInputElement>('occurrence-start').value='8'; h.button('Place another occurrence').click();
+  const edit=await h.next('edit');
+  assert.deepEqual(edit.params.edits,[{type:'place-occurrence',sourceId:'source',laneId:'occ',at:'8',sourceStart:'1/2',sourceEnd:'5',repeatFrom:'2',playLength:'8'}]);
+  h.reply(edit);
+});

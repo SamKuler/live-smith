@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { clipNumberFraction, clipRational, clipExtent, clipExtentNumber } from './clip-time.js';
 import type { Element } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -24,28 +25,44 @@ export function placedSourceNotation(score: ScoreDocumentV2): PlacedSourceNotati
 function measureSourceTail(score: ScoreDocumentV2): PlacedSourceNotation {
   const complete = { xml: score.xml, authoredRestTail: false };
   const group = score.groups.length === 1 ? score.groups[0] : undefined;
-  if (group?.kind !== 'midi' || group.routing) return complete;
+  if (!group || group.routing || group.kind === 'clip' && group.sourceEnd === undefined) return complete;
   const xml = parseMusicXml(score.xml), index = indexMusicXml(xml), clock = measureTimeline(index);
-  const { groups, endTick, timing } = midiNotationInputs(group.performance);
-  const end = new Fraction(endTick, group.performance.ticksPerQuarterNote);
-  if (end.compare(clock.scoreEnd) >= 0 || index.view.parts.length !== groups.length) return complete;
+  const { lanes, end } = (() => {
+    if (group.kind === 'midi') {
+      const { groups, endTick, timing } = midiNotationInputs(group.performance);
+      return { end:new Fraction(endTick,timing.ticksPerQuarterNote), lanes:groups.map((lane, i) => ({
+        partId:group.parts.find(p=>p.trackId===lane.trackId && p.channel===lane.channel)?.partId,
+        projectionPart:'P'+(i+1),
+        notes:lane.notes.map(n=>({ id:n.id, pitch:n.pitch, startTime:n.startTick/timing.ticksPerQuarterNote,duration:(n.endTick-n.startTick)/timing.ticksPerQuarterNote })),
+        notationTiming:timing, sourceTrackIndex:lane.sourceTrackIndex,
+      })) };
+    }
+    const origin = clipRational(group.sourceOrigin);
+    const tail = clipExtent(group.sourceEnd!);
+    return { end:group.sources.reduce((end,note) => {
+      const next = clipNumberFraction(note.startTime).sub(origin).add(clipNumberFraction(note.duration));
+      return next.compare(end)>0 ? next : end;
+    }, tail), lanes:[{
+      partId:index.view.parts[0]?.id, projectionPart:'P1',
+      notes:group.sources.map(note=>({ id:note.id, pitch:note.pitch,startTime:clipNumberFraction(note.startTime).sub(origin).valueOf(),duration:note.duration })),
+    }] };
+  })();
+  if (end.compare(clock.scoreEnd) >= 0 || index.view.parts.length !== lanes.length) return complete;
   const pads = new Set<string>();
-  for (const [ordinal, lane] of groups.entries()) {
-    const partId = group.parts.find(part => part.trackId === lane.trackId && part.channel === lane.channel)?.partId;
+  for (const {partId, projectionPart, notes: notesInLane, ...timing} of lanes) {
     if (!partId) return complete;
     const measures = index.measures.filter(m=>m.partId===partId), last = measures.at(-1)!;
     if (clock.start(last).compare(end)>0) return { ...complete, authoredRestTail: true };
     const notes = [...index.notes.values()].filter(n=>n.view.partId===partId && n.view.measureIndex===last.measureIndex);
     const candidates = notes.filter(n=>n.view.kind==='rest' && clock.at(last,new Fraction(n.view.at)).add(n.view.duration).compare(end)>0);
     if (!candidates.length) continue;
-    const data = { notes: lane.notes.map(n=>({ pitch:n.pitch,startTime:n.startTick/timing.ticksPerQuarterNote,duration:(n.endTick-n.startTick)/timing.ticksPerQuarterNote })),
-      durationBeats:end.valueOf(),notationTiming:timing,sourceTrackIndex:lane.sourceTrackIndex };
+    const data = { notes:notesInLane, durationBeats:group.kind==='clip' ? clipExtentNumber(end) : end.valueOf(), ...timing };
     // Legacy MIDI documents retain the projected note IDs and the original performance, including the selected grid's actual geometry.
     for (const grid of ['auto','1/16','1/32','triplet'] as StaffScoreGrid[]) {
       try {
         const pages = [...completeScorePages(data,{grid,view:'staff'})], first=pages[0]!;
         const projection = editableScoreMusicXml({...first,measures:pages.flatMap(page=>page.measures)},{
-          title:'',partId:'P'+(ordinal+1),partName:'',sourceIds:lane.notes.map(n=>n.id)});
+          title:'',partId:projectionPart,partName:'',sourceIds:notesInLane.map(n=>n.id)});
         const expected = indexMusicXml(parseMusicXml(projection.xml));
         for (const note of candidates) {
           const native = expected.notes.get(note.view.id);
