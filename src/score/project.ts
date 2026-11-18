@@ -6,6 +6,8 @@ import { rational } from './rhythm-time.js';
 import { clipNumberFraction } from './clip-time.js';
 import { occurrencePlayback, occurrenceVisits, type OccurrencePlayback } from './occurrence-playback.js';
 import type { ScoreArrangementEdit } from './types.js';
+import type { ScoreSection } from './section-mark.js';
+import { scoreSection } from './project-sections.js';
 import { projectNotation } from './project-notation.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { createStorageId, hasUniqueStorageIds, isSafeStorageId } from '../storage/id.js';
@@ -34,6 +36,7 @@ export interface ScoreProjectV3 {
   title: string;
   sources: ScoreProjectSource[];
   occurrences: ScoreProjectOccurrence[];
+  sections?: ScoreSection[];
 }
 export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
 
@@ -65,7 +68,10 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
     lanes.set(lane, occurrence.sourceId);
   }
   if (!hasUniqueStorageIds(sources) || !hasUniqueStorageIds(occurrences)) invalid();
-  return { format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences };
+  if (value.sections !== undefined && !Array.isArray(value.sections)) invalid();
+  const sections = value.sections?.map(scoreSection);
+  if (sections && !hasUniqueStorageIds(sections)) invalid();
+  return { format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
 }
 
 function occurrenceBeat(value: unknown): string {
@@ -76,9 +82,15 @@ function occurrenceBeat(value: unknown): string {
 }
 
 export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[]): ScoreProjectV3 {
-  let occurrences = [...project.occurrences];
+  let occurrences = [...project.occurrences], sections = [...project.sections ?? []];
   for (const edit of edits) {
-    if (edit.type === 'place-occurrence') {
+    if (edit.type === 'add-section') sections.push(scoreSection({id:createStorageId('section'), at:edit.at, text:edit.text}));
+    else if (edit.type === 'update-section' || edit.type === 'remove-section') {
+      const index = sections.findIndex(s=>s.id === edit.sectionId);
+      if (index < 0) throw new ScoreError('invalid-edit','Choose an existing project section.');
+      if (edit.type === 'remove-section') sections.splice(index,1);
+      else sections[index] = scoreSection({id:edit.sectionId, at:edit.at, text:edit.text});
+    } else if (edit.type === 'place-occurrence') {
       projectSource(project, edit.sourceId);
       const at = occurrenceBeat(edit.at);
       if (edit.laneId && !occurrences.some(item => (item.laneId ?? item.id) === edit.laneId && item.sourceId === edit.sourceId)) throw new ScoreError('invalid-edit', 'Choose a staff belonging to this source.');
@@ -99,7 +111,8 @@ export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArran
     }
   }
   if (!occurrences.length) throw new ScoreError('invalid-edit', 'Keep at least one occurrence in the score project.');
-  return { ...project, occurrences };
+  const { sections: _previous, ...owner } = project;
+  return { ...owner, occurrences, ...(sections.length ? {sections} : {}) };
 }
 
 export interface AppendScoreSourceOptions {
@@ -109,26 +122,32 @@ export interface AppendScoreSourceOptions {
   playback?: { current?: OccurrencePlayback; addition?: OccurrencePlayback };
 }
 
-export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, { originals: originalIds, currentSourceId, placement, playback }: AppendScoreSourceOptions = {}): ScoreProjectV3 {
-  const source = (document: ScoreDocument, role: 'base' | 'added', originalId?: string): ScoreProjectSource => ({
-    id: role === 'base' && currentSourceId ? currentSourceId : originalIds?.addition ? 'source_' + originalIds.addition + '_' + role : createStorageId('source'),
-    document: scorePerformanceView(document), ...(originalId ? { originalId } : {})
-  });
-  const occurrence = (item: ScoreProjectSource, beat = 0, window?: OccurrencePlayback): ScoreProjectOccurrence => ({
-    ...window, id: 'occurrence_' + item.id, sourceId: item.id, ...(beat ? { at: clipNumberFraction(beat).toFraction() } : {})
-  });
-  const added = source(addition, 'added', originalIds?.addition);
-  const placed = occurrence(added, placement?.at, playback?.addition);
+function makeProjectSource(document: ScoreDocument, id = createStorageId('source'), originalId?: string): ScoreProjectSource {
+  return {id, document:scorePerformanceView(document), ...(originalId ? {originalId} : {})};
+}
+function makeOccurrence(item: ScoreProjectSource, beat = 0, window?: OccurrencePlayback): ScoreProjectOccurrence {
+  return {...window, id:'occurrence_' + item.id, sourceId:item.id, ...(beat ? {at:clipNumberFraction(beat).toFraction()} : {})};
+}
+export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
+  const key = options.currentSourceId ?? (options.originals?.addition ? 'source_' + options.originals.addition + '_base' : undefined);
+  const source = makeProjectSource(document,key,options.originals?.current);
+  return { format:'score-project',version:3,revision:document.revision,title:inspectScoreDocument(document).title,
+    sources:[source],occurrences:[makeOccurrence(source,options.placement?.shift,options.playback?.current)] };
+}
+export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
+  const {originals:originalIds,placement,playback} = options;
+  const added = makeProjectSource(addition, originalIds?.addition ? 'source_' + originalIds.addition + '_added' : undefined, originalIds?.addition);
+  const placed = makeOccurrence(added, placement?.at, playback?.addition);
   if (current.version === 3) {
     const shift = clipNumberFraction(placement?.shift ?? 0);
     const existing = shift.equals(0) ? current.occurrences : current.occurrences.map(item => ({
       ...item, at: rational(item.at ?? '0').add(shift).toFraction()
     }));
-    return { ...current, sources: [...current.sources, added], occurrences: [...existing, placed] };
+    return { ...current, sources: [...current.sources, added], occurrences: [...existing, placed],
+      ...(current.sections && !shift.equals(0) ? {sections:current.sections.map(s=>({...s,at:rational(s.at).add(shift).toFraction()}))} : {}) };
   }
-  const original = source(current, 'base', originalIds?.current);
-  return { format: 'score-project', version: 3, revision: current.revision, title: inspectScoreDocument(current).title,
-    sources: [original, added], occurrences: [occurrence(original, placement?.shift, playback?.current), placed] };
+  const project = projectFromLeaf(current,options);
+  return { ...project, sources:[...project.sources,added], occurrences:[...project.occurrences,placed] };
 }
 
 export function projectSource(project: ScoreProjectV3, id: string): ScoreProjectSource {

@@ -121,7 +121,11 @@ export type ScoreEdit = ScoreStructureEdit | AnnotationEdit
 
 export interface ScoreOccurrenceWindow { sourceStart: string; sourceEnd: string }
 
-export type ScoreArrangementEdit =
+export type ScoreSectionEdit =
+  | { type: 'add-section'; at: string; text: string }
+  | { type: 'update-section'; sectionId: string; at: string; text: string }
+  | { type: 'remove-section'; sectionId: string };
+export type ScoreArrangementEdit = ScoreSectionEdit
   | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourcePadding?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
@@ -129,7 +133,7 @@ export type ScoreArrangementEdit =
 export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
-  return edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
+  return edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
 export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string }

@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { CuePoint } from '@ableton-extensions/sdk';
+import { parseMidi } from 'midi-file';
+import { createScoreWindowState } from '../../../src/app/score/window-state.js';
+import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
+import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
+import { createSession } from '../../../src/storage/sessions.js';
+import { readProjectClipLedger } from '../../../src/storage/score-live-project.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
+import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
+
+async function fixture(t: test.TestContext) {
+  const host=scoreEditFixture('arrangement',[{pitch:60,startTime:0,duration:1,velocity:90}]);
+  Object.assign(host.clipData,{startTime:16,endTime:24,startMarker:0,loopStart:0,loopEnd:3,endMarker:9,looping:true});
+  const cueFields = [12,16,20.5,21,24].map((time,i)=>({ handle:{id:BigInt(400+i)}, name:i===2||i===3?'Chorus':'Cue '+i,time }));
+  Object.defineProperty(host.song,'cuePoints',{ get:()=>cues }); const cues=cueFields.map(f=>host.object(CuePoint.prototype,f));
+  const directory=await mkdtemp(join(tmpdir(),'score-locators-'));
+  const session=await createSession(directory,{projectKey:'score',title:'Sections',scope:{kind:'selection',identity:'set',label:'Set'}});
+  const options={storageDirectory:directory,sessionId:session.id,projectKey:'score',live:{context:host.context,interaction:{target:{}} as never,mutationQueue:new LiveMutationQueue()}};
+  const window=await createScoreWindowState({...options,initialClip:await captureWindowScoreClip(host.context,host.clip)});
+  t.after(async()=>{await window.close();await rm(directory,{recursive:true,force:true});});
+  const params=()=>({draftId:window.snapshot().draft.id,expectedRevision:window.snapshot().draft.revision});
+  return {host,window,params,cueFields,options,directory,session};
+}
+test('trusted locator import promotes the same linked leaf atomically, retains separate same-name identities and undoes once',async t=>{
+  const h=await fixture(t),p=h.params(),read=()=>h.window.trustedOperate('live_import_locators',h.params());
+  await assert.rejects(h.window.operate('live_import_locators',p));
+  assert.ok(h.window.snapshot().live?.canImportLocators);
+  const imported=await read(), sections=imported.workspace.sections!;
+  assert.equal(imported.draft.id,p.draftId);assert.equal(imported.draft.revision,p.expectedRevision+1);
+  assert.deepEqual(sections.map(s=>[s.at,s.text]),[['0','Cue 1'],['9/2','Chorus'],['5','Chorus']]);
+  assert.equal(new Set(sections.map(s=>s.id)).size,3);
+  assert.equal(imported.workspace.occurrences?.length,1);
+  const ledger=await readProjectClipLedger(h.directory,h.session.id,p.draftId,{projectKey:'score'});
+  assert.equal(ledger?.targets[0]?.baseline.identity.clip,String(h.host.clip.handle.id));
+  assert.equal((await read()).draft.revision,imported.draft.revision);
+  const xml=parseMusicXml(Buffer.from(await h.window.exportFile(h.params(),'musicxml')).toString());
+  assert.deepEqual(Array.from(xml.getElementsByTagName('rehearsal')).map(r=>[r.textContent,(r.parentNode!.parentNode as import('@xmldom/xmldom').Element).getAttribute('system')]),[['Cue 1','only-top'],['Chorus','only-top'],['Chorus','only-top']]);
+  const undone=await h.window.trustedOperate('history',{...h.params(),direction:'undo'}); assert.equal(undone.workspace.sources,undefined);
+  await h.window.trustedOperate('history',{...h.params(),direction:'redo'});
+  await h.window.trustedOperate('edit',{...h.params(),edits:[{type:'update-section',sectionId:sections[1]!.id,at:'3/2',text:'Local'}]});
+  h.cueFields[2]!.name='Renamed in Live';const repeated=await read();assert.equal(repeated.workspace.sections![1]!.text,'Local');assert.equal(repeated.workspace.sections![1]!.at,'3/2');
+  const midi=parseMidi(await h.window.exportFile(h.params(),'midi')),ppq=midi.header.ticksPerBeat!;
+  const markers=midi.tracks.flatMap(track=>{let tick=0;return track.flatMap(e=>{tick+=e.deltaTime;return e.type==='marker'?[[tick/ppq,e.text]]:[];});});
+  assert.deepEqual(markers,[[0,'Cue 1'],[1.5,'Local'],[5,'Chorus']]);
+  const portable=await h.window.exportFile(h.params(),'musicxml');
+  const offline=await h.window.importFile('copy.musicxml',portable);assert.deepEqual(offline.workspace.sections,repeated.workspace.sections);assert.equal(offline.live?.canImportLocators,false);
+  assert.equal(inspectScoreDocument(offline.workspace.document).annotations.filter(a=>a.kind==='rehearsal').length,3);
+  assert.equal(h.host.writes(),0);assert.equal(h.host.setters(),0);
+});

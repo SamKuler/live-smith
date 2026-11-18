@@ -6,14 +6,14 @@ import Fraction from 'fraction.js';
 import type { Fraction as OsmdFraction, OpenSheetMusicDisplay, Note } from 'opensheetmusicdisplay';
 import type { ScoreAnnotation } from '../../../score/annotation-types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
-import type { TempoGlyph } from './engraving-ownership.js';
+import type { DrawnExpression } from './engraving-ownership.js';
 
 export interface AnnotationGlyph { element: SVGElement; ids: string[] }
 export interface AnnotationBindings { glyphs: AnnotationGlyph[]; unrendered: string[]; unresolved: string[] }
 const beats = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
 
 /** OSMD source objects establish location; ambiguous source merges retain every canonical candidate. */
-export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], tempos: readonly TempoGlyph[], container: HTMLElement, library: typeof import('opensheetmusicdisplay')): AnnotationBindings {
+export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay')): AnnotationBindings {
   const annotations = source.index.annotations, glyphs = new Map<Element, Set<string>>();
   const noteIds = new Map<Note, string>(heads.map(head => [head.sourceNote, head.note.id]));
   function add(element: Node | undefined, candidates: readonly ScoreAnnotation[]) {
@@ -37,7 +37,11 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     const candidates = expressionAt(expression.ParentMultiTempoExpression, part, expression.StaffNumber);
     return candidates.filter(value => value.kind === 'tempo' && (!value.value || value.value.beat.value === expression.beatUnit && value.value.beat.dots === expression.dotCount && Number(value.value.perMinute) === expression.TempoInBpm) );
   }
-  for (const glyph of tempos) add(glyph.element, tempoCandidates(glyph.expression));
+  const byId = new Map(annotations.map(value => [value.id, value]));
+  for (const glyph of expressions) {
+    const candidates = 'expression' in glyph ? tempoCandidates(glyph.expression) : glyph.ids.flatMap(id => byId.get(id) ?? []);
+    add(glyph.element, candidates);
+  }
   for (const page of engine.GraphicSheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
     const staff = line.ParentStaff.Id, part = line.ParentStaff.ParentInstrument.IdString;
     for (const measure of line.Measures) for (const entry of measure.staffEntries) {

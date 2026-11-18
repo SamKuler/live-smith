@@ -193,7 +193,7 @@ function insert(document: Document, value: AnnotationInsert): string {
   else {
     const direction = createDirection(document, value.position, value.placement);
     element = identify(appendElement(child(direction, 'direction-type')!, value.kind === 'tempo' ? 'metronome' : value.kind));
-    if (value.kind === 'words')
+    if (value.kind === 'words' || value.kind === 'rehearsal')
       replaceText(element, value.text);
     else if (value.kind === 'dynamics')
       marks(element, value.marks);
@@ -323,6 +323,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
     failAnnotation('The annotation kind does not match its target.');
   switch (change.kind) {
     case 'words':
+    case 'rehearsal':
       replaceText(entry.element, change.text);
       break;
     case 'dynamics':

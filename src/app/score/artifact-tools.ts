@@ -27,7 +27,7 @@ const saveSchema = {
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'parts', 'notes', 'annotations', 'directions', 'xml'] },
+  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'parts', 'notes', 'annotations', 'directions', 'xml'] },
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
@@ -38,7 +38,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, parts, notes, annotations, directions or xml. Sources list stable IDs and titles. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, parts, notes, annotations, directions or xml. Sources list stable IDs and titles. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -85,7 +85,7 @@ export function createScoreArtifactToolset(input: {
         let document: ScoreOwnerDocument, label: string, revisionSource: ScoreArtifact | undefined;
         if (revisionOf) {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
-          const work = { signal: input.signal, assertCurrent: current, ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}) };
+          const work = { signal: input.signal, assertCurrent: current, ...(source.artifact.original ? {promotion:{originals:{current:'original'}}} : {}), ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}) };
           const editor = await createScoreOwnerEditor(source.document, work);
           document = (await editor.apply(args.edits as import('../../score/types.js').ScoreOwnerEdit[], args.expectedRevision as number, work)).document;
           if (document.revision === source.document.revision) {
@@ -135,6 +135,13 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
     const page = items.slice(offset, offset + limit).map(item => ({ ...item, at: item.at ?? '0' }));
     return { ...scoreArtifactView(artifact), section, offset, limit, total: items.length, paginationUnit: 'items', occurrences: page,
       ...(offset + page.length < items.length ? { nextOffset: offset + page.length } : {}) };
+  }
+  if (section === 'sections') {
+    if (args.sourceId !== undefined || limit > 256) throw new ScoreError('invalid-edit','Score item pages accept a limit of at most 256 items.');
+    const items = owner.version === 3 ? owner.sections ?? [] : [];
+    if (offset > items.length) throw new ScoreError('invalid-edit','Score page is out of range.');
+    return { ...scoreArtifactView(artifact), section, offset, limit, total:items.length, sections:items.slice(offset,offset+limit), paginationUnit:'items',
+      ...(offset+limit < items.length ? {nextOffset:offset+limit} : {}) };
   }
   if (section === 'sources') {
     if (args.sourceId !== undefined || limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');

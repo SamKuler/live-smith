@@ -50,6 +50,7 @@ export interface ScoreLiveView {
   status: 'offline' | 'review' | 'pending' | 'synced' | 'conflict' | 'unconfirmed';
   linked: boolean;
   canChoose: boolean;
+  canImportLocators?: boolean;
   canLink?: boolean;
   canReadSource?: boolean;
   canRecheck?: boolean;

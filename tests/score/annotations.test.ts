@@ -20,6 +20,26 @@ test('annotation identity is admitted, serialized and stable across reopening wi
 const position = (offset = '0', staff: number|null = null) => ({partId:'P1',measureIndex:0,offset,staff,voice:null});
 const apply = async (editor: Awaited<ReturnType<typeof createScoreEditor>>, edits: unknown) => await editor.apply(parseScoreEdits(edits),editor.snapshot().revision);
 
+test('rehearsal edits preserve formatted runs, neighbouring directions and exact musical position', async () => {
+  const original = score('<direction placement="above"><direction-type><rehearsal id="letter" enclosure="circle">A</rehearsal><rehearsal font-style="italic">1</rehearsal></direction-type><direction-type><words>dolce</words></direction-type><offset>2</offset></direction>' + note('n'));
+  const editor = await createScoreEditor(original);
+  const marks = () => inspectScoreDocument(editor.snapshot()).annotations.filter(a => a.kind === 'rehearsal');
+  assert.deepEqual(marks().map(mark => [mark.text, mark.at]), [['A','2'], ['1','2']]);
+  const run = marks()[1]!.id;
+  await apply(editor, [
+    { type:'update-annotation', annotationId:'letter', change:{ kind:'rehearsal', text:'副歌' } },
+    { type:'delete-annotation', annotationId:run },
+    { type:'insert-annotation', annotation:{ kind:'rehearsal', position:position('1'), placement:'above', text:'Intro' } }
+  ]);
+  const xml = parseMusicXml(editor.snapshot().xml);
+  assert.equal(Array.from(xml.getElementsByTagName('rehearsal')).find(mark => mark.getAttribute('id') === 'letter')?.getAttribute('enclosure'),'circle');
+  assert.equal(xml.getElementsByTagName('words')[0]!.textContent,'dolce');
+  assert.deepEqual(inspectScoreDocument(importScoreDocument(editor.snapshot().xml)).annotations, inspectScoreDocument(editor.snapshot()).annotations);
+  assert.deepEqual(marks().map(mark=>mark.text).sort(), ['Intro','副歌']);
+  await editor.undo(editor.snapshot().revision);
+  assert.equal(editor.snapshot().xml, original.xml);
+});
+
 test('complex lyric edits preserve syllables, format, extension payload and atomic history', async () => {
   const initial=score(note('n','<lyric id="ly" number="2"><syllabic>begin</syllabic><text font-style="italic">bon<!--keep--><?layout keep?></text><text>jour</text><elision> </elision><syllabic>end</syllabic><text xml:lang="fr">ami</text><extend type="start"/></lyric>'));
   const editor=await createScoreEditor(initial);

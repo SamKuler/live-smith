@@ -61,7 +61,7 @@ formActions.append(cancelNew, create);
 form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
 panel.append(fileActions, publishActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
 const liveActions = document.createElement('div'); liveActions.className = 'score-file-actions';
-const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); liveActions.append(chooseLive, rereadLive);
+const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators'); liveActions.append(chooseLive, rereadLive, importLocators);
 const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
 const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
 const readLive = button('Open Clip'), appendLive = button('Add Clip to score');
@@ -121,6 +121,7 @@ function updateControls() {
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
   liveActions.hidden = !live?.canChoose && !live?.canReadSource;
+  importLocators.hidden = !live?.canImportLocators;
   chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.source || !live.canReadSource;
   linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
@@ -321,6 +322,9 @@ appendLive.addEventListener('click', () => {
   if (!clipChoiceDraft || !liveChoices.value) return;
   const params = { ...clipChoiceDraft, token: liveChoices.value, ...(projectBeat.value === '' ? {} : { projectBeat: projectBeat.valueAsNumber }) };
   void fileOperation(() => request('live_append', params), true);
+});
+importLocators.addEventListener('click', () => {
+  if (snapshot) void fileOperation(() => request('live_import_locators',{draftId:snapshot!.draft.id,expectedRevision:snapshot!.workspace.document.revision}),true);
 });
 rereadLive.addEventListener('click', () => { if (snapshot) void fileOperation(() => request('live_reload', { draftId: snapshot!.draft.id }), true); });
 linkLive.addEventListener('click', () => {

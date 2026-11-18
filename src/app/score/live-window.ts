@@ -1,3 +1,4 @@
+import { materialIdentity } from '../../storage/material-reference.js';
 import { MidiClip, MidiTrack, type ExtensionContext } from '@ableton-extensions/sdk';
 import { isDeepStrictEqual } from 'node:util';
 import type { AgentActionPreview } from '../../agent/action-preview.js';
@@ -114,6 +115,29 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     catch (reason) { stop(); throw reason; }
   }
   function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
+  function locatorReference() {
+    if (closed || setRetired || draftId !== input.current().draftId) return;
+    const targets = project?.targets ?? (record ? [{ sourceId:'', baseline:record.baseline, projectBeat:0 }] : []);
+    const shift = clipNumberFraction(projectFrontExtension(targets));
+    const references = targets.filter(t=>t.baseline.snapshot.location.kind !== 'session').map(t=>({
+      baseline:t.baseline, bound:project ? projectBindings.get(t.sourceId) : binding,
+      origin:clipNumberFraction(t.baseline.snapshot.startTime).sub(clipNumberFraction(t.projectBeat).add(shift)),
+    }));
+    const first = references.find(t=>t.bound);
+    if (first && references.every(t=>t.origin.equals(first.origin))) return first;
+  }
+  function readLocators() {
+    assertSet();
+    const ref = locatorReference();
+    if (!ref?.bound || !draftId) throw problem('Open a score linked to an Arrangement Clip to import Live locators.');
+    const actual = readBoundScoreClip(context,ref.bound);
+    if (actual.location.kind === 'session' || actual.startTime !== ref.baseline.snapshot.startTime) throw problem('The source Clip or its location changed. Import the Clip again.');
+    const owner = draftId;
+    return (context.application.song.cuePoints ?? []).filter(cue=>cue.name.trim()).map(cue=>({
+      id:'section_' + materialIdentity([owner,String(songId),String(cue.handle.id)]),
+      at:clipNumberFraction(cue.time).sub(ref.origin).toFraction(), text:cue.name,
+    }));
+  }
   function view(): ScoreLiveView {
     const current = input.current();
     const readable = Boolean(binding && !closed && !setRetired && draftId === current.draftId);
@@ -131,11 +155,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         projectAvailability = { revision: current.revision, available };
       }
       const leaf = project.leaf && project.targets.find(t => t.sourceId === project?.leafSourceId)?.baseline.snapshot;
-      return { status, ...(leaf ? { source: { clipName: leaf.clipName, trackName: leaf.trackName, location: leaf.location } } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canRecheck: status === 'unconfirmed', sources,
+      return { status, canImportLocators:!!locatorReference(), ...(leaf ? { source: { clipName: leaf.clipName, trackName: leaf.trackName, location: leaf.location } } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canRecheck: status === 'unconfirmed', sources,
         ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}), ...(error ? { error } : {}) };
     }
     const waitingForSave = readable && grant && status === 'synced' && !current.saved;
-    return { status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: !closed && !setRetired,
+    return { canImportLocators:!!locatorReference(), status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: !closed && !setRetired,
       ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: readable && targetAvailable(current), canReadSource: readable } : {}),
       ...(error ? { error } : {}), ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}) };
   }
@@ -539,7 +563,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     })().finally(() => { invalidateSessionState(storageDirectory, { sessionId, source: eventSource }); if (active === job) active = undefined; });
     return job.work;
   }
-  return { view, attach, attachProject, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, attach, attachProject, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectBeat);

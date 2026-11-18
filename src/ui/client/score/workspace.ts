@@ -1,3 +1,4 @@
+import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
 import { formatUiMessage } from '../../../i18n/ui-message.js';
 import { measureTimeline } from '../../../score/measure-timeline.js';
 import { createInsertMeasuresProperties } from './insert-measures-properties.js';
@@ -213,7 +214,7 @@ export function createScoreWorkspace(options: {
     return new Set([...groups].flatMap(group => group.map(note => note.view.id)));
   }
   function selectedNotes(): ScoreNote[] {
-    const groups = new Set([...selectedIds()].map(id => ties.groups.get(id)!));
+    const groups = new Set([...selectedIds()].flatMap(id => ties.groups.has(id) ? [ties.groups.get(id)!] : []));
     return [...groups].map(group => (group.find(note => note.view.id === selectedAnchor()) ?? group[0]!).view);
   }
   function inputPosition(): ScorePosition | undefined {
@@ -474,7 +475,12 @@ export function createScoreWorkspace(options: {
     error.textContent = t(reason instanceof Error ? reason.message : 'The score could not be updated. Try again.'); error.hidden = false;
   }
   function clearError() { error.hidden = true; error.textContent = ''; }
-  function annotationTargets(): AnnotationTarget[] { return [...index.annotations, ...index.directions]; }
+  const projectSection = (id:string) => fullProject() ? owner.sections?.find(s=>sectionMarkId(s.id)===id || sectionDirectionId(s.id)===id) : undefined;
+  function annotationTargets(): AnnotationTarget[] { return [...index.annotations, ...index.directions.filter(d=>!projectSection(d.id))]; }
+  function pickerLabel(target:AnnotationTarget) {
+    const section = projectSection(target.id);
+    return section ? [t('Project section'),section.text,t('Project beat')+' '+section.at].join(' · ') : annotationLabel(target,index);
+  }
   function uniqueTarget(id: string) { const matches = annotationTargets().filter(value => value.id === id); return matches.length === 1 ? matches[0] : undefined; }
   function selectedTarget() { return selection.kind === 'annotation' ? uniqueTarget(selection.id) : undefined; }
   function closeAnnotation(restore = false) {
@@ -491,7 +497,11 @@ export function createScoreWorkspace(options: {
     const lyricNote = target && 'kind' in target && target.kind === 'lyric' ? index.notes.find(note => note.id === target.noteId) : note;
     const nextLyricNote = lyricNote ? orderedNotes().find(next => next.partId === lyricNote.partId && next.staff === lyricNote.staff && next.voice === lyricNote.voice && next.kind === 'pitched' && ties.groups.get(next.id) !== ties.groups.get(lyricNote.id) && new Fraction(next.at).equals(sustainStart(ties, next)) && new Fraction(next.at).compare(lyricNote.at) > 0) : undefined;
     if (target) selection = { kind: 'annotation', id: target.id };
-    annotationForm = createAnnotationProperties({ index, target, category, initialVerse, position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
+    const clock = measureTimeline(indexed), measure = clock.measureMap.get(JSON.stringify([where.partId,where.measureIndex]));
+    const projectBeat = !selectedSource && measure
+      ? (note && owner.sectionAnchorBeats?.[note.id]) ?? clock.start(measure).add(where.offset).toFraction()
+      : undefined;
+    annotationForm = createAnnotationProperties({ index, target, category, initialVerse, projectBeat, section: target && projectSection(target.id), position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
       onCategory: next => { openAnnotation(next, undefined, true); annotationForm?.focus(); },
       onSubmit: submitAnnotation, onCancel: () => { closeAnnotation(true); render(); canvas.element.focus({ preventScroll: true }); },
       onReload: () => { const current = annotationForm?.targetId ? uniqueTarget(annotationForm.targetId) : undefined; openAnnotation(category, current, true); },
@@ -513,9 +523,9 @@ export function createScoreWorkspace(options: {
     const candidates = annotationTargets().filter(value => !ids || ids.includes(value.id));
     const visibility = canvas.annotationBindings?.();
     for (const [candidateIndex, target] of candidates.entries()) {
-      const option = document.createElement('option'); option.value = String(candidateIndex); option.textContent = annotationLabel(target, index) + (visibility?.unrendered.includes(target.id) ? ` · ${t('Not displayed')}` : ''); select.append(option);
+      const option = document.createElement('option'); option.value = String(candidateIndex); option.textContent = pickerLabel(target) + (visibility?.unrendered.includes(target.id) ? ` · ${t('Not displayed')}` : ''); select.append(option);
     }
-    translatePicker = () => { select.setAttribute('aria-label', t('Select annotation')); prompt.textContent = t('Select annotation'); for (const option of [...select.options].slice(1)) { const target = candidates[Number(option.value)]!; option.textContent = annotationLabel(target, index) + (visibility?.unrendered.includes(target.id) ? ` · ${t('Not displayed')}` : ''); } };
+    translatePicker = () => { select.setAttribute('aria-label', t('Select annotation')); prompt.textContent = t('Select annotation'); for (const option of [...select.options].slice(1)) { const target = candidates[Number(option.value)]!; option.textContent = pickerLabel(target) + (visibility?.unrendered.includes(target.id) ? ` · ${t('Not displayed')}` : ''); } };
     select.addEventListener('change', () => { const target = select.value ? candidates[Number(select.value)] : undefined; if (!target) return; revealAnnotation = target.id; openAnnotation('words', target, true); });
     const cancel = button('Cancel'); cancel.dataset.scoreAction = 'cancel-annotation'; cancel.addEventListener('click', () => { closeAnnotation(true); render(); }); annotationPicker.append(select, cancel); render(); select.focus();
   }
@@ -893,7 +903,9 @@ export function createScoreWorkspace(options: {
   }
   const deleteSelection = () => {
     const target = selectedTarget();
-    if (target) edit([!('kind' in target) ? { type: 'delete-direction', directionId: target.id } : target.kind === 'endpoint' ? { type: 'delete-annotation-endpoint', endpointId: target.id } : { type: 'delete-annotation', annotationId: target.id }]);
+    const section = target && projectSection(target.id);
+    if (section) edit([{type:'remove-section',sectionId:section.id}]);
+    else if (target) edit([!('kind' in target) ? { type: 'delete-direction', directionId: target.id } : target.kind === 'endpoint' ? { type: 'delete-annotation-endpoint', endpointId: target.id } : { type: 'delete-annotation', annotationId: target.id }]);
     else edit(selectedNotes().filter(note => note.kind !== 'rest').map(note => ({ type: 'delete-note', noteId: note.id })));
   };
   let clipboardIntent = 0, clipboardForm: HTMLElement | undefined, clipboardFeedback = '', clipboardFeedbackTimer: ReturnType<typeof setTimeout> | undefined;

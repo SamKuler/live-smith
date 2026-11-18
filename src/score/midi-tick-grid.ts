@@ -16,3 +16,22 @@ export function midiTickGrid(positions: readonly Fraction[], end: Fraction, base
   const division = ppqn.valueOf();
   return { division, tick: (at: Fraction) => roundTick(at.mul(division)) };
 }
+
+
+/** Section markers may refine the SMF grid while every previously encoded musical tick keeps the same beat. */
+export function sectionTickGrid(music: ReturnType<typeof midiTickGrid>, beats: readonly Fraction[], markers: readonly Fraction[]) {
+  let division = new Fraction(music.division);
+  for (const marker of markers) {
+    division = division.lcm(marker.d);
+    if (division.compare(32767)>0) break;
+  }
+  if (division.compare(32767)>0) {
+    division = new Fraction(1);
+    for (const beat of beats) division = division.lcm(new Fraction(music.tick(beat),music.division).d);
+    for (const marker of markers) {
+      division = division.lcm(marker.d);
+      if (division.compare(32767)>0) throw new ScoreError('unsupported-musicxml','The MIDI tick grid cannot preserve this project section and the existing musical timing.');
+    }
+  }
+  return division.equals(music.division) ? music : { division:division.valueOf(), tick:(at:Fraction)=>new Fraction(music.tick(at),music.division).mul(division).valueOf() };
+}

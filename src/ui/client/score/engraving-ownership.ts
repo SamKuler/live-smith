@@ -1,5 +1,6 @@
+import { placeRehearsals } from './rehearsal-engraving.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
-import type { GraphicalLabel, MusicSystem, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { GraphicalLabel, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
 import type { ScoreEngravingSource } from './binding.js';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
@@ -16,20 +17,21 @@ export interface EngravingGlyph {
   kind: 'modifier' | 'tie';
 }
 
-export interface TempoGlyph { element: Element; expression: InstantaneousTempoExpression }
-interface TempoModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
+export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] });
+interface StaveModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
 
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
-export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), glyphs: EngravingGlyph[], tempos: TempoGlyph[] = [], getSource?: () => ScoreEngravingSource | undefined, captureGlyphs = true): typeof OpenSheetMusicDisplay {
+export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), glyphs: EngravingGlyph[], expressions: DrawnExpression[] = [], getSource?: () => ScoreEngravingSource | undefined, captureGlyphs = true): typeof OpenSheetMusicDisplay {
   return class extends library.OpenSheetMusicDisplay {
     override render() {
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
+        calculateRehearsalMark(measure: SourceMeasure): void;
         createMetronomeMark(expression: InstantaneousTempoExpression): void;
         calculateMeasureNumberPlacement(system: MusicSystem): void;
         calculateMeasureNumberSkyline(system: MusicSystem): void;
       };
       const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
-      tempos.length = 0;
+      expressions.length = 0;
       const source = getSource?.();
       // A temporary interior cut is not a pickup: its following authored meter remains visible.
       if (source) for (const column of source.internalTimeColumns) {
@@ -103,20 +105,31 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       }
       if (captureGlyphs) calculator.createMetronomeMark = function(expression) {
         const index = expression.ParentMultiTempoExpression.SourceMeasureParent.measureListIndex;
-        const modifiers = () => (engine.GraphicSheet.MeasureList[index] ?? []).flatMap(measure => (measure as VexFlowMeasure).getVFStave().getModifiers() as unknown as TempoModifier[]);
+        const modifiers = () => (engine.GraphicSheet.MeasureList[index] ?? []).flatMap(measure => (measure as VexFlowMeasure).getVFStave().getModifiers() as unknown as StaveModifier[]);
         const before = new Set(modifiers());
         create.call(this, expression);
         for (const modifier of modifiers().filter(value => !before.has(value) && value.getCategory() === 'stavetempo')) {
           const draw = modifier.draw;
           modifier.draw = function(stave, ...args) {
             const context = stave.getContext(), group = context.openGroup('score-tempo');
-            try { const result = draw.call(this, stave, ...args); if (group instanceof Element) tempos.push({ element: group, expression }); return result; }
+            try { const result = draw.call(this, stave, ...args); if (group instanceof Element) expressions.push({ element: group, expression }); return result; }
             finally { context.closeGroup(); }
           };
           restore.push(() => { modifier.draw = draw; });
         }
       };
-      try { super.render(); } catch (error) { tempos.length = 0; throw error; }
+      if (source?.rehearsalMarks.size) {
+        const place = calculator.calculateRehearsalMark;
+        calculator.calculateRehearsalMark = function(measure) {
+          const marks = source.rehearsalMarks.get(measure.measureListIndex);
+          if (!marks) return;
+          placeRehearsals(library, engine, measure, marks, (element,ids) => {
+            if (captureGlyphs) expressions.push({element,ids});
+          }, restore);
+        };
+        restore.push(() => { calculator.calculateRehearsalMark = place; });
+      }
+      try { super.render(); } catch (error) { expressions.length = 0; throw error; }
       finally { calculator.createMetronomeMark = create; for (const reset of restore) reset(); }
     }
     protected override createOrRefreshRenderBackend(pageWidth?: number) {

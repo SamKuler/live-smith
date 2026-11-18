@@ -14,13 +14,15 @@ const degrees: Schema = { type: 'array', items: degree };
 const marks: Schema = { type: 'array', items: { oneOf: [object({ symbol: { enum: [...DYNAMIC_SYMBOLS] } }), object({ text: { type: 'string' } })] } };
 const beat = object({ value: { enum: [...NOTE_VALUES] }, dots: { type: 'integer', minimum: 0, maximum: 3 } });
 const rate: Schema = { type: 'string', pattern: '^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$' };
+const text = { type: 'string' } as const;
+const textDirection = { position, placement, text };
 const insertFields: Record<string, Record<string, Schema>> = {
-  words: { position, placement, text: { type: 'string' } }, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
+  words: textDirection, rehearsal: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
   harmony: { position: harmonyPosition, placement, root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
 };
 const patches: Record<string, Record<string, Schema>> = {
-  words: { text: { type: 'string' } }, dynamics: { marks }, tempo: { beat, perMinute: rate },
+  words: { text }, rehearsal: { text }, dynamics: { marks }, tempo: { beat, perMinute: rate },
   harmony: { root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
   lyric: { verse: id, runs: { type: 'array', minItems: 1, items: object({ index: integer, text: { type: 'string' } }) }, syllabics: { type: 'array', minItems: 1, items: object({ syllableIndex: integer, value: { enum: ['single', 'begin', 'middle', 'end', null] } }) }, extend: { enum: ['untyped', 'start', 'continue', 'stop', null] } },

@@ -1,3 +1,11 @@
+import { indexMusicXml } from './index.js';
+import { parseMusicXml } from './xml.js';
+import { measureTimeline } from './measure-timeline.js';
+import { writtenPlaybackClock } from './project-written-window.js';
+import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
+import { sectionMarkId, type ScoreSection } from './section-mark.js';
+import { scoreSection } from './project-sections.js';
+import { rational } from './rhythm-time.js';
 import { isDeepStrictEqual } from 'node:util';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
@@ -8,10 +16,10 @@ import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { arrangeScore, appendScoreSource, type AppendScoreSourceOptions, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
+import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isArrangementEdit, ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
-export type ScoreEditorWork = { signal?: AbortSignal; assertCurrent?: () => void; sourceId?: string };
+export type ScoreEditorWork = { signal?: AbortSignal; assertCurrent?: () => void; sourceId?: string; promotion?: AppendScoreSourceOptions; savePromotion?(project: ScoreProjectV3): Promise<void> };
 
 function assertWorkCurrent(work: ScoreEditorWork) {
   work.assertCurrent?.();
@@ -40,7 +48,12 @@ interface Editor<D extends ScoreOwnerDocument> {
 export type ScoreEditor = Editor<ScoreDocument>;
 /** A leaf editor exposes only transactions that keep its document a V1/V2 score. */
 export async function createScoreEditor(initial: ScoreDocument, work: ScoreEditorWork = {}): Promise<ScoreEditor> {
-  const editor: Editor<ScoreOwnerDocument> = await createScoreOwnerEditor(initial, work);
+  const editor = await createScoreOwnerEditor(initial, work);
+  const apply = editor.apply;
+  editor.apply = (async (edits: readonly ScoreOwnerEdit[], revision: number, input?: ScoreEditorWork) => {
+    if (edits.some(isArrangementEdit)) throw new ScoreError('invalid-edit','Choose a score project to arrange occurrences.');
+    return apply(edits,revision,input);
+  }) as typeof apply;
   return editor as ScoreEditor;
 }
 
@@ -48,7 +61,21 @@ export async function createScoreEditor(initial: ScoreDocument, work: ScoreEdito
 export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: ScoreEditorWork = {}) {
   assertWorkCurrent(work);
   let score = snapshotScoreOwner(initial);
-  const prepare = (owner: ScoreOwnerDocument) => owner.version === 3 ? projectNotation(owner) : { view: scoreOwnerView(owner) };
+  const prepare = (owner: ScoreOwnerDocument) => {
+    if (owner.version===3) return projectNotation(owner);
+    let anchors:Record<string,string> | undefined;
+    return {view:scoreOwnerView(owner),sectionAnchors() {
+      if (anchors) return anchors;
+      anchors={};
+      const index=indexMusicXml(parseMusicXml(owner.xml)), clock=measureTimeline(index);
+      try {
+        for (const [id,at] of sectionNoteBeats(index,clock,writtenPlaybackClock(index,clock))) {
+          if (!at.equals(writtenNoteBeat(clock,index.notes.get(id)!))) anchors[id]=at.toFraction();
+        }
+      } catch (reason) { if (!(reason instanceof ScoreError)) throw reason; }
+      return anchors;
+    }};
+  };
   let prepared = await Promise.resolve(prepare(score));
   assertWorkCurrent(work);
   const history: ScoreOwnerDocument[] = [], future: ScoreOwnerDocument[] = [];
@@ -102,10 +129,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const commands = Array.isArray(edits) && edits.length === 0 ? [] : parseScoreOwnerEdits(edits);
     const arrangement = commands.filter(isArrangementEdit);
     if (arrangement.length) {
-      if (score.version !== 3 || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Arrange occurrences in a separate full-score edit.');
-      const candidate = arrangeScore(score, arrangement);
-      if (!isDeepStrictEqual(score.occurrences, candidate.occurrences)) await commit(candidate, revision, work);
-      return { document: snapshot(), selection: [] };
+      const promotes = score.version !== 3 && arrangement.some(e => e.type === 'add-section');
+      if (score.version !== 3 && !promotes || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Arrange occurrences in a separate full-score edit.');
+      const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);
+      const candidate = arrangeScore(project, arrangement);
+      if (!isDeepStrictEqual(project.occurrences,candidate.occurrences) || !isDeepStrictEqual(project.sections,candidate.sections)) await commit(candidate, revision, work, promotes ? work.savePromotion : undefined);
+      const last = arrangement.at(-1)!;
+      const selected = last.type === 'add-section' ? candidate.sections?.at(-1)?.id : last.type === 'update-section' ? last.sectionId : undefined;
+      return { document: snapshot(), selection: [], ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
     const notation = commands.filter(edit => !isArrangementEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
@@ -132,9 +163,21 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     get projectSources() {
       return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;
     },
+    get sectionAnchorBeats() { return prepared.sectionAnchors(); },
+    get sections() { return score.version === 3 ? score.sections?.map(s=>({...s})) : undefined; },
     get occurrences() { return score.version === 3 ? score.occurrences.map(item => ({ ...item, at: item.at ?? '0' })) : undefined; },
     get isProject() { return score.version === 3; },
     documentView: (sourceId?: string) => sourceId === undefined ? { ...prepared.view } : scoreOwnerView(score, sourceId),
+    async importLocators(sections: ScoreSection[], revision: number, save: (project:ScoreProjectV3)=>Promise<void>, work: ScoreEditorWork) {
+      assertWorkCurrent(work); current(revision);
+      const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);
+      const end = 'playbackEnd' in prepared ? prepared.playbackEnd : projectNotation(project).playbackEnd;
+      const known = new Set(project.sections?.map(s=>s.id));
+      const additions = sections.filter(s=>!known.has(s.id) && rational(s.at).compare(0)>=0 && rational(s.at).compare(end)<0).map(scoreSection);
+      if (!additions.length) return false;
+      await commit({...project,sections:[...project.sections ?? [],...additions]},revision,work,save);
+      return true;
+    },
     async append(document: ScoreDocument, revision: number, save: (candidate: ScoreProjectV3) => Promise<void>, work: ScoreEditorWork = {}, options?: AppendScoreSourceOptions) {
       assertWorkCurrent(work); current(revision);
       await commit(appendScoreSource(score, document, options), revision, work, save);

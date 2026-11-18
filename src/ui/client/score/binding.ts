@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
+import { readRehearsalMark, rehearsalPosition, type RehearsalMark } from './rehearsal-engraving.js';
 import { indexMusicXml } from '../../../score/index.js';
 import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
 import { alignScoreBoundaries } from '../../../score/measure-structure.js';
@@ -15,6 +16,7 @@ export interface ScoreEngravingSource {
   xml: string;
   voices: Map<string, Map<number, string>>;
   renderIndex: ScoreIndex;
+  rehearsalMarks: Map<number, RehearsalMark[]>;
   fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
   intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
   barlines: Map<string, { style: string; repeat: boolean }>;
@@ -167,6 +169,18 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
   }
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
+  const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
+  const rehearsalTypes = new Set<XmlElement>();
+  for (const { element, view } of rendered.annotations.annotations) {
+    if (view.kind !== 'rehearsal') continue;
+    const type = element.parentNode as XmlElement;
+    if (rehearsalTypes.has(type)) continue;
+    rehearsalTypes.add(type);
+    const position = rehearsalPosition(view.position, intervals), { measureIndex } = position;
+    const marks = rehearsalMarks.get(measureIndex) ?? [];
+    marks.push(readRehearsalMark(type, position, view.placement));
+    rehearsalMarks.set(measureIndex, marks);
+  }
   const timeSignatures = new Map<string, EngravingTimeSignature | null>();
   for (const measure of rendered.measures) for (const entry of measure.entries) {
     if (!entry.before.equals(0) || entry.node.nodeType !== 1 || (entry.node as XmlElement).localName !== 'attributes') continue;
@@ -231,7 +245,7 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
       }
     }
   }
-  return { index, xml: serializeMusicXml(document), voices, renderIndex, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { index, xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();

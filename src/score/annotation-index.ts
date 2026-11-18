@@ -128,8 +128,8 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const common = base(element, position, measure, direction ? placement(direction) : placement(element));
     const name = element.localName!;
     let view: ScoreAnnotation;
-    if (name === 'words')
-      view = { ...common, kind: 'words', directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
+    if (name === 'words' || name === 'rehearsal')
+      view = { ...common, kind: name, directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
     else if (name === 'dynamics')
       view = { ...common, kind: 'dynamics', owner: direction ? { kind: 'direction', directionId: direction.getAttribute('id')! } : { kind: 'note', noteId: note!.view.id }, marks: childElements(element).flatMap<DynamicMark>(mark => mark.namespaceURI !== element.namespaceURI ? [] : mark.localName === 'other-dynamics' ? [{ text: annotationText(mark) }] : DYNAMIC_SYMBOLS.includes(mark.localName as typeof DYNAMIC_SYMBOLS[number]) ? [{ symbol: mark.localName as typeof DYNAMIC_SYMBOLS[number] }] : []), editableFields: ['marks'] };
     else if (name === 'metronome') {
@@ -173,7 +173,7 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
         const sound = child(element, 'sound'), listening = child(element, 'listening');
         const common = base(element, position, measure);
         const leaves = childElements(element, 'direction-type').flatMap(type => childElements(type));
-        const supported = ['words', 'dynamics', 'metronome', 'wedge'];
+        const supported = ['words', 'rehearsal', 'dynamics', 'metronome', 'wedge'];
         directions.push({ element, measure, before: anchor.before, divisions: anchor.divisions, view: { id: common.id, position, at: common.at, placement: common.placement, childIds: leaves.filter(leaf => leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!)).map(leaf => leaf.getAttribute('id')!), otherTypes: leaves.filter(leaf => leaf.namespaceURI !== element.namespaceURI || !supported.includes(leaf.localName!)).map(leaf => leaf.tagName), hasSound: !!sound, hasListening: !!listening, sound: sound ? { at: performancePosition(sound, measure.start.add(anchor.before), anchor.divisions, element).toFraction(), tempo: sound.getAttribute('tempo'), dynamics: sound.getAttribute('dynamics') } : null, listening: listening ? { at: performancePosition(listening, measure.start.add(anchor.before), anchor.divisions, element).toFraction() } : null, diagnostics: common.diagnostics } });
         for (const leaf of leaves)
           if (leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!))

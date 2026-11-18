@@ -831,14 +831,16 @@ function annotationCategory(h: Awaited<ReturnType<typeof harness>>, category: st
 
 test('annotation types create dynamics tempo harmony lyric and articulations through one context form', async t => {
   const h = await harness(t); await h.view.whenIdle(); const note = inspectScoreDocument(h.editor.snapshot()).notes[0]!;
-  for (const kind of ['dynamics', 'tempo', 'harmony', 'lyric', 'articulation']) {
+  for (const kind of ['dynamics', 'tempo', 'harmony', 'rehearsal', 'lyric', 'articulation']) {
     await h.clickNote(note.id); h.control('Add annotation…').click(); annotationCategory(h, kind);
+    if (kind === 'rehearsal') change(h, 'annotation-text', '副歌');
     if (kind === 'lyric') { change(h, 'annotation-verse', '2'); change(h, 'annotation-text', '花'); }
     if (kind === 'articulation') h.view.element.querySelector<HTMLInputElement>('[name=annotation-accent]')!.click();
     h.control('Apply annotation').click(); await h.view.whenIdle();
     assert.equal(h.view.element.querySelector('.score-error')!.textContent, '', kind);
   }
   const index = inspectScoreDocument(h.editor.snapshot());
+  assert.ok(index.annotations.some(value => value.kind === 'rehearsal' && value.text === '副歌'));
   assert.ok(index.annotations.some(value => value.kind === 'tempo' && value.value?.perMinute === '120'));
   assert.ok(index.annotations.some(value => value.kind === 'harmony' && value.chords[0]?.root?.step === 'C'));
   assert.ok(index.annotations.some(value => value.kind === 'lyric' && value.verse === '2' && value.runs[0]?.text === '花'));

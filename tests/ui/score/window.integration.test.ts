@@ -86,6 +86,55 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 3);
 });
 
+test('printed rehearsal marks select their own source, including grouped runs and a shared orchestral label', async t => {
+  const { h, dom, doc, button, field } = await renderedScoreWindow(t);
+  const section = (runs: string, offset: number) => '<direction system="only-top"><direction-type>' + runs + '</direction-type><offset>' + offset + '</offset></direction>';
+  const run = (id: string, label: string) => '<rehearsal id="' + id + '">' + label + '</rehearsal>';
+  const note = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>';
+  const part = (id: string, markings: string) => '<part id="' + id + '"><measure number="1"><attributes><divisions>1</divisions></attributes>' + markings + note.repeat(4) + '</measure></part>';
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part><score-part id="S"><part-name>Strings</part-name></score-part></part-list>' +
+    part('P', section(run('a','A') + run('one','1'),0) + section(run('b','B'),2)) + part('S',section(run('strings','A1'),0)) + '</score-partwise>';
+  await h.state.importFile('Sections.musicxml', Buffer.from(xml));
+  const glyph = (ids: string[]) => [...doc.querySelectorAll<SVGElement>('[data-annotation-ids]')].find(element =>
+    JSON.stringify(JSON.parse(element.dataset.annotationIds!).sort()) === JSON.stringify(ids));
+  await waitForScore(() => !!glyph(['a','one','strings']) && !!glyph(['b']));
+  glyph(['a','one','strings'])!.dispatchEvent(new dom.window.MouseEvent('click',{ bubbles:true }));
+  assert.ok(field<HTMLSelectElement>('annotation-selection').options.length >= 3);
+  glyph(['b'])!.dispatchEvent(new dom.window.MouseEvent('click',{ bubbles:true }));
+  const text = field<HTMLInputElement>('annotation-text'); assert.equal(text.value,'B');
+  text.value='桥段'; text.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  button('Apply annotation').click();
+  const marks = () => inspectScoreDocument(h.state.snapshot().workspace.document).annotations.filter(mark=>mark.kind==='rehearsal');
+  await waitForScore(() => marks().some(mark=>mark.id==='b' && mark.text==='桥段'));
+  assert.deepEqual(marks().map(mark=>[mark.id,mark.text]),[['a','A'],['one','1'],['b','桥段'],['strings','A1']]);
+  await waitForScore(() => !button('Undo').disabled && button('Undo').getAttribute('aria-disabled') !== 'true');
+  button('Undo').click(); await waitForScore(() => marks().some(mark=>mark.id==='b' && mark.text==='B'));
+});
+
+test('ordinary rehearsal marks own their individual piano staves and also-top keeps both copies editable', async t => {
+  const { h, dom, doc, button, field } = await renderedScoreWindow(t);
+  const mark = (id: string, text: string, staff: number, system: string, placement: string, offset: number) =>
+    `<direction system="${system}" placement="${placement}"><direction-type><rehearsal id="${id}">${text}</rehearsal></direction-type><offset>${offset}</offset><staff>${staff}</staff></direction>`;
+  const music = (staff: number) => '<note><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><type>whole</type><staff>' + staff + '</staff></note>';
+  const both = music(1) + '<backup><duration>4</duration></backup>' + music(2);
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>' +
+    mark('upper', 'S', 1, 'none', 'above', 0) + mark('lower', 'S', 2, 'none', 'below', 0) + mark('echo','Trio',2,'also-top','above',5) + both + '</measure><measure number="2">' + both + '</measure></part></score-partwise>';
+  await h.state.importFile('Piano.musicxml', Buffer.from(xml));
+  const glyphs = (id: string) => [...doc.querySelectorAll<SVGElement>('[data-annotation-id]')].filter(g => g.dataset.annotationId === id);
+  await waitForScore(() => glyphs('echo').length === 2);
+  const staff = (node: SVGElement) => node.closest('.osmd-staffline')!;
+  assert.notEqual(staff(glyphs('upper')[0]!), staff(glyphs('lower')[0]!));
+  const echoed = glyphs('echo');
+  assert.deepEqual(new Set(echoed.map(staff)), new Set([staff(glyphs('upper')[0]!),staff(glyphs('lower')[0]!) ]));
+  assert.notEqual(echoed[0]!.closest('.vf-measure'),glyphs('upper')[0]!.closest('.vf-measure'));
+  glyphs('lower')[0]!.dispatchEvent(new dom.window.MouseEvent('click',{ bubbles:true }));
+  const text = field<HTMLInputElement>('annotation-text'); text.value = 'Bass entry'; text.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  button('Apply annotation').click();
+  const rehearsals = () => inspectScoreDocument(h.state.snapshot().workspace.document).annotations.filter(item => item.kind === 'rehearsal');
+  await waitForScore(() => rehearsals().some(item=>item.id==='lower' && item.text==='Bass entry'));
+  assert.equal(rehearsals().find(item=>item.id==='upper')!.text,'S');
+});
+
 test('the File menu adds a source and editing an overlapping local note advances the whole project history', async t => {
   const { h, dom, doc, button, field } = await renderedScoreWindow(t);
   const upload = doc.querySelector<HTMLInputElement>('input[type=file]')!;

@@ -1,3 +1,5 @@
+import type { ScoreSection } from './section-mark.js';
+import { rational } from './rhythm-time.js';
 import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
 import { windowPlaybackMap, windowPlaybackTracks } from './project-midi-window.js';
 import { projectChannelAssignments, restoreProjectRouteEntries, type RouteRegion } from './project-midi-routing.js';
@@ -14,7 +16,7 @@ import { allocatePlaybackLanes } from './playback-routing.js';
 import { validateSharedChannels } from './midi-export-state.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { deriveXmlPlayback, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
-import { midiTickGrid } from './midi-tick-grid.js';
+import { midiTickGrid, sectionTickGrid } from './midi-tick-grid.js';
 import { materializeMidiPorts, midiTrackPortAt, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import { type ScoreProjectSource, type ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -421,8 +423,10 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
   }
   restoreProjectRouteEntries(regions);
   for (const track of tracks) track.events.sort(comparePlaybackEvents);
+  const sections = project.sections ?? [];
+  if (sections.some(section=>rational(section.at).compare(end)>=0)) fail('Choose a section beat within the project.');
   const global = events.filter(point => point.at.compare(end) <= 0);
-  if (global.length || !tracks.length) {
+  if (global.length || !tracks.length || sections.length) {
     global.push({ at: end, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: 0, intervalIndex: 0, source: 'project:end',
       event: { kind: 'meta', id: 'end', tick: 0, metaType: 0x2f, dataBase64: '' } });
     tracks.unshift({ id: 'conductor', events: global, notes: [] });
@@ -431,14 +435,15 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
   const divisions = [...projected.values()].flatMap(source => source.score.groups.flatMap(group => group.kind === 'midi' ? [group.performance.ticksPerQuarterNote] : []));
   const preferred = divisions.reduce((grid, division) => grid.compare(32767)>0 ? grid : grid.lcm(division), new Fraction(1));
   const useSourceGrid = project.occurrences.some(occurrence => occurrence.sourceStart !== undefined) && preferred.compare(32767) <= 0;
-  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1);
+  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1, sections);
 }
 
-async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1) {
+async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1, sections: readonly ScoreSection[] = []) {
   const positions = tracks.flatMap(track => track.events.map(value => value.at));
   const exactPreferred = preferredDivision === 1 || positions.reduce((division, at) => division.compare(32767) > 0 ? division : division.lcm(at.d), new Fraction(preferredDivision)).compare(32767) <= 0;
-  const grid = midiTickGrid(positions, end, exactPreferred ? preferredDivision : 1);
-  if (positions.length + tracks.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32) fail('Mixed MIDI export exceeds track or event limits.');
+  const musicGrid = midiTickGrid(positions, end, exactPreferred ? preferredDivision : 1);
+  const grid = sections.length ? sectionTickGrid(musicGrid,[...positions,end],sections.map(s=>rational(s.at))) : musicGrid;
+  if (positions.length + tracks.length + sections.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32) fail('Mixed MIDI export exceeds track or event limits.');
   const mapTicks = new Map<string, PlaybackEvent>();
   for (const value of tracks.flatMap(track => track.events).sort(comparePlaybackEvents)) if (value.event.kind === 'meta' && [0x51, 0x58].includes(value.event.metaType)) {
     const key = `${value.event.metaType}:${grid.tick(value.at)}`, prior = mapTicks.get(key);
@@ -474,6 +479,11 @@ async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { s
         routed.push({ event: { ...value.event, id: ids.get(value)!, tick }, port: value.port });
       }
       cursors[i]!++; if (cursors[i]! < pending[i]!.length) heap.push(i);
+    }
+    if (trackIndex === 0 && sections.length) {
+      for (const section of sections) routed.push({ port:0, event:{kind:'meta', id:'marker:'+section.id, metaType:0x06,
+        tick:rational(section.at).mul(grid.division).valueOf(),dataBase64:Buffer.from(section.text,'utf8').toString('base64')} });
+      routed.sort((a,b)=>a.event.tick-b.event.tick);
     }
     routed.push({ event: { id: `end:${trackIndex}`, tick: ownEnd, kind: 'meta', metaType: 0x2f, dataBase64: '' }, port: 0 });
     const events = materializeMidiPorts(routed);

@@ -191,6 +191,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
     if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, ordered.at(-1)!.measures.at(-1)!);
   }
   return {
+    placement(part:PlacedPart) { return placements.get(part)!; },
     local(part: string, index: number) {
       const result = local.get(measureKey(part, index));
       if (!result) throw new ScoreError('invalid-edit', 'Choose a measure within the score occurrence.');

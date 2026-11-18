@@ -282,12 +282,20 @@ test('model annotation inspection supplies persistent IDs consumed by immutable 
   const h=await setup(t),saved=await h.save(),id=saved.artifacts![0]!.id;
   const inspected=JSON.parse((await h.inspect(id,'annotations')).content),directions=JSON.parse((await h.inspect(id,'directions')).content);
   const lyric=inspected.annotations.find((value:{kind:string})=>value.kind==='lyric');assert.ok(lyric.id);assert.equal(directions.directions[0].sound.tempo,'92');
-  const result=await h.save({revisionOf:id,expectedRevision:inspected.documentRevision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'秋天'}]}}]});
+  const result=await h.save({revisionOf:id,expectedRevision:inspected.documentRevision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'秋天'}]}},
+    {type:'insert-annotation',annotation:{kind:'rehearsal',position:lyric.position,placement:'above',text:'副歌'}}]});
   assert.equal(result.failed,undefined,result.content);const next=result.artifacts![0]!.id;
   const read=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,next);assert.equal(read.document.revision,inspected.documentRevision+1);
-  const updated=JSON.parse((await h.inspect(next,'annotations')).content).annotations.find((value:{id:string})=>value.id===lyric.id);assert.equal(updated.runs[0].text,'秋天');
+  const revisionAnnotations=JSON.parse((await h.inspect(next,'annotations')).content).annotations;
+  const mark=revisionAnnotations.find((value:{kind:string})=>value.kind==='rehearsal');
+  assert.equal(mark.text,'副歌');
+  const renamed=await h.save({revisionOf:next,expectedRevision:read.document.revision,edits:[{type:'update-annotation',annotationId:mark.id,change:{kind:'rehearsal',text:'副歌 B'}}]});
+  assert.equal(renamed.failed,undefined,renamed.content);
+  const later=JSON.parse((await h.inspect(renamed.artifacts![0]!.id,'annotations')).content).annotations;
+  assert.equal(later.find((value:{id:string})=>value.id===mark.id).text,'副歌 B');
+  const updated=revisionAnnotations.find((value:{id:string})=>value.id===lyric.id);assert.equal(updated.runs[0].text,'秋天');
   assert.equal(JSON.parse((await h.inspect(id,'annotations')).content).annotations.find((value:{id:string})=>value.id===lyric.id).runs[0].text,'été');
-  const failed=await h.save({revisionOf:next,expectedRevision:read.document.revision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'bad'}],actor:'injected'}}]});assert.equal(failed.failed,true);assert.equal((await listScoreArtifacts(h.input.storageDirectory,h.input.sessionId)).artifacts.length,2);
+  const failed=await h.save({revisionOf:next,expectedRevision:read.document.revision,edits:[{type:'update-annotation',annotationId:lyric.id,change:{kind:'lyric',runs:[{index:0,text:'bad'}],actor:'injected'}}]});assert.equal(failed.failed,true);assert.equal((await listScoreArtifacts(h.input.storageDirectory,h.input.sessionId)).artifacts.length,3);
 });
 
 test('annotation pages retain complete item boundaries and explicitly omit oversized values with XML recovery',async t=>{
@@ -400,4 +408,16 @@ test('model tools crop a single occurrence in a new artifact revision and page t
   assert.deepEqual(JSON.parse((await h.inspect(artifact.id,'occurrences')).content).occurrences,[{id:'take',sourceId:'s',at:'0'}]);
   const rejected=await h.save({revisionOf:next,expectedRevision:1,edits:[{type:'place-occurrence',sourceId:'s',at:'12',sourceStart:'1'}]});
   assert.equal(rejected.invalidArguments,true);
+});
+
+test('model authors section batches with stable identities in paged immutable project versions',async t=>{
+  const h=await setup(t), first=(await h.save()).artifacts![0]!.id;
+  const marked=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'add-section',at:'0',text:'Intro'},{type:'add-section',at:'3/2',text:'Verse'}]});
+  assert.equal(marked.failed,undefined,marked.content);
+  const second=marked.artifacts![0]!.id, a=JSON.parse((await h.inspect(second,'sections',{limit:1})).content);
+  assert.deepEqual([a.total,a.nextOffset,a.sections[0].at,a.sections[0].text],[2,1,'0','Intro']);
+  const b=JSON.parse((await h.inspect(second,'sections',{offset:1})).content).sections[0];
+  const changed=await h.save({revisionOf:second,expectedRevision:1,edits:[{type:'remove-section',sectionId:a.sections[0].id},{type:'update-section',sectionId:b.id,at:'1',text:'Theme'}]});
+  assert.deepEqual(JSON.parse((await h.inspect(changed.artifacts![0]!.id,'sections')).content).sections,[{id:b.id,at:'1',text:'Theme'}]);
+  assert.deepEqual(JSON.parse((await h.inspect(first,'sections')).content).sections,[]);
 });

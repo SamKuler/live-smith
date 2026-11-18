@@ -67,24 +67,11 @@ function actualBindings(score: ScoreDocumentV2) {
   }));
 }
 
-function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock, left: Fraction, right: Fraction) {
+export function writtenPlaybackClock(index: WrittenIndex, clock: Clock) {
   const itinerary = playbackItinerary(clock), runs = playbackRuns(itinerary), fine = playbackFine(index,clock,itinerary,runs.at(-1));
   const hasGrace = index.view.notes.some(note => note.grace);
   const played = hasGrace ? playbackNoteOccurrences(index, clock, itinerary) : [];
   const insertions = makeTimeInsertions(played), mapTime = makeTimeClock(insertions);
-  const grace = new Map<string, { start: Fraction; end: Fraction; insertion?: Fraction }>();
-  const insertionsAt = new Map(insertions.map(item=>[item.at.toFraction(),item.duration]));
-  if (hasGrace) {
-    const { made } = prepareGraceTiming(played);
-    for (const note of played) if (note.source.view.grace) {
-      const insert = made.get(note);
-      const shift = insert ? mapTime(insert, true).sub(insert) : undefined;
-      grace.set(JSON.stringify([note.runIndex, note.source.view.id]), {
-        start: shift ? note.start.add(shift) : mapTime(note.start),
-        end: shift ? note.end.add(shift) : mapTime(note.end, true), ...(insert ? { insertion:insert } : {}),
-      });
-    }
-  }
   function inverse(time: Fraction) {
     let shift = new Fraction(0);
     for (const insertion of insertions) {
@@ -100,6 +87,38 @@ function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock,
     if (!fine || !shift || beat.compare(shift.onset)<0) return beat;
     if (beat.compare(fine.terminal)>=0) return shift.nativeEnd.add(beat.sub(fine.terminal));
     return shift.onset.add(beat.sub(shift.onset).mul(shift.nativeEnd.sub(shift.onset)).div(fine.terminal.sub(shift.onset)));
+  }
+  function performedBeat(written:Fraction,endpoint=false) {
+    const shift=fine?.shift;
+    let beat=written;
+    if (fine && shift && written.compare(shift.onset)>=0) {
+      beat=written.compare(shift.nativeEnd)>=0 ? fine.terminal.add(written.sub(shift.nativeEnd))
+        : shift.onset.add(written.sub(shift.onset).mul(fine.terminal.sub(shift.onset)).div(shift.nativeEnd.sub(shift.onset)));
+    }
+    return mapTime(beat,endpoint);
+  }
+  const end = mapTime(fine?.terminal ?? itinerary.terminal.cursor,true);
+  const unfolds = runs.length !== 1 || !runs[0]?.start.equals(0) || !runs[0]?.end.equals(clock.scoreEnd) || itinerary.terminal.reason !== 'end';
+  const insideGrace = (time:Fraction) => insertions.some(i=>{
+    const at=mapTime(i.at,true);
+    return time.compare(at)>0 && time.compare(at.add(i.duration))<0;
+  });
+  return { itinerary,runs,fine,hasGrace,played,insertions,mapTime,writtenBeat,performedBeat,insideGrace,end,unfolds };
+}
+function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock, left: Fraction, right: Fraction) {
+  const { itinerary,runs,fine,hasGrace,played,insertions,mapTime,writtenBeat } = writtenPlaybackClock(index,clock);
+  const grace = new Map<string, { start: Fraction; end: Fraction; insertion?: Fraction }>();
+  const insertionsAt = new Map(insertions.map(item=>[item.at.toFraction(),item.duration]));
+  if (hasGrace) {
+    const { made } = prepareGraceTiming(played);
+    for (const note of played) if (note.source.view.grace) {
+      const insert = made.get(note);
+      const shift = insert ? mapTime(insert, true).sub(insert) : undefined;
+      grace.set(JSON.stringify([note.runIndex, note.source.view.id]), {
+        start: shift ? note.start.add(shift) : mapTime(note.start),
+        end: shift ? note.end.add(shift) : mapTime(note.end, true), ...(insert ? { insertion:insert } : {}),
+      });
+    }
   }
   const start = writtenBeat(left), end = writtenBeat(right);
   const bindings = actualBindings(score), slices: WindowSlice[] = [];

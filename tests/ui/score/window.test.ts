@@ -6,7 +6,7 @@ import { TextEncoder, TextDecoder } from 'node:util';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { createScoreEditor } from '../../../src/score/editor.js';
+import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import type { renderScoreDocument } from '../../../src/ui/score-document.js';
@@ -619,4 +619,33 @@ test('placing a captured loop keeps one source row and sends its complete repeat
   const edit=await h.next('edit');
   assert.deepEqual(edit.params.edits,[{type:'place-occurrence',sourceId:'source',laneId:'occ',at:'8',sourceStart:'1/2',sourceEnd:'5',repeatFrom:'2',playLength:'8'}]);
   h.reply(edit);
+});
+
+test('the normal annotation editor creates a timed project section from a selected performed note, jumps, renames and deletes it',async t=>{
+  const h=await harness(t);
+  const leaf=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Lead</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>4</divisions></attributes><note id="gr"><grace make-time="2"/><pitch><step>D</step><octave>4</octave></pitch><type>eighth</type></note><note id="main"><pitch><step>C</step><octave>4</octave></pitch><duration>16</duration><type>whole</type></note></measure></part></score-partwise>');
+  const editor=await createScoreOwnerEditor(leaf);
+  const snap=()=>h.state({workspace:scoreWorkspaceState(editor),draft:{...h.state().draft,id:'section-test',revision:editor.snapshot().revision}});
+  h.socket.receive({state:snap()}); await h.clickNote('main');
+  h.button('Add annotation…').click();
+  const type=h.field<HTMLSelectElement>('annotation-type'); type.value='section';type.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  assert.equal(h.field<HTMLInputElement>('annotation-project-beat').value,'1/2');
+  const change=(name:string,value:string)=>{const field=h.field<HTMLInputElement>(name);field.value=value;field.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));};
+  const submit=async()=>{
+    h.button('Apply annotation').click();const req=await h.next('edit');
+    const result=await editor.apply(req.params.edits as import('../../../src/score/types.js').ScoreOwnerEdit[],editor.snapshot().revision);
+    h.reply(req,{...snap(),edit:{selection:result.selection??[],...(result.annotationSelection?{annotationSelection:result.annotationSelection}:{})}});
+    await wait(()=>!h.button('Select annotation…').disabled && !h.field('annotation-type') && h.field<HTMLInputElement>('annotation-text')?.value===editor.sections?.[0]?.text);
+    return req;
+  };
+  change('annotation-text','Verse');const added=await submit();assert.deepEqual(added.params.edits,[{type:'add-section',at:'1/2',text:'Verse'}]);
+  h.button('Select annotation…').click();
+  const picker=h.field<HTMLSelectElement>('annotation-selection');
+  const selected=[...picker.options].find(o=>o.textContent?.includes('Project section') && o.textContent.includes('Verse'))!;
+  assert.ok(selected);picker.value=selected.value;picker.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  change('annotation-text','Chorus');change('annotation-project-beat','2');await submit();
+  assert.deepEqual(editor.sections?.map(s=>[s.text,s.at]),[['Chorus','2']]);
+  const id=editor.sections![0]!.id;
+  h.button('Delete annotation').click();const removal=await h.next('edit');
+  assert.deepEqual(removal.params.edits,[{type:'remove-section',sectionId:id}]);h.reply(removal);
 });

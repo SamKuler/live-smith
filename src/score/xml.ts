@@ -67,7 +67,7 @@ export function definesStandardXmlId(element: Element): boolean { return !elemen
 export function definesXmlId(element: Element): boolean {
   return !!element.namespaceURI || definesStandardXmlId(element);
 }
-export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
+export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
 
 export function parseMusicXml(source: string): Document {
   if (typeof source !== 'string' || !source.trim() || source.length > MAX_SCORE_XML_CHARACTERS) {

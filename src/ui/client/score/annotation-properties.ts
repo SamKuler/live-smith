@@ -1,12 +1,13 @@
+import type { ScoreSection } from '../../../score/section-mark.js';
 import { harmonyKindLabel, noteValueLabel, writtenPitchLabel } from './labels.js';
 import Fraction from 'fraction.js';
 import { DYNAMIC_SYMBOLS, HARMONY_KINDS, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
-import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
+import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 
 export type AnnotationTarget = ScoreAnnotation | ScoreDirection;
-export type AnnotationCategory = 'words' | 'dynamics' | 'tempo' | 'harmony' | 'lyric' | 'articulation' | 'slur' | 'wedge';
-export const ANNOTATION_CATEGORIES: readonly [AnnotationCategory, string][] = [['words', 'Text'], ['dynamics', 'Dynamics'], ['tempo', 'Tempo'], ['harmony', 'Chord symbol'], ['lyric', 'Lyrics'], ['articulation', 'Articulations'], ['slur', 'Slur'], ['wedge', 'Crescendo / diminuendo']];
+export type AnnotationCategory = 'section' | 'words' | 'rehearsal' | 'dynamics' | 'tempo' | 'harmony' | 'lyric' | 'articulation' | 'slur' | 'wedge';
+export const ANNOTATION_CATEGORIES: readonly [AnnotationCategory, string][] = [['words', 'Text'], ['rehearsal', 'Rehearsal mark'], ['dynamics', 'Dynamics'], ['tempo', 'Tempo'], ['harmony', 'Chord symbol'], ['lyric', 'Lyrics'], ['articulation', 'Articulations'], ['slur', 'Slur'], ['wedge', 'Crescendo / diminuendo']];
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 function annotationTypeLabel(target: AnnotationTarget): string {
   const kind = 'kind' in target ? target.kind : 'direction';
@@ -20,7 +21,7 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
   const label = annotationTypeLabel(target);
   let value = '';
   if ('kind' in target) {
-    if (target.kind === 'words') value = target.text;
+    if (target.kind === 'words' || target.kind === 'rehearsal') value = target.text;
     else if (target.kind === 'lyric') value = `${t('Verse')} ${target.verse} · ${target.runs.map(run => run.text).join(' · ')}`;
     else if (target.kind === 'tempo') value = target.value ? `${t(noteValueLabel(target.value.beat.value))}${'.'.repeat(target.value.beat.dots)} = ${target.value.perMinute}` : '';
     else if (target.kind === 'dynamics') value = target.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join(' ');
@@ -29,7 +30,7 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
     else if (target.kind === 'endpoint') value = String(target.number);
   } else if (index) {
     value = index.annotations.filter(annotation => target.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => target.childIds.includes(endpoint.id)))
-      .map(annotation => annotation.kind === 'words' ? annotation.text : t(ANNOTATION_CATEGORIES.find(([key]) => key === annotation.kind)?.[1] ?? 'Unpaired endpoint')).join(' / ');
+      .map(annotation => annotation.kind === 'words' || annotation.kind === 'rehearsal' ? annotation.text : t(ANNOTATION_CATEGORIES.find(([key]) => key === annotation.kind)?.[1] ?? 'Unpaired endpoint')).join(' / ');
   }
   return `${t(label)}${value ? ` · ${value}` : ''} · ${index?.parts.find(part => part.id === target.position.partId)?.name || target.position.partId} · ${t('Measure')} ${target.position.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.position.offset).add(1).toFraction()}`;
 }
@@ -39,16 +40,17 @@ export function createAnnotationProperties(options: {
   index: ScoreIndex; target?: AnnotationTarget | undefined; category: AnnotationCategory; position: ScorePosition; note?: ScoreNote | undefined;
   onCategory(category: AnnotationCategory): void; onSubmit(): void; onCancel(): void; onReload(): void;
   onPick(active: boolean): void; onTarget(id: string): void;
+  projectBeat?: string | undefined; section?: ScoreSection | undefined;
   initialVerse?: string | undefined; onNextLyric?: ((verse: string) => void) | undefined;
 }) {
   const element = document.createElement('div'); element.className = 'score-annotation-properties';
   const controls: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [];
   const translations: (() => void)[] = [];
   const locked = new Set<Element>();
-  const target = options.target, kind = target ? 'kind' in target ? target.kind : 'direction' : options.category;
+  const target = options.target, kind = options.section ? 'section' : target ? 'kind' in target ? target.kind : 'direction' : options.category;
   const fields = target && 'editableFields' in target ? new Set(target.editableFields) : undefined;
   const duplicate = target?.diagnostics.some(value => value.code === 'duplicate-id') ?? false;
-  let read: () => ScoreEdit[] = () => [], picking: 'start' | 'end' | undefined, endpointPreview = !target, generation = 0;
+  let read: () => ScoreOwnerEdit[] = () => [], picking: 'start' | 'end' | undefined, endpointPreview = !target, generation = 0;
   let pickNote: (note: ScoreNote) => boolean = () => false;
   let preview: () => string[] = () => [];
   const group = document.createElement('div'); group.className = 'score-property-group'; element.append(group);
@@ -91,19 +93,26 @@ export function createAnnotationProperties(options: {
     return select('placement', [...(nullable ? [['', 'Automatic'] as const] : []), ['above', 'Above'], ['below', 'Below']], value ?? (nullable ? '' : 'above'), 'Placement', parent);
   }
   const patch = (change: Extract<ScoreEdit, { type: 'update-annotation' }>['change']): ScoreEdit[] => [{ type: 'update-annotation', annotationId: target!.id, change }];
-  const category = !target ? select('type', ANNOTATION_CATEGORIES, options.category, 'Type') : undefined;
+  const category = !target ? select('type', options.projectBeat === undefined ? ANNOTATION_CATEGORIES : [['section','Project section'],...ANNOTATION_CATEGORIES], options.category, 'Type') : undefined;
   category?.addEventListener('change', () => { picking = undefined; options.onPick(false); options.onCategory(category.value as AnnotationCategory); });
-  if (target) { const title = document.createElement('output'); const translate = () => { title.textContent = t(annotationTypeLabel(target)); title.setAttribute('aria-label', annotationLabel(target, options.index)); }; translate(); translations.push(translate); group.append(title); }
+  if (target) { const title = document.createElement('output'); const translate = () => { title.textContent = t(options.section ? 'Project section' : annotationTypeLabel(target)); title.setAttribute('aria-label', annotationLabel(target, options.index)); }; translate(); translations.push(translate); group.append(title); }
   const basePosition: DirectionPosition = target?.position ?? { ...options.position };
   let position: ReturnType<typeof location> | undefined, placement: HTMLSelectElement | undefined;
-  if (['words', 'dynamics', 'tempo', 'harmony'].includes(kind) && !target || kind === 'direction' || kind === 'harmony') {
+  if (['words', 'rehearsal', 'dynamics', 'tempo', 'harmony'].includes(kind) && !target || kind === 'direction' || kind === 'harmony') {
     const body = detail('Position'); position = location('position', basePosition, body);
     if (kind === 'harmony') { const voice = body.querySelector('[name=annotation-position-voice]')!; voice.closest('label')!.remove(); }
     if (!target || kind === 'direction') placement = place(target ? target.placement : 'above', kind === 'direction', body);
   }
-  if (kind === 'words') {
+  if (kind === 'section') {
+    const text = input('text', options.section?.text ?? '', 'Section name');
+    const at = input('project-beat', options.section?.at ?? options.projectBeat ?? '0', 'Project beat');
+    read = () => {
+      if (options.section && options.section.text === text.value && options.section.at === at.value) return [];
+      return options.section ? [{type:'update-section',sectionId:options.section.id,at:at.value,text:text.value}] : [{type:'add-section',at:at.value,text:text.value}];
+    };
+  } else if (kind === 'words' || kind === 'rehearsal') {
     const text = input('text', target && 'text' in target ? target.text : '', 'Text'); text.className = 'score-annotation-text'; permit(text, 'text');
-    read = () => target ? patch({ kind: 'words', text: text.value }) : [{ type: 'insert-annotation', annotation: { kind: 'words', position: position!.value(), placement: placement!.value as Placement, text: text.value } }];
+    read = () => target ? patch({ kind, text: text.value }) : [{ type: 'insert-annotation', annotation: { kind, position: position!.value(), placement: placement!.value as Placement, text: text.value } }];
   } else if (kind === 'dynamics') {
     const body = document.createElement('div'); body.className = 'score-property-group'; group.append(body);
     const rows: { node: HTMLElement; symbol: HTMLSelectElement; text: HTMLInputElement }[] = [];
@@ -245,7 +254,7 @@ export function createAnnotationProperties(options: {
     read = () => [{ type: 'resolve-annotation-span', kind: endpoint.spanKind, startEndpointId: start.value, endEndpointId: end.value, continueEndpointIds: continues.filter(value => value.control.checked).map(value => value.id) }];
   }
   const directionId = target && 'kind' in target ? 'directionId' in target ? target.directionId : target.kind === 'dynamics' && target.owner.kind === 'direction' ? target.owner.directionId : undefined : undefined;
-  if (directionId) button('Entire marking group…', () => options.onTarget(directionId), detail('Marking group'));
+  if (directionId && !options.section) button('Entire marking group…', () => options.onTarget(directionId), detail('Marking group'));
   if (target?.diagnostics.length) { const diagnostics = document.createElement('div'); diagnostics.className = 'score-annotation-diagnostics'; for (const diagnostic of target.diagnostics) { const line = document.createElement('p'); line.dataset.label = diagnostic.message.source; line.textContent = t(diagnostic.message.source); diagnostics.append(line); } element.append(diagnostics); }
   const actions = group;
   const apply = button('Apply', options.onSubmit, actions), cancel = button('Cancel', options.onCancel, actions), reload = button('Reload annotation fields', options.onReload, actions); reload.hidden = true; apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
@@ -264,9 +273,9 @@ export function createAnnotationProperties(options: {
   });
   element.addEventListener('input', () => { generation++; refreshDisabled(); });
   element.addEventListener('change', () => { generation++; refreshDisabled(); });
-  function changedEdits(edits: ScoreEdit[]): ScoreEdit[] {
+  function changedEdits(edits: ScoreOwnerEdit[]): ScoreOwnerEdit[] {
     if (!target) return edits;
-    return edits.flatMap((edit): ScoreEdit[] => {
+    return edits.flatMap((edit): ScoreOwnerEdit[] => {
       if (edit.type === 'update-direction') {
         const result: Extract<ScoreEdit, { type: 'update-direction' }> = { type: edit.type, directionId: edit.directionId };
         if (edit.position && JSON.stringify(edit.position) !== JSON.stringify(target.position)) result.position = edit.position;
@@ -275,7 +284,7 @@ export function createAnnotationProperties(options: {
       }
       if (edit.type !== 'update-annotation' || !('kind' in target)) return [edit];
       let original: Record<string, unknown> = {};
-      if (target.kind === 'words') original = { text: target.text };
+      if (target.kind === 'words' || target.kind === 'rehearsal') original = { text: target.text };
       else if (target.kind === 'dynamics') original = { marks: target.marks };
       else if (target.kind === 'tempo') original = { ...target.value };
       else if (target.kind === 'harmony' && edit.change.kind === 'harmony') { const chordIndex = edit.change.chordIndex; const chord = target.chords.find(chord => chord.index === chordIndex)!; original = { root: chord.root, kindValue: chord.kind, bass: chord.bass, degrees: chord.degrees }; }

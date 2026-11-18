@@ -21,7 +21,7 @@ import { combineHostAbortSignals, createHostAbortController, throwIfAborted, wai
 import { createScoreDocument, inspectScoreDocument } from '../../score/document.js';
 import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
-import { exportScoreOwnerXml, importPortableScore, type ScoreOwnerDocument } from '../../score/project.js';
+import { exportScoreOwnerXml, importPortableScore, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScorePasteTarget } from '../../score/types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
@@ -222,6 +222,22 @@ export async function createScoreWindowState(options: {
     const record = await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey });
     return record ? { current: capturedOccurrencePlayback(record.baseline.snapshot, editor.leaf(), record.targetGroupId ?? 'legacy-clip') } : {};
   }
+  async function promotionOptions() {
+    const base = await leafPlacement();
+    return { ...(base.currentSourceId ? {currentSourceId:base.currentSourceId} : {}),
+      ...(summary.original ? {originals:{current:'original'}} : {}), ...(base.current ? {playback:{current:base.current}} : {}) };
+  }
+  async function storeSectionProject(document: ScoreProjectV3, revision: number, check: () => void) {
+    try {
+      remember(await saveScoreDraft(storageDirectory,sessionId,summary.id,{document,expectedRevision:revision,projectKey,assertCurrent:check,
+        liveCapture:(tx,previous)=>prepareProjectClipCapture(tx,storageDirectory,sessionId,summary.id,previous,document)}));
+    } catch (error) {
+      if (!isStorageCommitOutcomeUnknownError(error)) throw error;
+      const committed=await readScoreDraft(storageDirectory,sessionId,summary.id);
+      if (!isDeepStrictEqual(committed.document,document)) throw error;
+      remember(committed.summary);
+    }
+  }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
       if (method === 'source_view') {
         return (async () => {
@@ -255,9 +271,19 @@ export async function createScoreWindowState(options: {
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits', ...viewField]); selected(input);
             if (!Array.isArray(input.edits) || !input.edits.length) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
+            const sectionOnly = input.edits.every(edit=>['add-section','update-section','remove-section'].includes(edit?.type));
+            const converting = sectionOnly && !editor.isProject && work.sourceId === undefined;
+            if (converting) {
+              await save(); await live?.drain();
+              work.promotion = await promotionOptions();
+              work.savePromotion = doc=>storeSectionProject(doc,input.expectedRevision as number,()=>{work.assertCurrent?.(); selected(input);});
+            }
             const result = await editor.apply(input.edits, input.expectedRevision as number, work);
             if (result.selection !== undefined) edit = { selection: result.selection, ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await saveGesture(input.expectedRevision as number, authority); return;
+            if (converting) { await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
+            else if (sectionOnly) await save();
+            else await saveGesture(input.expectedRevision as number, authority);
+            return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
             const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...viewField]); selected(input);
@@ -419,6 +445,23 @@ export async function createScoreWindowState(options: {
       return run(async () => {
         await ensureOwner();
         authority();
+        if (method === 'live_import_locators') {
+          const input = record(value,['draftId','expectedRevision']); selected(input);
+          await save(); authority();
+          const cues = live!.readLocators(), converting = !editor.isProject;
+          const check = () => {
+            authority(); selected(input);
+            if (!isDeepStrictEqual(cues,live!.readLocators())) throw new UiMessageError(uiMessage('The Live locators changed. Import them again.'));
+          };
+          const work = editorWork(check);
+          if (converting) work.promotion = await promotionOptions();
+          const changed = await editor.importLocators(cues,input.expectedRevision as number, async doc=>{
+            if (converting) await live!.drain();
+            await storeSectionProject(doc,input.expectedRevision as number,check);
+          },work);
+          if (changed) { if (converting) await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
+          return;
+        }
         if (method === 'live_list') { record(value, []); liveClips = live!.choose(); return; }
         if (method === 'live_append') {
           const input = record(value, ['draftId', 'expectedRevision', 'token', ...(Object.hasOwn(value as object, 'projectBeat') ? ['projectBeat'] : [])]);

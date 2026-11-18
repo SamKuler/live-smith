@@ -20,6 +20,9 @@ const position: Schema = { type: 'object', additionalProperties: false, required
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'add-section': { at:rational, text:{type:'string',minLength:1,maxLength:256} },
+  'update-section': { sectionId:noteId, at:rational, text:{type:'string',minLength:1,maxLength:256} },
+  'remove-section': { sectionId:noteId },
   'place-occurrence': { playLength: rational, repeatFrom: rational, sourcePadding: rational, sourceId: noteId, at: rational, laneId: noteId, sourceStart: rational, sourceEnd: rational },
   'set-occurrence-window': { occurrenceId: noteId, sourceStart: { anyOf: [rational, { type: 'null' }] }, sourceEnd: { anyOf: [rational, { type: 'null' }] } },
   'move-occurrence': { occurrenceId: noteId, at: rational },

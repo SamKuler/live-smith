@@ -1,11 +1,13 @@
+import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
+import { writeProjectSections } from './project-sections.js';
 import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
 import Fraction from 'fraction.js';
-import { writtenWindow, windowCanonicalId } from './project-written-window.js';
+import { writtenPlaybackClock, writtenWindow, windowCanonicalId } from './project-written-window.js';
 import { uiMessage, type UiMessage } from '../i18n/ui-message.js';
 import { placedSourceNotation } from './project-source-tail.js';
 import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
-import { rational } from './rhythm-time.js';
+import { decimalText,rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { indexScoreTies } from './ties.js';
 import type { ScoreProjectV3 } from './project.js';
@@ -64,24 +66,60 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   appendElement(child(root, 'work')!, 'work-title', owner.title);
   const parts: PlacedPart[] = [], writtenLanes = new Set<string>();
   const laneIds = new Map<string, Set<string>>();
+  const times = new Map<ReturnType<typeof indexMusicXml>,ReturnType<typeof writtenPlaybackClock>>();
+  const timing = (index:ReturnType<typeof indexMusicXml>,clock:MeasureTimeline) => {
+    let time=times.get(index); if (!time) {time=writtenPlaybackClock(index,clock);times.set(index,time);} return time;
+  };
+  const terminalFines: {part:PlacedPart;
+    marks:{duration:Fraction; voice?:string; staff?:number}[]}[]=[];
+  const regions: {part:PlacedPart; index:ReturnType<typeof indexMusicXml>; partId:string;
+    display:(id:string)=>string;time:()=>ReturnType<typeof writtenPlaybackClock>;
+    toWritten:(local:Fraction)=>Fraction|undefined; toPerformed:(local:Fraction)=>Fraction}[] = [];
   const windows = new Map<string, ReturnType<typeof writtenWindow>>();
-  for (const occurrence of occurrenceVisits(owner.occurrences)) {
+  const visits=[...occurrenceVisits(owner.occurrences)];
+  function visitEnd(visit:typeof visits[number]) {
+    const window=visitSourceWindow(visit),source=inputs.get(visit.sourceId)!;
+    const span=visit.playLength ? rational(visit.playLength) : window ? window.end.sub(window.start) : timing(source.index,source.clock).end;
+    return rational(visit.at??'0').add(span);
+  }
+  for (const occurrence of visits) {
     const source = inputs.get(occurrence.sourceId)!;
     const { notes, sustains, markingSustains } = source;
     let window: ReturnType<typeof writtenWindow> | undefined;
     let playbackSpan: Fraction | undefined;
-    if (occurrence.sourceStart !== undefined) {
-      const { start, end } = visitSourceWindow(occurrence)!;
-      playbackSpan = occurrence.playLength ? rational(occurrence.playLength) : end.sub(start);
-      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), occurrence.playLength]);
+    let range = visitSourceWindow(occurrence);
+    let localFine:ReturnType<typeof writtenPlaybackClock> | undefined, globalFine=false, compress=false, renderLength:Fraction|undefined;
+    if (!range && owner.sections?.length) {
+      const time=timing(source.index,source.clock);
+      if (time.unfolds && time.end.compare(0)>0) {
+        range={ start:new Fraction(0),end:time.end };
+        playbackSpan=time.end;
+        if (time.fine) {
+          const onset=rational(occurrence.at??'0').add(time.fine.shift?.onset??0);
+          globalFine=!!time.fine.shift && visits.every(v=>v===occurrence || visitEnd(v).compare(onset)<=0);
+          if (!globalFine) {
+            localFine=time;
+            const difference=time.fine.terminal.sub(time.itinerary.terminal.cursor);
+            if (difference.compare(0)<0 && time.fine.shift) {
+              compress=true;
+              range={...range,end:time.performedBeat(time.fine.terminal,true)};
+            } else if (difference.compare(0)>0) renderLength=time.end.add(difference);
+          }
+        }
+      }
+    }
+    if (range) {
+      const { start, end } = range;
+      playbackSpan ??= occurrence.playLength ? rational(occurrence.playLength) : end.sub(start);
+      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), renderLength?.toFraction()??occurrence.playLength]);
       window = windows.get(key);
       if (!window) {
-        const length = occurrence.playLength ? rational(occurrence.playLength) : undefined;
+        const length = renderLength ?? (occurrence.playLength ? rational(occurrence.playLength) : undefined);
         try { window = writtenWindow(source.notation,source.document,start,end,false,length); }
         catch (error) {
           if (!(error instanceof ScoreError) || error.code !== 'unsupported-musicxml') throw error;
           diagnostics.push(uiMessage('Source {source}, window {start}–{end}: {reason}',
-            { source:source.title, start:occurrence.sourceStart, end:occurrence.sourceEnd!, reason:error.displayMessage }));
+            { source:source.title, start:start.toFraction(), end:end.toFraction(), reason:error.displayMessage }));
           window = writtenWindow(source.notation,source.document,start,end,true,length);
         }
         windows.set(key,window);
@@ -118,6 +156,16 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
             const alias = JSON.stringify([provenance.traversal,localId]); if (!ids.has(alias)) ids.set(alias,display);
           }
           const note = notes.get(localId);
+          if (localFine?.fine && fragment?.traversal===localFine.runs.length-1 && node.localName==='note' && !child(node,'rest')) {
+            const end=localFine.fine.ends.get(localId), shown=index.notes.get(id)!;
+            const terminal=compress ? localFine.fine.terminal : localFine.itinerary.terminal.cursor;
+            if (end && writtenNoteBeat(clock,shown).add(shown.view.duration).equals(terminal)) {
+              const nativeRelease=new Fraction(node.getAttribute('release')??0);
+              const correction=end.sub(terminal).mul(shown.divisions).add(nativeRelease.compare(0)<0?nativeRelease:0);
+              if (!correction.equals(0)) node.setAttribute('release',decimalText(correction));
+              else node.removeAttribute('release');
+            }
+          }
           if (!nodes.has(display)) nodes.set(display, { occurrenceId: occurrence.id, sourceId: occurrence.sourceId, localId, sustainId, markingSustains: markingSustains.get(localId),
             ...(note ? { pitchContext: { transpose: note.transpose, tuning: note.tuning } } : {}),
             ...(provenance ? { traversal: provenance.traversal } : {}),
@@ -127,12 +175,105 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
         }
       }
       if (!writtenLanes.has(lane)) (element.localName === 'part' ? root : list).appendChild(copy);
-      if (element.localName === 'part') parts.push({ occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { positions:window.positions } : {}), ...(playbackSpan ? { playbackSpan } : {}) });
+      if (element.localName === 'part') {
+        const part: PlacedPart = { occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { positions:window.positions } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
+        if (globalFine) {
+          const original=timing(source.index,source.clock);
+          if (original.fine?.shift) {
+            const originalPart=element.getAttribute('id')!;
+            const marks=(original.itinerary.terminal.fine??[]).filter(m=>m.measure.partId===originalPart).map(m=>({
+              duration:new Fraction(m.value).div(m.divisions),...(m.voice?{voice:m.voice}:{}),...(m.staff?{staff:m.staff}:{})}));
+            if (marks.length) terminalFines.push({part,marks});
+          }
+        }
+        const sourceRange=range;
+        const time=()=>timing(index,clock);
+        parts.push(part); regions.push({part,index,partId:element.getAttribute('id')!,display:prefixFor,time,
+          toWritten(local) {
+            if (compress) return time().insideGrace(local) ? undefined : time().writtenBeat(local);
+            const original=sourceRange ? timing(source.index,source.clock) : time();
+            const start=sourceRange?.start ?? new Fraction(0), p=start.add(local);
+            return original.insideGrace(p) ? undefined : original.writtenBeat(p).sub(original.writtenBeat(start));
+          },
+          toPerformed(local) {
+            if (!sourceRange || compress) return time().performedBeat(local);
+            const original=timing(source.index,source.clock), first=original.writtenBeat(sourceRange.start);
+            return original.performedBeat(first.add(local)).sub(sourceRange.start);
+          },
+        });
+      }
     }
     writtenLanes.add(lane);
   }
   const reference = inputs.get(owner.sources[0]!.id)!;
   const measures = placeProjectMeasures(parts, legacyBody, { measures: reference.index.measures, clock: reference.clock });
+  function playbackEnd() {
+    return regions.reduce((end,{part,time})=>{
+      const stop=part.at.add(part.playbackSpan ?? time().end);
+      return stop.compare(end)>0 ? stop : end;
+    },new Fraction(0));
+  }
+  if (owner.sections?.length) {
+    const end=playbackEnd();
+    writeProjectSections(xml,owner.sections,at=>{
+      if (at.compare(end)>=0) throw new ScoreError('invalid-edit','Choose a section beat within the project.');
+      for (const {part,time,toWritten} of regions) {
+        const local = at.sub(part.at), duration = part.playbackSpan ?? time().end;
+        if (local.compare(0)<0 || local.compare(duration)>=0) continue;
+        const written = toWritten(local);
+        if (!written || written.compare(part.clock.scoreEnd)>=0) continue;
+        return { partId:part.element.getAttribute('id')!, at:measures.placement(part).add(written) };
+      }
+      if (regions.some(({part,time})=>at.compare(part.at)>=0 && at.compare(part.at.add(part.playbackSpan??time().end))<0))
+        throw new ScoreError('invalid-edit','This section beat falls inside playback time without a written position.');
+      return {at};
+    });
+  }
+  let anchors:Record<string,string> | undefined;
+  function sectionAnchors() {
+    if (anchors) return anchors;
+    anchors = {};
+    const cached=new Map<ReturnType<typeof indexMusicXml>,Map<string,Fraction>>();
+    for (const {part,index,partId,display,time,toPerformed} of regions) {
+      const placement=measures.placement(part);
+      let beats=cached.get(index);
+      if (!beats) {
+        try { beats=sectionNoteBeats(index,part.clock,time()); }
+        catch (reason) { if (!(reason instanceof ScoreError)) throw reason; beats=new Map(); }
+        cached.set(index,beats);
+      }
+      if (!beats.size && placement.equals(part.at) && !part.playbackSpan) continue;
+      for (const [id,note] of index.notes) {
+        if (note.view.partId!==partId) continue;
+        const written=writtenNoteBeat(part.clock,note), actual=part.at.add(beats.get(id)??toPerformed(written));
+        if (!actual.equals(placement.add(written))) anchors[display(id)]=actual.toFraction();
+      }
+    }
+    return anchors;
+  }
+  if (terminalFines.length) {
+    const completed=indexMusicXml(xml), clock=measureTimeline(completed);
+    for (const tail of terminalFines) {
+      const partId=tail.part.element.getAttribute('id')!, terminal=measures.placement(tail.part).add(tail.part.clock.scoreEnd);
+      const here=clock.locate(partId,terminal,'end');
+      if (here.kind!=='measure') throw new ScoreError('invalid-edit','The section position is outside the written project.');
+      const measure=here.measure, last=measure.entries.at(-1), divisions=last?.divisions??measure.divisions, cursor=last?.after??new Fraction(0);
+      for (const mark of tail.marks) {
+        const scoped=mark.voice||mark.staff;
+        const direction=scoped?appendElement(measure.element,'direction'):undefined;
+        if (direction) {
+          appendElement(appendElement(direction,'direction-type'),'words','');
+          if (mark.voice) appendElement(direction,'voice',mark.voice);
+          if (mark.staff) appendElement(direction,'staff',String(mark.staff));
+        }
+        const sound=appendElement(direction??measure.element,'sound');
+        sound.setAttribute('fine',decimalText(mark.duration.mul(divisions)));
+        if (!here.offset.equals(cursor)) appendElement(sound,'offset',decimalText(here.offset.sub(cursor).mul(divisions)));
+        const right=childElements(measure.element,'barline').find(bar=>(bar.getAttribute('location')??'right')==='right');
+        if (right) measure.element.insertBefore(direction??sound,right);
+      }
+    }
+  }
   const view: ScoreDocumentView = { format: 'musicxml', version: 1, revision: owner.revision, xml: serializeMusicXml(xml), ...(diagnostics.length ? { diagnostics } : {}) };
   let clock: MeasureTimeline | undefined;
   function writtenTarget(target: ScoreTransformTarget): ScoreTransformTarget {
@@ -144,7 +285,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number) {
+  return { view, sources, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number) {
       const ids = displays.get(occurrence);
       return (traversal === undefined ? undefined : ids?.get(JSON.stringify([traversal,id]))) ?? ids?.get(id);
     },

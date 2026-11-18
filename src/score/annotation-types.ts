@@ -57,8 +57,8 @@ export type AnnotationOwner = {
   kind: 'note';
   noteId: string;
 };
-export type PointAnnotation = AnnotationBase & ({
-  kind: 'words';
+type TextMark = { kind: 'words' } | { kind: 'rehearsal' };
+export type PointAnnotation = AnnotationBase & (TextMark & {
   directionId: string;
   text: string;
 } | {
@@ -142,8 +142,7 @@ export interface ScoreDirection {
   } | null;
   diagnostics: AnnotationDiagnostic[];
 }
-export type AnnotationInsert = {
-  kind: 'words';
+export type AnnotationInsert = TextMark & {
   position: DirectionPosition;
   placement: Placement;
   text: string;
@@ -179,8 +178,7 @@ export type AnnotationInsert = {
   placement: Placement;
   niente: boolean;
 };
-export type AnnotationChange = {
-  kind: 'words';
+export type AnnotationChange = TextMark & {
   text: string;
 } | {
   kind: 'dynamics';
