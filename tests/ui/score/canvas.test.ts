@@ -360,7 +360,7 @@ test('the real workspace expands ties while slurs and triplets retain independen
   h.dom.window.document.body.append(workspace.element); h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
   h.click('end'); await workspace.whenIdle();
   assert.deepEqual([...workspace.selection()].sort(), ['end', 'start']);
-  assert.equal(workspace.element.querySelector('output')!.textContent, '1 selected');
+  assert.equal(workspace.element.querySelector('.score-selection-count')!.textContent, '1 selected');
   assert.equal(h.head('start').style.fill, 'rgb(255, 159, 26)'); assert.equal(h.head('end').style.fill, 'rgb(255, 159, 26)');
   const tieShapes = [...h.canvas.element.querySelectorAll<SVGElement>('.vf-score-tie path')]; assert.ok(tieShapes.length);
   assert.ok(tieShapes.every(shape => shape.style.fill === 'rgb(255, 159, 26)'));
@@ -1187,4 +1187,209 @@ test('the real tuplet engraving selects the group independently of its note head
   h.click(first.id);
   assert.deepEqual(h.selections.at(-1),{noteId:first.id,additive:false,range:false});
   assert.equal(h.head(first.id).getAttribute('aria-pressed'),'false');
+});
+
+function entryFixture(t: test.TestContext) {
+  let active = true, available = true;
+  const controls: import('../../../src/ui/client/score/workspace.js').ScoreEntryControls = { snap: '1', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } };
+  const hits: import('../../../src/ui/client/score/workspace.js').ScoreEntryTarget[] = [], clefs: {partId:string; staff:number}[] = [];
+  let drags = 0;
+  const h = harness(t, {
+    entry: { active: () => active, current: () => available ? controls : undefined, commit(target) { hits.push(JSON.parse(JSON.stringify(target))); } },
+    clef(target) { clefs.push({ ...target }); },
+    transform: { begin() { drags++; return undefined; }, preview() { return undefined; }, commit() {}, cancel() {} },
+  });
+  Object.defineProperty(h.canvas.element.querySelector('.score-canvas'), 'offsetWidth', { get: () => h.canvas.element.clientWidth });
+  const engine = () => h.globals.scoreEngines.at(-1)!;
+  function connectCoordinates() {
+    for (const svg of h.canvas.element.querySelectorAll('svg')) {
+      Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+      Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+    }
+  }
+  const fire = (type: string, target: Element, x: number, y: number) => target.dispatchEvent(new h.dom.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }));
+  return { ...h, engine, controls, hits, clefs, drags: () => drags, fire, connectCoordinates,
+    preview: () => h.canvas.element.querySelector('.score-entry-preview'),
+    async update(doc: ScoreDocument) { await h.canvas.update(doc, []); connectCoordinates(); h.canvas.refreshEntry?.(); },
+    setAvailable(value: boolean) { available = value; h.canvas.refreshEntry?.(); },
+    setActive(value: boolean) { active = value; h.canvas.refreshEntry?.(); },
+  };
+}
+
+test('pointer entry agrees with the drawn written pitch, blocks selection and drag, and clears during a stale render', async t => {
+  const h = entryFixture(t);
+  const doc = score(note('start', 'B') + note('second', 'B'),
+    '', attributes.replace('</attributes>', '<key><fifths>2</fifths></key><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'));
+  h.controls.input = { kind: 'pitched', pitch: { step: 'C', octave: 4, alter: -1 } };
+  await h.update(doc);
+  const gn = h.notes().filter(note => !note.sourceNote.isRest())[1]!;
+  const { x, y } = gn.PositionAndShape.AbsolutePosition;
+  const head = h.head('second');
+  h.fire('pointerdown', head, x * 10, y * 10);
+  h.fire('pointermove', head, x * 10, y * 10);
+  const ghost = h.preview()?.querySelector('ellipse');
+  assert.ok(ghost);
+  assert.ok(Math.abs(Number(ghost.getAttribute('cy')) - y * 10) < .01);
+  assert.equal(h.hits.length, 0);
+  h.fire('click', head, x * 10, y * 10);
+  assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 0, offset: '1', kind: 'pitched', pitch: { step: 'B', octave: 4, alter: -1 } }]);
+  assert.equal(h.drags(), 0);
+  assert.equal(h.selections.length, 0);
+  h.fire('pointermove', head, x * 10, y * 10);
+  assert.ok(h.preview());
+  h.setAvailable(false);
+  assert.equal(h.preview(), null);
+  h.fire('click', head, x * 10, y * 10);
+  assert.equal(h.hits.length, 1);
+  h.setAvailable(true);
+  assert.ok(h.preview());
+  h.resize(700);
+  assert.equal(h.preview(), null);
+  h.fire('click', head, x * 10, y * 10);
+  assert.equal(h.hits.length, 1);
+  h.flushFrames();
+  await h.update(doc);
+  h.setActive(false);
+  h.click('second');
+  assert.deepEqual(h.selections, [{ noteId: 'second', additive: false, range: false }]);
+});
+
+test('a repeated staff includes its effective changed clef, and the initial clefs activate by part and staff', async t => {
+  const h = entryFixture(t);
+  const initial = score(note('start', 'B'));
+  const doc = importScoreDocument(initial.xml.replace('</part>', `<measure number="2"><print new-system="yes"/><attributes><clef number="1"><sign>C</sign><line>4</line></clef></attributes>${note('next', 'C')}</measure></part>`));
+  await h.update(doc);
+  const target = h.notes().find(note => note.sourceNote.SourceMeasure.measureListIndex === 1 && !note.sourceNote.isRest())!;
+  const { x, y } = target.PositionAndShape.AbsolutePosition;
+  h.fire('click', h.head('next'), x * 10, y * 10);
+  assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: 4 } }]);
+  const upper = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="1"]')!;
+  const lower = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="2"]')!;
+  assert.ok(upper && lower);
+  assert.equal(h.canvas.element.querySelectorAll('[data-clef-staff="1"]').length, 1);
+  upper.querySelector('path')!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  upper.focus();
+  upper.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+  assert.equal(h.dom.window.document.activeElement, lower);
+  lower.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }, { partId: 'P1', staff: 2 }]);
+  assert.equal(h.hits.length, 1);
+});
+
+test('TAB entry uses the engraved string positions in a blank measure on the next system', async t => {
+  const h = entryFixture(t);
+  h.controls.input = { kind: 'tab', string: 1, fret: 7 };
+  h.resize(200); h.flushFrames();
+  await h.update(importScoreDocument(annotatedScore));
+  const measure = h.engine().GraphicSheet.MeasureList[1]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = measure.getVFStave(), group = measure.getSVGGElement();
+  assert.equal(h.engine().GraphicSheet.MusicPages[0]!.MusicSystems.indexOf(measure.ParentMusicSystem), 1);
+  const x = stave.getNoteStartX() + 1;
+  const top = stave.getYForLine(0), bottom = stave.getYForLine(5), spacing = stave.getYForLine(1) - top;
+  h.fire('pointermove', group, x, bottom);
+  assert.equal(h.preview()?.textContent, '7');
+  h.controls.input = { kind: 'tab', string: 1, fret: 11 };
+  h.canvas.refreshEntry?.();
+  assert.equal(h.preview()?.textContent, '11');
+  h.fire('click', group, x, bottom);
+  h.fire('click', group, x, top);
+  assert.deepEqual(h.hits, [
+    { partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'tab', string: 6, fret: 11 },
+    { partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'tab', string: 1, fret: 11 },
+  ]);
+  h.fire('pointermove', group, x, bottom + spacing * .6);
+  assert.equal(h.preview(), null);
+  h.fire('click', group, x, top - spacing * .6);
+  assert.equal(h.hits.length, 2);
+  h.controls.input = { kind: 'tab', string: 1, fret: -1 };
+  h.fire('pointermove', group, x, top);
+  assert.equal(h.preview(), null);
+  h.fire('click', group, x, top);
+  assert.equal(h.hits.length, 2);
+  h.controls.input = { kind: 'rest' };
+  h.fire('pointermove', group, x, top);
+  assert.ok(h.preview()?.querySelector('rect'));
+  h.fire('click', group, x, top);
+  assert.deepEqual(h.hits.at(-1), { partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'rest' });
+  assert.equal(h.canvas.element.querySelector('[data-clef-part-id]'), null);
+});
+
+test('a click on a sliced mixed-meter column returns the canonical measure and offset', async t => {
+  const h = entryFixture(t);
+  const doc = importScoreDocument(readFileSync('tests/score/support/async-measures/midbar-meter.musicxml', 'utf8'));
+  await h.update(doc);
+  const column = h.engine().GraphicSheet.MeasureList[1]!.find(m => m.ParentStaff.ParentInstrument.IdString === 'P1')! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = column.getVFStave();
+  h.fire('click', column.getSVGGElement(), stave.getNoteStartX() + .5, stave.getYForLine(4));
+  assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 0, offset: '2', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
+});
+
+test('an engraved tuplet rest takes precedence over the straight note entry grid', async t => {
+  const h = entryFixture(t);
+  const doc = createScoreDocument({ title: 'Triplet', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const partId = inspectScoreDocument(doc).parts[0]!.id;
+  const editor = await createScoreEditor(doc);
+  const change = await editor.apply([{ type: 'create-tuplet', position: { partId, staff: 1, voice: '1', measureIndex: 0, offset: '0' }, actual: 3, normal: 2, unit: { value: 'eighth', dots: 0 } }], 0);
+  h.controls.snap = '1/2';
+  await h.update(change.document);
+  const measure = h.engine().GraphicSheet.MeasureList[0]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const slot = measure.staffEntries.find(entry => Math.abs(entry.relInMeasureTimestamp.RealValue - 1 / 12) < .00001)!;
+  const x = slot.PositionAndShape.AbsolutePosition.x * 10, y = measure.getVFStave().getYForLine(4);
+  h.fire('pointermove', measure.getSVGGElement(), x, y);
+  assert.ok(h.preview()?.querySelector('ellipse'));
+  h.fire('click', measure.getSVGGElement(), x, y);
+  assert.deepEqual(h.hits, [{ partId, staff: 1, measureIndex: 0, offset: '1/3', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
+  h.controls.voice = '2';
+  h.fire('click', measure.getSVGGElement(), x, y);
+  assert.notEqual(h.hits.at(-1)?.offset, '1/3');
+});
+
+test('a quarter-note entry targets an engraved syncopated onset in the chosen voice', async t => {
+  const h = entryFixture(t);
+  h.controls.voice = 'lead';
+  await h.update(score(note('pickup', 'B', { duration: 2, type: 'eighth', voice: 'lead' }) + note('syncopated', 'E', { voice: 'lead' })));
+  const staffEntry = h.notes().filter(note => !note.sourceNote.isRest())[1]!;
+  const { x, y } = staffEntry.PositionAndShape.AbsolutePosition;
+  const head = h.head('syncopated');
+  h.fire('pointermove', head, x * 10, y * 10);
+  const ghost = h.preview()?.querySelector('ellipse');
+  assert.ok(ghost);
+  assert.ok(Math.abs(Number(ghost.getAttribute('cx')) - x * 10) < .01);
+  h.fire('click', head, x * 10, y * 10);
+  assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 0, offset: '1/2', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
+});
+
+test('TAB pointer entry uses visible written pitch on the clicked string', async t => {
+  const h = entryFixture(t);
+  Object.assign(h.controls, { input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } });
+  await h.update(importScoreDocument(annotatedScore));
+  const measure = h.engine().GraphicSheet.MeasureList[1]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = measure.getVFStave(), group = measure.getSVGGElement();
+  const x = stave.getNoteStartX() + 1, y = stave.getYForLine(3);
+  h.fire('pointermove', group, x, y);
+  assert.equal(h.preview()?.textContent, '10');
+  h.fire('click', group, x, y);
+  assert.deepEqual(h.hits.at(-1), { partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: 4 }, string: 4 });
+});
+
+test('later explicit clefs and their repeated glyphs do not edit the initial declaration', async t => {
+  const h = entryFixture(t); h.resize(430); h.flushFrames();
+  const first = score(note('first', 'B'));
+  const later = Array.from({ length: 15 }, (_, i) => {
+    const number = i + 2;
+    const clef = number === 2 ? '<attributes><clef><sign>C</sign><line>4</line></clef></attributes>'
+      : number === 4 ? '<attributes><clef><sign>G</sign><line>2</line></clef></attributes>' : '';
+    return `<measure number="${number}"><print new-system="yes"/>${clef}${note('n'+number, 'B')}</measure>`;
+  }).join('');
+  await h.update(importScoreDocument(first.xml.replace('</part>', later + '</part>')));
+  const firstClef = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="1"]')!;
+  firstClef.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }]);
+  const laterMeasure = h.engine().GraphicSheet.MeasureList.flat().find(measure =>
+    measure.ParentStaff.Id === 1 && measure.parentSourceMeasure.measureListIndex > 3
+      && measure.getSVGGElement()?.querySelector('.vf-clef'))!;
+  const repeated = laterMeasure.getSVGGElement().querySelector<SVGElement>('.vf-clef')!;
+  assert.ok(repeated);
+  repeated.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }]);
 });

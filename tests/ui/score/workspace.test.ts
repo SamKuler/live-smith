@@ -22,6 +22,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   const reveals: ScorePosition[] = [];
+  let previewRefreshes = 0;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const view = factory({ initial: snapshot(), actions: {
@@ -52,7 +53,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
         }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
-    }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
+    }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);
   t.after(() => { view.dispose(); dom.window.close(); });
@@ -64,7 +65,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, reveals, snapshot, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, reveals, snapshot, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -1626,4 +1627,191 @@ test('creating a triplet in the score Edit menu starts normal keyboard entry on 
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note=>note.kind==='pitched').map(n=>[n.midiPitch,n.at,n.duration]),[
     [60,'0','1/3'],[62,'1/3','1/3'],[64,'2/3','1/3'],
   ]);
+});
+
+test('pointer entry uses the clicked staff position and chosen duration, supports chords and undo', async t => {
+  const h = await harness(t, blankScore());
+  await enter(h);
+  const entry = h.interactions().entry!;
+  assert.equal(entry.active(), true);
+  assert.equal(entry.current()!.snap, '1');
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '1', kind: 'pitched', pitch: { step: 'F', octave: 4, alter: 1 } });
+  await h.view.whenIdle();
+  let notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+  assert.deepEqual(notes.map(note => [note.at, note.midiPitch, note.duration]), [['1', 66, '1']]);
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '1', kind: 'pitched', pitch: { step: 'A', octave: 4 } });
+  await h.view.whenIdle();
+  notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+  assert.deepEqual(notes.map(note => [note.at, note.midiPitch]), [['1', 66], ['1', 69]]);
+  const count = h.calls.length;
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '1', kind: 'pitched', pitch: { step: 'A', octave: 4 } });
+  await h.view.whenIdle();
+  assert.equal(h.calls.length, count);
+  h.control('Undo').click(); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => note.midiPitch), [66]);
+  h.control('Redo').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 2);
+});
+
+test('pointer entry uses the clicked TAB string and pauses until the accepted gesture completes', async t => {
+  const h = await harness(t, blankScore('tab'));
+  await enter(h); change(h, 'fret', '7');
+  let release!: () => void;
+  h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  const entry = h.interactions().entry!;
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '2', kind: 'tab', string: 4, fret: 7 });
+  assert.equal(entry.active(), true);
+  assert.equal(entry.current(), undefined);
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '3', kind: 'tab', string: 2, fret: 7 });
+  release(); await h.view.whenIdle();
+  const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+  assert.equal(h.calls.length, 1);
+  assert.deepEqual(notes.map(note => [note.at, note.tab, note.midiPitch]), [['2', { string: 4, fret: 7 }, 57]]);
+  h.control('Rest input').click();
+  assert.equal(entry.current()!.input.kind, 'rest');
+  entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '3', kind: 'rest' });
+  await h.view.whenIdle();
+  assert.equal(h.calls.at(-1)!.edits[0]!.type, 'insert-event');
+  h.view.setReadOnly(true);
+  assert.equal(entry.current(), undefined);
+});
+
+test('clicking a clef edits its staff through the existing transaction and supports dismissal and history', async t => {
+  const h = await harness(t, blankScore());
+  await h.view.whenIdle();
+  h.interactions().clef!({ partId: 'P1', staff: 1 });
+  let select = h.view.element.querySelector<HTMLSelectElement>('[name=clef]')!;
+  select.value = 'bass';
+  select.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.at(-1)!.edits)), [{ type: 'set-clef', partId: 'P1', staff: 1, clef: 'bass' }]);
+  h.interactions().clef!({ partId: 'P1', staff: 1 });
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=clef]')!.value, 'bass');
+  h.view.element.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(h.view.element.querySelector('[name=clef]'), null);
+  h.control('Undo').click(); await h.view.whenIdle();
+  h.interactions().clef!({ partId: 'P1', staff: 1 });
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=clef]')!.value, 'treble');
+});
+
+for (const [sign, line] of [['G', '1'], ['F', '3'], ['C', '1']] as const) {
+  test(`the clef editor preserves imported ${sign}${line} until a different clef is chosen`, async t => {
+    const initial = importScoreDocument(blankScore().xml.replace(
+      '<sign>G</sign><line>2</line>', `<sign>${sign}</sign><line>${line}</line>`,
+    ));
+    const h = await harness(t, initial);
+    await h.view.whenIdle();
+    h.interactions().clef!({ partId: 'P1', staff: 1 });
+    const select = h.view.element.querySelector<HTMLSelectElement>('[name=clef]')!;
+    const form = select.form!;
+    const apply = form.querySelector<HTMLButtonElement>('[type=submit]')!;
+    assert.equal(apply.disabled, true);
+    const original = select.value;
+    form.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+    await h.view.whenIdle();
+    assert.deepEqual(h.calls, []);
+    assert.deepEqual(h.editor.snapshot(), initial);
+
+    const choose = (value: string) => {
+      select.value = value;
+      select.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+    };
+    choose('treble');
+    assert.equal(apply.disabled, false);
+    choose(original);
+    assert.equal(apply.disabled, true);
+    choose('treble');
+    apply.click();
+    await h.view.whenIdle();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.calls)), [{
+      edits: [{ type: 'set-clef', partId: 'P1', staff: 1, clef: 'treble' }], revision: 0,
+    }]);
+  });
+}
+
+test('pointer chord entry at a tied continuation does not add a tone at the earlier sustain onset', async t => {
+  const h = await harness(t, tiedScore());
+  await enter(h); change(h, 'note-value', 'half');
+  h.interactions().entry!.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '1', kind: 'pitched', pitch: { step: 'E', octave: 4 } });
+  await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.some(note => note.midiPitch === 64), false);
+  assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.hidden, false);
+});
+
+test('clicking a TAB staff keeps the clicked string for subsequent keyboard entry', async t => {
+  const h = await harness(t, createScoreDocument({ title: 'Duo', parts: [{ id: 'P', name: 'Piano', clef: 'treble' }, { id: 'G', name: 'Guitar', clef: 'tab' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  await enter(h);
+  h.interactions().entry!.commit({ partId: 'G', staff: 1, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: 4 }, string: 4 });
+  await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
+  assert.equal(mode.value, 'pitched');
+  mode.value = 'tab'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  await h.key('Enter');
+  const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+  assert.deepEqual(notes.map(note => [note.partId, note.tab?.string, note.midiPitch]), [['G', 4, 60], ['G', 4, 60]]);
+  await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.partId === 'P')!.id);
+  h.interactions().entry!.commit({ partId: 'G', staff: 1, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: 4 }, string: 4 });
+  await h.view.whenIdle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=string]')!.value, '4');
+});
+
+test('a pointer save completion respects focus moved into another composer', async t => {
+  const h = await harness(t, blankScore()); await enter(h);
+  let release!: () => void;
+  h.setGate(new Promise<void>(resolve => { release = resolve; }));
+  h.interactions().entry!.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'F', octave: 4 } });
+  const composer = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(composer); composer.focus();
+  release(); await h.view.whenIdle();
+  assert.equal(h.dom.window.document.activeElement, composer);
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').length, 1);
+});
+
+test('rest entry tolerates hidden invalid pitch fields and dotted input exposes the required grid', async t => {
+  const h = await harness(t, blankScore('tab')); await enter(h);
+  change(h, 'fret', '-1'); change(h, 'dots', '1');
+  h.control('Rest input').click();
+  assert.equal(h.interactions().entry!.current()!.snap, '1/2');
+  h.interactions().entry!.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '3/2', kind: 'rest' });
+  await h.view.whenIdle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.view.element.querySelector<HTMLElement>('[role=alert]')!.hidden, true);
+});
+
+test('annotation selection pauses note entry until the contextual edit is dismissed', async t => {
+  const h = await harness(t); await enter(h);
+  h.control('Select annotation…').click();
+  assert.equal(h.interactions().entry!.active(), false);
+  h.interactions().entry!.commit({ partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'pitched', pitch: { step: 'F', octave: 4 } });
+  await h.key('c');
+  assert.equal(h.calls.length, 0);
+  h.control('Cancel').click(); await h.view.whenIdle();
+  assert.equal(h.interactions().entry!.active(), true);
+});
+
+test('the insert-measures draft blocks dragging through the shared context guard', async t => {
+  const h = await harness(t, tiedScore()); await h.view.whenIdle(); await h.clickNote('start');
+  h.control('Insert measures…').click();
+  assert.equal(h.interactions().transform!.begin('start', 'move'), undefined);
+});
+
+test('pointer entry captures only the visible input mode and refreshes once for each field event', async t => {
+  const h = await harness(t, blankScore('tab')); await enter(h);
+  change(h, 'fret', '-1');
+  const mode = h.view.element.querySelector<HTMLSelectElement>('[name=note-input-mode]')!;
+  mode.value = 'pitched'; mode.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  change(h, 'pitch', 'D'); change(h, 'octave', '4');
+  const refreshes = h.previewRefreshes();
+  change(h, 'accidental', '-1');
+  assert.equal(h.previewRefreshes() - refreshes, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(h.interactions().entry!.current()!.input)), { kind: 'pitched', pitch: { step: 'D', alter: -1, octave: 4 } });
+  h.interactions().entry!.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'D', alter: -1, octave: 4 }, string: 4 });
+  await h.view.whenIdle();
+  const note = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!;
+  assert.equal(note.midiPitch, 61);
+  assert.deepEqual(note.pitch, { step: 'D', octave: 4, alter: -1 });
+  assert.deepEqual(note.tab, { string: 4, fret: 11 });
+  assert.equal(mode.value, 'pitched');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.closest('label')!.hidden, true);
 });

@@ -3,7 +3,7 @@ import { autoUpdate, computePosition, flip, offset, shift, size } from '@floatin
 /** Shared score action menus use the existing export-menu keyboard and dismissal behavior. */
 export function createScoreActionMenu(label: string, initialItems: readonly HTMLButtonElement[]) {
   const element = document.createElement('div'); element.className = 'score-export';
-  const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary score-menu-trigger';
   button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
   const menu = document.createElement('div'); menu.className = 'score-export-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
   let items = [...initialItems], generation = 0;

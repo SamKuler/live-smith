@@ -33,7 +33,7 @@ const pending = new Map<string, { method: string; resolve(value: ScoreWindowComm
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
-const fileButton = button('File'); fileButton.setAttribute('aria-expanded', 'false'); fileButton.setAttribute('aria-controls', 'scoreFilePanel');
+const fileButton = button('File'); fileButton.classList.add('score-menu-trigger'); fileButton.setAttribute('aria-expanded', 'false'); fileButton.setAttribute('aria-controls', 'scoreFilePanel');
 const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true;
 const fileActions = document.createElement('div'); fileActions.className = 'score-file-actions';
 const newButton = button('New score'), importButton = button('Import score'), appendButton = button('Add to project…'); fileActions.append(newButton, importButton, appendButton);

@@ -1,4 +1,4 @@
-import { createTransformGeometry } from './transform-geometry.js';
+import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { scorePartLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
@@ -31,11 +31,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [];
   let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
-  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph; tuplet?: {id:string;label:string} };
+  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph; tuplet?: {id:string;label:string}; clef?: {partId:string;staff:number} };
   let focusTargets: FocusTarget[] = [];
   const focusByElement = new Map<Element, FocusTarget>();
   const paintOwners = new Map<Element, { ids: Set<string>; all: boolean }>(), painted = new Map<Element, string | null>();
-  let geometry: ReturnType<typeof createTransformGeometry> | undefined;
+  let geometry: ReturnType<typeof createScoreInteractionGeometry> | undefined;
+  let entryPointer: { x: number; y: number } | undefined;
   let drag: { binding: ScoreHeadBinding; ticket: ScoreTransformTicket; pointerId: number; startX: number; startY: number; grabX: number; grabY: number; element: SVGElement; active: boolean; layout: number; drop?: ScoreTransformDrop | undefined; lastX: number; lastY: number; selectedBefore: Set<string> } | undefined;
   let dragFrame: number | undefined, layoutGeneration = 0, layoutReady = false;
   const dragStatus = document.createElement('output'); dragStatus.className = 'score-transform-status'; dragStatus.hidden = true; dragStatus.setAttribute('aria-live', 'polite'); element.append(dragStatus);
@@ -57,6 +58,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       target.element.setAttribute('aria-pressed',String(target.tuplet.id===decoration.tupletId));
       if (accent && target.tuplet.id===decoration.tupletId) paintElement(target.element,accent);
     }
+    for (const { element: glyph, clef } of focusTargets) if (clef) glyph.setAttribute('aria-label', `${t('Edit clef')} · ${scorePartLabel(source!.index.parts, clef.partId)} · ${t('Staff')} ${clef.staff}`);
     if (!accent) return;
     const paintIds = new Set([...selected, ...(decoration.endpointNoteIds ?? [])]);
     for (const [part, { ids, all }] of paintOwners) {
@@ -85,14 +87,14 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
   }
   function setRoving(id?: string) {
-    if (!onSelect) return;
+    if (!onSelect && !options.clef) return;
     const annotationPrefix = id?.startsWith('annotation:') ? id.slice(0, id.lastIndexOf(':') + 1) : undefined;
     focusId = focusTargets.some(target => target.key === id) ? id : focusTargets.find(target => annotationPrefix && target.key.startsWith(annotationPrefix))?.key ?? focusTargets[0]?.key;
     element.tabIndex = focusTargets.length ? -1 : 0;
     for (const target of focusTargets) target.element.setAttribute('tabindex', target.key === focusId ? '0' : '-1');
   }
   function installBindings(library: typeof import('opensheetmusicdisplay')) {
-    restorePaint(); paintOwners.clear(); cancelDrag();
+    restorePaint(); paintOwners.clear(); cancelInteraction();
     const result = bindScoreHeads(renderer!, source!, canvas, library.Pitch); bindings = result.bindings; unresolved = result.unresolved;
     const order = new Map(source!.index.notes.map((note, index) => [note.id, index])); bindings.sort((left, right) => order.get(left.note.id)! - order.get(right.note.id)! || new Fraction(left.fragmentOffset).compare(right.fragmentOffset));
     const byVex = new Map<VexFlowGraphicalNote['vfnote'][0], string[]>();
@@ -121,7 +123,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     }
     focusByElement.clear();
     annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, drawnExpressions, canvas, library) : { glyphs: [], unrendered: [], unresolved: [] };
-    focusTargets = bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding }));
+    focusTargets = onSelect ? bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding })) : [];
     const segments = new Map<string, number>();
     for (const glyph of annotationBindings.glyphs) {
       glyph.element.dataset.annotationIds = JSON.stringify(glyph.ids);
@@ -148,13 +150,20 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const group=exact.length===1 ? exact[0] : candidates.length===1 ? candidates[0] : undefined;
       if (!group) continue;
       const ordinal=groupGlyphs.get(group.id)??0; groupGlyphs.set(group.id,ordinal+1);
-      addTupletHitArea(glyph.element as SVGGraphicsElement,headBounds);
+      addGlyphHitArea(glyph.element as SVGGraphicsElement,headBounds);
       glyph.element.dataset.tupletId=group.id; glyph.element.setAttribute('role','button');
       focusTargets.push({key:`tuplet:${group.id}:${ordinal}`,element:glyph.element,tuplet:{id:group.id,label:`${group.actual}:${group.normal}`}});
     }
+    geometry = options.transform || options.entry || options.clef ? createScoreInteractionGeometry(renderer!, source!, bindings, library) : undefined;
+    if (options.clef) for (const clef of geometry!.initialClefBindings()) {
+      const { element: glyph, partId, staff, measureIndex } = clef;
+      addGlyphHitArea(glyph as SVGGraphicsElement, headBounds);
+      glyph.dataset.clefPartId = partId; glyph.dataset.clefStaff = String(staff);
+      glyph.setAttribute('role', 'button');
+      focusTargets.push({ key: `clef:${JSON.stringify([partId, staff, measureIndex])}`, element: glyph, clef: { partId, staff } });
+    }
     for (const target of focusTargets) focusByElement.set(target.element, target);
     for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
-    geometry = options.transform ? createTransformGeometry(renderer!, source!, bindings, library) : undefined;
     setRoving(focusId ?? focusTargets.find(target => target.note && selected.has(target.note.note.id))?.key); paint(); options.onFallback?.(unresolved);
   }
   function matching(target: EventTarget | null): FocusTarget | undefined {
@@ -166,17 +175,31 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   }
   function select(target: FocusTarget, event: MouseEvent | KeyboardEvent) {
     setRoving(target.key);
-    if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
+    if (target.clef) {
+      if (hasCurrentGeometry()) options.clef?.(target.clef);
+    } else if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
     else if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
     else if (target.note) onSelect?.({ noteId: target.note.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
   }
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
-    const target = matching(event.target); if (target) select(target, event);
+    const target = matching(event.target);
+    if (target?.clef) { select(target, event); return; }
+    if (options.entry?.active()) {
+      if (event.button !== 0 || !(event.target instanceof Element) || !canvas.contains(event.target) || !hasCurrentGeometry()) return;
+      const controls = options.entry.current();
+      const hit = controls && geometry?.entryTargetAt(event.clientX, event.clientY, controls);
+      if (hit) { clearEntry(); options.entry.commit(hit.target); }
+      return;
+    }
+    if (target) select(target, event);
   };
   const keydown = (event: KeyboardEvent) => {
     const target = matching(event.target); if (!target || event.isComposing) return;
-    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(target, event); }
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (!target.clef && options.entry?.active()) return;
+      event.preventDefault(); select(target, event);
+    }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const index = focusTargets.indexOf(target);
       const next = event.key === 'Home' ? focusTargets[0] : event.key === 'End' ? focusTargets.at(-1)
@@ -185,11 +208,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     }
   };
   const focusin = (event: FocusEvent) => { const target = matching(event.target); if (target) setRoving(target.key); };
+  const hasCurrentGeometry = () => layoutReady && loadedXml === current?.xml && element.getAttribute('aria-busy') !== 'true';
   const pointerdown = (event: PointerEvent) => {
     suppressClick = false;
     const binding = matching(event.target)?.note;
-    if (!binding || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || drag || !options.transform || !geometry || !layoutReady || loadedXml !== current?.xml || element.getAttribute('aria-busy') === 'true') return;
-    suppressClick = false;
+    if (!binding || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || drag || !options.transform || !geometry || !hasCurrentGeometry() || options.entry?.active()) return;
     const ticket = options.transform.begin(binding.note.id, event.altKey ? 'copy' : 'move', binding.fragmentOffset); if (!ticket) return;
     const rect = binding.element.getBoundingClientRect();
     drag = { binding, ticket, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, grabX: event.clientX - rect.x - rect.width / 2, grabY: event.clientY - rect.y - rect.height / 2, element: binding.element, active: false, layout: layoutGeneration, lastX: event.clientX, lastY: event.clientY, selectedBefore: selected };
@@ -201,17 +224,24 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     if (!current.active && Math.hypot(current.lastX - current.startX, current.lastY - current.startY) < 4) return;
     if (!current.active) { selected = new Set(current.ticket.noteIds); paint(); }
     current.active = true; suppressClick = true;
-    const drop = geometry.drop(current.ticket, current.binding, current.lastX - current.grabX, current.lastY - current.grabY, Math.abs(current.lastY - current.startY) >= 4);
+    const drop = geometry.transformTargetAt(current.ticket, current.binding, current.lastX - current.grabX, current.lastY - current.grabY, Math.abs(current.lastY - current.startY) >= 4);
     const preview = drop ? options.transform?.preview(current.ticket, drop) : undefined;
     current.drop = preview ? drop : undefined;
     dragStatus.hidden = false;
     if (!preview) { geometry.clear(); dragStatus.textContent = t('Choose a score position, or use Move… for exact destination lanes.'); return; }
-    geometry.paint(preview);
+    geometry.paintTransformPreview(preview);
     const target = preview.target, part = source!.index.parts.find(value => value.id === target.partId)!;
     const anchor = preview.notes.find(note => note.sourceNoteId === current.ticket.anchorNoteId);
     dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? `${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}` : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : anchor?.pitch ? writtenPitchLabel(anchor.pitch) : ''}`;
   }
   const pointermove = (event: PointerEvent) => {
+    if (options.entry?.active()) {
+      if (event.target instanceof Element && canvas.contains(event.target) && !matching(event.target)?.clef) {
+        entryPointer = { x: event.clientX, y: event.clientY };
+        refreshEntryPreview();
+      } else clearEntry();
+      return;
+    }
     if (!drag || drag.pointerId !== event.pointerId) return;
     drag.lastX = event.clientX; drag.lastY = event.clientY;
     if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) >= 4) event.preventDefault();
@@ -234,12 +264,40 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     else options.transform?.cancel(current.ticket);
   };
   function cancelDrag() { finishDrag(true); }
-  const pointercancel = (event: PointerEvent) => { if (event.pointerId === drag?.pointerId) cancelDrag(); };
+  function clearEntry() {
+    if (!entryPointer) return;
+    entryPointer = undefined;
+    geometry?.clear();
+  }
+  function refreshEntryPreview() {
+    if (!entryPointer || !geometry) return;
+    const controls = hasCurrentGeometry() ? options.entry?.current() : undefined;
+    if (!controls) { geometry.clear(); return; }
+    geometry.paintEntryPreview(geometry.entryTargetAt(entryPointer.x, entryPointer.y, controls));
+  }
+  function refreshEntry() {
+    if (!options.entry) return;
+    const active = options.entry.active();
+    if (active) element.dataset.scoreEntry = 'true';
+    else delete element.dataset.scoreEntry;
+    if (active) {
+      if (drag) cancelDrag();
+      refreshEntryPreview();
+    } else clearEntry();
+  }
+  function cancelInteraction() { clearEntry(); cancelDrag(); }
+  const pointercancel = (event: PointerEvent) => { clearEntry(); if (event.pointerId === drag?.pointerId) cancelDrag(); };
   const escapeDrag = (event: KeyboardEvent) => { if (event.key === 'Escape' && drag && !event.isComposing) { event.preventDefault(); event.stopPropagation(); cancelDrag(); } };
-  if (onSelect) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
+  if (onSelect || options.entry || options.clef) { element.addEventListener('click', click); element.addEventListener('keydown', keydown); element.addEventListener('focusin', focusin); }
+  if (options.transform || options.entry) {
+    element.addEventListener('pointermove', pointermove); element.addEventListener('pointercancel', pointercancel);
+  }
+  if (options.entry) {
+    element.addEventListener('pointerleave', clearEntry); element.addEventListener('scroll', clearEntry);
+  }
   if (options.transform) {
     element.dataset.draggableNotes = 'true';
-    element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointermove', pointermove); element.addEventListener('pointerup', pointerup); element.addEventListener('pointercancel', pointercancel); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
+    element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointerup', pointerup); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
   }
   function enqueue(): Promise<void> {
     const ticket = generation;
@@ -250,7 +308,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const key = JSON.stringify([element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
       const reload = current.xml !== loadedXml;
       if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); return; }
-      cancelDrag(); layoutGeneration++; layoutReady = false;
+      cancelInteraction(); layoutGeneration++; layoutReady = false;
       const savedFocus = matching(document.activeElement)?.key, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
       canvas.style.minHeight = `${canvas.getBoundingClientRect().height}px`; element.setAttribute('aria-busy', 'true');
       try {
@@ -280,7 +338,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         }
         element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left; reveal();
       } catch (error) {
-        loadedXml = undefined; layoutKey = ''; bindings = []; glyphs.length = 0; drawnExpressions.length = 0; focusByElement.clear(); focusTargets = []; annotationBindings = { glyphs: [], unrendered: source?.index.annotations.map(value => value.id) ?? [], unresolved: [] }; restorePaint(); paintOwners.clear();
+        loadedXml = undefined; layoutKey = ''; geometry = undefined; bindings = []; glyphs.length = 0; drawnExpressions.length = 0; focusByElement.clear(); focusTargets = []; annotationBindings = { glyphs: [], unrendered: source?.index.annotations.map(value => value.id) ?? [], unresolved: [] }; restorePaint(); paintOwners.clear();
         if (!disposed && ticket === generation) { renderer?.clear(); canvas.replaceChildren(); unresolved = source?.index.notes ?? []; options.onFallback?.(unresolved); element.tabIndex = 0; }
         throw error;
       } finally {
@@ -292,7 +350,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   function reveal() { if (!decoration.revealAnnotation) return; const glyph = annotationBindings.glyphs.find(value => value.ids.includes(decoration.revealAnnotation!)); glyph?.element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); }
   const observer = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(() => {
     if (!element.clientWidth || element.clientWidth === previousWidth || disposed || resizeFrame !== undefined) return;
-    cancelDrag(); layoutGeneration++; layoutReady = false;
+    cancelInteraction(); layoutGeneration++; layoutReady = false;
     resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; void enqueue().catch(() => {}); });
   }) : undefined;
   observer?.observe(element);
@@ -300,7 +358,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     element,
     update(document, ids, nextDecoration = {}) {
       if (disposed) return Promise.resolve();
-      if (current?.xml !== document.xml || current.revision !== document.revision) { cancelDrag(); generation++; layoutGeneration++; layoutReady = false; }
+      if (current?.xml !== document.xml || current.revision !== document.revision) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition(position) {
@@ -314,7 +372,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const group = measure?.getSVGGElement();
       if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     },
-    cancelInteraction: cancelDrag,
+    refreshEntry,
+    cancelInteraction,
     focusNote(id, sharedAt) {
       const candidates = focusTargets.filter(target => target.note?.note.id === id);
       const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
@@ -328,10 +387,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     dispose() {
       disposed = true; generation++; observer?.disconnect();
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
-      cancelDrag();
+      cancelInteraction(); geometry = undefined;
       restorePaint(); renderer?.dispose(); renderer?.clear(); renderer = undefined;
       element.removeEventListener('click', click); element.removeEventListener('keydown', keydown); element.removeEventListener('focusin', focusin);
       element.removeEventListener('pointermove', pointermove); element.removeEventListener('keydown', escapeDrag, true); element.removeEventListener('pointerdown', pointerdown); element.removeEventListener('pointerup', pointerup); element.removeEventListener('pointercancel', pointercancel); element.removeEventListener('lostpointercapture', pointercancel);
+      element.removeEventListener('pointerleave', clearEntry); element.removeEventListener('scroll', clearEntry);
       paintOwners.clear(); focusByElement.clear(); annotationBindings = { glyphs: [], unrendered: [], unresolved: [] }; focusTargets = []; drawnExpressions.length = 0; glyphs.length = 0; bindings = []; unresolved = []; drag = undefined; current = undefined; source = undefined; canvas.replaceChildren(); canvas.style.minHeight = '';
     },
   };
@@ -340,7 +400,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
 type HitBounds = { left:number; top:number; right:number; bottom:number };
 
 /** Use the actual engraved bounds. Keep note heads reachable even when a manual placement overlaps the bracket. */
-function addTupletHitArea(glyph: SVGGraphicsElement, heads: readonly DOMRect[]) {
+function addGlyphHitArea(glyph: SVGGraphicsElement, heads: readonly DOMRect[]) {
   const bounds = glyph.getBBox?.(), screen = glyph.getScreenCTM?.();
   if (!bounds || !screen || bounds.width <= 0 || bounds.height <= 0) return;
   const inverse = screen.inverse(), client = glyph.getBoundingClientRect();
