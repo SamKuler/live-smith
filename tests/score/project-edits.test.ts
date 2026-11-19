@@ -25,6 +25,26 @@ test('repeated occurrences share one chord insertion and return the new head in 
   assert.equal(editor.canRedo, true);
 });
 
+test('repeated occurrences agree on a written TAB chord pitch and its requested string', async () => {
+  const leaf = importScoreDocument(annotatedScore), project = appendScoreSource(leaf, leaf);
+  const occurrence = project.occurrences[0]!;
+  project.occurrences = [occurrence, { ...occurrence, id: 'repeat' }];
+  const editor = await createScoreOwnerEditor(project);
+  const notes = inspectScoreDocument(editor.documentView()).notes.filter(note => note.id.endsWith('-bass'));
+  assert.equal(notes.length, 2);
+  const pitch = { step: 'D', alter: -1, octave: 4 } as const;
+  const edits = (strings: number[]) => notes.map((note, index) => ({
+    type: 'add-chord-note' as const, noteId: note.id, input: { kind: 'pitched' as const, pitch, string: strings[index]! },
+  }));
+
+  await assert.rejects(editor.apply(edits([3, 4]), 0), /same source item/);
+  assert.deepEqual(editor.snapshot(), project);
+  const result = await editor.apply(edits([4, 4]), 0);
+  const added = inspectScoreDocument(editor.documentView()).notes.filter(note => result.selection?.includes(note.id));
+  const expected = [pitch, 61, { string: 4, fret: 11 }];
+  assert.deepEqual(added.map(note => [note.pitch, note.midiPitch, note.tab]), [expected, expected]);
+});
+
 test('a full-score gesture preserves source performance endpoints and rolls back both leaves on failure', async () => {
   const record = { startTime: 0.13, duration: 1.06, pitch: 60, velocity: 82, probability: 0.7 };
   const clip = await importClipScore([record], { title: 'Guitar' });

@@ -3,6 +3,7 @@ import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
+import type { ScoreEdit } from '../../src/score/types.js';
 import { annotatedScore } from './support/musicxml.js';
 
 const parsed = (source: string) => new DOMParser().parseFromString(source, 'application/xml');
@@ -40,6 +41,27 @@ test('pitched input on TAB creates visible fingering using available strings wit
   assert.deepEqual(inspectScoreDocument(result).notes.map(note => [note.midiPitch, note.tab]), [[67, { string: 1, fret: 3 }], [62, { string: 2, fret: 3 }]]);
   const untuned = importScoreDocument(initial.xml.replace(/<staff-details>.*?<\/staff-details>/u, ''));
   await assert.rejects(async () => (await (await createScoreEditor(untuned)).apply([{ type: 'set-pitch', noteId: id, pitch: { step: 'E', octave: 4 } }], 0)).document, /tuning/i);
+});
+
+test('inserting a written TAB pitch keeps the requested string and enharmonic spelling', async () => {
+  const initial = createScoreDocument({ title: 'Guitar', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const editor = await createScoreEditor(initial);
+  const pitch = { step: 'D', alter: -1, octave: 4 } as const;
+  const entry: Extract<ScoreEdit, { type: 'insert-event' }> = {
+    type: 'insert-event',
+    position: { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 },
+    duration: { value: 'quarter', dots: 0 },
+    content: { kind: 'chord', notes: [{ kind: 'pitched', pitch, string: 4 }] },
+  };
+  const result = await editor.apply([entry], 0);
+  const inserted = inspectScoreDocument(result.document).notes.find(note => note.id === result.selection[0])!;
+  assert.deepEqual([inserted.pitch, inserted.midiPitch, inserted.tab], [pitch, 61, { string: 4, fret: 11 }]);
+
+  const conflicting: typeof entry = { ...entry, position: { ...entry.position, voice: '2' }, content: {
+    kind: 'chord', notes: [{ kind: 'pitched', pitch: { ...pitch, alter: 0 }, string: 4 }],
+  } };
+  await assert.rejects(editor.apply([conflicting], 1), /playable, distinct strings/);
+  assert.deepEqual(editor.snapshot(), result.document);
 });
 
 test('explicit TAB chords derive each tied segment from its effective tuning and transpose', async () => {
@@ -83,6 +105,24 @@ test('automatic TAB chords choose a common free string across the entire tie and
   ]);
   assert.deepEqual(notes.filter(note => oldIds.has(note.id)), inspectScoreDocument(initial).notes);
   assert.equal((await editor.undo(1)).xml, initial.xml); assert.equal((await editor.redo(2)).xml, result.xml);
+});
+
+test('chord input keeps a written flat and validates the requested string throughout a tie', async () => {
+  const initial = sustainedTab(), editor = await createScoreEditor(initial);
+  const pitch = { step: 'D', alter: -1, octave: 4 } as const;
+  const chord = (string: number) => ({
+    type: 'add-chord-note' as const, noteId: 'start', input: { kind: 'pitched' as const, pitch, string },
+  });
+  await assert.rejects(editor.apply([chord(2)], 0), /already occupied/);
+  await assert.rejects(editor.apply([chord(4)], 0), /tuning/);
+  assert.deepEqual(editor.snapshot(), initial);
+
+  const { document } = await editor.apply([chord(3)], 0);
+  const oldIds = new Set(inspectScoreDocument(initial).notes.map(note => note.id));
+  const added = inspectScoreDocument(document).notes.filter(note => !oldIds.has(note.id));
+  assert.deepEqual(added.map(note => [note.pitch, note.midiPitch, note.tab]), [
+    [pitch, 61, { string: 3, fret: 6 }], [pitch, 61, { string: 3, fret: 8 }],
+  ]);
 });
 
 test('automatic TAB chords reject atomically when each segment is playable but no string spans the tie', async () => {

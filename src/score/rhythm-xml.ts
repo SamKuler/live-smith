@@ -59,11 +59,15 @@ export function restoreInheritedDivisions(measure: IndexedScoreMeasure): void {
   }
   setInitialDivisions(measure.element, measure.divisions);
 }
-export function setInitialDivisions(measure: Element, divisions: Fraction): void {
+export function ensureInitialAttributes(measure: Element): Element {
   const first = childElements(measure).find(element => element.namespaceURI === measure.namespaceURI && !['print', 'bookmark', 'link'].includes(element.localName!) && !(element.localName === 'barline' && element.getAttribute('location') === 'left'));
-  let attributes: Element;
-  if (first?.localName === 'attributes') attributes = first;
-  else { attributes = appendElement(measure, 'attributes'); if (first) measure.insertBefore(attributes, first); }
+  if (first?.localName === 'attributes') return first;
+  const attributes = appendElement(measure, 'attributes');
+  if (first) measure.insertBefore(attributes, first);
+  return attributes;
+}
+export function setInitialDivisions(measure: Element, divisions: Fraction): void {
+  const attributes = ensureInitialAttributes(measure);
   let value = child(attributes, 'divisions');
   if (!value) { value = appendElement(attributes, 'divisions'); const before = childElements(attributes).find(node => !['footnote', 'level', 'divisions'].includes(node.localName!)); if (before) attributes.insertBefore(value, before); }
   value.textContent = decimalText(divisions);

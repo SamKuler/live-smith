@@ -2,6 +2,7 @@ import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
+import { SCORE_CLEFS } from './clefs.js';
 import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
@@ -11,7 +12,7 @@ const pitch: Schema = { type: 'object', additionalProperties: false, required: [
 } };
 const string: Schema = { type: 'integer', minimum: 1 }, fret: Schema = { type: 'integer', minimum: 0 };
 const input: Schema = { oneOf: [
-  { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch } },
+  { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch, string: { ...string, description: 'Use this tablature string for the written pitch.' } } },
   { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret } },
 ] };
 const rational: Schema = { type: 'string', minLength: 1, maxLength: 128, pattern: '^[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:/[0-9]+)?$' };
@@ -33,6 +34,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
   'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
+  'set-clef': { partId: noteId, staff: { type: 'integer', minimum: 1 }, clef: { enum: [...SCORE_CLEFS], description: 'Initial written clef of the selected staff.' } },
   'reorder-parts': { partIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId } },
   'transform-events': {
     mode: { enum: ['move', 'copy'] }, noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, anchorNoteId: noteId,

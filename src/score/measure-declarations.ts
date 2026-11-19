@@ -79,6 +79,10 @@ function initialAttributes(measure:IndexedScoreMeasure|undefined):Element[] {
   return measure?.entries.filter(entry=>entry.before.equals(0)&&entry.node.nodeType===1&&(entry.node as Element).localName==='attributes'&&(entry.node as Element).namespaceURI===measure.element.namespaceURI)
     .map(entry=>entry.node as Element)??[];
 }
+export function initialClef(measure: IndexedScoreMeasure | undefined, staff: number): Element | undefined {
+  return initialAttributes(measure).flatMap(attributes => childElements(attributes, 'clef'))
+    .findLast(value => Number(value.getAttribute('number') ?? 1) === staff && value.getAttribute('additional') !== 'yes');
+}
 function timeChanges(parent:Element,current:readonly (Element|undefined)[],desired:readonly (Element|undefined)[],staffCount:number):Element[] {
   const changes:Element[]=[];
   for(let staff=1;staff<=staffCount;staff++)if(timeSignature(current[staff-1])!==timeSignature(desired[staff-1])) {

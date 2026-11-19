@@ -1,4 +1,5 @@
-import { editSoundingPitch, noteInputSoundingPitch } from './operations.js';
+import { editSoundingPitch } from './operations.js';
+import { noteInputSoundingPitch } from './note-input-pitch.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { LeafEditFeedback } from './rhythm-edit.js';
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
@@ -20,7 +21,7 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string) => 
   switch (edit.type) {
     case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
-    case 'set-part-name': case 'set-part-abbreviation': return position(edit);
+    case 'set-part-name': case 'set-part-abbreviation': case 'set-clef': return position(edit);
     case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'create-tuplet': case 'insert-event': return { ...edit, position: position(edit.position) };
@@ -70,6 +71,7 @@ function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown
       return [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
         : ['spelling:' + node.pitchContext.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
     }
+    case 'set-clef': return [['initial-clef:' + command.staff, command.clef]];
     case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
     case 'move-harmony': return [['position', command.position]];
     case 'update-annotation': {
@@ -175,7 +177,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       value = { noteId: targets[0], input: command.input, sounding: noteInputSoundingPitch(primary.pitchContext, command.input) };
     }
     const key = JSON.stringify([primary.sourceId, command.type, targets,
-      command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation :
+      command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation : command.type === 'set-clef' ? command.staff :
       command.type === 'insert-event' || command.type === 'create-tuplet' ? command.position : command.type === 'insert-annotation' ? command.annotation : null]);
     const prior = aliases.get(key);
     if (prior && prior.occurrence !== visit && (!fields || isDeepStrictEqual(value, prior.value))) {

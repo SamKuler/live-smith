@@ -9,6 +9,7 @@ import type { Document, Element, Node } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, childText } from './xml.js';
 import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
+import { noteInputSoundingPitch } from './note-input-pitch.js';
 import { cloneStructure, transferRhythmMarks } from './note-structure.js';
 import { tiedNotes } from './ties.js';
 import { decimalText, durationBeats, rational, spellDuration } from './rhythm-time.js';
@@ -404,13 +405,14 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
       const template = change.originals[0]?.element ?? blankNote(document, change.voice, change.staff);
       if (input) {
         const context = contextAt(measure, change.after.start.sub(measure.start), change.staff);
-        let pitch = input.kind === 'pitched' ? pitchToMidi(input.pitch) + context.transpose : (context.tuning?.[input.string - 1] ?? NaN) + input.fret;
-        if (!Number.isFinite(pitch)) throw new ScoreError('invalid-edit', 'Set the string tuning before entering a TAB note.');
+        const pitch = noteInputSoundingPitch(context, input);
         if (pitches.has(pitch)) throw new ScoreError('invalid-edit', 'Choose distinct sounding pitches for this chord.'); pitches.add(pitch);
         setPitch(template, input.kind === 'pitched' ? input.pitch : midiToPitch(pitch - context.transpose));
-        if (input.kind === 'tab' || context.clef === 'TAB') {
+        if (input.string !== undefined || context.clef === 'TAB') {
           const positions = (context.tuning ?? []).flatMap((open, i) => open !== undefined && Number.isInteger(pitch - open) && pitch >= open && !occupied.has(i + 1) && !notes.some(note => note.view.partId === change.partId && note.view.staff === change.staff && note.view.kind === 'pitched' && note.view.tab?.string === i + 1 && overlaps(change.after.start, change.after.end, new Fraction(note.view.at), endOf(note))) ? [{ string: i + 1, fret: pitch - open }] : []);
-          const position = input.kind === 'tab' ? positions.find(position => position.string === input.string && position.fret === input.fret) : positions.sort((a, b) => a.fret - b.fret || a.string - b.string)[0];
+          const position = input.string === undefined
+            ? positions.sort((a, b) => a.fret - b.fret || a.string - b.string)[0]
+            : positions.find(position => position.string === input.string);
           if (!position) throw new ScoreError('invalid-edit', 'Choose playable, distinct strings for this chord.');
           occupied.add(position.string); setTab(template, position.string, position.fret);
         }

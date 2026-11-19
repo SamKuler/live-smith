@@ -1,4 +1,5 @@
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
+import type { ScoreClef } from './clefs.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -84,7 +85,7 @@ export interface ScoreIndex { title: string; parts: ScorePart[]; notes: ScoreNot
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
 export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
 export type ScoreNoteInput =
-  | { kind: 'pitched'; pitch: WrittenPitch }
+  | { kind: 'pitched'; pitch: WrittenPitch; string?: number }
   | { kind: 'tab'; string: number; fret: number };
 export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'] as const;
 export type NoteValue = typeof NOTE_VALUES[number];
@@ -100,12 +101,14 @@ export interface ScoreEventTransform {
   lanes?: ScoreEventLaneMapping[];
   pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
 }
+export type { ScoreClef } from './clefs.js';
 export type ScoreStructureEdit =
   | { type: 'insert-measures'; partId: string; staff: number; voice?: string; beforeMeasureIndex?: number; count?: number; durationBeats?: string }
   | { type: 'delete-part'; partId: string }
   | { type: 'add-part'; partId: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; referencePartId: string }
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }
+  | { type: 'set-clef'; partId: string; staff: number; clef: ScoreClef }
   | { type: 'reorder-parts'; partIds: string[] };
 export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'bracket'; visible: boolean }
