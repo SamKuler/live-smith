@@ -12,4 +12,3 @@ export function tabInputSoundingPitch(note: Pick<IndexedScoreNote, 'tuning'>, st
 export function noteInputSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: ScoreNoteInput): number {
   return input.kind === 'pitched' ? pitchToMidi(input.pitch) + note.transpose : tabInputSoundingPitch(note, input.string, input.fret);
 }
-
