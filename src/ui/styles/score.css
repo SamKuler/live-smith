@@ -209,6 +209,9 @@
 
 .score-export > button[aria-disabled='true'] { opacity: 0.45; cursor: default; }
 .score-export > button[aria-disabled='true']:hover { background: var(--color-pane-raised); }
+.score-export-menu > [role='separator'] { border-top: 1px solid var(--color-border); margin-block: var(--spacing-1); }
+.score-export-menu > .score-command:not([hidden]) { display: flex; align-items: baseline; justify-content: space-between; gap: var(--spacing-3); }
+.score-export-menu .score-command-shortcut { color: var(--color-muted); font: inherit; font-size: var(--text-label); white-space: nowrap; }
 
 .score-annotation-properties { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); width: 100%; min-width: 0; }
 .score-annotation-properties > .score-property-group { max-width: 100%; }
