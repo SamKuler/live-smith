@@ -446,6 +446,67 @@ test('grand-staff input accepts staff two from the declared context', async t =>
   assert.equal(h.calls.length, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')!.staff, 2);
 });
 
+test('pointer entry keeps both grand-staff voices independent in either entry order', async t => {
+  for (const order of [[1, 2], [2, 1]]) await t.test(`staff ${order[0]} first`, async t => {
+    const initial = createScoreDocument({ title: 'Grand staff', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+    const h = await harness(t, initial); await enter(h);
+    for (const staff of order) {
+      h.interactions().entry!.commit({ partId: 'P1', staff, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: staff === 1 ? 5 : 3 } });
+      await h.view.whenIdle();
+    }
+    const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+    assert.deepEqual(notes.map(note => [note.staff, note.voice, note.at, note.midiPitch]).sort(), [[1, '1', '0', 72], [2, '2', '0', 48]]);
+    const beforeUndo = h.editor.documentView().xml;
+    h.control('Undo').click(); await h.view.whenIdle();
+    assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => note.staff), [order[0]]);
+    h.control('Redo').click(); await h.view.whenIdle();
+    assert.equal(h.editor.documentView().xml, beforeUndo);
+  });
+});
+
+test('changing the input staff selects its voice for keyboard and form entry', async t => {
+  const initial = createScoreDocument({ title: 'Grand staff', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const h = await harness(t, initial); await enter(h);
+  sendKey(h, 'c'); await h.view.whenIdle();
+  change(h, 'cursor-staff', '2'); change(h, 'cursor-beat', '1');
+  h.control('Insert note').click(); await h.view.whenIdle();
+  change(h, 'cursor-staff', '1');
+  sendKey(h, 'e'); await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.staff, note.voice, note.at]).sort(), [[1, '1', '0'], [1, '1', '1'], [2, '2', '0']]);
+});
+
+test('staff switching uses imported voice identities and retains explicit choices within a staff', async t => {
+  const base = createScoreDocument({ title: 'Voices', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const initial = importScoreDocument(base.xml.replaceAll('<voice>1</voice>', '<voice>melody</voice>').replaceAll('<voice>2</voice>', '<voice>bass</voice>'));
+  const h = await harness(t, initial); await enter(h);
+  const commit = async (staff: number, offset: string) => {
+    h.interactions().entry!.commit({ partId: 'P1', staff, measureIndex: 0, offset, kind: 'pitched', pitch: { step: 'C', octave: 4 } });
+    await h.view.whenIdle();
+  };
+  await commit(1, '0'); await commit(2, '0');
+  change(h, 'cursor-voice', 'countermelody'); await commit(2, '0'); await commit(2, '1');
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.staff, note.voice, note.at]).sort(), [
+    [1, 'melody', '0'], [2, 'bass', '0'], [2, 'countermelody', '0'], [2, 'countermelody', '1'],
+  ]);
+  const before = h.editor.snapshot();
+  change(h, 'cursor-voice', 'melody'); change(h, 'note-value', 'eighth'); await commit(2, '1/2');
+  assert.deepEqual(h.editor.snapshot(), before);
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-voice]')!.value, 'melody');
+});
+
+test('entry allocates an independent voice for an imported empty staff', async t => {
+  const initial = createScoreDocument({ title: 'Empty lower staff', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const xml = parseMusicXml(initial.xml);
+  const lower = Array.from(xml.getElementsByTagName('note')).find(note => note.getElementsByTagName('staff')[0]?.textContent === '2')!;
+  lower.parentNode!.removeChild(lower);
+  const h = await harness(t, importScoreDocument(xml.toString())); await enter(h);
+  for (const staff of [1, 2]) {
+    h.interactions().entry!.commit({ partId: 'P1', staff, measureIndex: 0, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: staff === 1 ? 5 : 3 } });
+    await h.view.whenIdle();
+  }
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.staff, note.voice]).sort(), [[1, '1'], [2, '2']]);
+});
+
 test('a measure-end cursor uses the next measure staff context admitted by the core', async t => {
   const initial = emptyMeasure(); initial.xml = initial.xml.replace('</part></score-partwise>', '<measure number="2"><attributes><staves>2</staves></attributes></measure></part></score-partwise>');
   const h = await harness(t, initial); await h.view.whenIdle(); h.control('Note input').click();

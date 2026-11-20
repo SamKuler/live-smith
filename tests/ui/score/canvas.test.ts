@@ -1191,7 +1191,7 @@ test('the real tuplet engraving selects the group independently of its note head
 
 function entryFixture(t: test.TestContext) {
   let active = true, available = true;
-  const controls: import('../../../src/ui/client/score/workspace.js').ScoreEntryControls = { snap: '1', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } };
+  const controls: import('../../../src/ui/client/score/workspace.js').ScoreEntryControls = { snap: '1', input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } }, voiceAt: () => '1' };
   const hits: import('../../../src/ui/client/score/workspace.js').ScoreEntryTarget[] = [], clefs: {partId:string; staff:number}[] = [];
   let drags = 0;
   const h = harness(t, {
@@ -1339,14 +1339,28 @@ test('an engraved tuplet rest takes precedence over the straight note entry grid
   assert.ok(h.preview()?.querySelector('ellipse'));
   h.fire('click', measure.getSVGGElement(), x, y);
   assert.deepEqual(h.hits, [{ partId, staff: 1, measureIndex: 0, offset: '1/3', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
-  h.controls.voice = '2';
+  h.controls.voiceAt = () => '2';
   h.fire('click', measure.getSVGGElement(), x, y);
   assert.notEqual(h.hits.at(-1)?.offset, '1/3');
 });
 
+test('entry resolves the clicked staff voice before snapping to its engraved tuplet', async t => {
+  const h = entryFixture(t);
+  const doc = createScoreDocument({ title: 'Piano triplet', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const editor = await createScoreEditor(doc);
+  const change = await editor.apply([{ type: 'create-tuplet', position: { partId: 'P1', staff: 2, voice: '2', measureIndex: 0, offset: '0' }, actual: 3, normal: 2, unit: { value: 'eighth', dots: 0 } }], 0);
+  h.controls.snap = '1/2';
+  h.controls.voiceAt = position => String(position.staff);
+  await h.update(change.document);
+  const measure = h.engine().GraphicSheet.MeasureList[0]!.find(measure => measure.ParentStaff.Id === 2)! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const slot = measure.staffEntries.find(entry => Math.abs(entry.relInMeasureTimestamp.RealValue - 1 / 12) < .00001)!;
+  h.fire('click', measure.getSVGGElement(), slot.PositionAndShape.AbsolutePosition.x * 10, measure.getVFStave().getYForLine(4));
+  assert.deepEqual(h.hits, [{ partId: 'P1', staff: 2, measureIndex: 0, offset: '1/3', kind: 'pitched', pitch: { step: 'G', octave: 2 } }]);
+});
+
 test('a quarter-note entry targets an engraved syncopated onset in the chosen voice', async t => {
   const h = entryFixture(t);
-  h.controls.voice = 'lead';
+  h.controls.voiceAt = () => 'lead';
   await h.update(score(note('pickup', 'B', { duration: 2, type: 'eighth', voice: 'lead' }) + note('syncopated', 'E', { voice: 'lead' })));
   const staffEntry = h.notes().filter(note => !note.sourceNote.isRest())[1]!;
   const { x, y } = staffEntry.PositionAndShape.AbsolutePosition;

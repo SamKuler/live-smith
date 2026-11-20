@@ -3,9 +3,22 @@ import { contextAt, type indexMusicXml } from '../../../score/index.js';
 import { durationBeats } from '../../../score/rhythm-time.js';
 import { requireTiedNotes, type ScoreTieIndex } from '../../../score/ties.js';
 import { child, childText } from '../../../score/xml.js';
-import { NOTE_VALUES, type ScoreNote, type ScorePosition, type WrittenDuration } from '../../../score/types.js';
+import { NOTE_VALUES, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration } from '../../../score/types.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
+
+type StaffPosition = Pick<ScorePosition, 'partId' | 'staff' | 'measureIndex'>;
+
+export function inputVoice(index: ScoreIndex, target: StaffPosition, current?: ScorePosition): string {
+  if (current?.partId === target.partId && current.staff === target.staff) return current.voice;
+  const notes = index.notes.filter(note => note.partId === target.partId && note.staff === target.staff);
+  const existing = notes.find(note => note.measureIndex === target.measureIndex) ?? notes[0];
+  if (existing) return existing.voice;
+  const occupied = new Set(index.notes.filter(note => note.partId === target.partId).map(note => note.voice));
+  let voice = 1;
+  while (occupied.has(String(voice))) voice++;
+  return String(voice);
+}
 
 export function notePosition(index: Index, note: ScoreNote): ScorePosition {
   const measure = index.view.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
@@ -39,7 +52,8 @@ export function firstWritablePosition(index: Index, partId?: string): ScorePosit
     const offsets = new Set(measure.contexts.map(context => context.at.toFraction()));
     for (const offset of offsets) {
       if (new Fraction(offset).compare(measure.span) >= 0 || contextAt(measure, new Fraction(offset), 1).staffCount === 0) continue;
-      return { partId: measure.partId, measureIndex: measure.measureIndex, offset, staff: 1, voice: '1' };
+      const target = { partId: measure.partId, measureIndex: measure.measureIndex, offset, staff: 1 };
+      return { ...target, voice: inputVoice(index.view, target) };
     }
   }
   return undefined;

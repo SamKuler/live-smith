@@ -27,7 +27,7 @@ import { readClefNotation } from '../../../score/clefs.js';
 import { initialClef } from '../../../score/measure-declarations.js';
 import { noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
 import { durationBeats, rational } from '../../../score/rhythm-time.js';
-import { firstWritablePosition, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
+import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { tupletId:string };
 export interface ScoreCanvasDecoration { tupletId?: string; annotationId?: string; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
@@ -51,7 +51,7 @@ export interface ScoreCanvasInteractions {
 export interface ScoreEntryControls {
   snap: string;
   input: ScoreNoteInput | { kind: 'rest' };
-  voice?: string;
+  voiceAt(position: Pick<ScorePosition, 'partId' | 'staff' | 'measureIndex'>): string;
 }
 export type ScoreEntryTarget = { partId: string; staff: number; measureIndex: number; offset: string }
   & (ScoreNoteInput | { kind: 'rest' });
@@ -396,6 +396,10 @@ export function createScoreWorkspace(options: {
       const staffCount = positionContext(indexed, next)?.staffCount ?? 0;
       staff.max = String(staffCount);
       if (staffCount === 0 || !staff.checkValidity()) return undefined;
+      if (cursor && (next.partId !== cursor.partId || next.staff !== cursor.staff)) {
+        next.voice = inputVoice(index, next, cursor);
+        voice.value = next.voice;
+      }
       return next;
     } catch { beat.setCustomValidity(t('Choose an exact beat position within this measure.')); return undefined; }
   }
@@ -953,7 +957,7 @@ export function createScoreWorkspace(options: {
     return {
       snap: durationBeats({ value: noteValue.value as WrittenDuration['value'], dots: 0 }).div(2 ** Number(dots.value)).toFraction(),
       input: enteringRest ? { kind: 'rest' } : chosenInput(),
-      voice: voice.value.trim() || cursor?.voice || '1',
+      voiceAt: target => inputVoice(index, target, cursor),
     };
   }
   function syncEntryPosition(position: ScorePosition, input: ScoreNoteInput | undefined) {
@@ -974,7 +978,7 @@ export function createScoreWorkspace(options: {
     if (!duration) return;
     const position: ScorePosition = {
       partId: target.partId, staff: target.staff, measureIndex: target.measureIndex, offset: target.offset,
-      voice: controls.voice ?? '1',
+      voice: controls.voiceAt(target),
     };
     const context = positionContext(indexed, position);
     if (!context || position.staff > context.staffCount) return;

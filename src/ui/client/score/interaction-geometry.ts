@@ -215,7 +215,8 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       if (owner.kind !== 'measure' || interval.start.equals(interval.end)) continue;
       const fromStart = interval.start.sub(source.timeline.start(owner.measure));
       const first = fromStart.div(snap).ceil().mul(snap).sub(fromStart);
-      const best = closestEntryAnchor(row, p.x, controls.voice ?? '1') ?? nearestGridOffset(row, p.x, snap, false, first);
+      const voice = controls.voiceAt({ partId: row.partId, staff: row.staff, measureIndex: owner.measure.measureIndex });
+      const best = closestEntryAnchor(row, p.x, voice) ?? nearestGridOffset(row, p.x, snap, false, first);
       if (!best) continue;
       const offset = fromStart.add(best.offset), context = contextAt(owner.measure, offset, row.staff);
       if (row.staff > context.staffCount) continue;
