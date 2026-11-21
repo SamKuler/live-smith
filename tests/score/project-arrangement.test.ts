@@ -230,7 +230,7 @@ test('standard written playback and owner MIDI re-enter with the source dynamics
 
 test('a retained conductor uses the same simultaneous tempo conflict diagnosis as a placed source', async () => {
   const part=phrase(4,'C',90).xml, declaration=part.match(/<score-part id="P">[\s\S]*?<\/score-part>/)![0], voice=part.match(/<part id="P">[\s\S]*?<\/part>/)![0];
-  const poly=importScoreDocument(part.replace(declaration,declaration+declaration.replace('id="P"','id="P2"')).replace(voice,voice+voice.replace('id="P"','id="P2"').replace('id="head"','id="other"').replace('tempo="90"','tempo="60"')));
+  const poly=importScoreDocument(part.replace(declaration,declaration+declaration.replace('id="P"','id="P2"')).replace(voice,voice+voice.replace(/ id="([^"]+)"/gu,' id="copy-$1"').replace('id="copy-P"','id="P2"').replace('tempo="90"','tempo="60"')));
   const project=appendScoreSource(poly,phrase(4,'E')), editor=await createScoreOwnerEditor(project);
   await assert.rejects(exportScoreMidi(editor.snapshot()),/conflicting simultaneous tempo/);
   await editor.apply([{type:'remove-occurrence',occurrenceId:project.occurrences[0]!.id}],0);

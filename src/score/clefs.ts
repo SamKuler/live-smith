@@ -1,5 +1,5 @@
 import type { Element } from '@xmldom/xmldom';
-import { childText } from './xml.js';
+import { child, directText } from './xml.js';
 
 export const SCORE_CLEF_NOTATION = {
   treble: { sign: 'G', line: 2 },
@@ -18,7 +18,8 @@ export interface ClefNotation {
 
 export function readClefNotation(declaration: Element | undefined): ClefNotation | undefined {
   if (!declaration) return undefined;
-  return { sign: childText(declaration, 'sign')?.trim(), line: childText(declaration, 'line')?.trim() };
+  const sign = child(declaration,'sign'), line = child(declaration,'line');
+  return { sign: sign && directText(sign).trim(), line: line && directText(line).trim() };
 }
 
 export function scoreClefFor(notation: ClefNotation | undefined): ScoreClef | undefined {

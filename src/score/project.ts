@@ -16,7 +16,7 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from './
 import { scorePerformanceView } from './performance-groups.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2, type ScoreDocumentView, type ScoreEdit } from './types.js';
-import { appendElement, child, childElements, parseMusicXml, scoreProjectFields, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, isDeclarationElement, parseMusicXml, scoreProjectFields, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
 
 export interface ScoreProjectSource {
   id: string;
@@ -167,7 +167,7 @@ const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 /** The standard body is readable by notation software. The portable payload contains source documents only. */
 export function exportScoreOwnerXml(owner: ScoreOwnerDocument): string {
   if (owner.version !== 3) return owner.xml;
-  const document = parseMusicXml(scoreOwnerView(owner).xml), root = document.documentElement!;
+  const document = parseMusicXml(scoreOwnerView(owner).xml,true), root = document.documentElement!;
   const identification = appendElement(root, 'identification');
   root.insertBefore(identification, child(root, 'part-list')!);
   const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
@@ -194,7 +194,7 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
   const standard = serializeMusicXml(root.ownerDocument!), visible = importScoreDocument(standard);
   if (fields.length !== 1) return visible;
   let project: ScoreProjectV3;
-  const missingTupletIds = new Map<string,Set<string>>();
+  const missingMarkerIds = new Map<string,Set<string>>();
   try {
     const data = raw.startsWith('gzip-base64:') ? gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length), 'base64'), { maxOutputLength: maxUnpackedProjectBytes }).toString('utf8') : raw;
     const decoded:unknown = JSON.parse(data), admitted = snapshotScoreOwner(decoded);
@@ -203,26 +203,30 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
       // Snapshot admission has validated the original source shape. Keep evidence of absent IDs before normalization.
       const original=(decoded as ScoreProjectV3).sources[i]!.document.xml;
       if (original===source.document.xml) continue;
-      const markers = (xml:string) => Array.from(parseMusicXml(xml,true).getElementsByTagName('tuplet'));
+      const markers = (xml:string) => editableMarkers(parseMusicXml(xml,true).documentElement!);
       const raw=markers(original), canonical=markers(source.document.xml);
       const missing=new Set(raw.flatMap((mark,index)=>mark.hasAttribute('id') ? [] : [canonical[index]?.getAttribute('id')]).filter((id):id is string=>!!id));
-      if (missing.size) missingTupletIds.set(source.id,missing);
+      if (missing.size) missingMarkerIds.set(source.id,missing);
     }
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
-  try { return reconcilePortableBody(visible, project, standard, missingTupletIds); }
+  try { return reconcilePortableBody(visible, project, standard, missingMarkerIds); }
   catch { return visible; }
 }
 
-function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingTupletIds: ReadonlyMap<string,ReadonlySet<string>>): ScoreOwnerDocument {
+function editableMarkers(root: Element): Element[] {
+  return Array.from(root.getElementsByTagName('*')).filter(node => isDeclarationElement(node) || node.localName === 'tuplet' && !node.namespaceURI && node.getAttribute('type') === 'start');
+}
+
+function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingMarkerIds: ReadonlyMap<string,ReadonlySet<string>>): ScoreOwnerDocument {
   const body = notationTree(standard);
   function matches(projection: ReturnType<typeof projectNotation>, expected = notationTree(projection.view.xml)) {
     if (body.isEqualNode(expected)) return true;
-    if (!missingTupletIds.size) return false;
-    for (const mark of Array.from(expected.getElementsByTagName('tuplet'))) {
+    if (!missingMarkerIds.size) return false;
+    for (const mark of editableMarkers(expected)) {
       const id=mark.getAttribute('id'); if (!id) continue;
       const origin=projection.resolve(id);
-      if (missingTupletIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');
+      if (missingMarkerIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');
     }
     return body.isEqualNode(expected);
   }

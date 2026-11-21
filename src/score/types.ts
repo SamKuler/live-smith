@@ -1,5 +1,6 @@
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
-import type { ScoreClef } from './clefs.js';
+import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
+export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit } from './declaration-types.js';
 import type { MidiPerformanceState } from './midi-performance.js';
 import { UiMessageError, uiMessage, type UiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 
@@ -81,7 +82,7 @@ export interface ScoreMeasure {
   meter: ScoreMeter | null;
 }
 export interface ScorePart { id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[] }
-export interface ScoreIndex { title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
+export interface ScoreIndex { declarations: ScoreDeclaration[]; title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
 export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
 export type ScoreNoteInput =
@@ -108,7 +109,7 @@ export type ScoreStructureEdit =
   | { type: 'add-part'; partId: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; referencePartId: string }
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }
-  | { type: 'set-clef'; partId: string; staff: number; clef: ScoreClef }
+  | ScoreDeclarationEdit
   | { type: 'reorder-parts'; partIds: string[] };
 export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'bracket'; visible: boolean }
@@ -144,7 +145,7 @@ export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangemen
   return edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string; tupletSelection?: string }
+export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;

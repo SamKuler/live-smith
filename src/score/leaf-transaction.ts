@@ -1,3 +1,4 @@
+import { applyDeclarationEdit, isDeclarationEdit } from './declaration-edit.js';
 import { mixedXmlParts } from './mixed-parts.js';
 import Fraction from 'fraction.js';
 import { projectedMeterMaps } from './meter-projection.js';
@@ -36,11 +37,19 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
   const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults);
   let hasFeedback = false;
-  let annotationSelection: string | undefined;
+  let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
   for (const [index, edit] of edits.entries()) {
     if (isStructureEdit(edit)) {
+      if (isDeclarationEdit(edit)) {
+        const result = applyDeclarationEdit(next, edit);
+        if (result) {
+          hasFeedback = true; annotationSelection = undefined; declarationSelection = result.declarationSelection;
+          effect = { removedNoteIds: [], sustains: [], selection: [] }; feedback?.(index,result);
+        }
+        continue;
+      }
       if (edit.type === 'insert-measures') {
         const meters = working.meterProjections?.length ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
         const inserted = sourceTransaction.insertMeasures(next,edit);
@@ -51,7 +60,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
           }));
           return {...value,changes};
         });
-        hasFeedback = true; annotationSelection = undefined;
+        hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
         effect = {removedNoteIds:[],sustains:[],selection:[],cursor:inserted.cursor}; continue;
       }
       if (edit.type === 'delete-part') {
@@ -73,15 +82,16 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
         if (effect.cursor?.partId === edit.partId) { const { cursor: _cursor, ...rest } = effect; effect = rest; }
         const remaining = indexMusicXml(next);
         effect = { ...effect, selection: effect.selection.filter(id => remaining.notes.has(id)) };
+        if (declarationSelection && !remaining.declarations.some(d => d.view.id === declarationSelection)) declarationSelection = undefined;
         if (annotationSelection && !remaining.annotations.annotations.some(value => value.view.id === annotationSelection) && !remaining.annotations.directions.some(value => value.view.id === annotationSelection)) annotationSelection = undefined;
         continue;
       }
       const cursor = applyStructureEdit(next, edit);
-      if (cursor) { hasFeedback = true; annotationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
+      if (cursor) { hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
       continue;
     }
     hasFeedback = true;
-    annotationSelection = undefined;
+    annotationSelection = undefined; declarationSelection = undefined;
     if (isAnnotationEdit(edit)) {
       const marking = applyAnnotationEdit(next, edit); annotationSelection = marking.annotationSelection;
       feedback?.(index, marking);
@@ -107,7 +117,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   });
   const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
   const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-  return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+  return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
 }
 
 export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined): ScoreEditResultWithFeedback {

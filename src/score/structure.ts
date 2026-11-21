@@ -1,5 +1,6 @@
 import { addScorePart } from './add-part.js';
-import { setInitialScoreClef } from './set-clef.js';
+import { isDeclarationEdit } from './declaration-edit.js';
+import type { ScoreDeclarationEdit } from './declaration-types.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, directText, orderedChild, replaceText } from './xml.js';
 import { indexMusicXml } from './index.js';
@@ -8,7 +9,7 @@ import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || edit.type === 'set-clef' || edit.type === 'reorder-parts';
+  return edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || isDeclarationEdit(edit) || edit.type === 'reorder-parts';
 }
 
 export type Group = { number: string; start: Element; stop: Element; members: string[]; startOrder: number; stopOrder: number };
@@ -83,12 +84,11 @@ function reorder(document: Document, ids: string[]): void {
   replaceSlots(root, bodies, ids.map(id => bodyMap.get(id)!));
 }
 
-export function applyStructureEdit(document: Document, edit: ScoreStructureEdit): ScorePosition | void {
+export function applyStructureEdit(document: Document, edit: Exclude<ScoreStructureEdit, ScoreDeclarationEdit>): ScorePosition | void {
   if (edit.type === 'insert-measures') throw new Error('Insert measures must be coordinated with score sources.');
   if (edit.type === 'delete-part') throw new Error('Delete part must be coordinated with score sources.');
   if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit); }
   if (edit.type === 'reorder-parts') return reorder(document, edit.partIds);
-  if (edit.type === 'set-clef') return setInitialScoreClef(document, edit);
   const list = child(document.documentElement!, 'part-list')!;
   const declaration = childElements(list, 'score-part').find(part => part.getAttribute('id') === edit.partId);
   if (!declaration) return fail('Choose an existing score part.');

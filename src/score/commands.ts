@@ -20,6 +20,7 @@ const duration: Schema = { type: 'object', additionalProperties: false, required
 const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
+const declarationPosition = { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, staff: { type: ['integer', 'null'], minimum: 1 } } satisfies Record<string, Schema>;
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
   'add-section': { at:rational, text:{type:'string',minLength:1,maxLength:256} },
@@ -34,7 +35,10 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
   'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
-  'set-clef': { partId: noteId, staff: { type: 'integer', minimum: 1 }, clef: { enum: [...SCORE_CLEFS], description: 'Initial written clef of the selected staff.' } },
+  'set-clef': { ...declarationPosition, staff: string, clef: { enum: [...SCORE_CLEFS] }, octaveChange: { type: 'integer', minimum: -2, maximum: 2 }, declarationId: noteId },
+  'set-key-signature': { ...declarationPosition, fifths: { type: 'integer', minimum: -7, maximum: 7 }, mode: { enum: ['major','minor'] }, declarationId: noteId },
+  'delete-declaration': { declarationId: noteId },
+  'move-declaration': { declarationId: noteId, position: { type: 'object', additionalProperties: false, required: Object.keys(declarationPosition), properties: declarationPosition } },
   'reorder-parts': { partIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId } },
   'transform-events': {
     mode: { enum: ['move', 'copy'] }, noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, anchorNoteId: noteId,
@@ -68,8 +72,9 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
+    ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
   }))] },
 };

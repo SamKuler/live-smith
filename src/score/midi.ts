@@ -57,7 +57,7 @@ export async function importMidiScore(bytes: Uint8Array, options: { title: strin
     const multipleChannels = groups.some(other => other.trackId === group.trackId && other.channel !== group.channel);
     const projection = editableScoreMusicXml(page, { title: options.title, partId,
       partName: multipleChannels ? `${label} · ${group.channel}` : label, sourceIds: group.notes.map(note => note.id) });
-    const part = parseMusicXml(projection.xml);
+    const part = parseMusicXml(projection.xml,true);
     if (!document) document = part;
     else {
       const list = child(document.documentElement!, 'part-list')!;

@@ -8,8 +8,12 @@ export function importScoreDocument(xml: string): ScoreDocumentV1 {
   const document = parseMusicXml(xml,'project-body'); indexMusicXml(document);
   return { format: 'musicxml', version: 1, revision: 0, xml: serializeMusicXml(document) };
 }
+/** Projected setup can include inherited declarations with no editable source node. */
+export function indexScoreView(score: Pick<ScoreDocument, 'xml'>, projected = false) {
+  return indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
+}
 export function inspectScoreDocument(score: Pick<ScoreDocument, 'xml'>): ScoreIndex {
-  return indexMusicXml(parseMusicXml(score.xml)).view;
+  return indexScoreView(score).view;
 }
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }
 export function scoreDocumentView(score: ScoreDocument): ScoreDocumentView {

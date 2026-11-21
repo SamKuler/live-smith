@@ -444,3 +444,20 @@ test('model tool tuplets are independently paged and remain addressable through 
   const pitched=JSON.parse((await h.inspect(changedId,'notes')).content).notes.find((note:{kind:string})=>note.kind==='pitched');
   assert.deepEqual([pitched.at,pitched.duration],['0','2/5']);
 });
+
+test('model declaration pages return exact editable identities and preserve prior artifact versions', async t => {
+  const h = await setup(t);
+  const score = createScoreDocument({title:'Keys',parts:[{id:'P',name:'Keys',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const original = (await h.save({label:'Keys',xml:score.xml})).artifacts![0]!.id;
+  const page = JSON.parse((await h.inspect(original,'declarations',{limit:1})).content);
+  assert.equal(page.total,3); assert.equal(page.nextOffset,1);
+  const id = page.declarations[0].id;
+  const result = await h.save({revisionOf:original,expectedRevision:0,edits:[
+    {type:'move-declaration',declarationId:id,position:{partId:'P',staff:null,measureIndex:0,offset:'2/3'}},
+    {type:'set-key-signature',partId:'P',staff:null,measureIndex:0,offset:'2/3',declarationId:id,fifths:2,mode:'minor'},
+  ]});
+  assert.equal(result.failed,undefined,result.content);
+  const current = JSON.parse((await h.inspect(result.artifacts![0]!.id,'declarations',{offset:2})).content);
+  assert.deepEqual(current.declarations,[{id,kind:'key-signature',partId:'P',measureIndex:0,staff:null,offset:'2/3',value:{fifths:2,mode:'minor'}}]);
+  assert.deepEqual(JSON.parse((await h.inspect(original,'declarations',{limit:1})).content).declarations,page.declarations);
+});

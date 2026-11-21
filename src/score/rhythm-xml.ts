@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
-import { appendElement, child, childElements } from './xml.js';
+import { appendElement, child, childElements, directText, replaceText } from './xml.js';
 import { decimalText } from './rhythm-time.js';
 import { ScoreError } from './types.js';
 
@@ -12,7 +12,11 @@ function timeFields(element: Element, units: Fraction): TimeField[] {
     if (node.namespaceURI !== element.namespaceURI) return;
     const name = node.localName!, parent = node.parentNode?.localName;
     if (name === 'duration' && ['note', 'backup', 'forward', 'figured-bass'].includes(parent ?? '') || name === 'offset' && ['direction', 'harmony', 'sound', 'listening'].includes(parent ?? '')) {
-      fields.push({ value: new Fraction(node.textContent ?? '0').div(units), write: value => { node.textContent = value; } });
+      fields.push({ value: new Fraction(directText(node)).div(units), write: value => replaceText(node,value) });
+    }
+    const fine = name === 'sound' ? node.getAttribute('fine')?.trim() : undefined;
+    if (fine && /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(fine)) {
+      fields.push({ value: new Fraction(fine).div(units), write: value => node.setAttribute('fine',value) });
     }
     const attributes = name === 'note' ? ['attack', 'release'] : name === 'grace' ? ['make-time']
       : name === 'slur' || name === 'tied' ? ['bezier-offset', 'bezier-offset2'] : name === 'release' && parent === 'bend' ? ['offset'] : [];
@@ -23,7 +27,7 @@ function timeFields(element: Element, units: Fraction): TimeField[] {
 }
 function gcd(a: bigint, b: bigint): bigint { while (b) { const next = a % b; a = b; b = next; } return a; }
 export function measureDivisions(measure: IndexedScoreMeasure, extra: readonly Fraction[]): Fraction {
-  const fields = measure.entries.flatMap(entry => entry.node.nodeType === 1 ? timeFields(entry.node as Element, entry.divisions) : []);
+  const fields = measure.entries.flatMap(entry => entry.node.nodeType === 1 && entry.node.namespaceURI === measure.element.namespaceURI ? timeFields(entry.node as Element, entry.divisions) : []);
   let common = 1n;
   for (const value of [...extra, measure.span, ...measure.entries.flatMap(entry => [entry.before, entry.after, new Fraction(1).div(entry.divisions)]), ...fields.map(field => field.value)]) {
     common = common / gcd(common, value.d) * value.d;
@@ -32,12 +36,12 @@ export function measureDivisions(measure: IndexedScoreMeasure, extra: readonly F
   return new Fraction(common);
 }
 export function normalizeMeasureDivisions(measure: IndexedScoreMeasure, divisions: Fraction): void {
-  const fields = measure.entries.flatMap(entry => entry.node.nodeType === 1 ? timeFields(entry.node as Element, entry.divisions) : []);
+  const fields = measure.entries.flatMap(entry => entry.node.nodeType === 1 && entry.node.namespaceURI === measure.element.namespaceURI ? timeFields(entry.node as Element, entry.divisions) : []);
   for (const field of fields) field.write(decimalText(field.value.mul(divisions)));
   for (const entry of measure.entries) if (entry.node.nodeType === 1) {
     const element = entry.node as Element;
     if (element.namespaceURI !== measure.element.namespaceURI) continue;
-    if (element.localName === 'attributes') { const value = child(element, 'divisions'); if (value) value.textContent = divisions.toFraction(); }
+    if (element.localName === 'attributes') { const value = child(element, 'divisions'); if (value) replaceText(value,divisions.toFraction()); }
     const pending = [element];
     while (pending.length) {
       const node = pending.pop()!;
@@ -70,7 +74,7 @@ export function setInitialDivisions(measure: Element, divisions: Fraction): void
   const attributes = ensureInitialAttributes(measure);
   let value = child(attributes, 'divisions');
   if (!value) { value = appendElement(attributes, 'divisions'); const before = childElements(attributes).find(node => !['footnote', 'level', 'divisions'].includes(node.localName!)); if (before) attributes.insertBefore(value, before); }
-  value.textContent = decimalText(divisions);
+  replaceText(value,decimalText(divisions));
 }
 export function movement(parent: Element, before: Node | null, from: Fraction, to: Fraction, divisions: Fraction): void {
   if (from.equals(to)) return;

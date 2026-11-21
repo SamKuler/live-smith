@@ -16,7 +16,7 @@ export interface PlacedPart {
   measures: IndexedScoreMeasure[];
   clock: MeasureTimeline;
   at: Fraction;
-  positions?: Map<Element, WrittenWindowMeasure>;
+  window?: { positions: Map<Element, WrittenWindowMeasure>; sourceClock: MeasureTimeline };
   playbackSpan?: Fraction;
 }
 
@@ -91,7 +91,7 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
 export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }) {
-  const local = new Map<string, { occurrence: string; index: number; window?: WrittenWindowMeasure }>();
+  const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
   const lanes = new Map<string, PlacedPart[]>();
   for (const part of parts) {
@@ -176,13 +176,15 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
           else if (!column) copy.removeAttribute('non-controlling');
           destination.appendChild(copy);
         }
-        const origin = part.positions?.get(source.element);
-        if (!part.positions || origin) {
+        const origin = part.window?.positions.get(source.element);
+        if (!part.window || origin) {
           const index = origin?.index ?? source.measureIndex, offset = origin?.offset ?? new Fraction(0);
           const key = JSON.stringify([part.occurrence, id, index]), views = display.get(key) ?? [];
-          views.push({ column, start:offset, end:offset.add(source.span), ...(origin ? { traversal:origin.traversal } : {}) });
+          const end = offset.add(source.span);
+          const includesMeasureEnd = !part.window || end.equals(part.window.sourceClock.measureMap.get(measureKey(source.partId,index))!.span);
+          views.push({ column, start:offset, end, ...(origin ? { traversal:origin.traversal } : {}) });
           display.set(key, views);
-          local.set(measureKey(id, column), { occurrence: part.occurrence, index, ...(origin ? { window:origin } : {}) });
+          local.set(measureKey(id, column), { occurrence: part.occurrence, index, span: source.span, includesMeasureEnd, ...(origin ? { window:origin } : {}) });
         }
         column++;
         cursor = start.add(source.span);
@@ -201,7 +203,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
       const at = new Fraction(offset);
       const candidates = (display.get(JSON.stringify([occurrence, part, index])) ?? [])
         .filter(item => at.compare(item.start) >= 0 && at.compare(item.end) <= 0);
-      const match = candidates.find(value => value.traversal === traversal) ?? candidates[0];
+      const match = traversal === undefined ? candidates[0] : candidates.find(value => value.traversal === traversal);
       return match && { measureIndex:match.column, offset:at.sub(match.start).toFraction() };
     },
   };

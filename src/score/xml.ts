@@ -69,13 +69,20 @@ export function definesXmlId(element: Element): boolean {
 }
 export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
 
+export function isDeclarationElement(node: Element): boolean {
+  if (node.namespaceURI || !['key','clef','time'].includes(node.localName!)) return false;
+  const attributes = node.parentNode, measure = attributes?.parentNode, part = measure?.parentNode;
+  return attributes?.localName === 'attributes' && !attributes.namespaceURI && measure?.localName === 'measure' && !measure.namespaceURI &&
+    part?.localName === 'part' && !part.namespaceURI && part.parentNode === node.ownerDocument?.documentElement;
+}
+
 export const SCORE_PROJECT_FIELD = 'Live Smith score project v3';
 export function scoreProjectFields(root: Element) {
   const identification=child(root,'identification'), miscellaneous=identification&&child(identification,'miscellaneous');
   return miscellaneous ? childElements(miscellaneous,'miscellaneous-field').filter(field=>field.getAttribute('name')===SCORE_PROJECT_FIELD) : [];
 }
 
-export function parseMusicXml(source: string, preserveTupletIds?: true | 'project-body'): Document {
+export function parseMusicXml(source: string, preserveMarkerIds?: true | 'project-body'): Document {
   if (typeof source !== 'string' || !source.trim() || source.length > MAX_SCORE_XML_CHARACTERS) {
     throw new ScoreError('invalid-musicxml', 'MusicXML is empty or exceeds the document size limit.');
   }
@@ -96,7 +103,7 @@ export function parseMusicXml(source: string, preserveTupletIds?: true | 'projec
   if (doctype && doctype.name === 'score-partwise' && standardDoctype) {
     document.replaceChild(new DOMImplementation().createDocumentType('score-partwise', '"-//Recordare//DTD MusicXML 4.0 Partwise//EN"', '"http://www.musicxml.org/dtds/partwise.dtd"', doctype.internalSubset), doctype);
   }
-  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [], annotations: Element[] = [], tuplets: Element[] = [];
+  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [], annotations: Element[] = [], tuplets: Element[] = [], declarations: Element[] = [];
   const pending: Array<{ node: Element; depth: number }> = [{ node: root, depth: 0 }];
   let count = 0;
   while (pending.length) {
@@ -107,6 +114,7 @@ export function parseMusicXml(source: string, preserveTupletIds?: true | 'projec
       ids.add(id); if (definesXmlId(node)) uses.set(id, (uses.get(id) ?? 0) + 1);
     }
     if (ANNOTATION_ELEMENTS.has(node.localName!) && node.namespaceURI === root.namespaceURI) annotations.push(node);
+    if (isDeclarationElement(node)) declarations.push(node);
     if (node.localName === 'tuplet' && node.namespaceURI === root.namespaceURI && node.getAttribute('type') === 'start') tuplets.push(node);
     if (node.localName === 'note' && node.namespaceURI === root.namespaceURI) notes.push(node);
     const children = childElements(node);
@@ -128,7 +136,18 @@ export function parseMusicXml(source: string, preserveTupletIds?: true | 'projec
     const id = `ls-annotation-${serial++}`; ids.add(id); element.setAttribute('id', id);
   }
   serial = 1;
-  if (preserveTupletIds!==true && (preserveTupletIds!=='project-body' || !scoreProjectFields(root).length)) for (const mark of tuplets) if (!mark.getAttribute('id')) {
+  const assignMarkerIds = preserveMarkerIds !== true && (preserveMarkerIds !== 'project-body' || !scoreProjectFields(root).length);
+  if (assignMarkerIds) for (const node of declarations) {
+    const existing = node.getAttribute('id');
+    if (existing) {
+      if (uses.get(existing) !== 1) throw new ScoreError('invalid-musicxml','MusicXML declaration IDs must be unique.');
+      continue;
+    }
+    while (ids.has(`ls-declaration-${serial}`)) serial++;
+    const id = `ls-declaration-${serial++}`; ids.add(id); node.setAttribute('id',id);
+  }
+  serial = 1;
+  if (assignMarkerIds) for (const mark of tuplets) if (!mark.getAttribute('id')) {
     while (ids.has(`ls-tuplet-${serial}`)) serial++;
     const id = `ls-tuplet-${serial++}`; ids.add(id); mark.setAttribute('id',id);
   }

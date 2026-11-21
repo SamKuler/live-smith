@@ -1,35 +1,21 @@
-import Fraction from 'fraction.js';
-import type { Document } from '@xmldom/xmldom';
-import { readClefNotation, SCORE_CLEF_NOTATION } from './clefs.js';
-import { contextAt, indexMusicXml } from './index.js';
-import { initialClef } from './measure-declarations.js';
-import { ensureInitialAttributes } from './rhythm-xml.js';
-import { ScoreError, type ScoreStructureEdit } from './types.js';
-import { appendElement, childElements, orderedChild, replaceText } from './xml.js';
-const clefOrder = ['sign', 'line', 'clef-octave-change'];
+import type { Element } from '@xmldom/xmldom';
+import { SCORE_CLEF_NOTATION, type ScoreClef } from './clefs.js';
+import { child, orderedChild, replaceText } from './xml.js';
 
-export function setInitialScoreClef(document: Document, edit: Extract<ScoreStructureEdit, { type: 'set-clef' }>): void {
-  const index = indexMusicXml(document);
-  if (!index.view.parts.some(part => part.id === edit.partId))
-    throw new ScoreError('invalid-edit', 'Choose an existing score part.');
-  const measure = index.measures.find(value => value.partId === edit.partId);
-  if (!measure || edit.staff > contextAt(measure, new Fraction(0), edit.staff).staffCount)
-    throw new ScoreError('invalid-edit', 'Choose an existing score staff.');
+const order = ['sign', 'line', 'clef-octave-change'];
 
-  let clef = initialClef(measure, edit.staff);
-  const current = readClefNotation(clef)?.sign;
-  if (current && !['G', 'F', 'C'].includes(current))
-    throw new ScoreError('invalid-edit', 'Choose a pitched staff to change its clef.');
-
-  if (!clef) {
-    const attributes = ensureInitialAttributes(measure.element);
-    const before = childElements(attributes).find(value => value.namespaceURI === attributes.namespaceURI &&
-      ['staff-details', 'transpose', 'for-part', 'directive', 'measure-style'].includes(value.localName!));
-    clef = appendElement(attributes, 'clef');
-    if (edit.staff > 1) clef.setAttribute('number', String(edit.staff));
-    if (before) attributes.insertBefore(clef, before);
+export function writeClef(element: Element, clef: ScoreClef, octaveChange: number | undefined): void {
+  const { sign, line } = SCORE_CLEF_NOTATION[clef];
+  replaceText(orderedChild(element, 'sign', order), sign);
+  replaceText(orderedChild(element, 'line', order), String(line));
+  if (octaveChange === 0) {
+    const shift = child(element, 'clef-octave-change');
+    if (shift) {
+      const hasPayload = shift.hasAttributes() || Array.from(shift.childNodes).some(node => node.nodeType !== 3 && node.nodeType !== 4);
+      if (hasPayload) replaceText(shift,'0');
+      else element.removeChild(shift);
+    }
+  } else if (octaveChange !== undefined) {
+    replaceText(orderedChild(element, 'clef-octave-change', order), String(octaveChange));
   }
-  const { sign, line } = SCORE_CLEF_NOTATION[edit.clef];
-  replaceText(orderedChild(clef, 'sign', clefOrder), sign);
-  replaceText(orderedChild(clef, 'line', clefOrder), String(line));
 }

@@ -176,7 +176,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       }
       if (!writtenLanes.has(lane)) (element.localName === 'part' ? root : list).appendChild(copy);
       if (element.localName === 'part') {
-        const part: PlacedPart = { occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { positions:window.positions } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
+        const part: PlacedPart = { occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
         if (globalFine) {
           const original=timing(source.index,source.clock);
           if (original.fine?.shift) {
@@ -285,9 +285,11 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number) {
+  return { view, sources, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
       const ids = displays.get(occurrence);
-      return (traversal === undefined ? undefined : ids?.get(JSON.stringify([traversal,id]))) ?? ids?.get(id);
+      const common = ids?.get(id);
+      const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));
+      return visibleOnly && result && !xml.getElementById(result) ? undefined : result;
     },
     resolve(id: string, occurrence?: string): ProjectNode {
       const node = nodes.get(id);

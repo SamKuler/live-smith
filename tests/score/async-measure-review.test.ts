@@ -124,7 +124,7 @@ test('tempo changes in ordered zero-length groups keep their actual traversal or
 });
 
 test('conflicting tempos in the same zero-length group still share one conflict domain',async()=>{
-  const xml=parseMusicXml(await fixture('zero-repeat')),root=xml.documentElement!,part=child(root,'part')!,other=part.cloneNode(true) as import('@xmldom/xmldom').Element;
+  const xml=parseMusicXml(await fixture('zero-repeat'),true),root=xml.documentElement!,part=child(root,'part')!,other=part.cloneNode(true) as import('@xmldom/xmldom').Element;
   other.setAttribute('id','Q');for(const note of childElements(other,'measure').flatMap(measure=>childElements(measure,'note')))note.setAttribute('id',`Q-${note.getAttribute('id')}`);root.appendChild(other);
   const declaration=appendElement(child(root,'part-list')!,'score-part');declaration.setAttribute('id','Q');appendElement(declaration,'part-name','Q');
   for(const [body,tempo]of [[part,'90'],[other,'120']] as const) {

@@ -112,7 +112,7 @@ test('conditional ties only sustain in their actual repeat pass', async () => {
 test('free-meter insertion quantizes one MIDI delta and retains it through later duration changes', async () => {
   const bytes=Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:100},tracks:[[{type:'noteOn',deltaTime:400,channel:0,noteNumber:60,velocity:80},{type:'noteOff',deltaTime:100,channel:0,noteNumber:60,velocity:64},{type:'endOfTrack',deltaTime:300}]]}));
   const original=(await importMidiScore(bytes,{title:'Grid',grid:'1/16'})).document;
-  original.xml=original.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>');
+  original.xml=original.xml.replace(/(<time\b[^>]*>)[\s\S]*?<\/time>/u,'$1<senza-misura/></time>');
   const partId=inspectScoreDocument(original).parts[0]!.id,n=inspectScoreDocument(original).notes.find(value=>value.kind==='pitched')!,editor=await createScoreEditor(original);
   const after=(await editor.apply([{...insert,partId,durationBeats:'1/3'},{type:'set-duration',noteIds:[n.id],duration:{value:'half',dots:0}}],0)).document;
   if(after.version!==2||after.groups[0]!.kind!=='midi')throw Error();
@@ -226,7 +226,7 @@ test('inserted measures retain repeat membership and leave an appended interval 
 
 test('sequential rational Clip insertions consume persistent exact residuals before converting doubles',async()=>{
   const original=(await importClipScore([{pitch:60,startTime:0,duration:1}],{title:'Thirds',sourceEndBeat:4,grid:'1/16'})).document;
-  original.xml=original.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>');
+  original.xml=original.xml.replace(/(<time\b[^>]*>)[\s\S]*?<\/time>/u,'$1<senza-misura/></time>');
   const partId=inspectScoreDocument(original).parts[0]!.id,command={...insert,partId,beforeMeasureIndex:0,durationBeats:'1/3'},editor=await createScoreEditor(original);
   const result=(await editor.apply([command,command,command],0)).document;
   assert.equal(clipBacking(result).sources[0]!.startTime,1);assert.equal(clipBacking(result).sources[0]!.duration,1);
@@ -372,7 +372,8 @@ test('native staff meters restore only changed scope and reuse authored successo
     const result=(await (await createScoreEditor(importScoreDocument(xml))).apply([{...insert,staff:2,count:2}],0)).document,index=indexMusicXml(parseMusicXml(result.xml));
     const generated=declarations(result.xml).filter(value=>value.at!=='0');
     assert.deepEqual(generated.map(value=>[value.at,value.name,value.staff]),[['4','time','1'],['12','time','1']]);
-    assert.equal(generated[1]!.id,authored?'authored-next':null);
+    if (authored) assert.equal(generated[1]!.id,'authored-next');
+    else assert.ok(generated[1]!.id && !['upper-time','lower-time'].includes(generated[1]!.id));
     assert.deepEqual([1,2].map(staff=>completeMeterDuration(measureDeclarations(index.measures,3,true).time(staff))!.toFraction()),[authored?'5':'3','4']);
   }
 });

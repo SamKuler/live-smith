@@ -22,10 +22,12 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
       const attributes = entry.node as Element;
       if (attributes.localName !== 'attributes' || attributes.namespaceURI !== measure.element.namespaceURI) continue;
       for (const element of childElements(attributes)) {
+        if (element.namespaceURI !== attributes.namespaceURI) continue;
         const name = element.localName!;
+        if (name === 'clef' && element.getAttribute('additional') === 'yes') continue;
         if (name === 'staves') { staves = Number(element.textContent); values.set(name,element); }
         else if (['key','time','clef','transpose','staff-details'].includes(name)) {
-          const scope = element.getAttribute('number') ?? (['clef','staff-details'].includes(name) ? '1' : '0');
+          const scope = String(Number(element.getAttribute('number') ?? (['clef','staff-details'].includes(name) ? 1 : 0)));
           if (scope === '0') for (const key of values.keys()) if (key.startsWith(`${name}:`)) values.delete(key);
           const key=`${name}:${scope}`,prior=values.get(key);
           values.set(key,name==='staff-details'&&prior?mergeStaffDetails(prior,element):element);
