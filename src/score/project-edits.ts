@@ -1,3 +1,5 @@
+import { cloneJsonValue } from '../model/json-clone.js';
+import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { rational } from './rhythm-time.js';
 import { matchesDeclarationPosition } from './declaration-index.js';
 import { isDeclarationEdit } from './declaration-edit.js';
@@ -35,6 +37,9 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
     case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
+    case 'set-time-signature':
+      if(edit.scope==='score')throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
+      return { ...declarationPosition(edit), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
     case 'set-clef': case 'set-key-signature': return { ...declarationPosition(edit), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
     case 'delete-declaration': return { ...edit, declarationId:local(edit.declarationId) };
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:declarationPosition(edit.position) };
@@ -166,6 +171,12 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       occurrences.add(visitKey(node)); properties.set(key, { occurrences, value });
     }
   }
+  function meterPosition<T extends {partId:string;measureIndex:number;offset:string}>(sourceId:string,position:T):T {
+    const clock=projection.sourceClock(sourceId), bar=clock.measureMap.get(measureKey(position.partId,position.measureIndex))!;
+    if(!bar.span.equals(position.offset) && position.offset!=='0')return position;
+    const at=clock.start(bar).add(position.offset), location=clock.locate(position.partId,at);
+    return location.kind==='measure' ? {...position,measureIndex:location.measure.measureIndex,offset:location.offset.toFraction()} : position;
+  }
   function declarationSlot(kind: string, p: ScoreDeclarationPosition): string {
     return JSON.stringify([kind,p.partId,p.measureIndex,p.offset,p.staff]);
   }
@@ -182,15 +193,26 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
         assign(primary,declarationSlot(byId.view.kind,command.position),[['occupant',declarationKey]]);
       }
     } else {
-      const position = { partId:command.partId, staff:command.staff, measureIndex:command.measureIndex ?? 0, offset:command.offset ?? '0' };
-      const kind = command.type === 'set-clef' ? 'clef' : 'key-signature', slot = declarationSlot(kind,position);
-      const existing = byId ?? declarations.findLast(d => matchesDeclarationPosition(d.view,kind,position));
+      const position = { partId:command.partId, staff:command.type === 'set-time-signature' ? null : command.staff, measureIndex:command.measureIndex ?? 0, offset:command.offset ?? '0' };
+      const kind = command.type === 'set-time-signature' ? 'time-signature' : command.type === 'set-clef' ? 'clef' : 'key-signature', slot = declarationSlot(kind,position);
+      let existing=byId;
+      if(!existing && command.declarationId)throw new ScoreError('invalid-edit','Choose a declaration in the current score.');
+      if(!existing && kind==='time-signature') {
+        const clock=projection.sourceClock(primary.sourceId);
+        const beat=(p:ScoreDeclarationPosition)=>clock.start(clock.measureMap.get(measureKey(p.partId,p.measureIndex))!).add(p.offset);
+        const at=beat(position);
+        existing=declarations.findLast(d=>d.view.kind===kind && d.view.staff===null && d.view.partId===position.partId && beat(d.view).equals(at));
+      } else existing??=declarations.findLast(d=>matchesDeclarationPosition(d.view,kind,position));
       declarationKey = existing?.view.id ?? slot;
       if (!existing) assign(primary,slot,[['occupant',declarationKey]]);
       assign(primary,declarationKey,[['present',true],['position',position]]);
       if (command.type === 'set-clef') {
         assign(primary,declarationKey,[['clef',command.clef]]);
         if (command.octaveChange !== undefined) assign(primary,declarationKey,[['octaveChange',command.octaveChange]]);
+      } else if (command.type === 'set-time-signature') {
+        assign(primary,declarationKey,[['groups',command.groups]]);
+        if(command.pickup!==undefined)assign(primary,declarationKey,[['pickup',command.pickup]]);
+        if(command.symbol!==undefined)assign(primary,declarationKey,[['symbol',command.symbol]]);
       } else assign(primary,declarationKey,[['fifths',command.fifths],['mode',command.mode]]);
     }
     return declarationKey;
@@ -201,7 +223,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     const refs: ProjectNode[] = [];
     const anchor = edit.type === 'transform-events' ? projection.resolve(edit.anchorNoteId) : edit.type === 'split-event' ? projection.resolve(edit.noteId) : undefined;
     const written = edit.type === 'transform-events' ? { ...edit, target: projection.writtenTarget(edit.target) } : edit;
-    const command = localEdit(written, (id, occurrence, traversal) => {
+    const routed = localEdit(written, (id, occurrence, traversal) => {
       const resolved = projection.resolve(id, occurrence ?? refs[0]?.occurrenceId);
       const node = traversal === undefined ? resolved : { ...resolved, traversal };
       if (refs.length && (refs[0]!.occurrenceId !== node.occurrenceId || refs[0]!.traversal!==undefined && node.traversal!==undefined && refs[0]!.traversal!==node.traversal)) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
@@ -210,14 +232,18 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       refs.push(node); return node.localId;
     }, projection.measures, anchor);
     const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
+    let command=routed;
+    if(routed.type==='set-time-signature')command=meterPosition(primary.sourceId,routed);
+    else if(routed.type==='move-declaration' && projection.sourceDeclarations(primary.sourceId).some(d=>d.view.id===routed.declarationId && d.view.kind==='time-signature'))
+      command={...routed,position:meterPosition(primary.sourceId,routed.position)};
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
     const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
-    const targets = refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
     const declarationKey = isDeclarationEdit(command) ? claimDeclaration(command, primary) : undefined;
+    const targets = command.type==='set-time-signature' ? [declarationKey!] : refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
     const fields = assignedFields(command, primary);
     if (fields) assign(primary, targets[0]!, fields);
-    let value: unknown = command;
+    let value: unknown = command.type==='set-time-signature' ? {...command,declarationId:declarationKey} : command;
     if (sustained && 'noteId' in command) value = { ...command, noteId: targets[0]! };
     if (command.type === 'add-chord-note' && primary.pitchContext) {
       value = { noteId: targets[0], input: command.input, sounding: noteInputSoundingPitch(primary.pitchContext, command.input) };
@@ -275,4 +301,25 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
     if (tupletSelection) selection.clear();
   }
   return { selection: [...selection], ...(declarationSelection ? { declarationSelection } : {}), ...(cursor ? { cursor } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(tupletSelection ? { tupletSelection } : {}) };
+}
+
+
+/** Restore each source-space position of an admitted command after a preceding edit moved its barlines. */
+export function reanchorProjectEdit(edit:ScoreEdit, original:MeasureTimeline, current:MeasureTimeline):ScoreEdit {
+  const command=cloneJsonValue(edit);
+  function visit(value:unknown) {
+    if(!value || typeof value!=='object')return;
+    if('partId' in value && typeof value.partId==='string' && 'measureIndex' in value && typeof value.measureIndex==='number' &&
+       'offset' in value && typeof value.offset==='string') {
+      const bar=original.measureMap.get(measureKey(value.partId,value.measureIndex));
+      if(!bar)throw new ScoreError('invalid-edit','Choose an existing score measure.');
+      const offset=rational(value.offset), at=original.start(bar).add(offset);
+      const where=current.locate(value.partId,at,offset.equals(bar.span)?'end':'start');
+      if(where.kind!=='measure')throw new ScoreError('invalid-edit','Choose a declaration position within the measure.');
+      value.measureIndex=where.measure.measureIndex;value.offset=where.offset.toFraction();
+    }
+    for(const nested of Object.values(value))visit(nested);
+  }
+  visit(command);
+  return command;
 }

@@ -5,14 +5,36 @@ import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from '
 import { measureTimeline } from './measure-timeline.js';
 import { appendOrderedNoteChild, continuation, migrateEnd } from './score-xml-structure.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
-import { appendElement, child, childElements } from './xml.js';
+import { appendElement, child, childElements, childText, replaceText } from './xml.js';
 import { playbackPasses } from './global-controls.js';
-import { decimalText } from './rhythm-time.js';
+import { NOTE_VALUES, ScoreError } from './types.js';
+import { decimalText, durationBeats } from './rhythm-time.js';
 
 export interface MeasureSegment { noteId: string; originalId: string }
+function carriesEngraving(node:Element):boolean {
+  return node.attributes.length>0 || Array.from(node.childNodes).some(n=>
+    n.nodeType!==3 && n.nodeType!==4 || node.localName==='dot' && !!n.nodeValue?.trim());
+}
+
 function duration(note:Element,value:Fraction,divisions:Fraction) {
-  (child(note,'duration')??appendOrderedNoteChild(note,'duration')).textContent=decimalText(value.mul(divisions));
-  for(const name of ['type','dot'])for(const element of childElements(note,name))note.removeChild(element);
+  replaceText(child(note,'duration')??appendOrderedNoteChild(note,'duration'),decimalText(value.mul(divisions)));
+  const type=child(note,'type'), dots=childElements(note,'dot');
+  const decoratedDots=dots.filter(carriesEngraving);
+  if(type && carriesEngraving(type) || decoratedDots.length) {
+    const tm=child(note,'time-modification');
+    const written=tm ? value.mul(childText(tm,'actual-notes')!).div(childText(tm,'normal-notes')!) : value;
+    const spelling=NOTE_VALUES.flatMap(value=>[0,1,2,3].map(dots=>({value,dots})))
+      .find(candidate=>durationBeats(candidate).equals(written));
+    if(!spelling || decoratedDots.length>spelling.dots)
+      throw new ScoreError('invalid-edit','The split cannot retain the imported note engraving.');
+    replaceText(type??appendOrderedNoteChild(note,'type'),spelling.value);
+    const ordinary=dots.filter(dot=>!decoratedDots.includes(dot));
+    for(const extra of ordinary.slice(spelling.dots-decoratedDots.length))note.removeChild(extra);
+    for(let i=dots.length;i<spelling.dots;i++)appendOrderedNoteChild(note,'dot');
+  } else {
+    if(type)note.removeChild(type);
+    for(const dot of dots)note.removeChild(dot);
+  }
   child(note,'rest')?.removeAttribute('measure');
 }
 function connect(left:Element,right:Element) {
@@ -25,15 +47,17 @@ function connect(left:Element,right:Element) {
 }
 
 /** Split a bar at ordered local boundaries, retaining source and continuation identities. */
-export function splitMeasureAtCuts(newId:()=>string,document:Document,measure:IndexedScoreMeasure,cuts:readonly Fraction[],notes:Map<Element,IndexedScoreNote>,next:IndexedScoreMeasure|undefined,aligned=false,labels?:Set<string|null>):MeasureSegment[] {
+export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Document,measure:IndexedScoreMeasure,cuts:readonly Fraction[],notes:Map<Element,IndexedScoreNote>,next:IndexedScoreMeasure|undefined,aligned=false,labels?:Set<string|null>):MeasureSegment[] {
   if(next)restoreInheritedDivisions(next);
   const divisions=measureDivisions(measure,cuts);normalizeMeasureDivisions(measure,divisions);
   const body=measure.element.parentNode as Element, targets:Element[]=[measure.element], offsets=[new Fraction(0),...cuts], segments:MeasureSegment[]=[];
-  const used=labels??new Set(childElements(body,'measure').map(value=>value.getAttribute('number'))); let base=measure.element.getAttribute('number')!;
+  const used=labels??new Set(childElements(body,'measure').map(value=>value.getAttribute('number'))); const base=measure.element.getAttribute('number')!;
+  let suffix=1;
   for(const _cut of cuts) {
-    let i=1;while(used.has(`${base}.${i}`))i++;base=`${base}.${i}`;used.add(base);
+    while(used.has(`${base}.${suffix}`))suffix++;
+    const label=`${base}.${suffix++}`;used.add(label);
     const right=document.createElementNS(measure.element.namespaceURI,measure.element.tagName); body.insertBefore(right,targets.at(-1)!.nextSibling);
-    right.setAttribute('number',base);if(!aligned)right.setAttribute('non-controlling','yes');setInitialDivisions(right,divisions);targets.push(right);
+    right.setAttribute('number',label);if(!aligned)right.setAttribute('non-controlling','yes');setInitialDivisions(right,divisions);targets.push(right);
   }
   const retained=[...measure.entries],retainedNodes=new Set(retained.map(entry=>entry.node));
   const added=childElements(measure.element).filter(node=>!retainedNodes.has(node));
@@ -43,21 +67,38 @@ export function splitMeasureAtCuts(newId:()=>string,document:Document,measure:In
   function sideFor(at:Fraction) { let left=0,right=cuts.length;while(left<right){const mid=(left+right)>>>1;if(cuts[mid]!.compare(at)<=0)left=mid+1;else right=mid;}return left; }
   function emit(node:Node,at:Fraction,side:number,span=new Fraction(0),chord=false) {
     const target=targets[side]!,local=at.sub(offsets[side]!);
-    const isNote=node.nodeType===1&&(node as Element).localName==='note',joined=isNote&&chord&&lastNotes[side]?.equals(local);
+    const isNote=node.nodeType===1&&(node as Element).namespaceURI===measure.element.namespaceURI && (node as Element).localName==='note',joined=isNote&&chord&&lastNotes[side]?.equals(local);
     if(!joined)movement(target,null,cursors[side]!,local,divisions);
     if(isNote) {const element=node as Element;for(const mark of childElements(element,'chord'))element.removeChild(mark);if(joined)appendOrderedNoteChild(element,'chord');lastNotes[side]=local;}
     target.appendChild(node);if(!joined)cursors[side]=local.add(span);
   }
   for(const entry of retained) {
-    const node=entry.node,element=node.nodeType===1?node as Element:undefined,name=element?.localName;
-    if(element&&['backup','forward'].includes(name!))continue;
+    const node=entry.node,element=node.nodeType===1?node as Element:undefined,name=element?.namespaceURI===measure.element.namespaceURI?element?.localName:undefined;
+    if(element && (name==='backup' || name==='forward')) {
+      // Plain movements are regenerated by emit. Keep attributed movements and voice/staff or vendor payloads.
+      const field=child(element,'duration')!;
+      if(element.attributes.length || childElements(element).length>1 || field.attributes.length || childElements(field).length) {
+        const min=entry.before.compare(entry.after)<0?entry.before:entry.after,max=min===entry.before?entry.after:entry.before;
+        const edges=[min,...cuts.filter(c=>c.compare(min)>0 && c.compare(max)<0),max];
+        if(name==='backup')edges.reverse();
+        for(let i=1;i<edges.length;i++) {
+          const from=edges[i-1]!,to=edges[i]!,movementNode=i===1?element:document.createElement(name);
+          if(i>1)for(const label of ['voice','staff']) {const value=child(element,label);if(value)appendElement(movementNode,label,value.textContent??'');}
+          const units=child(movementNode,'duration')??appendElement(movementNode,'duration');
+          if(i>1 && movementNode.firstChild!==units)movementNode.insertBefore(units,movementNode.firstChild);
+          replaceText(units,decimalText(to.sub(from).abs().mul(divisions)));
+          emit(movementNode,from,sideFor(name==='backup'?to:from),to.sub(from));
+        }
+      }
+      continue;
+    }
     const note=element?notes.get(element):undefined;
     if(note) {
       const at=new Fraction(note.view.at).sub(measure.start),end=at.add(note.view.duration), first=sideFor(at);
       let current=element!,cursor=at,side=first;
       while(!note.view.grace&&side<cuts.length&&end.compare(cuts[side]!)>0) {
-        const boundary=cuts[side]!,tail=continuation(current,newId);
-        for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
+        const boundary=cuts[side]!,tail=continuation(current,()=>newId(current));
+        for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato','print-object','print-spacing'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
         migrateEnd(current,tail);connect(current,tail);duration(current,boundary.sub(cursor),divisions);duration(tail,end.sub(boundary),divisions);
         emit(current,cursor,side,boundary.sub(cursor),note.view.chord);
         segments.push({noteId:tail.getAttribute('id')!,originalId:current.getAttribute('id')!});current=tail;cursor=boundary;side++;
@@ -69,12 +110,13 @@ export function splitMeasureAtCuts(newId:()=>string,document:Document,measure:In
       if (offset && ['harmony','sound','direction'].includes(name!)) {
         const visual = notationPosition(element!,entry.before,divisions);
         const sound = name==='direction' ? child(element!,'sound') : undefined;
+        const listening = name==='direction' ? child(element!,'listening') : undefined;
         const pedal = name==='direction' && childElements(element!,'direction-type').some(type=>child(type,'pedal'));
         const played = sound || pedal ? performancePosition(sound ?? element!,entry.before,divisions,element!) : visual;
         // Prefer the timed position when moving the cursor preserves both visual and playback anchors.
-        if (visual.equals(played) && visual.compare(0)>=0 && visual.compare(measure.span)<=0) {
-          at = visual; offset.textContent = '0';
-          const inner = sound && child(sound,'offset'); if (inner) inner.textContent = '0';
+        if ((!listening || visual.equals(performancePosition(listening,entry.before,divisions,element!))) && visual.equals(played) && visual.compare(0)>=0 && visual.compare(measure.span)<=0) {
+          at = visual; replaceText(offset,'0');
+          for(const timed of [sound,listening]) {const inner=timed && child(timed,'offset');if(inner)replaceText(inner,'0');}
         }
       }
       const side=name==='barline'?(element!.getAttribute('location')==='left'?0:element!.getAttribute('location')==='middle'?sideFor(at):targets.length-1):sideFor(at);

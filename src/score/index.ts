@@ -1,4 +1,4 @@
-import { indexDeclarations, type IndexedDeclaration } from './declaration-index.js';
+import { readMeterGroups, indexDeclarations, type IndexedDeclaration } from './declaration-index.js';
 import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
 import { primaryTime } from './measure-declarations.js';
@@ -152,11 +152,8 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
             const beats = childText(time, 'beats');
             if (child(time, 'senza-misura')) { meter = null; meterGroups = null; }
             else if (beats !== undefined) {
-              const fields = childElements(time), groups: ScoreMeter[] = [];
-              for (let n = 0; n < fields.length; n++) if (fields[n]!.localName === 'beats') {
-                const beatType = integer(fields[n + 1]?.textContent ?? undefined, 4, 'meter denominator');
-                for (const count of (fields[n]!.textContent ?? '').split('+')) groups.push({ beats: integer(count, 4, 'meter'), beatType });
-              }
+              const groups=readMeterGroups(time);
+              if(!groups)throw new ScoreError('invalid-musicxml','MusicXML contains an invalid time signature.');
               meterGroups = groups;
               const denominator = groups.reduce((value, group) => value.lcm(group.beatType), new Fraction(1));
               meter = { beats: groups.reduce((sum, group) => sum.add(denominator.div(group.beatType).mul(group.beats)), new Fraction(0)).valueOf(), beatType: denominator.valueOf() };

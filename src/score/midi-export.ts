@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { playbackFine } from './playback-fine.js';
 import { isSoundingPlaybackNote, playbackNoteContext, resolvePlaybackNote, playbackDynamics as percent, type PlaybackNoteContext } from './playback-note.js';
 import { indexPlaybackTies, tieNumber } from './ties.js';
@@ -184,7 +185,7 @@ async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybac
     }
     instruments.set(id, values);
   }
-  const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' ? index.view.parts[0]?.id : undefined);
+  const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined);
   if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   const clock = measureTimeline(index);
   for (const event of events) {
@@ -202,7 +203,23 @@ export async function preparePlaybackMaps(document: ScoreDocument, index: Return
   const clock=measureTimeline(index);
   const itinerary = await derivePlaybackItinerary(clock, signal);
   let maps = events.filter(value => value.event?.type === 'setTempo' || value.event?.type === 'timeSignature');
-  if (mixed && document.version === 2 && document.meterProjections?.length) {
+  if(document.version===2 && document.meterPlayback) {
+    const primary=index.view.parts[0]!.id;
+    const route=document.defaults.find(d=>d.partId===primary), group=document.groups.find(g=>g.id===route?.groupId);
+    if(group?.kind==='midi' && !group.routing) {
+      const native=group.parts.find(p=>p.partId===primary)?.trackId, tracks=group.performance.tracks;
+      const hasMeter=(t:typeof tracks[number])=>t.events.some(e=>e.kind==='meta' && e.metaType===0x58);
+      const preferred=tracks.find(t=>t.id===native && hasMeter(t))??tracks.find(hasMeter);
+      const meters=new Map<string,Buffer>();
+      for(const track of new Set([tracks[0],preferred]))for(const event of track?.events??[])if(event.kind==='meta' && event.metaType===0x58)
+        meters.set(new Fraction(event.tick,group.performance.ticksPerQuarterNote).toFraction(),Buffer.from(event.dataBase64,'base64'));
+      for(const map of maps)if(map.event?.type==='timeSignature') {
+        const raw=meters.get(map.at.toFraction());
+        if(raw?.length===4)map.event={...map.event,metronome:raw[2]!,thirtyseconds:raw[3]!};
+      }
+    }
+  }
+  if (mixed && document.version === 2 && !document.meterPlayback && document.meterProjections?.length) {
     const current = projectedMeterMaps(document.xml);
     const signature = (value: { at: string; numerator: number; denominator: number }) => JSON.stringify([value.at,value.numerator,value.denominator]);
     const projected = new Map(document.meterProjections.map(projection => {

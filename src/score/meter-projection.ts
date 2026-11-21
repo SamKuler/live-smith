@@ -1,27 +1,34 @@
+import { readMeterGroups } from './declaration-index.js';
 import Fraction from 'fraction.js';
 import { primaryTime } from './measure-declarations.js';
 import type { Element } from '@xmldom/xmldom';
 import type { MidiEvent } from 'midi-file';
 import { indexMusicXml } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
-import { child, childElements, parseMusicXml } from './xml.js';
+import type { ScoreMeter } from './types.js';
+import { child, parseMusicXml } from './xml.js';
 
 export interface MeterChange { at: string; numerator: number; denominator: number }
+
+/** Preserve the written denominator when possible, reducing an oversized SMF numerator exactly. */
+export function midiMeter(groups: readonly ScoreMeter[]): { numerator:number; denominator:number } | undefined {
+  const unit=groups.reduce((bottom,group)=>bottom.lcm(group.beatType),new Fraction(1));
+  const count=groups.reduce((top,group)=>top.add(unit.div(group.beatType).mul(group.beats)),new Fraction(0));
+  let numerator=count.n, denominator=unit.n;
+  while ((numerator>255n || denominator>128n) && numerator%2n===0n && denominator%2n===0n) {
+    numerator/=2n;
+    denominator/=2n;
+  }
+  if(numerator>255n || denominator>128n || (denominator & (denominator-1n))!==0n)return undefined;
+  return {numerator:Number(numerator),denominator:Number(denominator)};
+}
 
 /** The common MusicXML-to-SMF meter interpretation used by export and projection baselines. */
 export function scoreMeterEvent(time: Element): MidiEvent | undefined {
   if (child(time, 'senza-misura')) return undefined;
-  const fields = childElements(time), groups: { beats: Fraction; denominator: Fraction }[] = [];
-  for (let i = 0; i < fields.length; i++) if (fields[i]!.localName === 'beats') {
-    if (fields[i + 1]?.localName !== 'beat-type') throw new Error('Unsupported score meter.');
-    groups.push({ beats: (fields[i]!.textContent ?? '').split('+').reduce((sum, value) => sum.add(value), new Fraction(0)), denominator: new Fraction(fields[i + 1]!.textContent!) });
-  }
-  if (!groups.length) throw new Error('Unsupported score meter.');
-  const denominator = groups.reduce((value, group) => value.lcm(group.denominator), new Fraction(1));
-  const numerator = groups.reduce((value, group) => value.add(group.beats.mul(denominator).div(group.denominator)), new Fraction(0)).valueOf();
-  const bottom = denominator.valueOf();
-  if (!Number.isSafeInteger(bottom) || bottom < 1 || bottom > 128 || (bottom & (bottom - 1)) !== 0 || !Number.isSafeInteger(numerator) || numerator < 1 || numerator > 255) throw new Error('Unsupported score meter.');
-  return { type: 'timeSignature', deltaTime: 0, numerator, denominator: bottom, metronome: 24, thirtyseconds: 8 };
+  const groups=readMeterGroups(time), meter=groups && midiMeter(groups);
+  if(!meter)throw new Error('Unsupported score meter.');
+  return { type: 'timeSignature', deltaTime: 0, ...meter, metronome: 24, thirtyseconds: 8 };
 }
 
 /** Undefined means the score's meter could not be represented by the MIDI map. */

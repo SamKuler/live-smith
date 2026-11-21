@@ -285,7 +285,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
+  return { view, sources, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
       const ids = displays.get(occurrence);
       const common = ids?.get(id);
       const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));

@@ -1,3 +1,4 @@
+import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import type { IndexedScoreMeasure } from './index.js';
@@ -122,9 +123,5 @@ export function insertedMeasureDeclarations(measures:readonly IndexedScoreMeasur
 
 export function completeMeterDuration(time: Element | undefined): Fraction | undefined {
   if (!time || child(time,'senza-misura')) return undefined;
-  const fields = childElements(time); let duration = new Fraction(0);
-  for (let i=0;i<fields.length;i++) if (fields[i]!.localName === 'beats') {
-    for (const beats of (fields[i]!.textContent ?? '').split('+')) duration = duration.add(new Fraction(beats).mul(4).div(fields[i+1]!.textContent!));
-  }
-  return duration;
+  return readMeterGroups(time)?.reduce((sum,g)=>sum.add(new Fraction(g.beats*4,g.beatType)),new Fraction(0));
 }

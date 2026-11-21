@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import { clipNumberFraction, clipRational, clipExtent, clipExtentNumber } from './clip-time.js';
 import type { Element } from '@xmldom/xmldom';
-import { indexMusicXml } from './index.js';
+import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
 import { splitMeasureAtCuts } from './measure-structure.js';
 import { midiNotationInputs } from './midi.js';
@@ -9,7 +9,7 @@ import { completeScorePages } from './projection/complete.js';
 import { editableScoreMusicXml } from './projection/musicxml.js';
 import type { StaffScoreGrid } from './projection/score.js';
 import type { ScoreDocumentV2 } from './types.js';
-import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
 
 interface PlacedSourceNotation { xml: string; authoredRestTail: boolean }
 const cache = new WeakMap<ScoreDocumentV2, PlacedSourceNotation>();
@@ -51,25 +51,46 @@ function measureSourceTail(score: ScoreDocumentV2): PlacedSourceNotation {
   const pads = new Set<string>();
   for (const {partId, projectionPart, notes: notesInLane, ...timing} of lanes) {
     if (!partId) return complete;
-    const measures = index.measures.filter(m=>m.partId===partId), last = measures.at(-1)!;
-    if (clock.start(last).compare(end)>0) return { ...complete, authoredRestTail: true };
-    const notes = [...index.notes.values()].filter(n=>n.view.partId===partId && n.view.measureIndex===last.measureIndex);
-    const candidates = notes.filter(n=>n.view.kind==='rest' && clock.at(last,new Fraction(n.view.at)).add(n.view.duration).compare(end)>0);
-    if (!candidates.length) continue;
-    const data = { notes:notesInLane, durationBeats:group.kind==='clip' ? clipExtentNumber(end) : end.valueOf(), ...timing };
-    // Legacy MIDI documents retain the projected note IDs and the original performance, including the selected grid's actual geometry.
+    const candidates=new Map<string,IndexedScoreNote[]>();
+    for(const note of index.notes.values()) if(note.view.partId===partId && note.view.kind==='rest') {
+      // Bar splits retain the importer's rest identity so padding can be verified across any number of written bars.
+      const original=note.view.id.replace(/-ls-rebar-[a-f0-9-]{36}$/u,'');
+      const family=candidates.get(original)??[];
+      family.push(note);candidates.set(original,family);
+    }
+    for(const [id,family] of candidates) {
+      if(!family.some(n=>{
+        const m=clock.measureMap.get(JSON.stringify([partId,n.view.measureIndex]))!;
+        return clock.at(m,new Fraction(n.view.at)).add(n.view.duration).compare(end)>0;
+      }))candidates.delete(id);
+    }
+    if(!candidates.size)continue;
+    const baseline=score.meterProjections?.find(p=>p.partId===partId)?.changes[0];
+    const clipTiming=group.kind==='clip' && baseline && baseline.at==='0' ? {notationTiming:{ticksPerQuarterNote:1,timeSignatures:[
+      {tick:0,sourceTrackIndex:0,numerator:baseline.numerator,denominatorPower:Math.log2(baseline.denominator)}]}} : {};
+    const data = { notes:notesInLane, durationBeats:group.kind==='clip' ? clipExtentNumber(end) : end.valueOf(), ...timing, ...clipTiming };
     for (const grid of ['auto','1/16','1/32','triplet'] as StaffScoreGrid[]) {
       try {
         const pages = [...completeScorePages(data,{grid,view:'staff'})], first=pages[0]!;
         const projection = editableScoreMusicXml({...first,measures:pages.flatMap(page=>page.measures)},{
           title:'',partId:projectionPart,partName:'',sourceIds:notesInLane.map(n=>n.id)});
         const expected = indexMusicXml(parseMusicXml(projection.xml));
-        for (const note of candidates) {
-          const native = expected.notes.get(note.view.id);
-          if (native && native.view.at===note.view.at && native.element.isEqualNode(note.element)) pads.add(note.view.id);
+        for (const [id,family] of candidates) {
+          const native=expected.notes.get(id);
+          if(!native || native.view.kind!=='rest')continue;
+          if(family.length===1 && native.view.at===family[0]!.view.at && native.element.isEqualNode(family[0]!.element)) {
+            pads.add(id); continue;
+          }
+          if(!score.meterPlayback)continue;
+          let at=new Fraction(native.view.at);
+          const valid=family.every(n=>{
+            if(!at.equals(n.view.at) || !sameRest(n.element,native.element))return false;
+            at=at.add(n.view.duration);return true;
+          });
+          if(valid && at.equals(new Fraction(native.view.at).add(native.view.duration)))for(const n of family)pads.add(n.view.id);
         }
-        if (candidates.every(n=>pads.has(n.view.id))) break;
-      } catch { /* A backing can have edits that differ from its original display resolution. */ }
+        if ([...candidates.keys()].every(id=>pads.has(id))) break;
+      } catch { /* Source edits can differ from the original display resolution. */ }
     }
   }
   let writtenEnd = end;
@@ -81,25 +102,41 @@ function measureSourceTail(score: ScoreDocumentV2): PlacedSourceNotation {
   }
   if (!pads.size || writtenEnd.compare(clock.scoreEnd) >= 0) return complete;
   for (const part of index.view.parts) {
-    const last = index.measures.filter(m=>m.partId===part.id).at(-1)!, cut = writtenEnd.sub(clock.start(last));
-    if (cut.compare(last.span)>=0) continue;
-    // Author directions, navigation, meter changes and explicit cursor space carry their own written extent.
-    for(const entry of last.entries) if(entry.node.nodeType===1) {
-      const node=entry.node as Element;
-      if (!['note','backup'].includes(node.localName!) && !(node.localName==='attributes' && entry.before.equals(0)) &&
-          (entry.before.compare(cut)>=0 || entry.after.compare(cut)>0)) return complete;
+    const bars=index.measures.filter(m=>m.partId===part.id);
+    for(const bar of bars.filter(m=>clock.start(m).add(m.span).compare(writtenEnd)>0)) {
+      const cut=writtenEnd.sub(clock.start(bar));
+      for(const entry of bar.entries) if(entry.node.nodeType===1) {
+        const node=entry.node as Element;
+        if(node.namespaceURI===bar.element.namespaceURI && (['note','backup'].includes(node.localName!) ||
+          node.localName==='attributes' && (entry.before.equals(0) && cut.compare(0)>=0 || childElements(node).every(v=>v.localName==='divisions')))) continue;
+        if(entry.before.compare(cut)>=0 || entry.after.compare(cut)>0)return complete;
+      }
+      if(cut.compare(0)>0) {
+        const notes = new Map([...index.notes.values()].map(n=>[n.element,n]));
+        splitMeasureAtCuts(()=> 'ls-discarded-tail', xml,bar,[cut],notes,undefined);
+        bar.element.parentNode!.removeChild(bar.element.nextSibling!);
+        bar.element.setAttribute('implicit','yes');
+      } else if(bar.measureIndex>0)bar.element.parentNode!.removeChild(bar.element);
+      else {
+        for(const element of childElements(bar.element))if(element.localName!=='attributes')bar.element.removeChild(element);
+        const attrs=child(bar.element,'attributes');
+        if(attrs) for(const time of childElements(attrs,'time')){while(time.firstChild)time.removeChild(time.firstChild);appendElement(time,'senza-misura');}
+        bar.element.setAttribute('implicit','yes');
+      }
     }
-    if (cut.compare(0)>0) {
-      const notes = new Map([...index.notes.values()].map(n=>[n.element,n]));
-      splitMeasureAtCuts(()=> 'ls-discarded-tail', xml,last,[cut],notes,undefined);
-      const discarded = last.element.nextSibling!;
-      last.element.parentNode!.removeChild(discarded);
-    } else {
-      for (const element of childElements(last.element)) if (element.localName!=='attributes') last.element.removeChild(element);
-      const attributes=child(last.element,'attributes');
-      if(attributes) for(const time of childElements(attributes,'time')) {while(time.firstChild)time.removeChild(time.firstChild);time.appendChild(xml.createElement('senza-misura'));}
-    }
-    last.element.setAttribute('implicit','yes');
   }
   return { ...complete, xml: serializeMusicXml(xml) };
+}
+
+
+/** Compare the musical payload after normalizing the fields rewritten by a rhythmic split. */
+function sameRest(actual:Element,expected:Element) {
+  function normalized(element:Element) {
+    const clone=element.cloneNode(true) as Element;
+    clone.removeAttribute('id');
+    child(clone,'rest')?.removeAttribute('measure');
+    for(const field of ['duration','type','dot'])for(const node of childElements(clone,field))clone.removeChild(node);
+    return clone;
+  }
+  return normalized(actual).isEqualNode(normalized(expected));
 }

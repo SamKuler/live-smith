@@ -1,0 +1,312 @@
+import { randomUUID } from 'node:crypto';
+import type { Document, Element } from '@xmldom/xmldom';
+import Fraction from 'fraction.js';
+import type { ScoreDeclarationEdit, ScoreDeclarationPosition, ScoreTimeEdit } from './declaration-types.js';
+import { attributesAt, placeDeclaration } from './declaration-edit.js';
+import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
+import { materializePartTime, splitMeasureAtCuts, type MeasureSegment } from './measure-structure.js';
+import { midiMeter } from './meter-projection.js';
+import { measureTimeline } from './measure-timeline.js';
+import { rational } from './rhythm-time.js';
+import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
+import { ScoreError, type ScoreMeter } from './types.js';
+import { appendElement, child, childElements, replaceText } from './xml.js';
+
+type Index = ReturnType<typeof indexMusicXml>;
+type MeterEdit = Extract<
+  ScoreDeclarationEdit,
+  { type: 'set-time-signature' | 'move-declaration' | 'delete-declaration' }
+>;
+const zero = new Fraction(0);
+const newId = (source?: Element) =>
+  source && child(source, 'rest')
+    ? source.getAttribute('id')!.replace(/-ls-rebar-[a-f0-9-]{36}$/u, '') + '-ls-rebar-' + randomUUID()
+    : 'ls-note-' + randomUUID();
+function fail(message: string): never {
+  throw new ScoreError('invalid-edit', message);
+}
+const length = (groups: ScoreMeter[]) =>
+  groups.reduce((sum, g) => sum.add(new Fraction(g.beats * 4, g.beatType)), zero);
+
+function writeMeter(node: Element, edit: ScoreTimeEdit) {
+  const symbol = edit.symbol ?? node.getAttribute('symbol');
+  const conventional = (beats: number, unit: number) =>
+    edit.groups.length === 1 && edit.groups[0]!.beats === beats && edit.groups[0]!.beatType === unit;
+  if ((symbol === 'common' && !conventional(4, 4)) || (symbol === 'cut' && !conventional(2, 2))) {
+    if (edit.symbol) fail('Choose 4/4 for common time or 2/2 for cut time.');
+    node.removeAttribute('symbol');
+  } else if (edit.symbol) node.setAttribute('symbol', edit.symbol);
+  const pairs: { beats: number[]; unit: number }[] = [];
+  for (const group of edit.groups) {
+    const last = pairs.at(-1);
+    if (last?.unit === group.beatType) last.beats.push(group.beats);
+    else pairs.push({ beats: [group.beats], unit: group.beatType });
+  }
+  const fields = childElements(node).filter(
+    (el) => el.namespaceURI === node.namespaceURI && ['beats', 'beat-type'].includes(el.localName!)
+  );
+  const after = fields.at(-1)?.nextSibling ?? null;
+  for (const [i, pair] of pairs.entries())
+    for (const [j, name, value] of [
+      [0, 'beats', pair.beats.join('+')],
+      [1, 'beat-type', String(pair.unit)],
+    ] as const) {
+      const old = fields[2 * i + j],
+        field = old ?? appendElement(node, name);
+      if (!old) node.insertBefore(field, after);
+      replaceText(field, value);
+    }
+  for (const extra of fields.slice(2 * pairs.length)) {
+    if (extra.attributes.length || childElements(extra).length) fail('This meter group carries additional notation.');
+    node.removeChild(extra);
+  }
+}
+
+/** A concatenated stream must end at its actual bar extent, including implicit empty bars and rewound voices. */
+function closeStream(measure: IndexedScoreMeasure, next: IndexedScoreMeasure | undefined) {
+  const last = measure.entries.at(-1),
+    cursor = last?.after ?? zero;
+  if (cursor.equals(measure.span)) return;
+  const divisions = measureDivisions(measure, []);
+  if (next) restoreInheritedDivisions(next);
+  normalizeMeasureDivisions(measure, divisions);
+  const right = childElements(measure.element, 'barline').find(
+    (b) => (b.getAttribute('location') ?? 'right') === 'right'
+  );
+  movement(measure.element, right ?? null, cursor, measure.span, divisions);
+}
+
+function timed(index: Index, partId: string) {
+  const bars = index.measures.filter((m) => m.partId === partId);
+  return index.declarations
+    .filter((d) => d.view.kind === 'time-signature' && d.view.partId === partId)
+    .map((d) => ({ ...d, at: bars[d.view.measureIndex]!.start.add(d.view.offset) }));
+}
+
+function rebar(
+  document: Document,
+  index: Index,
+  partId: string,
+  start: Fraction,
+  end: Fraction,
+  pickup: Fraction | undefined
+): MeasureSegment[] {
+  const bars = index.measures.filter((m) => m.partId === partId);
+  const times = timed(index, partId);
+  const changes = new Map<string, ScoreMeter[]>();
+  const active = times.filter((d) => d.at.compare(start) <= 0);
+  const initial = active.findLast((d) => d.view.staff === null);
+  if (active.some((d) => d.view.staff !== null && (!initial || d.at.compare(initial.at) >= 0)))
+    fail('This staff-specific meter requires its original notation.');
+  if (initial && !initial.view.value) fail('This imported meter requires its original notation.');
+  changes.set(
+    start.toFraction(),
+    initial?.view.kind === 'time-signature' && initial.view.value
+      ? initial.view.value.groups
+      : [{ beats: 4, beatType: 4 }]
+  );
+  for (const d of times.filter((d) => d.at.compare(start) > 0 && d.at.compare(end) < 0)) {
+    if (d.view.staff !== null || d.view.kind !== 'time-signature' || !d.view.value)
+      return fail('This imported meter requires its original notation.');
+    changes.set(d.at.toFraction(), d.view.value.groups);
+  }
+  // Bar-attached navigation, layout and opaque measure attributes retain their original boundary.
+  const fixed = new Set<string>([...changes.keys(), end.toFraction()]);
+  for (const m of bars) {
+    if (m.start.compare(end) >= 0 || m.start.add(m.span).compare(start) <= 0) continue;
+    if (
+      m.span.equals(0) ||
+      Array.from(m.element.attributes).some((a) => !['number', 'non-controlling', 'implicit'].includes(a.name)) ||
+      child(m.element, 'print')
+    )
+      fixed.add(m.start.toFraction());
+    for (const b of childElements(m.element, 'barline')) {
+      if (b.getAttribute('location') !== 'middle')
+        fixed.add((b.getAttribute('location') === 'left' ? m.start : m.start.add(m.span)).toFraction());
+    }
+  }
+  const anchors = [...fixed]
+    .map((s) => new Fraction(s))
+    .filter((at) => at.compare(start) >= 0 && at.compare(end) <= 0)
+    .sort((a, b) => a.compare(b));
+  if(pickup && anchors[1] && anchors[1].sub(start).compare(pickup)<0)
+    fail('Choose a pickup within the first fixed bar boundary.');
+  const boundaries: Fraction[] = [];
+  let span = length(changes.get(start.toFraction())!);
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const from = anchors[i]!,
+      to = anchors[i + 1]!,
+      change = changes.get(from.toFraction());
+    if (change) span = length(change);
+    for (let at = from; at.compare(to) < 0; at = at.add(at.equals(start) && pickup ? pickup : span)) {
+      if (boundaries.length >= 4096) fail('The meter exceeds the rhythm editing budget.');
+      boundaries.push(at);
+    }
+  }
+  boundaries.push(end);
+  const keep = new Set(boundaries.map((at) => at.toFraction())),
+    segments: MeasureSegment[] = [];
+  const notes = new Map([...index.notes.values()].map((n) => [n.element, n]));
+  const used = new Set(bars.map((m) => m.element.getAttribute('number')));
+  let target: Element | undefined,
+    edge = 0;
+  for (const [i, m] of bars.entries()) {
+    const stop = m.start.add(m.span);
+    if (stop.compare(start) <= 0 || m.start.compare(end) >= 0) continue;
+    while (edge < boundaries.length && boundaries[edge]!.compare(m.start) <= 0) edge++;
+    const cuts: Fraction[] = [];
+    while (edge < boundaries.length && boundaries[edge]!.compare(stop) < 0) cuts.push(boundaries[edge++]!.sub(m.start));
+    if (cuts.length) segments.push(...splitMeasureAtCuts(newId, document, m, cuts, notes, bars[i + 1], true, used));
+    else closeStream(m, bars[i + 1]);
+    let piece = m.element;
+    for (const offset of [zero, ...cuts]) {
+      const following = piece.nextSibling as Element | null;
+      const at = m.start.add(offset);
+      if (!target || keep.has(at.toFraction())) target = piece;
+      else {
+        // The second stream starts with the divisions its durations were written in.
+        if (offset.equals(0) && !cuts.length) restoreInheritedDivisions(m);
+        for (const rest of [...childElements(piece, 'note'), ...childElements(target, 'note')])
+          child(rest, 'rest')?.removeAttribute('measure');
+        while (piece.firstChild) target.appendChild(piece.firstChild);
+        piece.parentNode!.removeChild(piece);
+      }
+      if (at.equals(start) && pickup) target.setAttribute('implicit', 'yes');
+      piece = following!;
+    }
+  }
+  return segments;
+}
+
+export function applyMeterEdit(document: Document, edit: MeterEdit) {
+  if(edit.type==='set-time-signature' && !midiMeter(edit.groups))fail('MIDI export cannot represent this meter.');
+  let index = indexMusicXml(document);
+  const originalClock = measureTimeline(index);
+  function point(p: Omit<ScoreDeclarationPosition, 'staff'>) {
+    const m = index.measures.find((m) => m.partId === p.partId && m.measureIndex === p.measureIndex);
+    const offset = rational(p.offset);
+    if (!m || offset.compare(0) < 0 || offset.compare(m.span) > 0)
+      return fail('Choose a declaration position within the measure.');
+    return originalClock.start(m).add(offset);
+  }
+  const selected = edit.declarationId ? index.declarations.find((d) => d.view.id === edit.declarationId) : undefined;
+  if (
+    edit.declarationId &&
+    (!selected ||
+      selected.view.kind !== 'time-signature' ||
+      !selected.view.value ||
+      selected.view.staff !== null ||
+      selected.view.generated)
+  )
+    fail('Choose an editable part-wide time signature.');
+  const previous = selected ? point(selected.view) : undefined;
+  const position =
+    edit.type === 'set-time-signature' ? edit : edit.type === 'move-declaration' ? edit.position : selected!.view;
+  const at = point(position);
+  if (
+    edit.type === 'set-time-signature' &&
+    selected &&
+    (selected.view.partId !== edit.partId || !previous!.equals(at))
+  )
+    fail('The declaration does not match its position.');
+  if (edit.type === 'move-declaration' && edit.position.staff !== null) fail('Choose a part-wide meter position.');
+  if (at.compare(originalClock.scoreEnd) >= 0 && edit.type !== 'delete-declaration')
+    fail('Choose a meter position before the end of the score.');
+  const pickup = edit.type === 'set-time-signature' && edit.pickup != null ? rational(edit.pickup) : undefined;
+  if (
+    pickup &&
+    (edit.type !== 'set-time-signature' ||
+      !at.equals(0) ||
+      pickup.compare(0) <= 0 ||
+      pickup.compare(length(edit.groups)) >= 0 ||
+      pickup.compare(originalClock.scoreEnd) > 0)
+  )
+    fail('Choose a pickup shorter than the initial time signature.');
+  const segments: MeasureSegment[] = [];
+  for (const p of index.view.parts) {
+    const own = index.measures.filter((m) => m.partId === p.id);
+    if (
+      own.some((m) => !originalClock.start(m).equals(m.start)) ||
+      !own.at(-1)!.start.add(own.at(-1)!.span).equals(originalClock.scoreEnd)
+    )
+      segments.push(...materializePartTime(newId, document, p.id, originalClock.scoreEnd));
+  }
+  index = indexMusicXml(document);
+  const parts =
+    edit.type === 'set-time-signature' && edit.scope === 'score'
+      ? index.view.parts.map((p) => p.id)
+      : [...new Set([position.partId, ...(selected ? [selected.view.partId] : [])])];
+  const ranges = new Map<string, { start: Fraction; end: Fraction; pickup: Fraction | undefined }>();
+  let selection: string | undefined;
+  for (const partId of parts) {
+    const bars = index.measures.filter((m) => m.partId === partId),
+      old = timed(index, partId);
+    const remove = selected?.view.partId === partId && edit.type !== 'set-time-signature';
+    const insert =
+      edit.type !== 'delete-declaration' && (edit.type === 'set-time-signature' || position.partId === partId);
+    const first = remove && previous && (!insert || previous.compare(at) < 0) ? previous : at;
+    let start = first;
+    if (remove && first.equals(previous!)) start = old.findLast((d) => d.at.compare(first) < 0)?.at ?? zero;
+    const last = remove && previous && (!insert || previous.compare(at) > 0) ? previous : at;
+    const end = old.find((d) => d.at.compare(last) > 0)?.at ?? originalClock.scoreEnd;
+    const opening = bars[0]!;
+    const wasPickup =
+      start.equals(0) &&
+      opening.element.getAttribute('implicit') === 'yes' &&
+      opening.meterGroups &&
+      opening.span.compare(length(opening.meterGroups)) < 0;
+    const retainedPickup =
+      wasPickup &&
+      !(edit.type === 'set-time-signature' && (edit.pickup === null || opening.span.compare(length(edit.groups)) >= 0))
+        ? opening.span
+        : undefined;
+    if (wasPickup && !pickup && !retainedPickup) opening.element.removeAttribute('implicit');
+    ranges.set(partId, { start, end, pickup: pickup ?? retainedPickup });
+    // Capture the old metered extent before changing how empty bars inherit their duration.
+    for (const [i, m] of bars.entries())
+      if (
+        m.start.compare(end) < 0 &&
+        m.start.add(m.span).compare(start) > 0 &&
+        m.entries.every((e) => e.after.equals(0))
+      )
+        closeStream(m, bars[i + 1]);
+  }
+  index = indexMusicXml(document);
+  if (selected && edit.type !== 'set-time-signature') selected.element.parentNode!.removeChild(selected.element);
+  if (edit.type !== 'delete-declaration')
+    for (const partId of parts) {
+      if (edit.type === 'move-declaration' && partId !== position.partId) continue;
+      const bars = index.measures.filter((m) => m.partId === partId),
+        old = timed(index, partId);
+      const m = bars.find((m) => at.compare(m.start) >= 0 && at.compare(m.start.add(m.span)) < 0)!;
+      const matches = old.filter((d) => d.at.equals(at) && d.view.staff === null);
+      const existing =
+        edit.type === 'set-time-signature' && selected?.view.partId === partId
+          ? matches.find((d) => d.element === selected.element)
+          : matches.at(-1);
+      if ((existing && !existing.view.value) || old.some((d) => d.at.equals(at) && d.view.staff !== null))
+        fail('This imported meter requires its original notation.');
+      if (edit.type === 'move-declaration' && existing && existing.element !== selected!.element)
+        fail('A declaration already occupies this position and staff.');
+      const attrs = attributesAt(m, at.sub(m.start), bars[m.measureIndex + 1]);
+      const node =
+        edit.type === 'move-declaration' ? selected!.element : (existing?.element ?? appendElement(attrs, 'time'));
+      if (node.parentNode !== attrs || !existing) placeDeclaration(attrs, node);
+      if (!node.hasAttribute('id')) node.setAttribute('id', 'ls-declaration-' + randomUUID());
+      if (edit.type === 'set-time-signature') writeMeter(node, edit);
+      if (partId === position.partId) selection = node.getAttribute('id')!;
+    }
+  index = indexMusicXml(document);
+  for (const [part, range] of ranges)
+    segments.push(...rebar(document, index, part, range.start, range.end, range.pickup));
+  const after = indexMusicXml(document),
+    starts = new Map(after.view.parts.map((p) => [p.id, new Set<string>()]));
+  for (const m of after.measures) starts.get(m.partId)!.add(m.start.toFraction());
+  for (const m of after.measures) {
+    if (![...ranges.values()].some((r) => m.start.compare(r.start) >= 0 && m.start.compare(r.end) <= 0)) continue;
+    const common = [...starts.values()].every((values) => values.has(m.start.toFraction()));
+    if (common) m.element.removeAttribute('non-controlling');
+    else m.element.setAttribute('non-controlling', 'yes');
+  }
+  return { segments, feedback: { selection: [], ...(selection ? { declarationSelection: selection } : {}) } };
+}

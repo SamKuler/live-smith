@@ -40,7 +40,7 @@ export function migrateEnd(source: Element, destination: Element): void {
   if (source === destination) return;
   if (source.hasAttribute('release')) { destination.setAttribute('release', source.getAttribute('release')!); source.removeAttribute('release'); }
   for (const container of childElements(source, 'notations')) for (const mark of childElements(container)) {
-    if (mark.getAttribute('type') === 'stop' && ['slur', 'slide', 'glissando', 'wavy-line'].includes(mark.localName!)) {
+    if (mark.namespaceURI === source.namespaceURI && mark.getAttribute('type') === 'stop' && ['tuplet','slur', 'slide', 'glissando', 'wavy-line'].includes(mark.localName!)) {
       (child(destination, 'notations') ?? appendOrderedNoteChild(destination, 'notations')).appendChild(mark);
     }
   }

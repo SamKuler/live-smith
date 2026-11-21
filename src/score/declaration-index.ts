@@ -17,8 +17,7 @@ function whole(value: string | undefined): number | undefined {
   return Number.isSafeInteger(number) ? number : undefined;
 }
 
-function signature(element: Element): ScoreMeter[] | null {
-  if (child(element, 'senza-misura') || child(element,'interchangeable')) return null;
+export function readMeterGroups(element: Element): ScoreMeter[] | null {
   const fields = childElements(element).filter(node => node.namespaceURI === element.namespaceURI && ['beats','beat-type'].includes(node.localName!));
   const groups: ScoreMeter[] = [];
   for (let i = 0; i < fields.length; i += 2) {
@@ -35,7 +34,7 @@ function signature(element: Element): ScoreMeter[] | null {
   return groups.length ? groups : null;
 }
 
-function declaration(element: Element, position: ScoreDeclarationPosition, ordinal: number): ScoreDeclaration {
+function declaration(element: Element, position: ScoreDeclarationPosition, ordinal: number, measure: IndexedScoreMeasure): ScoreDeclaration {
   const id = element.getAttribute('id');
   const base = { ...position, id: id ?? '#' + JSON.stringify([position.partId,position.measureIndex,ordinal]), ...(id ? {} : { generated: true as const }) };
   switch (element.localName) {
@@ -52,8 +51,12 @@ function declaration(element: Element, position: ScoreDeclarationPosition, ordin
       return { ...base, kind: 'key-signature', value: null };
     }
     default: {
-      const groups = signature(element);
-      return { ...base, kind: 'time-signature', value: groups && { groups } };
+      const groups = child(element,'senza-misura') || child(element,'interchangeable') ? null : readMeterGroups(element);
+      const symbol=element.getAttribute('symbol');
+      const pickup=groups && measure.measureIndex===0 && position.offset==='0' && measure.element.getAttribute('implicit')==='yes' &&
+        measure.span.compare(groups.reduce((sum,g)=>sum.add(new Fraction(g.beats*4,g.beatType)),new Fraction(0)))<0;
+      return { ...base, kind: 'time-signature', value: groups && { groups,
+        ...(symbol==='common'||symbol==='cut'||symbol==='normal'?{symbol}:{}),...(pickup?{pickup:measure.span.toFraction()}:{}) } };
     }
   }
 }
@@ -73,7 +76,7 @@ export function indexDeclarations(measures: readonly IndexedScoreMeasure[]): Ind
       for (const element of childElements(entry.node)) {
         if (element.namespaceURI !== measure.element.namespaceURI || !['clef','key','time'].includes(element.localName!)) continue;
         const scope = element.getAttribute('number'), staff = scope !== null ? Number(scope) : element.localName === 'clef' ? 1 : null;
-        result.push({ element, view: declaration(element, { partId: measure.partId, measureIndex: measure.measureIndex, offset: entry.before.toFraction(), staff },ordinal++) });
+        result.push({ element, view: declaration(element, { partId: measure.partId, measureIndex: measure.measureIndex, offset: entry.before.toFraction(), staff },ordinal++,measure) });
       }
     }
   }

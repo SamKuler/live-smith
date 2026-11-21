@@ -6,7 +6,7 @@ import { GUITAR_OPEN_PITCHES } from '../guitar.js';
 export type ScoreView = 'staff' | 'guitar-tab';
 export interface ScoreMusicXmlOptions { view?: ScoreView; guitarPositions?: ReadonlyMap<number, { string: number; fret: number }>; title?: string }
 export interface ScoreProjectionBinding { noteId: string; sourceIds: string[] }
-interface EditableScoreOptions extends ScoreMusicXmlOptions { partId: string; partName: string; sourceIds: readonly string[] }
+interface EditableScoreOptions extends ScoreMusicXmlOptions { tempo?: number; partId: string; partName: string; sourceIds: readonly string[] }
 
 type XmlNode = Record<string, unknown>;
 const node = (name: string, children: XmlNode[] = [], attributes?: Record<string, string | number>): XmlNode => ({
@@ -52,6 +52,7 @@ function encodeScore(page: StaffScorePage, options: ScoreMusicXmlOptions, source
       } else clefs.forEach((clef, index) => attributes.push(node('clef', [text('sign', clef === 'treble' ? 'G' : 'F'), text('line', clef === 'treble' ? 2 : 4)], { number: index + 1 })));
     }
     if (attributes.length) content.push(node('attributes', attributes));
+    if (measureIndex === 0 && source?.tempo !== undefined) content.push(node('sound',[],{tempo:source.tempo}));
     const barDuration = Math.round((measure.endBeat - measure.startBeat) * DIVISIONS);
     for (const [voiceIndex, voice] of measure.voices.entries()) {
       if (voiceIndex) content.push(node('backup', [text('duration', barDuration)]));

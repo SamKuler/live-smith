@@ -1,3 +1,6 @@
+import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
+import { reanchorProjectEdit } from './project-edits.js';
+import { applyMeterEdit } from './meter-edit.js';
 import { applyDeclarationEdit, isDeclarationEdit } from './declaration-edit.js';
 import { mixedXmlParts } from './mixed-parts.js';
 import Fraction from 'fraction.js';
@@ -40,10 +43,23 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
-  for (const [index, edit] of edits.entries()) {
+  // Project commands in one revision were all routed against the same rendered score.
+  let projectClock:MeasureTimeline|undefined;
+  for (const [index, routed] of edits.entries()) {
+    const edit = projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
     if (isStructureEdit(edit)) {
       if (isDeclarationEdit(edit)) {
-        const result = applyDeclarationEdit(next, edit);
+        let result: import('./types.js').ScoreEditFeedback | undefined;
+        if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') &&
+          indexMusicXml(next).declarations.some(d=>d.view.id===edit.declarationId&&d.view.kind==='time-signature')) {
+          if(feedback && index+1<edits.length)projectClock ??= measureTimeline(indexMusicXml(parseMusicXml(document.xml)));
+          sourceTransaction.structure(next,()=>{
+            const changed=applyMeterEdit(next,edit);
+            working.meterPlayback='primary-part';
+            result=changed.feedback;
+            return changed.segments;
+          });
+        } else result = applyDeclarationEdit(next, edit);
         if (result) {
           hasFeedback = true; annotationSelection = undefined; declarationSelection = result.declarationSelection;
           effect = { removedNoteIds: [], sustains: [], selection: [] }; feedback?.(index,result);

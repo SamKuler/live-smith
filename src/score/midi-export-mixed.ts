@@ -45,6 +45,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const trackFor = (id: string) => { let track = tracks.get(id); if (!track) { track = { id, events: [], notes: [] }; tracks.set(id, track); } return track; };
   for (const group of score.groups) if (group.kind === 'midi' && !group.routing) {
     for (const track of rawPlaybackTracks(group.id, group.performance)) {
+      if(score.meterPlayback)track.events=track.events.filter(point=>!isMapEvent(point,0x58));
       tracks.set(track.id, track);
       for (const value of track.events) if (value.event.kind === 'channel') used.add(`${value.port}:${value.event.status & 15}`);
       for (const note of track.notes) note.partId = bindings.get(JSON.stringify([group.id, note.sourceId]))?.[0]?.view.partId ?? '';
@@ -239,6 +240,11 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const clipGroups = new Map(score.groups.flatMap(group => group.kind === 'clip' ? [[group.id, group] as const] : []));
   const capturedEnd = !expanded && !options.authoredRestTail && score.groups.length === 1 && score.groups[0]?.kind === 'clip'
     ? score.groups[0].sourceEnd : undefined;
+  // A meter-only conductor track shares the retained recording's end; engraving padding is outside its performance.
+  const recorded = !expanded && score.meterPlayback && score.groups.length===1 && score.groups[0]?.kind==='midi' && !score.groups[0].routing
+    ? score.groups[0].performance : undefined;
+  const conductorEnd = recorded && !options.authoredRestTail
+    ? new Fraction(Math.max(...recorded.tracks.map(track=>track.events.at(-1)?.tick??0)),recorded.ticksPerQuarterNote) : undefined;
   const clipEnd = capturedEnd === undefined ? xml.cursor : xml.mapTime(new Fraction(capturedEnd), true);
   if (!tracks.size && clipGroups.size) trackFor('clip:silent');
   if (!tracks.size && !score.groups.length) trackFor('xml:silent');
@@ -247,7 +253,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     destination.events.push({ event: { id: 'written-rest-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' },
       at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   }
-  for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: clipEnd, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
+  for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: track.id==='conductor' && conductorEnd ? xml.mapTime(conductorEnd,true) : clipEnd, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   if (options.projectMeter === 'omit') {
     for (const track of tracks.values()) track.events = track.events.filter(point => !isMapEvent(point, 0x58));
   }

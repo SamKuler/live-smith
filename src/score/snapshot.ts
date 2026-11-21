@@ -119,6 +119,7 @@ function snapshotV2(input: Record<string, unknown>, index: ReturnType<typeof ind
     if (!group || group.kind === 'midi' && !group.parts.some(part => part.partId === route.partId)) invalid('default route has no group destination.');
     defaultParts.add(route.partId); defaults.push({ partId: route.partId, groupId: route.groupId });
   }
+  if(input.meterPlayback!==undefined && input.meterPlayback!=='primary-part')invalid('invalid meter playback owner.');
   let meterProjections: NonNullable<ScoreDocumentV2['meterProjections']> | undefined;
   if (input.meterProjections !== undefined) {
     if (!Array.isArray(input.meterProjections)) invalid('invalid meter projection baselines.');
@@ -144,5 +145,5 @@ function snapshotV2(input: Record<string, unknown>, index: ReturnType<typeof ind
     }
   }
   bindings.sort((a, b) => a.noteId < b.noteId ? -1 : a.noteId > b.noteId ? 1 : 0);
-  return { format: 'musicxml', version: 2, revision: input.revision as number, xml, groups, bindings, defaults, ...(meterProjections ? { meterProjections } : {}) };
+  return { format: 'musicxml', version: 2, revision: input.revision as number, xml, groups, bindings, defaults, ...(input.meterPlayback ? {meterPlayback:input.meterPlayback} : {}), ...(meterProjections ? { meterProjections } : {}) };
 }

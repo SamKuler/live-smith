@@ -14,12 +14,12 @@ const attributesOrder = ['footnote','level','divisions','key','time','staves','p
 const keyOrder = ['cancel','fifths','mode','key-octave'];
 
 export function isDeclarationEdit(edit: ScoreEdit): edit is ScoreDeclarationEdit {
-  return edit.type === 'set-clef' || edit.type === 'set-key-signature' || edit.type === 'move-declaration' || edit.type === 'delete-declaration';
+  return edit.type === 'set-time-signature' || edit.type === 'set-clef' || edit.type === 'set-key-signature' || edit.type === 'move-declaration' || edit.type === 'delete-declaration';
 }
 
 function fail(message: string): never { throw new ScoreError('invalid-edit', message); }
 
-function attributesAt(measure: IndexedScoreMeasure, offset: Fraction, next: IndexedScoreMeasure | undefined): Element {
+export function attributesAt(measure: IndexedScoreMeasure, offset: Fraction, next: IndexedScoreMeasure | undefined): Element {
   const existing = measure.entries.findLast(entry => entry.before.equals(offset) && entry.node.nodeType === 1 &&
     entry.node.namespaceURI === measure.element.namespaceURI && entry.node.localName === 'attributes');
   if (existing) return existing.node as Element;
@@ -54,13 +54,13 @@ function attributesAt(measure: IndexedScoreMeasure, offset: Fraction, next: Inde
   return attributes;
 }
 
-function place(attributes: Element, element: Element): void {
+export function placeDeclaration(attributes: Element, element: Element): void {
   const order = attributesOrder.indexOf(element.localName!);
   const later = childElements(attributes).find(value => value.namespaceURI === attributes.namespaceURI && attributesOrder.indexOf(value.localName!) > order);
   attributes.insertBefore(element,later ?? null);
 }
 
-export function applyDeclarationEdit(document: Document, edit: ScoreDeclarationEdit): ScoreEditFeedback | undefined {
+export function applyDeclarationEdit(document: Document, edit: Exclude<ScoreDeclarationEdit,{type:'set-time-signature'}>): ScoreEditFeedback | undefined {
   const index = indexMusicXml(document);
   const selected = edit.declarationId ? index.declarations.find(d => d.view.id === edit.declarationId) : undefined;
   if (edit.declarationId && (!selected || selected.view.generated)) fail('Choose a declaration in the current score.');
@@ -99,7 +99,7 @@ export function applyDeclarationEdit(document: Document, edit: ScoreDeclarationE
     const existingScope = node.getAttribute('number');
     if (position.staff === null || kind === 'clef' && position.staff === 1 && existingScope === null) node.removeAttribute('number');
     else if (existingScope === null || Number(existingScope) !== position.staff) node.setAttribute('number',String(position.staff));
-    place(attributes,node);
+    placeDeclaration(attributes,node);
   }
   if (edit.type === 'set-clef') writeClef(node,edit.clef,edit.octaveChange);
   if (edit.type === 'set-key-signature') {

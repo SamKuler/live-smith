@@ -48,6 +48,8 @@ export interface ScoreDocumentV2 {
   groups: ScorePerformanceGroup[];
   bindings: { noteId: string; source: { groupId: string; sourceId: string } }[];
   defaults: { partId: string; groupId: string }[];
+  /** After authoring meter, the first written part supplies the SMF time signatures. */
+  meterPlayback?: 'primary-part';
   meterProjections?: { partId: string; groupId: string; changes: { at: string; numerator: number; denominator: number }[] }[];
   midi?: never;
   clipSource?: never;
