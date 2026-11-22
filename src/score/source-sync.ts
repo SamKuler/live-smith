@@ -9,7 +9,18 @@ import { ScoreError, type ScoreSourceEdit, type ScoreNote } from './types.js';
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
 import { measureTimeline } from './measure-timeline.js';
 
-export interface SourceOperations<Source> {
+export interface ArticulationEndpoints {
+  startResidual: Fraction;
+  endResidual: Fraction;
+  releaseVelocity: number | undefined;
+  encoding?: 'note-on-zero' | 'note-off';
+  port?: number;
+}
+interface ArticulationOperations<T> {
+  endpoints(source: T): ArticulationEndpoints;
+  rearticulate(source: T, span: SourceSpan, endpoints: ArticulationEndpoints): void;
+}
+export interface SourceOperations<Source> extends ArticulationOperations<Source> {
   create(note: ScoreNote, inherit?: Source): Source;
   setTarget(source: Source, target: { partId: string; pitch: number }): void;
   reshape(source: Source, before: SourceSpan | undefined, after: SourceSpan): void;
@@ -18,7 +29,7 @@ export interface SourceOperations<Source> {
   shiftEndpoints(source: Source, delta: SourceSpan, before: SourceSpan, after: SourceSpan): void;
 }
 interface SourceHandle { groupId: string; value: unknown }
-export interface SourceBackend<Result> {
+export interface SourceBackend<Result> extends ArticulationOperations<SourceHandle> {
   groupId: string;
   bindings: Map<string, SourceHandle>;
   create(note: ScoreNote, inherit?: SourceHandle): SourceHandle;
@@ -38,6 +49,8 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
   };
   return {
     groupId, bindings: new Map([...initial].flatMap(([id, sources]) => sources.map(source => [id, handle(source)] as const))),
+    endpoints: source => operations.endpoints(source.value as Source),
+    rearticulate: (source,span,endpoints) => operations.rearticulate(source.value as Source,span,endpoints),
     create: (note, inherit) => handle(operations.create(note, inherit?.value as Source | undefined)),
     setTarget: (source, target) => operations.setTarget(source.value as Source, target),
     reshape: (source, before, after) => operations.reshape(source.value as Source, before, after),
@@ -91,6 +104,50 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     for (const source of active) if (!surviving.has(source)) { byGroup.get(source.groupId)!.remove(source); active.delete(source); }
   }
   return {
+    ties<T>(document:Document, touched:readonly string[], mutate:()=>T):T {
+      pitchIdentity=undefined;
+      if (!bindings.size) return mutate();
+      const before=indexMusicXml(document);
+      const bySource=new Map<SourceHandle,string[]>();
+      for (const [id,source] of bindings) {
+        const ids=bySource.get(source) ?? [];
+        ids.push(id); bySource.set(source,ids);
+      }
+      const originals=new Map([...bySource].map(([source,ids])=>{
+        ids.sort((a,b)=>new Fraction(before.notes.get(a)!.view.at).compare(before.notes.get(b)!.view.at));
+        return [source,{ids,endpoints:byGroup.get(source.groupId)!.endpoints(source)}] as const;
+      }));
+      const result=mutate(), after=indexMusicXml(document), groups=indexScoreTies(after.notes.values()), clock=measureTimeline(after);
+      const touchedSources=new Set(touched.flatMap(id=>bindings.has(id)?[bindings.get(id)!]:[]));
+      const affected=new Set([...touched,...[...touchedSources].flatMap(source=>originals.get(source)!.ids)]);
+      const changed=new Set([...affected].map(id=>groups.groups.get(id)!).filter(group=>group?.some(n=>bindings.has(n.view.id))));
+      const next=new Map(bindings);
+      for (const members of changed) {
+        const ordered=[...members].sort((a,b)=>new Fraction(a.view.at).compare(b.view.at));
+        const ids=ordered.map(n=>n.view.id), first=ids[0]!, last=ids.at(-1)!;
+        const attack=bindings.get(first), release=bindings.get(last);
+        const owners=new Set(ids.map(id=>bindings.get(id)?.groupId));
+        if (owners.size!==1 || !attack || !release) throw new ScoreError('invalid-edit','A sounding tie requires notes owned by the same performance group.');
+        const head=originals.get(attack)!, tail=originals.get(release)!;
+        if (head.ids.length===ids.length && head.ids.every((id,i)=>id===ids[i])) continue;
+        for (const id of ids) assertUnambiguousTie(groups,id);
+        if (ids.some(id=>originals.get(bindings.get(id)!)!.endpoints.port!==head.endpoints.port)) throw new ScoreError('invalid-edit','A sounding tie requires one MIDI port.');
+        const span=sourceSpans(ids.map(noteId=>({noteId,sourceIds:['tie']})),after).get('tie')!;
+        const shared=sharedSpan(after,ids,clock);
+        const backend=byGroup.get(attack.groupId)!;
+        const retainAttack=head.ids[0]===first, retainRelease=tail.ids.at(-1)===last;
+        const source=retainAttack ? attack : create(ordered[0]!.view,attack)!;
+        backend.rearticulate(source,span,{
+          ...tail.endpoints,
+          startResidual:retainAttack?head.endpoints.startResidual:new Fraction(shared.start).sub(span.start),
+          endResidual:retainRelease?tail.endpoints.endResidual:new Fraction(shared.end).sub(span.end),
+        });
+        for (const id of ids) next.set(id,source);
+      }
+      for (const [id,source] of next) bindings.set(id,source);
+      prune();
+      return result;
+    },
     insertMeasures(document: Document, edit: InsertMeasures): InsertMeasuresEffect {
       const beforeIndex=indexMusicXml(document), timeline=measureTimeline(beforeIndex);
       const ids=new Map([...active].map((source,i)=>[source,String(i)]));

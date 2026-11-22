@@ -21,7 +21,13 @@ interface RoutedEdit {
 function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, traversal?: number) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
   const position = <T extends { partId: string }>(value: T): T => {
     const origin = 'measureIndex' in value ? measures.local(value.partId, value.measureIndex as number) : undefined;
-    return { ...value, partId: local(value.partId, origin?.occurrence), ...(origin ? { measureIndex: origin.index } : {}),
+    if (origin?.window && 'offset' in value) {
+      const offset=rational(value.offset as string), end=offset.compare(origin.span);
+      if(offset.compare(0)<0 || end>0 || end===0 && !origin.includesMeasureEnd) throw new ScoreError('invalid-edit','Choose a position within the visible source measure.');
+    }
+    if (origin && 'location' in value && ((value.location==='right' && !origin.includesMeasureEnd) || (value.location==='left' && origin.window && !origin.window.offset.equals(0))))
+      throw new ScoreError('invalid-edit','Choose an original measure boundary or edit the source.');
+    return { ...value, partId: local(value.partId, origin?.occurrence,origin?.window?.traversal), ...(origin ? { measureIndex: origin.index } : {}),
       ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
   function declarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(value: T): T {
@@ -60,16 +66,23 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
     case 'split-event': return { ...edit, noteId:local(edit.noteId), ...(anchor?.sustainOffset ? { offset:anchor.sustainOffset.add(edit.offset).toFraction() } : {}) };
     case 'insert-annotation': {
       const a = edit.annotation;
-      if (a.kind === 'slur') return { ...edit, annotation: { ...a, startNoteId: local(a.startNoteId), endNoteId: local(a.endNoteId) } };
-      if (a.kind === 'wedge') return { ...edit, annotation: { ...a, start: position(a.start), end: position(a.end) } };
+      if ('noteId' in a) return {...edit,annotation:{...a,noteId:local(a.noteId)}};
+      if ('startNoteId' in a) return { ...edit, annotation: { ...a, startNoteId: local(a.startNoteId), endNoteId: local(a.endNoteId) } };
+      if (a.kind === 'ending') return {...edit,annotation:{...a,start:position(a.start),end:position(a.end)}};
+      if ('start' in a) return { ...edit, annotation: { ...a, start: position(a.start), end: position(a.end) } };
+      if (a.kind === 'barline' || a.kind === 'repeat') return {...edit,annotation:{...a,position:position(a.position)}};
       if (a.kind === 'harmony') return { ...edit, annotation: { ...a, position: position(a.position) } };
       return { ...edit, annotation: { ...a, position: position(a.position) } };
     }
     case 'update-annotation': {
       const annotationId = local(edit.annotationId), change = edit.change;
-      if (change.kind === 'slur') return { ...edit, annotationId, change: { ...change,
+      if ((change.kind==='note-mark' || change.kind==='grace') && change.noteId) return {...edit,annotationId,change:{...change,noteId:local(change.noteId)}};
+      if ((change.kind==='barline' || change.kind==='repeat') && change.position) return {...edit,annotationId,change:{...change,position:position(change.position)}};
+      if (change.kind==='navigation' && change.position) return {...edit,annotationId,change:{...change,position:position(change.position)}};
+      if (change.kind==='ending') return {...edit,annotationId,change:{...change,...(change.start?{start:position(change.start)}:{}),...(change.end?{end:position(change.end)}:{})}};
+      if ('startNoteId' in change || 'endNoteId' in change) return { ...edit, annotationId, change: { ...change,
         ...(change.startNoteId ? { startNoteId: local(change.startNoteId) } : {}), ...(change.endNoteId ? { endNoteId: local(change.endNoteId) } : {}) } };
-      if (change.kind === 'wedge') return { ...edit, annotationId, change: { ...change,
+      if (change.kind === 'wedge' || change.kind==='octave-shift' || change.kind==='pedal') return { ...edit, annotationId, change: { ...change,
         ...(change.start ? { start: position(change.start) } : {}), ...(change.end ? { end: position(change.end) } : {}) } };
       return { ...edit, annotationId };
     }
@@ -241,6 +254,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
     const declarationKey = isDeclarationEdit(command) ? claimDeclaration(command, primary) : undefined;
     const targets = command.type==='set-time-signature' ? [declarationKey!] : refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
+    if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(command, primary);
     if (fields) assign(primary, targets[0]!, fields);
     let value: unknown = command.type==='set-time-signature' ? {...command,declarationId:declarationKey} : command;
@@ -294,7 +308,12 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
     const pos = entry.feedback.cursor, partId = pos && display(pos.partId);
     const location = pos && partId ? projection.measures.display(entry.occurrence, partId, pos.measureIndex, pos.offset, entry.traversal) : undefined;
     if (pos && partId && location) cursor = { ...pos, partId, ...location };
-    annotationSelection = entry.feedback.annotationSelection && display(entry.feedback.annotationSelection);
+    const selected=entry.feedback.annotationSelection;
+    const symbol=entry.command.type==='insert-annotation'?entry.command.annotation.kind:entry.command.type==='update-annotation'?entry.command.change.kind:undefined;
+    if(selected && entry.traversal!==undefined && (symbol==='navigation' || symbol==='repeat' || symbol==='ending')
+      && !projection.displayId(entry.occurrence,selected,entry.traversal,true))
+      throw new ScoreError('invalid-edit','Open the original score source to edit navigation that changes this written visit.');
+    annotationSelection = selected && display(selected);
     tupletSelection = entry.feedback.tupletSelection && display(entry.feedback.tupletSelection);
     declarationSelection = entry.feedback.declarationSelection && projection.displayId(entry.occurrence,entry.feedback.declarationSelection,entry.traversal,true);
     if (annotationSelection || declarationSelection) { selection.clear(); cursor = undefined; }
@@ -309,6 +328,14 @@ export function reanchorProjectEdit(edit:ScoreEdit, original:MeasureTimeline, cu
   const command=cloneJsonValue(edit);
   function visit(value:unknown) {
     if(!value || typeof value!=='object')return;
+    if ('partId' in value && typeof value.partId==='string' && 'measureIndex' in value && typeof value.measureIndex==='number' && 'location' in value && (value.location==='left' || value.location==='right')) {
+      const bar=original.measureMap.get(measureKey(value.partId,value.measureIndex));
+      if(!bar) throw new ScoreError('invalid-edit','Choose an existing measure boundary.');
+      const right=value.location==='right', at=original.start(bar).add(right?bar.span:0);
+      const where=current.locate(value.partId,at,right?'end':'start');
+      if(where.kind!=='measure' || !where.offset.equals(right?where.measure.span:0)) throw new ScoreError('invalid-edit','The meter change moved this barline into a measure.');
+      value.measureIndex=where.measure.measureIndex;
+    }
     if('partId' in value && typeof value.partId==='string' && 'measureIndex' in value && typeof value.measureIndex==='number' &&
        'offset' in value && typeof value.offset==='string') {
       const bar=original.measureMap.get(measureKey(value.partId,value.measureIndex));

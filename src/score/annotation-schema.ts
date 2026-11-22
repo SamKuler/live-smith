@@ -1,3 +1,4 @@
+import { BAR_STYLES, BREATH_SHAPES, CAESURA_SHAPES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, NOTE_SPANS, ORNAMENT_SYMBOLS, TECHNICAL_SYMBOLS } from './symbol-types.js';
 import type { Schema } from '@cfworker/json-schema';
 import { DYNAMIC_SYMBOLS, HARMONY_KINDS } from './annotation-types.js';
 import { NOTE_VALUES, WRITTEN_PITCH_STEPS } from './types.js';
@@ -16,12 +17,38 @@ const beat = object({ value: { enum: [...NOTE_VALUES] }, dots: { type: 'integer'
 const rate: Schema = { type: 'string', pattern: '^(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)$' };
 const text = { type: 'string' } as const;
 const textDirection = { position, placement, text };
+const strokes: Schema = { type: 'integer', minimum: 0, maximum: 8 };
+const mark: Schema = { oneOf: [
+  object({type:{const:'fermata'},shape:{enum:[...FERMATA_SHAPES]}}),
+  object({type:{const:'breath-mark'},shape:{enum:[...BREATH_SHAPES]}}),
+  object({type:{const:'caesura'},shape:{enum:[...CAESURA_SHAPES]}}),
+  object({type:{const:'ornament'},symbol:{enum:[...ORNAMENT_SYMBOLS]}}),
+  object({type:{const:'tremolo'},strokes}),
+  object({type:{enum:['fingering','pluck']},text:id}),
+  object({type:{const:'bend'},semitones:{type:'number'}}),
+  object({type:{enum:[...TECHNICAL_SYMBOLS]}}),
+] };
+const bar = object({ partId:id, measureIndex:integer, location:{enum:['left','right']} });
+const noteEnds = { startNoteId:id, endNoteId:id };
+const symbolFields: Record<string, Record<string, Schema>> = {
+  'note-mark': {noteId:id, mark},
+  grace: {noteId:id, pitch:object({ step:{enum:[...WRITTEN_PITCH_STEPS]}, octave:{type:'integer',minimum:0,maximum:9}, alter:{type:'number'} }, ['step','octave']), style:{enum:['acciaccatura','appoggiatura']}},
+  ...Object.fromEntries(NOTE_SPANS.map(kind => [kind, kind === 'paired-tremolo' ? {...noteEnds, strokes} : noteEnds])),
+  'octave-shift': {start:position,end:position,placement,shift:{enum:['up','down']},size:{enum:[8,15,22]}},
+  pedal: {start:position,end:position,placement,line:{type:'boolean'}},
+  barline: {position:bar,style:{enum:[...BAR_STYLES]}},
+  repeat: {position:bar,direction:{enum:['forward','backward']},times:{type:'integer',minimum:1,maximum:100000}},
+  ending: {start:bar,end:bar,numbers:{type:'array',minItems:1,uniqueItems:true,items:{type:'integer',minimum:1,maximum:100000}},endType:{enum:['stop','discontinue']}},
+  navigation: {position,placement,symbol:{enum:[...NAVIGATION_SYMBOLS]},target:id},
+};
 const insertFields: Record<string, Record<string, Schema>> = {
+  ...symbolFields,
   words: textDirection, rehearsal: textDirection, dynamics: { position, placement, marks }, tempo: { position, placement, beat, perMinute: rate },
   harmony: { position: harmonyPosition, placement, root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
 };
 const patches: Record<string, Record<string, Schema>> = {
+  ...symbolFields,
   words: { text }, rehearsal: { text }, dynamics: { marks }, tempo: { beat, perMinute: rate },
   harmony: { root: pitch, kindValue: { enum: [...HARMONY_KINDS] }, bass: { anyOf: [pitch, { type: 'null' }] }, degrees },
   slur: { startNoteId: id, endNoteId: id, placement: nullablePlacement }, wedge: { start: position, end: position, shape: { enum: ['crescendo', 'diminuendo'] }, placement, niente: { type: 'boolean' } },
@@ -35,6 +62,6 @@ export const ANNOTATION_EDIT_SCHEMAS: Schema[] = [
   patch({ position, placement: nullablePlacement }, { type: { const: 'update-direction' }, directionId: id }),
   object({ type: { const: 'move-harmony' }, harmonyId: id, position: harmonyPosition }),
   object({ type: { const: 'delete-direction' }, directionId: id }),
-  object({ type: { const: 'resolve-annotation-span' }, kind: { enum: ['slur', 'wedge'] }, startEndpointId: id, endEndpointId: id, continueEndpointIds: { type: 'array', uniqueItems: true, items: id } }),
+  object({ type: { const: 'resolve-annotation-span' }, kind: { enum: ['slur', 'wedge', ...NOTE_SPANS, 'octave-shift', 'pedal', 'ending'] }, startEndpointId: id, endEndpointId: id, continueEndpointIds: { type: 'array', uniqueItems: true, items: id } }),
   object({ type: { const: 'delete-annotation-endpoint' }, endpointId: id }),
 ];

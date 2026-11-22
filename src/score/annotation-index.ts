@@ -1,3 +1,5 @@
+import { readNoteMark, gracePrincipal, barPosition, readNavigation } from './symbol-read.js';
+import { endpointGroup, spanKind, spanProperties, spanStart, spanStop } from './symbol-span-index.js';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote } from './index.js';
@@ -105,6 +107,7 @@ export function readTempo(element: Element): Extract<PointAnnotation, {
 export function indexAnnotations(document: Document, measures: IndexedScoreMeasure[], notes: Map<string, IndexedScoreNote>): AnnotationIndex {
   const annotations: IndexedAnnotation[] = [], directions: IndexedDirection[] = [], endpoints: IndexedAnnotation[] = [];
   const ids = new Map<string, number>(), order = new Map<Element, number>();
+  const chordLeaders=new Set([...notes.values()].filter(note=>note.view.chord).map(note=>note.chordLeaderId));
   let sequence = 0;
   const pending = [document.documentElement!];
   while (pending.length) {
@@ -128,7 +131,10 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     const common = base(element, position, measure, direction ? placement(direction) : placement(element));
     const name = element.localName!;
     let view: ScoreAnnotation;
-    if (name === 'words' || name === 'rehearsal')
+    const navigation = direction && readNavigation(element,direction);
+    const span = spanKind(element);
+    if (navigation) view = { ...common, kind:'navigation', directionId:direction!.getAttribute('id')!, ...navigation, editableFields:['position','placement','symbol','target'] };
+    else if (name === 'words' || name === 'rehearsal')
       view = { ...common, kind: name, directionId: direction!.getAttribute('id')!, text: annotationText(element), editableFields: ['text'] };
     else if (name === 'dynamics')
       view = { ...common, kind: 'dynamics', owner: direction ? { kind: 'direction', directionId: direction.getAttribute('id')! } : { kind: 'note', noteId: note!.view.id }, marks: childElements(element).flatMap<DynamicMark>(mark => mark.namespaceURI !== element.namespaceURI ? [] : mark.localName === 'other-dynamics' ? [{ text: annotationText(mark) }] : DYNAMIC_SYMBOLS.includes(mark.localName as typeof DYNAMIC_SYMBOLS[number]) ? [{ symbol: mark.localName as typeof DYNAMIC_SYMBOLS[number] }] : []), editableFields: ['marks'] };
@@ -148,12 +154,24 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
       const lyric = readLyric(element);
       view = { ...common, kind: 'lyric', noteId: note!.view.id, ...lyric, editableFields: ['verse', ...(lyric.runs.length ? ['runs', 'syllabics', 'extend'] : lyric.extend ? ['extend'] : [])] };
     }
-    else if (name === 'slur' || name === 'wedge') {
-      view = { ...common, kind: 'endpoint', spanKind: name, type: element.getAttribute('type') ?? '', number: Number(element.getAttribute('number') ?? 1),
-        ...(direction ? { directionId: direction.getAttribute('id')! } : { noteId: note!.view.id }), xmlOrder: order.get(element)! };
+    else if (span) {
+      view = { ...common, kind: 'endpoint', spanKind: span, type: element.getAttribute('type') ?? '', number: span === 'ending' ? 1 : Number(element.getAttribute('number') ?? 1),
+        ...(direction ? { directionId: direction.getAttribute('id')! } : note ? { noteId: note.view.id } : {}), xmlOrder: order.get(element)! };
     }
-    else
-      return;
+    else if (name === 'bar-style') view = {...common,kind:'barline',barPosition:barPosition(element,position), style:annotationText(element),editableFields:['style','position']};
+    else if (name === 'repeat') view = {...common,kind:'repeat',barPosition:barPosition(element,position),direction:element.getAttribute('direction') ?? '',times:Number(element.getAttribute('times') ?? 2),editableFields:['direction','times','position']};
+    else if (name === 'grace' && note) {
+      const principal=gracePrincipal(note,notes);
+      const chord = note.view.chord || chordLeaders.has(note.view.id);
+      view={...common,kind:'grace',noteId:principal?.view.id ?? null,graceNoteId:note.view.id,pitch:note.view.pitch ?? null,style:element.getAttribute('slash')==='yes'?'acciaccatura':'appoggiatura',editableFields:principal && note.view.pitch && !chord ? ['noteId','pitch','style']:[]};
+    }
+    else if (note) {
+      const mark=readNoteMark(element);
+      if (mark===undefined) return;
+      view={...common,kind:'note-mark',noteId:note.view.id,mark,editableFields:mark?['noteId','mark']:[]};
+    }
+    else return;
+    if (!view.editableFields.length && view.kind !== 'endpoint' && !view.diagnostics.length) view.diagnostics.push(diagnostic('complex-symbol','This imported symbol retains its original notation.'));
     if (view.diagnostics.some(value => value.code === 'duplicate-id')) view.editableFields = [];
     const entry: IndexedAnnotation = { element, view, order: order.get(element)!, ...(direction ? { direction } : {}), ...(note ? { note } : {}) };
     if (view.kind === 'endpoint')
@@ -173,29 +191,39 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
         const sound = child(element, 'sound'), listening = child(element, 'listening');
         const common = base(element, position, measure);
         const leaves = childElements(element, 'direction-type').flatMap(type => childElements(type));
-        const supported = ['words', 'rehearsal', 'dynamics', 'metronome', 'wedge'];
+        const supported = ['words', 'rehearsal', 'dynamics', 'metronome', 'wedge', 'octave-shift', 'pedal', ...leaves.filter(leaf=>readNavigation(leaf,element)).map(leaf=>leaf.localName!)];
         directions.push({ element, measure, before: anchor.before, divisions: anchor.divisions, view: { id: common.id, position, at: common.at, placement: common.placement, childIds: leaves.filter(leaf => leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!)).map(leaf => leaf.getAttribute('id')!), otherTypes: leaves.filter(leaf => leaf.namespaceURI !== element.namespaceURI || !supported.includes(leaf.localName!)).map(leaf => leaf.tagName), hasSound: !!sound, hasListening: !!listening, sound: sound ? { at: performancePosition(sound, measure.start.add(anchor.before), anchor.divisions, element).toFraction(), tempo: sound.getAttribute('tempo'), dynamics: sound.getAttribute('dynamics') } : null, listening: listening ? { at: performancePosition(listening, measure.start.add(anchor.before), anchor.divisions, element).toFraction() } : null, diagnostics: common.diagnostics } });
         for (const leaf of leaves)
           if (leaf.namespaceURI === element.namespaceURI && supported.includes(leaf.localName!))
             add(leaf, position, measure, element);
+      }
+      else if (element.localName === 'barline') {
+        const side=element.getAttribute('location') ?? 'right';
+        if (side==='right' || side==='left') for(const name of ['bar-style','repeat','ending'])
+          for(const mark of childElements(element,name)) add(mark,{...position,offset:side==='right'?measure.span.toFraction():'0'},measure);
       }
       else if (element.localName === 'harmony')
         add(element, position, measure);
       else if (element.localName === 'note') {
         const note = notes.get(element.getAttribute('id')!)!;
         const notePosition: DirectionPosition = { partId: measure.partId, measureIndex: measure.measureIndex, offset: new Fraction(note.view.at).sub(measure.start).toFraction(), staff: note.view.staff, voice: note.view.voice };
+        const grace=child(element,'grace');
+        if(grace) add(grace,notePosition,measure,undefined,note);
         for (const lyric of childElements(element, 'lyric'))
           add(lyric, notePosition, measure, undefined, note);
         for (const container of childElements(element, 'notations'))
           for (const mark of childElements(container))
-            if (mark.namespaceURI === element.namespaceURI && ['slur', 'dynamics'].includes(mark.localName!))
-              add(mark, notePosition, measure, undefined, note);
+            if (mark.namespaceURI === element.namespaceURI) {
+              if (['articulations','ornaments','technical'].includes(mark.localName!)) {
+                for (const leaf of childElements(mark)) if (leaf.namespaceURI === element.namespaceURI) add(leaf,notePosition,measure,undefined,note);
+              } else add(mark,notePosition,measure,undefined,note);
+            }
       }
     }
   }
   const groups = new Map<string, IndexedAnnotation[]>();
   for (const endpoint of endpoints) {
-    const view = endpoint.view as AnnotationEndpoint, key = JSON.stringify([view.position.partId, view.spanKind, view.number]);
+    const key = endpointGroup(endpoint);
     const group = groups.get(key) ?? [];
     group.push(endpoint);
     groups.set(key, group);
@@ -222,8 +250,8 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
       }
       pending.push(entry);
       const a = boundary.view as AnnotationEndpoint, b = endpoint;
-      const isStart = (value: AnnotationEndpoint) => value.spanKind === 'slur' ? value.type === 'start' : ['crescendo', 'diminuendo'].includes(value.type);
-      const start = isStart(a) ? boundary : isStart(b) ? entry : undefined, end = a.type === 'stop' ? boundary : b.type === 'stop' ? entry : undefined;
+      const isStart = (value: AnnotationEndpoint) => spanStart(value.spanKind,value.type);
+      const start = isStart(a) ? boundary : isStart(b) ? entry : undefined, end = spanStop(a.spanKind,a.type) ? boundary : spanStop(b.spanKind,b.type) ? entry : undefined;
       if (start && end && start !== end && pending.every(value => !value.view.diagnostics.some(d => d.code === 'duplicate-id'))) {
         const sv = start.view as AnnotationEndpoint, ev = end.view as AnnotationEndpoint;
         const compare = new Fraction(sv.at).compare(ev.at);
@@ -232,7 +260,7 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
           const continues = pending.filter(value => (value.view as AnnotationEndpoint).type === 'continue');
           for (const value of pending)
             (value.view as AnnotationEndpoint).spanId = sv.id;
-          const view: SpanAnnotation = { id: sv.id, position: sv.position, at: sv.at, placement: sv.placement, diagnostics: sv.diagnostics, kind: sv.spanKind, number: sv.number, startEndpointId: sv.id, endEndpointId: ev.id, continueEndpointIds: continues.map(value => value.view.id), start: sv.noteId ? { noteId: sv.noteId } : sv.position, end: ev.noteId ? { noteId: ev.noteId } : ev.position, endpoints: pending.map(value => value.view as AnnotationEndpoint), editableFields: sv.spanKind === 'slur' ? ['startNoteId', 'endNoteId', 'placement'] : ['start', 'end', 'shape', 'placement', 'niente'], ...(sv.spanKind === 'wedge' ? { shape: sv.type as 'crescendo' | 'diminuendo', niente: (sv.type === 'crescendo' ? start : end).element.getAttribute('niente') === 'yes' } : {}) };
+          const view: SpanAnnotation = { id: sv.id, position: sv.position, at: sv.at, placement: sv.placement, diagnostics: sv.diagnostics, kind: sv.spanKind, number: sv.number, startEndpointId: sv.id, endEndpointId: ev.id, continueEndpointIds: continues.map(value => value.view.id), start: sv.noteId ? { noteId: sv.noteId } : sv.position, end: ev.noteId ? { noteId: ev.noteId } : ev.position, endpoints: pending.map(value => value.view as AnnotationEndpoint), editableFields: [], ...spanProperties(start,end) };
           annotations.push({ ...start, view });
         }
         else

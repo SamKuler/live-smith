@@ -39,9 +39,9 @@ export interface MidiPerformanceNote {
 }
 export type MidiPerformanceEdit =
   | { type: 'update-note'; id: string; pitch?: number; startTick?: number; endTick?: number;
-      velocity?: number; channel?: number; trackId?: string }
+      velocity?: number; port?: number; releaseVelocity?: number; noteOffEncoding?: 'note-on-zero' | 'note-off'; channel?: number; trackId?: string }
   | { type: 'insert-note'; trackId: string; pitch: number; startTick: number; endTick: number;
-      velocity: number; channel: number; releaseVelocity?: number; noteOffEncoding?: 'note-off' | 'note-on-zero' }
+      velocity: number; channel: number; port?: number; releaseVelocity?: number; noteOffEncoding?: 'note-off' | 'note-on-zero' }
   | { type: 'delete-note'; id: string };
 
 export class MidiPerformanceError extends UiMessageError {
@@ -255,7 +255,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     const on = eventIndex.get(note.onEventId)!, off = eventIndex.get(note.offEventId)!;
     return [note.id, { note: { ...note, startTick: on.tick, endTick: off.tick }, on, off }];
   }));
-  const relocated = new Set<string>();
+  const relocated = new Set<string>(), requestedPorts = new Map<string,number>();
   const maxTick = MAX_BEATS * state.ticksPerQuarterNote;
   let changed = false;
   function trackFor(id: string): MidiPerformanceTrack {
@@ -281,6 +281,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
       const off: MidiPerformanceEvent = { id: `${id}-off`, tick: endTick, kind: 'channel', status: (edit.noteOffEncoding === 'note-on-zero' ? 0x90 : 0x80) | channel, data: [pitch, edit.noteOffEncoding === 'note-on-zero' ? 0 : release] };
       track.events.push(on, off); relocated.add(on.id); relocated.add(off.id);
       insertedNoteIds.push(on.id);
+      if(edit.port!==undefined) requestedPorts.set(on.id,integer(edit.port,0,255,'MIDI port'));
       pairs.set(on.id, { note: { id: on.id, onEventId: on.id, offEventId: off.id, trackId: track.id,
         pitch, channel: channel + 1, port: 0, startTick, endTick, velocity, releaseVelocity: release }, on, off });
       changed = true; continue;
@@ -293,6 +294,10 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
       pairs.delete(edit.id); changed = true; continue;
     }
     const destination = trackFor(edit.trackId ?? track.id);
+    if(edit.port!==undefined) {
+      requestedPorts.set(edit.id,integer(edit.port,0,255,'MIDI port'));
+      if(edit.port!==pair.note.port) changed=true;
+    }
     const pitch = integer(edit.pitch ?? pair.note.pitch, 0, 127, 'MIDI pitch');
     const channel = integer(edit.channel ?? pair.note.channel, 1, 16, 'MIDI channel');
     const startTick = integer(edit.startTick ?? pair.on.tick, 0, maxTick - 1, 'Note start tick');
@@ -310,6 +315,13 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
         event.data[0] = pitch; event.status = (event.status & 0xf0) | channel - 1;
       }
     }
+    if (pair.off.kind === 'channel' && (edit.releaseVelocity !== undefined || edit.noteOffEncoding !== undefined)) {
+      const zero = edit.noteOffEncoding ? edit.noteOffEncoding === 'note-on-zero' : pair.off.status >> 4 === 9;
+      const release = zero ? 0 : integer(edit.releaseVelocity ?? pair.note.releaseVelocity,0,127,'MIDI release velocity');
+      const status = (zero ? 0x90 : 0x80) | (channel - 1);
+      if (pair.off.status !== status || pair.off.data[1] !== release) changed = true;
+      pair.off.status=status; pair.off.data[1]=release;
+    }
     if (pair.on.kind === 'channel' && pair.on.data[1] !== velocity) { pair.on.data[1] = velocity; changed = true; }
     pair.note = { ...pair.note, pitch, channel, startTick, endTick, velocity };
   }
@@ -323,8 +335,8 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
   if (timing) relocated.clear();
   for (const { note, on, off } of pairs.values()) {
     const original = originalNotes.get(note.id);
-    const port = !original || original.trackId !== note.trackId || original.startTick !== note.startTick
-      ? midiTrackPortAt(prefixes.get(note.trackId)!, note.startTick) : original.port;
+    const port = requestedPorts.get(note.id) ?? (!original || original.trackId !== note.trackId || original.startTick !== note.startTick
+      ? midiTrackPortAt(prefixes.get(note.trackId)!, note.startTick) : original.port);
     ports.set(on.id, port); ports.set(off.id, port);
     if (timing) {
       if (!original || original.trackId !== note.trackId || original.startTick !== note.startTick) relocated.add(on.id);

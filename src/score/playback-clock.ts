@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import { ScoreError } from './types.js';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { playbackPasses } from './global-controls.js';
-import type { indexMusicXml } from './index.js';
+import type { IndexedScoreNote,indexMusicXml } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
 import { comparePlaybackPoints, playbackContains, type PlaybackPoint, type PlaybackVisit, type PlaybackItinerary } from './playback-itinerary.js';
 
@@ -41,8 +41,8 @@ export function restoredPlaybackMaps<T extends { at: Fraction; key: string; pass
   return [...restored.values()].flatMap(value => value.values);
 }
 /** Each source event keeps an ordinal independent of its written tie fragments. */
-export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: PlaybackItinerary) {
-  const ordinals = new Map<string, number>(), notes = [...index.notes.values()]; let count = 0;
+export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: PlaybackItinerary, notes:readonly IndexedScoreNote[]=[...index.notes.values()]) {
+  const ordinals = new Map<string, number>(); let count = 0;
   return playbackRuns(itinerary).flatMap((run, runIndex) => notes.flatMap(source => {
     const measure = clock.measureMap.get(JSON.stringify([source.view.partId, source.view.measureIndex]))!;
     const at = clock.at(measure, new Fraction(source.view.at)), end = at.add(source.view.duration), point = itinerary.point(measure, at, source.element);
@@ -53,4 +53,20 @@ export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>,
     const ordinal = ordinals.get(source.view.id) ?? 0; ordinals.set(source.view.id, ordinal + 1);
     return [{ source, start: run.cursor.add((at.compare(run.start) < 0 ? run.start : at).sub(run.start)), end: run.cursor.add((end.compare(run.end) > 0 ? run.end : end).sub(run.start)), part: source.view.partId, pass, ordinal, runIndex }];
   }));
+}
+
+/** Source offsets and ties at entry/exit are clipped to the performed run. */
+export function occurrenceEdges(source:IndexedScoreNote,start:Fraction,run:PlaybackRun,runIndex:number,final:boolean) {
+  const end=start.add(source.view.duration);
+  const attack=new Fraction(source.element.getAttribute('attack')??'0').div(source.divisions);
+  const release=new Fraction(source.element.getAttribute('release')??'0').div(source.divisions);
+  const shiftedStart=start.add(attack), shiftedEnd=end.add(release);
+  return {
+    ...(runIndex>0 && start.compare(run.start)<=0 ? {tieStop:false as const}:{}),
+    ...(!final && end.compare(run.end)>=0 ? {tieStart:false as const}:{}),
+    attack:runIndex>0 && shiftedStart.compare(run.start)<0 ? (start.compare(run.start)<0?new Fraction(0):run.start.sub(start)) :
+      start.compare(run.start)<0 ? (shiftedStart.compare(run.start)>0?shiftedStart.sub(run.start):new Fraction(0)):attack,
+    release:!final && end.compare(run.end)>=0 ? (shiftedEnd.compare(run.end)<0?shiftedEnd.sub(run.end):new Fraction(0)) :
+      !final && shiftedEnd.compare(run.end)>0 ? run.end.sub(end):release,
+  };
 }

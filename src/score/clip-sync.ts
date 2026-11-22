@@ -15,6 +15,13 @@ export function createClipScoreTransaction(groupId: string, backing: ClipScoreBa
   const byId = new Map(sources.map(source => [source.current!.id, source]));
   const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => byId.get(id)!)]));
   const operations: SourceOperations<SourceCell> = {
+    endpoints(source) { return { startResidual:source.startResidual,endResidual:source.endResidual,releaseVelocity:source.current!.releaseVelocity }; },
+    rearticulate(source,span,endpoints) {
+      source.startResidual=endpoints.startResidual;source.endResidual=endpoints.endResidual;
+      if (endpoints.releaseVelocity!==undefined) source.current!.releaseVelocity=endpoints.releaseVelocity;
+      else delete source.current!.releaseVelocity;
+      operations.reshape(source,undefined,span);
+    },
     create(note, inherit) {
       const current: ClipScoreSource = inherit?.current ? { ...inherit.current } : {
         id: '', pitch: note.midiPitch!, startTime: clipFractionNumber(new Fraction(note.at).add(origin)),

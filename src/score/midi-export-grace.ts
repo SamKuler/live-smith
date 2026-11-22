@@ -127,7 +127,7 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
 }
 
 /** Grace timing works in score beats before one shared make-time transformation. */
-export function applyGraceTiming(notes: PlayedNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
+export function applyGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
   const { insertions, made } = prepareGraceTiming(notes, signal);
   const map = makeTimeClock(insertions);
   for (const note of notes) {

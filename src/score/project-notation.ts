@@ -1,3 +1,4 @@
+import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
 import { writeProjectSections } from './project-sections.js';
 import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
@@ -32,6 +33,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   const nodes = new Map<string, ProjectNode>();
   const displays = new Map<string, Map<string, string>>();
   const diagnostics: UiMessage[] = [];
+  const writtenNavigationIds=new Set<string>();
   const inputs = new Map(owner.sources.map(source => {
     const notation = legacyBody ? source.document.xml : placedSourceNotation(source.document).xml;
     const root = parseMusicXml(notation).documentElement!;
@@ -43,9 +45,10 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     for (const { noteId, source: binding } of source.document.bindings) {
       sustains.set(noteId, JSON.stringify(['binding', binding.groupId, binding.sourceId]));
     }
+    const navigation = new Map(annotations.annotations.flatMap(({view})=>view.kind==='navigation'?[[view.id,view] as const]:[]));
     const markingSustains = new Map<string, Set<string>>();
     for (const { view: marking, note } of [...annotations.endpoints, ...annotations.annotations]) {
-      const hosts = marking.kind === 'slur' ? marking.endpoints.flatMap(endpoint => endpoint.noteId ? [endpoint.noteId] : [])
+      const hosts = 'endpoints' in marking ? marking.endpoints.flatMap(endpoint => endpoint.noteId ? [endpoint.noteId] : [])
         : note ? [note.view.id] : [];
       if (!hosts.length) continue;
       const required = markingSustains.get(marking.id) ?? new Set();
@@ -59,7 +62,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       starts.set(note.view.id,start);
       if (!sustainStarts.has(sustain) || start.compare(sustainStarts.get(sustain)!)<0) sustainStarts.set(sustain,start);
     }
-    return [source.id, { root, index, clock, notes, notation, starts, sustainStarts, document:source.document, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
+    return [source.id, { root, index, clock, notes, notation, navigation, starts, sustainStarts, document:source.document, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
   }));
   const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
   const root = xml.documentElement!, list = child(root, 'part-list')!;
@@ -154,6 +157,11 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
           if (!ids.has(localId)) ids.set(localId, display);
           if (provenance) {
             const alias = JSON.stringify([provenance.traversal,localId]); if (!ids.has(alias)) ids.set(alias,display);
+          }
+          const navigation=provenance && source.navigation.get(localId);
+          if (navigation && !readNavigation(node,node.parentNode!.parentNode! as import('@xmldom/xmldom').Element)) {
+            writeProjectedNavigation(node,navigation);
+            writtenNavigationIds.add(display);
           }
           const note = notes.get(localId);
           if (localFine?.fine && fragment?.traversal===localFine.runs.length-1 && node.localName==='note' && !child(node,'rest')) {
@@ -285,7 +293,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
+  return { view, sources, writtenNavigationIds, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
       const ids = displays.get(occurrence);
       const common = ids?.get(id);
       const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));

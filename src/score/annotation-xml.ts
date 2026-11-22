@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
@@ -5,9 +6,12 @@ import { child, childElements, appendElement, replaceText, orderedChild } from '
 import { indexMusicXml, contextAt, type IndexedScoreMeasure } from './index.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { decimalText, rational } from './rhythm-time.js';
-import { performancePosition } from './annotation-time.js';
+import { performancePosition, sameDirectionPosition } from './annotation-time.js';
 import { ScoreError } from './types.js';
 import type { DirectionPosition, Placement } from './annotation-types.js';
+export function numberText(value:number):string {
+  return decimalText(new Fraction(new Decimal(value.toString()).toFixed()));
+}
 export function failAnnotation(message = 'Choose a valid annotation edit.'): never { throw new ScoreError('invalid-edit', message); }
 export function newAnnotationId(document: Document): string {
   const ids = new Set<string>(), pending = [document.documentElement!];
@@ -56,13 +60,19 @@ export function removeAnnotationElement(element: Element): void {
         identify(appendElement(parent, 'words', ''));
     }
     if (!childElements(direction, 'direction-type').length) {
-      if (disposable(direction))
+      const scopeOnly = Array.from(direction.attributes).every(a=>['id','placement'].includes(a.name)) && Array.from(direction.childNodes).every(n=>{
+        if(n.nodeType===3) return !n.nodeValue?.trim();
+        if(n.nodeType!==1 || n.namespaceURI!==direction.namespaceURI) return false;
+        const e=n as Element;
+        return ['voice','staff','offset'].includes(e.localName!) && Array.from(e.attributes).every(a=>e.localName==='offset' && a.name==='sound') && Array.from(e.childNodes).every(text=>text.nodeType===3);
+      });
+      if (scopeOnly)
         direction.parentNode?.removeChild(direction);
       else
         identify(appendElement(orderedChild(direction, 'direction-type', directionOrder), 'words', ''));
     }
   }
-  else if (['notations', 'articulations'].includes(parent.localName!) && disposable(parent)) {
+  else if (parent.parentNode && ['notations', 'articulations', 'ornaments', 'technical'].includes(parent.localName!) && disposable(parent)) {
     const container = parent.parentNode as Element;
     container.removeChild(parent);
     if (container.localName === 'notations' && disposable(container))
@@ -116,7 +126,7 @@ export function moveTimedElement(document: Document, element: Element, position:
   const initial = indexMusicXml(document), old = initial.measures.find(value => value.element === element.parentNode);
   const anchor = old?.entries.find(value => value.node === element);
   const existingView = element.localName === 'direction' ? initial.annotations.directions.find(value => value.element === element)?.view : initial.annotations.annotations.find(value => value.element === element)?.view;
-  if (existingView && existingView.position.partId === position.partId && existingView.position.measureIndex === position.measureIndex && new Fraction(existingView.position.offset).equals(position.offset) && existingView.position.staff === position.staff && existingView.position.voice === position.voice)
+  if (existingView && sameDirectionPosition(existingView.position,position))
     return;
   const timed = element.localName === 'direction' ? ['sound', 'listening'].flatMap(name => {
     const node = child(element, name);

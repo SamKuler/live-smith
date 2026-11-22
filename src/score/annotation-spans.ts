@@ -1,3 +1,7 @@
+import { tiePitchIdentity } from './ties.js';
+import { removePairedEndpoint } from './paired-symbols.js';
+import { spanStart,spanStop } from './symbol-span-index.js';
+import type { SpanKind } from './symbol-types.js';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
@@ -16,7 +20,7 @@ export function uniqueAnnotation(document: Document, id: string, endpoints = fal
   return entries[0]!;
 }
 export function spanEndpoints(document: Document, span: SpanAnnotation): IndexedAnnotation[] { return [span.startEndpointId, ...span.continueEndpointIds, span.endEndpointId].map(id => uniqueAnnotation(document, id, true)); }
-export function assignSpanNumber(document: Document, kind: 'slur' | 'wedge', startId: string, endId: string, continueIds: readonly string[], preferred?: number): string {
+export function assignSpanNumber(document: Document, kind: SpanKind, startId: string, endId: string, continueIds: readonly string[], preferred?: number): string {
   const index = indexMusicXml(document).annotations;
   const ids = [startId, ...continueIds, endId];
   if (new Set(ids).size !== ids.length)
@@ -24,12 +28,26 @@ export function assignSpanNumber(document: Document, kind: 'slur' | 'wedge', sta
   const entries = ids.map(id => uniqueAnnotation(document, id, true)), views = entries.map(value => value.view as AnnotationEndpoint);
   const start = views[0]!, end = views.at(-1)!;
   if (views.some(value => value.spanKind !== kind || value.position.partId !== start.position.partId) ||
-    !(kind === 'slur' ? start.type === 'start' : ['crescendo', 'diminuendo'].includes(start.type)) || end.type !== 'stop' || views.slice(1, -1).some(value => value.type !== 'continue'))
+    !spanStart(kind,start.type) || !spanStop(kind,end.type) || views.slice(1, -1).some(value => value.type !== 'continue'))
     failAnnotation('Choose matching start, continue and stop endpoints.');
   const comparison = new Fraction(start.at).compare(end.at);
   const low = Math.min(start.xmlOrder, end.xmlOrder), high = Math.max(start.xmlOrder, end.xmlOrder);
   if ((kind === 'wedge' ? comparison >= 0 : comparison > 0) || views.slice(1, -1).some(value => new Fraction(value.at).compare(start.at) < 0 || new Fraction(value.at).compare(end.at) > 0 || value.xmlOrder < low || value.xmlOrder > high))
     failAnnotation('The span endpoints must retain their musical and XML interval.');
+  if (kind==='tie') {
+    const key=(entry:IndexedAnnotation)=>JSON.stringify([entry.note!.view.partId,entry.note!.view.voice,tiePitchIdentity(entry.note!),
+      entry.element.getAttribute('type')==='start'?new Fraction(entry.note!.view.at).add(entry.note!.view.duration).toFraction():entry.note!.view.at]);
+    if (!entries.every(entry=>entry.note) || key(entries[0]!)!==key(entries.at(-1)!)) failAnnotation('A tie joins adjoining notes with the same sounding pitch.');
+    const used=new Set(index.endpoints.filter(entry=>(entry.view as AnnotationEndpoint).spanKind==='tie' && !ids.includes(entry.view.id) && key(entry)===key(entries[0]!)).map(entry=>(entry.view as AnnotationEndpoint).number));
+    const number=[preferred ?? start.number,...Array.from({length:16},(_,i)=>i+1)].find(n=>Number.isInteger(n) && n>=1 && n<=16 && !used.has(n));
+    if (!number) failAnnotation('All tie numbers are occupied at this boundary.');
+    for(const entry of entries) entry.element.setAttribute('number',String(number));
+  }
+  if (kind==='tie' || kind==='ending' || kind==='paired-tremolo') {
+    const result=(kind==='tie'?indexMusicXml(document).annotations:index).annotations.find(value=>value.view.id===startId)?.view;
+    if (!result || !('endEndpointId' in result) || result.kind!==kind || result.endEndpointId!==endId) failAnnotation('The selected endpoints do not form a unique span.');
+    return startId;
+  }
   const selected = new Set(ids), used = new Set<number>();
   for (const entry of index.endpoints) {
     const view = entry.view as AnnotationEndpoint;
@@ -52,7 +70,7 @@ export function assignSpanNumber(document: Document, kind: 'slur' | 'wedge', sta
   for (const entry of entries)
     entry.element.setAttribute('number', String(number));
   const result = indexMusicXml(document).annotations.annotations.find(value => value.view.id === startId)?.view;
-  if (!result || result.kind !== kind)
+  if (!result || result.kind !== kind || !('endEndpointId' in result) || result.endEndpointId !== endId)
     failAnnotation('The selected endpoints do not form a unique span.');
   return startId;
 }
@@ -95,7 +113,7 @@ export function insertSpan(document: Document, value: Extract<AnnotationInsert, 
   }
   return assignSpanNumber(document, value.kind, start.getAttribute('id')!, end.getAttribute('id')!, []);
 }
-function moveWedgeEndpoint(document: Document, endpoint: IndexedAnnotation, position: DirectionPosition): void {
+export function moveDirectionEndpoint(document: Document, endpoint: IndexedAnnotation, position: DirectionPosition): void {
   const old = endpoint.direction!, oldType = endpoint.element.parentNode as Element;
   const leaves = childElements(old, 'direction-type').flatMap(type => childElements(type));
   const extra = childElements(old).some(value => !['direction-type', 'offset', 'voice', 'staff'].includes(value.localName!) || value.namespaceURI !== old.namespaceURI);
@@ -143,7 +161,7 @@ export function updateSpan(document: Document, entry: IndexedAnnotation, change:
     }));
     for (const { endpoint, position } of updates) {
       if (position !== undefined || change.placement !== undefined)
-        moveWedgeEndpoint(document, endpoint, position ?? endpoint.view.position);
+        moveDirectionEndpoint(document, endpoint, position ?? endpoint.view.position);
       if (change.placement !== undefined)
         setPlacement(endpoint.direction!, change.placement);
     }
@@ -154,22 +172,21 @@ export function updateSpan(document: Document, entry: IndexedAnnotation, change:
 }
 export function deleteSpan(document: Document, span: SpanAnnotation): void {
   for (const entry of spanEndpoints(document, span))
-    removeAnnotationElement(entry.element);
+    removePairedEndpoint(entry);
 }
-/** Structural edits may remove chord members, while replacing a single pitch with a rest retains its endpoint. */
-export function captureSlurs(document: Document): IndexedAnnotation[] { return indexMusicXml(document).annotations.endpoints.filter(value => (value.view as AnnotationEndpoint).spanKind === 'slur'); }
-export function reconcileRemovedSlurs(document: Document, before: IndexedAnnotation[]): void {
-  const current = indexMusicXml(document), removed = before.filter(value => !current.notes.has((value.view as AnnotationEndpoint).noteId!));
-  const handled = new Set<string>();
-  for (const endpoint of removed) {
-    const view = endpoint.view as AnnotationEndpoint;
-    if (!view.spanId)
-      failAnnotation('Resolve the slur endpoints before removing this note.');
-    if (handled.has(view.spanId))
-      continue;
-    handled.add(view.spanId);
-    for (const entry of before)
-      if ((entry.view as AnnotationEndpoint).spanId === view.spanId)
-        removeAnnotationElement(entry.element);
+/** Removing a chord member or replacing a pitch with a rest may also remove a notation endpoint. */
+export function captureNoteSpans(document: Document): IndexedAnnotation[] {
+  return indexMusicXml(document).annotations.endpoints.filter(entry=>entry.note && (entry.view as AnnotationEndpoint).spanKind!=='tie');
+}
+export function reconcileRemovedNoteSpans(document: Document, before: IndexedAnnotation[]): void {
+  const current=indexMusicXml(document), surviving=new Set(current.annotations.endpoints.map(entry=>entry.element));
+  const removed=before.filter(entry=>!surviving.has(entry.element));
+  const affected=new Set(removed.map(entry=>(entry.view as AnnotationEndpoint).spanId));
+  const unresolved=removed.find(entry=>!(entry.view as AnnotationEndpoint).spanId);
+  if(unresolved) failAnnotation((unresolved.view as AnnotationEndpoint).spanKind==='slur' ? 'Resolve the slur endpoints before removing this note.' : 'Resolve the marking endpoints before removing this note.');
+  for(const entry of before) {
+    const view=entry.view as AnnotationEndpoint;
+    if(!affected.has(view.spanId)) continue;
+    if(surviving.has(entry.element) || view.spanKind==='paired-tremolo' && current.notes.has(view.noteId!)) removePairedEndpoint(entry);
   }
 }

@@ -1,3 +1,4 @@
+import { restoreSymbolIdentity, symbolSerialization, symbolIdentityLeaf, isScoreSymbolElement } from './symbol-identity.js';
 import { DOMImplementation, DOMParser, XMLSerializer, type Document, type Element, type Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
 
@@ -103,17 +104,20 @@ export function parseMusicXml(source: string, preserveMarkerIds?: true | 'projec
   if (doctype && doctype.name === 'score-partwise' && standardDoctype) {
     document.replaceChild(new DOMImplementation().createDocumentType('score-partwise', '"-//Recordare//DTD MusicXML 4.0 Partwise//EN"', '"http://www.musicxml.org/dtds/partwise.dtd"', doctype.internalSubset), doctype);
   }
-  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [], annotations: Element[] = [], tuplets: Element[] = [], declarations: Element[] = [];
+  const ids = new Set<string>(), uses = new Map<string, number>(); const notes: Element[] = [], annotations: Element[] = [], symbols: Element[] = [], tuplets: Element[] = [], declarations: Element[] = [];
   const pending: Array<{ node: Element; depth: number }> = [{ node: root, depth: 0 }];
   let count = 0;
   while (pending.length) {
     const { node, depth } = pending.pop()!;
     if (++count > 1_000_000 || depth > 128) throw new ScoreError('invalid-musicxml', 'MusicXML exceeds the document structure limit.');
+    const identityLeaf = symbolIdentityLeaf(node);
+    if (identityLeaf) restoreSymbolIdentity(node);
     const id = node.getAttribute('id');
     if (id) {
       ids.add(id); if (definesXmlId(node)) uses.set(id, (uses.get(id) ?? 0) + 1);
     }
     if (ANNOTATION_ELEMENTS.has(node.localName!) && node.namespaceURI === root.namespaceURI) annotations.push(node);
+    if (isScoreSymbolElement(node)) symbols.push(node);
     if (isDeclarationElement(node)) declarations.push(node);
     if (node.localName === 'tuplet' && node.namespaceURI === root.namespaceURI && node.getAttribute('type') === 'start') tuplets.push(node);
     if (node.localName === 'note' && node.namespaceURI === root.namespaceURI) notes.push(node);
@@ -137,6 +141,11 @@ export function parseMusicXml(source: string, preserveMarkerIds?: true | 'projec
   }
   serial = 1;
   const assignMarkerIds = preserveMarkerIds !== true && (preserveMarkerIds !== 'project-body' || !scoreProjectFields(root).length);
+  if (assignMarkerIds) for (const node of symbols) if (!node.hasAttribute('id')) {
+    while (ids.has(`ls-symbol-${serial}`)) serial++;
+    const id=`ls-symbol-${serial++}`; ids.add(id); node.setAttribute('id',id);
+  }
+  serial=1;
   if (assignMarkerIds) for (const node of declarations) {
     const existing = node.getAttribute('id');
     if (existing) {
@@ -161,9 +170,10 @@ export function serializeMusicXml(document: Document): string {
     if (node.nodeType === 7 && node.nodeName === 'xml') document.removeChild(node);
     node = next;
   }
+  const symbols = symbolSerialization();
   try {
-    return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(document, { requireWellFormed: true });
+    return '<?xml version="1.0" encoding="UTF-8"?>' + new XMLSerializer().serializeToString(document, { requireWellFormed: true, nodeFilter: symbols.visit });
   } catch {
     throw new ScoreError('invalid-musicxml', 'MusicXML contains characters or markup that cannot be saved.');
-  }
+  } finally { symbols.restore(); }
 }

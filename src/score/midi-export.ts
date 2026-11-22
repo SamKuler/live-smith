@@ -1,7 +1,8 @@
+import {instrument,partInstruments,boundPartChannels,playbackNumber as number,playbackInteger as integer} from './playback-instruments.js';
 import { Buffer } from 'node:buffer';
 import { playbackFine } from './playback-fine.js';
 import { isSoundingPlaybackNote, playbackNoteContext, resolvePlaybackNote, playbackDynamics as percent, type PlaybackNoteContext } from './playback-note.js';
-import { indexPlaybackTies, tieNumber } from './ties.js';
+import { indexPlaybackTies, tieNumber, soundTieAtPass } from './ties.js';
 import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
 import { soundInstruction, unsupportedPlayback } from './playback-diagnostic.js';
 import { performancePosition } from './annotation-time.js';
@@ -19,7 +20,7 @@ import { parseMusicXml, child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 import { derivePlaybackItinerary, playbackContains } from './playback-itinerary.js';
 import { measureTimeline } from './measure-timeline.js';
-import { playbackRuns, playbackHasTail, playbackContext, playbackNoteOccurrences, restoredPlaybackMaps, type PlaybackRun } from './playback-clock.js';
+import { occurrenceEdges, playbackRuns, playbackHasTail, playbackContext, playbackNoteOccurrences, restoredPlaybackMaps, type PlaybackRun } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, globalControlsAt, playbackPasses } from './global-controls.js';
 import { localPlaybackControlSpecs } from './playback-control-specs.js';
 import { applyGraceTiming, type PlayedNote } from './midi-export-grace.js';
@@ -32,29 +33,7 @@ const fail = (message: string | UiMessageDescriptor): never => { throw new Score
 export interface Instrument { id: string; port: number; channel: number; explicit: boolean; program: number; unpitched?: number; bank?: number; volume?: number; pan?: number }
 export interface SourceEvent { element?: Element; nodeId?: string; intervalIndex?:number; part: string; measure: number; at: Fraction; key: string; event?: MidiEvent; dynamics?: number; staff?: number | undefined; pass?: number[] | undefined; instrumentId?: string; instrumentPatch?: Element; pedal?: { controller: number; value: number } }
 export interface TimedEvent { phase?: number; port?: number; traversal?:number; intervalIndex?:number; at: Fraction; event: MidiEvent; part: string; order: number; instrumentId?: string; sourceControl?: SourceEvent; initial?: boolean }
-const number = (value: string, label: string): number => {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage(label) }));
-  return parsed;
-};
-const integer = (value: number, min: number, max: number, label: string): number => {
-  if (!Number.isSafeInteger(value) || value < min || value > max) fail(uiMessage('MIDI export cannot represent this {label}.', { label: uiMessage(label) }));
-  return value;
-};
-const passes = playbackPasses;
-function instrument(element: Element, fallback: Instrument): Instrument {
-  const value = (name: string) => childText(element, name);
-  const channel = value('midi-channel'), program = value('midi-program'), unpitched = value('midi-unpitched'), bank = value('midi-bank');
-  if (value('elevation') !== undefined && number(value('elevation')!, 'elevation') !== 0) fail('MIDI 1.0 export does not represent spatial elevation.');
-  return { ...fallback, id: element.getAttribute('id') ?? fallback.id,
-    ...(channel === undefined ? {} : { channel: integer(Number(channel), 1, 16, 'MIDI channel') - 1, explicit: true }),
-    ...(program === undefined ? {} : { program: integer(Number(program), 1, 128, 'MIDI program') - 1 }),
-    ...(unpitched === undefined ? {} : { unpitched: integer(Number(unpitched), 1, 128, 'unpitched MIDI note') - 1 }),
-    ...(bank === undefined ? {} : { bank: integer(Number(bank), 1, 16384, 'MIDI bank') - 1 }),
-    ...(value('volume') === undefined ? {} : { volume: integer(Math.round(number(value('volume')!, 'volume') * 1.27), 0, 127, 'MIDI volume') }),
-    ...(value('pan') === undefined ? {} : { pan: integer(Math.round((number(value('pan')!, 'pan') + 90) * 127 / 180), 0, 127, 'MIDI pan') }),
-  };
-}
+const passes=playbackPasses;
 function instrumentEvents(value: Instrument): MidiEvent[] {
   const channel = value.channel, result: MidiEvent[] = [];
   if (value.bank !== undefined) {
@@ -110,9 +89,6 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
           result.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `instrument:${id}`, instrumentPatch: nested, pass });
         }
       }
-      if (direction) for (const type of childElements(direction, 'direction-type')) for (const nested of childElements(type)) {
-        if (nested.localName === 'octave-shift') fail('MIDI export does not yet interpret octave-shift playback.');
-      }
       if (local?.invalidPedal) fail('MIDI export does not yet interpret this pedal change.');
       for (const { controller, value } of local?.pedals ?? []) {
         const amount = typeof value === 'number' ? value : value === 'yes' ? 127 : value === 'no' ? 0 : integer(Math.round(number(value, 'pedal percentage') * 1.27), 0, 127, 'pedal percentage');
@@ -127,10 +103,8 @@ function mergeTies(notes: PlayedNote[]): PlayedNote[] {
   const active = new Map<string, PlayedNote[]>(), result: PlayedNote[] = [];
   const key = (note: PlayedNote, type: 'start' | 'stop') => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source, type), note.port, note.channel, note.pitch, note.traversal]);
   for (const note of sounding) {
-    const ties = childElements(note.source.element, 'tie').filter(tie => {
-      const only = passes(tie.getAttribute('time-only')); return !only || only.includes(note.pass);
-    });
-    const start = note.tieStart ?? ties.some(tie => tie.getAttribute('type') === 'start'), stop = note.tieStop ?? ties.some(tie => tie.getAttribute('type') === 'stop');
+    const start = note.tieStart ?? soundTieAtPass(note.source,'start',note.pass);
+    const stop = note.tieStop ?? soundTieAtPass(note.source,'stop',note.pass);
     let origin = note;
     if (stop) {
       const candidates = active.get(key(note, 'stop')) ?? [];
@@ -167,24 +141,9 @@ async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybac
   await yieldToHost(signal);
   const xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
   const partList = child(xml.documentElement!, 'part-list')!;
-  const instruments = new Map<string, Instrument[]>(), bound = new Map<string, number>();
-  if (document.version === 2) for (const group of document.groups) if (group.kind === 'midi' && !group.routing) {
-    for (const part of group.parts) if (!bound.has(part.partId)) bound.set(part.partId, part.channel - 1);
-  }
-  const { channels, occupied } = declaredInstrumentChannels(partList, bound);
-  for (const declaration of childElements(partList, 'score-part')) {
-    const id = declaration.getAttribute('id')!, definitions = childElements(declaration, 'midi-instrument');
-    const ports = childElements(declaration, 'midi-device').flatMap(device => device.hasAttribute('port') ? [integer(Number(device.getAttribute('port')), 1, 16, 'MIDI device port') - 1] : []);
-    if (new Set(ports).size > 1) fail('MIDI export requires one explicit MIDI device port per part.');
-    const port = ports[0] ?? 0;
-    const values: Instrument[] = [];
-    for (const definition of definitions.length ? definitions : [declaration]) {
-      const channel = channels.get(definition);
-      if (channel === undefined) fail('MIDI export has exhausted the available instrument channels.');
-      values.push(instrument(definition, { id: definition.getAttribute('id') ?? id, port, channel: channel!, explicit: false, program: 0 }));
-    }
-    instruments.set(id, values);
-  }
+  const instruments = new Map<string,Instrument[]>();
+  const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]));
+  for(const part of childElements(partList,'score-part')) instruments.set(part.getAttribute('id')!,partInstruments(part,channels));
   const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined);
   if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   const clock = measureTimeline(index);
@@ -251,7 +210,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
       const sourceNotes = notesByPart.get(part)!;
       stateWork += sourceNotes.length + sourceEvents.length;
       if (stateWork > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.');
-      const timeline = await resolveSourceTimeline(sourceEvents, sourceNotes, instruments.get(part)!, applies, instrument, instrumentEvents, signal, note=>{const measure=clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,at=clock.at(measure,new Fraction(note.view.at)),intervalIndex=clock.intervalAt(measure,at)!;return at.compare(entry)<0||at.equals(entry)&&intervalIndex<entryInterval?{at:entry,intervalIndex:entryInterval}:{at,intervalIndex};},atEvent);
+      const timeline = await resolveSourceTimeline([sourceEvents, sourceNotes, instruments.get(part)!, applies, instrument, instrumentEvents, note=>{const measure=clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,at=clock.at(measure,new Fraction(note.view.at)),intervalIndex=clock.intervalAt(measure,at)!;return at.compare(entry)<0||at.equals(entry)&&intervalIndex<entryInterval?{at:entry,intervalIndex:entryInterval}:{at,intervalIndex};},atEvent],signal);
       cached = timeline; timelines.set(key, cached);
     }
     return cached;
@@ -329,7 +288,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
       for(const event of timeline.controls)if(event.event&&contains(event)&&(!projection||event.event.type!=='timeSignature'))timed.push({traversal:runIndex,intervalIndex:event.intervalIndex??run.lastInterval,at:cursor.add(event.at.sub(run.start)),event:event.event,part:part.id,order:0,sourceControl:event,...(event.instrumentId?{instrumentId:event.instrumentId}:{})});
       for(const occurrence of (occurrences.get(runIndex)??[]).filter(value=>value.part===part.id)) {
         throwIfAborted(signal);
-        const {source,start,end:stop}=occurrence,element=source.element;
+        const {source,start,end:stop}=occurrence;
         const fineEnd = runIndex===runs.length-1 ? fine?.ends.get(source.view.id) : undefined;
         const expression = resolvePlaybackNote(context.notes.get(source.view.id)!);
         expressions.push({ note: source, traversal: runIndex, ...(expression.instrument.explicit ? { channel: expression.instrument.channel } : {}),
@@ -337,12 +296,9 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
           ...(expression.authoredRelease === undefined ? {} : { release: expression.authoredRelease }) });
         if(played.length>=200000)fail('Expanded score exceeds the MIDI event processing budget.');
         const measure=clock.measureMap.get(JSON.stringify([source.view.partId,source.view.measureIndex]))!,originalStart=clock.at(measure,new Fraction(source.view.at)),originalEnd=originalStart.add(source.view.duration);
-        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...(runIndex>0&&originalStart.compare(run.start)<=0?{tieStop:false}:{}),...(!final&&originalEnd.compare(run.end)>=0?{tieStart:false}:{}),part:part.id,pass:occurrence.pass};
-        const attack=new Fraction(element.getAttribute('attack')??'0').div(source.divisions),release=new Fraction(element.getAttribute('release')??'0').div(source.divisions);
-        const shiftedStart=originalStart.add(attack),shiftedEnd=originalEnd.add(release);
-        const performedAttack=runIndex>0&&shiftedStart.compare(run.start)<0?(originalStart.compare(run.start)<0?new Fraction(0):run.start.sub(originalStart)):originalStart.compare(run.start)<0?(shiftedStart.compare(run.start)>0?shiftedStart.sub(run.start):new Fraction(0)):attack;
-        const performedRelease=!final&&originalEnd.compare(run.end)>=0?(shiftedEnd.compare(run.end)<0?shiftedEnd.sub(run.end):new Fraction(0)):!final&&shiftedEnd.compare(run.end)>0?run.end.sub(originalEnd):release;
-        offsets.set(note,{attack:performedAttack,release:performedRelease}); expressionTiming.set(note, { expression: expressions.at(-1)!, start, end: stop }); played.push(note);
+        const {attack,release,...tieEdges}=occurrenceEdges(source,originalStart,run,runIndex,final);
+        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...tieEdges,part:part.id,pass:occurrence.pass};
+        offsets.set(note,{attack,release}); expressionTiming.set(note, { expression: expressions.at(-1)!, start, end: stop }); played.push(note);
       }
     }
     cursor=cursor.add(run.end.sub(run.start));

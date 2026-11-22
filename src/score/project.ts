@@ -1,3 +1,5 @@
+import {navigationMarker} from './symbol-read.js';
+import { isScoreSymbolElement } from './symbol-identity.js';
 import { Buffer } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { MAX_SCORE_FILE_BYTES } from './files.js';
@@ -215,15 +217,20 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
 }
 
 function editableMarkers(root: Element): Element[] {
-  return Array.from(root.getElementsByTagName('*')).filter(node => isDeclarationElement(node) || node.localName === 'tuplet' && !node.namespaceURI && node.getAttribute('type') === 'start');
+  return Array.from(root.getElementsByTagName('*')).filter(node => isScoreSymbolElement(node) || isDeclarationElement(node) || node.localName === 'tuplet' && !node.namespaceURI && node.getAttribute('type') === 'start');
 }
 
 function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingMarkerIds: ReadonlyMap<string,ReadonlySet<string>>): ScoreOwnerDocument {
   const body = notationTree(standard);
   function matches(projection: ReturnType<typeof projectNotation>, expected = notationTree(projection.view.xml)) {
     if (body.isEqualNode(expected)) return true;
-    if (!missingMarkerIds.size) return false;
-    for (const mark of editableMarkers(expected)) {
+    // Older renderers left unfolded visual directions without source navigation metadata.
+    for(const id of projection.writtenNavigationIds) {
+      const actual=body.ownerDocument!.getElementById(id), expectedLeaf=expected.ownerDocument!.getElementById(id);
+      const marker=expectedLeaf && navigationMarker(expectedLeaf);
+      if (marker && (!actual || !navigationMarker(actual))) marker.parentNode!.removeChild(marker);
+    }
+    if (missingMarkerIds.size) for (const mark of editableMarkers(expected)) {
       const id=mark.getAttribute('id'); if (!id) continue;
       const origin=projection.resolve(id);
       if (missingMarkerIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');

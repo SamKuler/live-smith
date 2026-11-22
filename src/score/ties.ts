@@ -1,3 +1,4 @@
+import { playbackPasses } from './global-controls.js';
 import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
@@ -19,6 +20,13 @@ export function tiePitchIdentity(note: IndexedScoreNote): unknown {
   return unpitched ? [childText(unpitched, 'display-step'), childText(unpitched, 'display-octave'), percussionInstruments(note)] : note.view.midiPitch;
 }
 
+export function soundTieAtPass(note:IndexedScoreNote,type:'start'|'stop',pass:number):boolean {
+  return childElements(note.element,'tie').some(tie=>{
+    if(tie.getAttribute('type')!==type) return false;
+    const only=playbackPasses(tie.getAttribute('time-only'));
+    return !only || only.includes(pass);
+  });
+}
 export function tieNumber(note: IndexedScoreNote, type: 'start' | 'stop'): string | undefined {
   const sound = childElements(note.element, 'tie').some(tie => tie.getAttribute('type') === type);
   const marks = childElements(note.element, 'notations').flatMap(notation => childElements(notation, 'tied'));

@@ -54,6 +54,13 @@ function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unre
   return { spans, unresolved };
 }
 
+export function assertRemovableGraceRelations(index:ReturnType<typeof indexMusicXml>,note:IndexedScoreNote):void {
+  const relations=spansIn(index);
+  if (relations.unresolved.some(e=>e.note===note) || relations.spans.some(s=>s.endpoints.some(e=>e.note===note) && !['slur','slide','hammer-on','pull-off','tremolo'].includes(s.kind))) {
+    transformError('Resolve the grace note’s markings before changing its owner.');
+  }
+}
+
 /** Copy only standard identities; foreign id/ref pairs remain opaque, intact payloads. */
 export function prepareTransformXml(document: Document, index: ReturnType<typeof indexMusicXml>, selected: ReadonlySet<string>, mode: 'move' | 'copy', destination: Document = document) {
   if (destination !== document && mode !== 'copy') transformError('Cross-document transforms must copy their source.');

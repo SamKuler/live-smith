@@ -1,3 +1,4 @@
+import {validateTiePlaybackRoute} from './tie-playback-routes.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { reanchorProjectEdit } from './project-edits.js';
 import { applyMeterEdit } from './meter-edit.js';
@@ -9,8 +10,8 @@ import { deleteScorePart } from './delete-part.js';
 import { applyStructureEdit, isStructureEdit } from './structure.js';
 import { selectScoreClipboard } from './clipboard-fragment.js';
 import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
-import { applyAnnotationEdit, isAnnotationEdit } from './annotations.js';
-import { captureSlurs, reconcileRemovedSlurs } from './annotation-spans.js';
+import { applyAnnotationEdit, isAnnotationEdit, tieEditNotes } from './annotations.js';
+import { captureNoteSpans, reconcileRemovedNoteSpans } from './annotation-spans.js';
 import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import type { RhythmEffect, LeafEditFeedback } from './rhythm-edit.js';
@@ -109,15 +110,17 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
     if (isAnnotationEdit(edit)) {
-      const marking = applyAnnotationEdit(next, edit); annotationSelection = marking.annotationSelection;
+      const touched = tieEditNotes(next,edit);
+      const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit)) : applyAnnotationEdit(next,edit); annotationSelection = marking.annotationSelection;
+      if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
       feedback?.(index, marking);
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; continue;
     }
-    const slurs = edit.type === 'delete-note' ? captureSlurs(next) : [];
+    const noteSpans = edit.type === 'delete-note' ? captureNoteSpans(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
     effect = sourceTransaction.apply(next, edit);
     feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}) });
-    if (slurs.length) reconcileRemovedSlurs(next, slurs);
+    if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
   indexMusicXml(next);

@@ -27,8 +27,8 @@ function initialEvent(key: string): MidiEvent {
 }
 /** Each effective condition set walks the sorted source once. Notes, emitted controls and
  * jump snapshots share this resolved state rather than rescanning controls. */
-export async function resolveSourceTimeline(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], signal: AbortSignal | undefined, notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Promise<SourceTimeline> {
+export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Generator<void, SourceTimeline> {
   const current = new Map(declarations.map(value => [value.id, value]));
   const resolved = new Map<string, SourceNoteState>(), controls: SourceEvent[] = [];
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: DEFAULT_SCORE_VELOCITY, sequence: -1 };
@@ -53,7 +53,7 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
   };
   for (const { note, at, intervalIndex } of ordered) {
     while (next < applicable.length && (applicable[next]!.at.compare(at)<0||applicable[next]!.at.equals(at)&&(applicable[next]!.intervalIndex??0)<=intervalIndex)) {
-      consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal);
+      consume(applicable[next++]!); if (++work % 256 === 0) yield;
     }
     const id = child(note.element, 'instrument')?.getAttribute('id');
     if (!id && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
@@ -61,9 +61,9 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
     if (!value) fail('A note references an unknown playback instrument.');
     const local = staffDynamics.get(note.view.staff), dynamic = local && local.sequence > globalDynamic.sequence ? local : globalDynamic;
     resolved.set(note.view.id, { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0 });
-    if (++work % 256 === 0) await yieldToHost(signal);
+    if (++work % 256 === 0) yield;
   }
-  while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) await yieldToHost(signal); }
+  while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) yield; }
   // Histories retain the exact author point and source of each effective state change.
   const histories = new Map<string, { field: string; instrumentId: string; initial?: MidiEvent; values: { point: PlaybackPoint; event: MidiEvent; sourceControl: SourceEvent }[] }>();
   const add = (event: MidiEvent, instrumentId?: string, sourceControl?: SourceEvent) => {
@@ -73,7 +73,7 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
     histories.set(key, history);
   };
   for (const declaration of declarations) for (const event of instrumentEvents(declaration)) add(event, declaration.id);
-  for (const value of controls) { if (value.event) add(value.event, value.instrumentId, value); if (++work % 256 === 0) await yieldToHost(signal); }
+  for (const value of controls) { if (value.event) add(value.event, value.instrumentId, value); if (++work % 256 === 0) yield; }
   for (const history of histories.values()) history.values.sort((a, b) => comparePlaybackPoints(a.point, b.point));
   return { notes: resolved, controls, restore(point) {
     const result: { event: MidiEvent; instrumentId: string; sourceControl?: SourceEvent }[] = [];
@@ -85,6 +85,13 @@ export async function resolveSourceTimeline(events: SourceEvent[], notes: Indexe
     }
     return result;
   } };
+}
+
+export async function resolveSourceTimeline(args:Parameters<typeof sourceTimelineSteps>,signal?:AbortSignal):Promise<SourceTimeline> {
+  const steps=sourceTimelineSteps(...args);
+  let result=steps.next();
+  while(!result.done) { await yieldToHost(signal); result=steps.next(); }
+  return result.value;
 }
 
 /** Track boundaries do not isolate channel state. Shared routes must express

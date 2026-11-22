@@ -1,3 +1,4 @@
+import type { BarPosition, NoteMark, SpanKind, SymbolInsert, SymbolChange } from './symbol-types.js';
 import type { UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { WrittenDuration, WrittenPitch } from './types.js';
 export type Placement = 'above' | 'below';
@@ -58,7 +59,13 @@ export type AnnotationOwner = {
   noteId: string;
 };
 type TextMark = { kind: 'words' } | { kind: 'rehearsal' };
-export type PointAnnotation = AnnotationBase & (TextMark & {
+export type PointAnnotation = AnnotationBase & (
+  | { kind: 'note-mark'; noteId: string; mark: NoteMark | null }
+  | { kind: 'grace'; noteId: string | null; graceNoteId: string; pitch: WrittenPitch | null; style: 'acciaccatura' | 'appoggiatura' }
+  | { kind: 'barline'; barPosition: BarPosition; style: string }
+  | { kind: 'repeat'; barPosition: BarPosition; direction: string; times: number }
+  | { kind: 'navigation'; directionId: string; symbol: Extract<SymbolInsert, {kind:'navigation'}>['symbol']; target: string }
+  | TextMark & {
   directionId: string;
   text: string;
 } | {
@@ -98,7 +105,7 @@ export type PointAnnotation = AnnotationBase & (TextMark & {
 });
 export interface AnnotationEndpoint extends AnnotationBase {
   kind: 'endpoint';
-  spanKind: 'slur' | 'wedge';
+  spanKind: SpanKind;
   type: string;
   number: number;
   noteId?: string;
@@ -107,7 +114,7 @@ export interface AnnotationEndpoint extends AnnotationBase {
   spanId?: string;
 }
 export interface SpanAnnotation extends AnnotationBase {
-  kind: 'slur' | 'wedge';
+  kind: SpanKind;
   number: number;
   startEndpointId: string;
   endEndpointId: string;
@@ -121,6 +128,14 @@ export interface SpanAnnotation extends AnnotationBase {
   endpoints: AnnotationEndpoint[];
   shape?: 'crescendo' | 'diminuendo';
   niente?: boolean;
+  size?: 8 | 15 | 22;
+  shift?: 'up' | 'down';
+  line?: boolean;
+  strokes?: number;
+  startBar?: BarPosition;
+  endBar?: BarPosition;
+  numbers?: number[];
+  endType?: 'stop' | 'discontinue';
 }
 export type ScoreAnnotation = PointAnnotation | SpanAnnotation | AnnotationEndpoint;
 export interface ScoreDirection {
@@ -142,7 +157,7 @@ export interface ScoreDirection {
   } | null;
   diagnostics: AnnotationDiagnostic[];
 }
-export type AnnotationInsert = TextMark & {
+export type AnnotationInsert = SymbolInsert | TextMark & {
   position: DirectionPosition;
   placement: Placement;
   text: string;
@@ -178,7 +193,7 @@ export type AnnotationInsert = TextMark & {
   placement: Placement;
   niente: boolean;
 };
-export type AnnotationChange = TextMark & {
+export type AnnotationChange = SymbolChange | TextMark & {
   text: string;
 } | {
   kind: 'dynamics';
@@ -243,7 +258,7 @@ export type AnnotationEdit = {
   directionId: string;
 } | {
   type: 'resolve-annotation-span';
-  kind: 'slur' | 'wedge';
+  kind: SpanKind;
   startEndpointId: string;
   endEndpointId: string;
   continueEndpointIds: string[];

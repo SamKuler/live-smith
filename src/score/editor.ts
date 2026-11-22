@@ -93,9 +93,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if (score.version === 3 && sourceId !== undefined) return projectSource(score, sourceId).document;
     throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
   }
-  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>) {
+  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>, inspect?: (view: ReturnType<typeof prepare>)=>void) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate));
+    inspect?.(candidateView);
     assertWorkCurrent(work); current(expectedRevision);
     if (save) {
       publishing = true;
@@ -151,9 +152,16 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
         changed = true;
         return { ...source, document: result.document };
       });
-      if (changed) await commit({ ...score, sources }, revision, work);
-      else { await Promise.resolve(); assertWorkCurrent(work); current(revision); }
-      return { ...projectedFeedback(prepared, routed), document: snapshot() };
+      let feedback:Partial<ScoreEditFeedback>;
+      if (changed) {
+        await commit({ ...score, sources }, revision, work, undefined, view=>{
+          if ('resolve' in view) feedback=projectedFeedback(view,routed);
+        });
+      } else {
+        await Promise.resolve(); assertWorkCurrent(work); current(revision);
+        feedback=projectedFeedback(prepared,routed);
+      }
+      return { ...feedback!, document: snapshot() };
     }
     const document = leaf(work.sourceId);
     return edit(document, applyLeafScoreEdits(document, notation), revision, work);

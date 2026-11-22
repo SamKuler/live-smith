@@ -195,7 +195,10 @@ test('new chord pitches propagate through ties and later pitch edits follow the 
     const changed = element(editor.snapshot().xml, value.id);
     assert.equal(changed.getElementsByTagName('tie').length, 1);
     assert.equal(changed.getElementsByTagName('tied')[0]!.getAttribute('number'), '2');
-    assert.equal(changed.getElementsByTagName('tied')[0]!.getAttribute('id'), null);
+    const span = inspectScoreDocument(editor.snapshot()).annotations.find(mark => mark.kind === 'tie' && mark.endpoints.some(endpoint => endpoint.noteId === value.id));
+    assert.ok(span?.kind === 'tie');
+    assert.deepEqual(new Set(span.endpoints.map(endpoint => endpoint.noteId)),new Set(added.map(note => note.id)));
+    assert.ok(span.endpoints.every(endpoint => !['tie-mark-start','tie-mark-end'].includes(endpoint.id)));
     assert.equal(changed.getElementsByTagName('fermata').length, 0);
   }
   await editor.apply([{ type: 'set-pitch', noteId: added[0]!.id, pitch: { step: 'F', octave: 4 } }], 1);

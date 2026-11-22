@@ -13,7 +13,7 @@ import { importMidiScore } from '../../src/score/midi.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
 import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreProjectV3 } from '../../src/score/project.js';
-import { childElements, parseMusicXml } from '../../src/score/xml.js';
+import { childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 
 function smf(events: MidiEvent[]) {
   return Uint8Array.from(writeMidi({ header:{ format:0, ticksPerBeat:480, numTracks:1 }, tracks:[events] }));
@@ -274,4 +274,26 @@ test('unrestorable window entry keeps an editable source and gives a source-beat
   assert.equal(written(editor.documentView().xml).filter(n=>n.kind==='pitched').length,1);
   assert.equal(written(editor.documentView('take').xml).filter(n=>n.kind==='pitched').length,1);
   await assert.rejects(exportScoreMidi(open), /Source take, beat 2.*earlier patch/);
+});
+
+test('pre-marker cropped navigation reopens its editable portable source but conflicting markers preserve the external body',()=>{
+  const note=(id:string)=>`<note id="${id}"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>`;
+  const source=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes>'+note('before')+'<direction><direction-type><segno id="sign"/></direction-type><sound segno="A"/></direction>'+note('a')+note('b')+note('after')+'</measure></part></score-partwise>');
+  const owner=project(source,{id:'crop',sourceId:'take',sourceStart:'1',sourceEnd:'3'});
+  const portable=exportScoreOwnerXml(owner);
+  const original=importPortableScore(importScoreDocument(portable));
+  assert.ok(original.version===3);
+  const write=(action:'remove'|'conflict'|'visible')=>{
+    const xml=parseMusicXml(portable,true),leaf=xml.getElementsByTagName('segno')[0]!, marker=leaf.previousSibling!;
+    assert.equal(marker.nodeType,7);
+    if(action==='conflict') marker.parentNode!.replaceChild(xml.createProcessingInstruction('live-smith-written-navigation','["segno","Changed"]'),marker);
+    else marker.parentNode!.removeChild(marker);
+    if(action==='visible') leaf.setAttribute('color','#156789');
+    return importPortableScore(importScoreDocument(serializeMusicXml(xml)));
+  };
+  const restored=write('remove');
+  assert.deepEqual(restored,original);
+  assert.equal(write('conflict').version,1);
+  const external=write('visible');assert.ok(external.version===1);
+  assert.equal(parseMusicXml(external.xml).getElementsByTagName('segno')[0]!.getAttribute('color'),'#156789');
 });

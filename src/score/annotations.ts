@@ -1,12 +1,12 @@
-import Fraction from 'fraction.js';
-import { Decimal } from 'decimal.js';
-import { decimalText } from './rhythm-time.js';
+import { insertMark, insertGrace, updateGrace, updateMark, removeMark, removeGrace } from './note-symbols.js';
+import { insertBar, updateBar, insertNavigation, updateNavigation, removeNavigation, removeBarChild } from './navigation-symbols.js';
+import { insertPaired, updatePaired, removePairedEndpoint } from './paired-symbols.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { appendElement, child, childElements } from './xml.js';
 import { indexMusicXml } from './index.js';
 import { appendOrderedNoteChild } from './operations.js';
 import { harmonyGroups, readLyric, readTempo } from './annotation-index.js';
-import { createDirection, failAnnotation, identify, moveTimedElement, orderedChild, removeAnnotationElement, replaceText, setPlacement } from './annotation-xml.js';
+import { numberText, createDirection, failAnnotation, identify, moveTimedElement, orderedChild, removeAnnotationElement, replaceText, setPlacement } from './annotation-xml.js';
 import { assignSpanNumber, deleteSpan, insertSpan, uniqueAnnotation, updateSpan } from './annotation-spans.js';
 import { DYNAMIC_SYMBOLS, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type DynamicMark, type HarmonyDegree, type PitchClass, type SpanAnnotation } from './annotation-types.js';
 import type { ScoreAnnotationEdit, ScoreEdit, ScoreEditFeedback } from './types.js';
@@ -51,9 +51,6 @@ function tempo(element: Element, change: Extract<AnnotationChange, {
       failAnnotation('Choose a positive numeric metronome rate.');
     replaceText(orderedChild(element, 'per-minute', ['beat-unit', 'beat-unit-dot', 'per-minute']), change.perMinute);
   }
-}
-function numberText(value: number): string {
-  return decimalText(new Fraction(new Decimal(value.toString()).toFixed()));
 }
 function pitchClass(element: Element, prefix: string, value: PitchClass): void {
   replaceText(orderedChild(element, `${prefix}-step`, [`${prefix}-step`, `${prefix}-alter`]), value.step);
@@ -181,6 +178,11 @@ function lyric(element: Element, change: Extract<AnnotationChange, {
 function insert(document: Document, value: AnnotationInsert): string {
   if (value.kind === 'slur' || value.kind === 'wedge')
     return insertSpan(document, value);
+  if ('startNoteId' in value || 'start' in value) return insertPaired(document,value);
+  if (value.kind==='note-mark') return insertMark(document,value);
+  if (value.kind==='grace') return insertGrace(document,value);
+  if (value.kind==='barline' || value.kind==='repeat') return insertBar(document,value);
+  if (value.kind==='navigation') return insertNavigation(document,value);
   let element: Element;
   if (value.kind === 'harmony') {
     element = identify(document.createElement('harmony'));
@@ -212,6 +214,20 @@ function uniqueDirection(document: Document, id: string) {
   if (entries.length !== 1)
     failAnnotation('The selected annotation is no longer in this score.');
   return entries[0]!;
+}
+export function tieEditNotes(document:Document,edit:ScoreAnnotationEdit):string[] {
+  if (edit.type==='insert-annotation') return edit.annotation.kind==='tie' ? [edit.annotation.startNoteId,edit.annotation.endNoteId] : [];
+  if (edit.type==='update-annotation' && edit.change.kind!=='tie') return [];
+  if (edit.type==='resolve-annotation-span' && edit.kind==='tie') return [edit.startEndpointId,...edit.continueEndpointIds,edit.endEndpointId].map(id=>uniqueAnnotation(document,id,true).note?.view.id ?? failAnnotation('Choose matching note endpoints for the tie.'));
+  if (edit.type==='delete-annotation-endpoint') {
+    const endpoint=uniqueAnnotation(document,edit.endpointId,true);
+    return (endpoint.view as AnnotationEndpoint).spanKind==='tie' ? [endpoint.note!.view.id] : [];
+  }
+  if (edit.type==='update-annotation' || edit.type==='delete-annotation') {
+    const view=uniqueAnnotation(document,edit.annotationId).view;
+    if (view.kind==='tie') return [...view.endpoints.flatMap(e=>e.noteId?[e.noteId]:[]),...(edit.type==='update-annotation' && edit.change.kind==='tie' ? [edit.change.startNoteId,edit.change.endNoteId].filter((id):id is string=>!!id):[])];
+  }
+  return [];
 }
 export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdit): ScoreEditFeedback {
   const selected = (id?: string): ScoreEditFeedback => ({ selection: [], ...(id ? { annotationSelection: id } : {}) });
@@ -275,7 +291,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
     const entry = uniqueAnnotation(document, edit.endpointId, true);
     if ((entry.view as AnnotationEndpoint).spanId)
       failAnnotation('Delete a resolved span through its start annotation ID.');
-    removeAnnotationElement(entry.element);
+    removePairedEndpoint(entry);
     return selected();
   }
   if (edit.type === 'update-direction' || edit.type === 'delete-direction') {
@@ -312,8 +328,11 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
   if (edit.type === 'delete-annotation') {
     if (view.kind === 'endpoint')
       failAnnotation('Resolve the span or explicitly delete its unresolved endpoint.');
-    if (view.kind === 'slur' || view.kind === 'wedge')
-      deleteSpan(document, view);
+    if ('endEndpointId' in view) deleteSpan(document,view);
+    else if(view.kind==='grace') removeGrace(document,entry);
+    else if(view.kind==='note-mark') removeMark(entry.element);
+    else if(view.kind==='navigation') removeNavigation(entry);
+    else if(view.kind==='barline' || view.kind==='repeat') removeBarChild(entry.element);
     else
       removeAnnotationElement(entry.element);
     return selected();
@@ -338,6 +357,12 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
     case 'lyric':
       lyric(entry.element, change);
       break;
+    case 'note-mark': updateMark(document,entry,change); break;
+    case 'grace': updateGrace(document,entry,change); break;
+    case 'barline': case 'repeat': updateBar(document,entry,change); break;
+    case 'navigation': updateNavigation(document,entry,change); break;
+    case 'tie': case 'hammer-on': case 'pull-off': case 'paired-tremolo': case 'slide': case 'ending': case 'octave-shift': case 'pedal':
+      return selected(updatePaired(document,entry,change));
     case 'slur':
     case 'wedge': return selected(updateSpan(document, entry, change));
   }
