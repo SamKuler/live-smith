@@ -1,4 +1,5 @@
-import type { Element } from '@xmldom/xmldom';
+import type { Element, Node } from '@xmldom/xmldom';
+import { ScoreError } from './types.js';
 import { appendElement, child, childElements } from './xml.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
@@ -39,9 +40,28 @@ export function continuation(source: Element, newId: () => string): Element {
 export function migrateEnd(source: Element, destination: Element): void {
   if (source === destination) return;
   if (source.hasAttribute('release')) { destination.setAttribute('release', source.getAttribute('release')!); source.removeAttribute('release'); }
-  for (const container of childElements(source, 'notations')) for (const mark of childElements(container)) {
-    if (mark.namespaceURI === source.namespaceURI && mark.getAttribute('type') === 'stop' && ['tuplet','slur', 'slide', 'glissando', 'wavy-line'].includes(mark.localName!)) {
-      (child(destination, 'notations') ?? appendOrderedNoteChild(destination, 'notations')).appendChild(mark);
+  for (const container of childElements(source, 'notations')) for (const group of childElements(container)) {
+    if (group.namespaceURI !== source.namespaceURI) continue;
+    const nested = group.localName === 'technical' || group.localName === 'ornaments';
+    for (const mark of nested ? childElements(group) : [group]) {
+      if (mark.namespaceURI !== source.namespaceURI || mark.getAttribute('type') !== 'stop' ||
+          !['tuplet','slur','slide','glissando','wavy-line','hammer-on','pull-off'].includes(mark.localName!)) continue;
+      const notation = child(destination,'notations') ?? appendOrderedNoteChild(destination,'notations');
+      const parent = nested ? child(notation,group.localName!) ?? appendElement(notation,group.localName!) : notation;
+      parent.appendChild(mark);
     }
+  }
+}
+
+export function checkDiscardedContent(note: Element): void {
+  const pending: Node[] = [note];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.nodeType === 8 || node.nodeType === 7) throw new ScoreError('unsupported-musicxml', 'An ending segment carries a comment or processing instruction that needs an explicit destination.');
+    if (node.nodeType === 1) {
+      const element = node as Element;
+      if (element.namespaceURI !== note.namespaceURI || Array.from({ length: element.attributes.length }, (_, i) => element.attributes.item(i)!).some(attribute => !!attribute.namespaceURI)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
+    }
+    for (let nested = node.firstChild; nested; nested = nested.nextSibling) pending.push(nested);
   }
 }

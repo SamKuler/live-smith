@@ -121,7 +121,7 @@ export type ScoreEdit = ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
-  | { type: 'insert-event'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
+  | { type: 'insert-event'; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }

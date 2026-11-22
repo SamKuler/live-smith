@@ -1,3 +1,6 @@
+import { overwriteRhythm } from './overwrite-entry.js';
+import { entryRhythm } from './rhythm-tuplets.js';
+import type { ScorePosition, WrittenDuration } from './types.js';
 import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
 import { writeProjectSections } from './project-sections.js';
@@ -292,8 +295,17 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     if (where.before && where.start.equals(target.sharedAt)) return { partId: target.partId, measureIndex: where.before.measureIndex, offset: where.before.span.toFraction() };
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
+  function entrySpan(sourceId: string, position: ScorePosition, duration: WrittenDuration, overwrite: boolean) {
+    const source = inputs.get(sourceId)!, measure = source.clock.measureMap.get(JSON.stringify([position.partId, position.measureIndex]))!;
+    const start = measure.start.add(rational(position.offset));
+    const notes = [...source.notes.values()];
+    const { end } = overwrite ? overwriteRhythm(source.index,position,start,duration) : entryRhythm(notes, position.partId, position.voice, start, duration);
+    const sustains = new Set(notes.filter(({view}) => view.partId === position.partId && view.voice === position.voice && !view.grace &&
+      new Fraction(view.at).compare(end) < 0 && new Fraction(view.at).add(view.duration).compare(start) > 0).map(n => source.sustains.get(n.view.id)!));
+    return { start, end, sustains };
+  }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, writtenNavigationIds, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
+  return { view, sources, entrySpan, writtenNavigationIds, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
       const ids = displays.get(occurrence);
       const common = ids?.get(id);
       const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));

@@ -42,7 +42,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
     const part = route(note.partId);
     if (!part) throw new ScoreError('invalid-edit', 'The score part has no destination MIDI track and channel.');
     const ppq = backing.performance.ticksPerQuarterNote;
-    const source: SourceNote = { current: { trackId: part.trackId, channel: part.channel, pitch: note.midiPitch!,
+    const source: SourceNote = { current: { trackId: inherit?.current?.trackId ?? part.trackId, channel: inherit?.current?.channel ?? part.channel, pitch: note.midiPitch!,
       startTick: inherit?.current?.startTick ?? roundTick(new Fraction(note.at).mul(ppq)),
       endTick: inherit?.current?.endTick ?? roundTick(new Fraction(note.at).add(note.duration).mul(ppq)),
       velocity: inherit?.current?.velocity ?? 80, releaseVelocity: inherit?.current?.releaseVelocity ?? 64, ...(inherit?.current?.noteOffEncoding ? { noteOffEncoding: inherit.current.noteOffEncoding } : {}) },

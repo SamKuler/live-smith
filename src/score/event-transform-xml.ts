@@ -2,7 +2,8 @@ import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
-import { childElements, definesStandardXmlId } from './xml.js';
+import { measureKey, measureTimeline } from './measure-timeline.js';
+import { childElements, definesStandardXmlId, directText } from './xml.js';
 import { assignSpanNumber } from './annotation-spans.js';
 import { transformError } from './event-transform.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
@@ -59,6 +60,62 @@ export function assertRemovableGraceRelations(index:ReturnType<typeof indexMusic
   if (relations.unresolved.some(e=>e.note===note) || relations.spans.some(s=>s.endpoints.some(e=>e.note===note) && !['slur','slide','hammer-on','pull-off','tremolo'].includes(s.kind))) {
     transformError('Resolve the grace note’s markings before changing its owner.');
   }
+}
+
+export interface OverwriteMarkPosition { partId: string; at: string }
+
+function markOwners(index: ReturnType<typeof indexMusicXml>) {
+  let clock: ReturnType<typeof measureTimeline> | undefined;
+  const owners = new Map<Element, { noteId: string; position: OverwriteMarkPosition; value: string }>();
+  for (const { view, element } of index.notes.values()) {
+    const marks = childElements(element).flatMap(child => {
+      if (child.namespaceURI !== element.namespaceURI) return [];
+      if (child.localName === 'notations') return Array.from(child.getElementsByTagName('*'));
+      return ['lyric', 'grace', 'tie', 'beam'].includes(child.localName!) ? walk(child) : [];
+    });
+    if (!marks.length) continue;
+    clock ??= measureTimeline(index);
+    const measure = clock.measureMap.get(measureKey(view.partId, view.measureIndex))!;
+    const position = { partId: view.partId, at: clock.at(measure, new Fraction(view.at)).toFraction() };
+    for (const mark of marks) {
+      const attributes = Array.from(mark.attributes, attr => [attr.name, attr.value]);
+      owners.set(mark, { noteId: view.id, position, value: JSON.stringify([attributes, directText(mark)]) });
+    }
+  }
+  return owners;
+}
+
+/** Check paired markup against its surviving XML owners and expose their locations for cropped edits. */
+export function captureOverwriteMarks(before: ReturnType<typeof indexMusicXml>) {
+  const owners = markOwners(before);
+  if (!owners.size) return;
+  const original = spansIn(before);
+  return (after: ReturnType<typeof indexMusicXml>): OverwriteMarkPosition[] => {
+    const next = markOwners(after), changed = new Set<Element>(), locations = new Map<string, OverwriteMarkPosition>();
+    const include = (position: OverwriteMarkPosition) => locations.set(JSON.stringify(position), position);
+    for (const [mark, old] of owners) {
+      const target = next.get(mark);
+      if (target?.noteId === old.noteId && target.value === old.value &&
+          target.position.at === old.position.at && target.position.partId === old.position.partId) continue;
+      changed.add(mark);
+      include(old.position);
+      if (target) include(target.position);
+    }
+    const fail = () => transformError('Resolve the note’s marking endpoints before overwriting its attack.');
+    if (original.unresolved.some(endpoint => changed.has(endpoint.element))) fail();
+    const surviving = original.spans.filter(span => span.endpoints.some(endpoint => changed.has(endpoint.element)) &&
+      span.endpoints.some(endpoint => next.has(endpoint.element)));
+    if (surviving.length) {
+      const actual = new Map(spansIn(after).spans.map(span => [span.endpoints[0]!.element, span]));
+      for (const span of surviving) {
+        const current = actual.get(span.endpoints[0]!.element);
+        if (!current || current.endpoints.length !== span.endpoints.length ||
+            !span.endpoints.every((endpoint, i) => current.endpoints[i]!.element === endpoint.element) ||
+            span.fixed?.some(fixed => !current.fixed?.some(item => item.element === fixed.element))) fail();
+      }
+    }
+    return [...locations.values()];
+  };
 }
 
 /** Copy only standard identities; foreign id/ref pairs remain opaque, intact payloads. */

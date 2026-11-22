@@ -199,10 +199,10 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
       if (!result) throw new ScoreError('invalid-edit', 'Choose a measure within the score occurrence.');
       return result;
     },
-    display(occurrence: string, part: string, index: number, offset: string, traversal?: number) {
+    display(occurrence: string, part: string, index: number, offset: string, traversal?: number, includeEnd = true) {
       const at = new Fraction(offset);
       const candidates = (display.get(JSON.stringify([occurrence, part, index])) ?? [])
-        .filter(item => at.compare(item.start) >= 0 && at.compare(item.end) <= 0);
+        .filter(item => at.compare(item.start) >= 0 && (at.compare(item.end) < 0 || includeEnd && at.equals(item.end)));
       const match = traversal === undefined ? candidates[0] : candidates.find(value => value.traversal === traversal);
       return match && { measureIndex:match.column, offset:at.sub(match.start).toFraction() };
     },

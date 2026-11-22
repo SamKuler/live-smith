@@ -190,10 +190,28 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
           if (identities.size > 1 || identities.size === 1 && sustain.source.segmentIds.some(id => !bindings.has(id))) throw new ScoreError('invalid-edit', 'The sustained event needs one exact source identity.');
           return { sustain, inherited: [...identities][0] };
         });
+        const endpoints = new Map<SourceHandle, ArticulationEndpoints>();
+        for (const { sustain, inherited } of resolved) if (inherited && sustain.source.kind === 'fragment' && !endpoints.has(inherited)) {
+          endpoints.set(inherited, byGroup.get(inherited.groupId)!.endpoints(inherited));
+          for (const id of sustain.source.segmentIds) bindings.delete(id);
+        }
         for (const { sustain, inherited } of resolved) {
           const first = after.notes.get(sustain.segmentIds[0]!)!.view;
           const shared=sharedSpan(after,sustain.segmentIds,afterClock);
           const note = { ...first, at: shared.start, duration: new Fraction(shared.end).sub(shared.start).toFraction() };
+          if (sustain.source.kind === 'fragment') {
+            if (!inherited) continue;
+            const source = sustain.source.retain ? inherited : create(note, inherited)!;
+            const backend = byGroup.get(source.groupId)!, original = endpoints.get(inherited)!, before = beforeSpans.get(inherited)!.local;
+            backend.rearticulate(source, sustain.after, {
+              ...original,
+              startResidual: (sustain.source.edge === 'attack' ? new Fraction(before.start).add(original.startResidual) : new Fraction(shared.start)).sub(sustain.after.start),
+              endResidual: (sustain.source.edge === 'release' ? new Fraction(before.end).add(original.endResidual) : new Fraction(shared.end)).sub(sustain.after.end),
+            });
+            for (const id of sustain.segmentIds) bindings.set(id,source);
+            reshaped.add(source);
+            continue;
+          }
           const source = sustain.source.kind === 'retain' ? inherited : sustain.source.kind === 'copy' && !inherited ? undefined : create(note, inherited);
           if (source) {
             const backend = byGroup.get(source.groupId)!; backend.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });

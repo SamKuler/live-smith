@@ -11,7 +11,7 @@ import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { parseScoreOwnerEdits } from './commands.js';
 import { projectNotation } from './project-notation.js';
-import { routeProjectEdits, projectedFeedback } from './project-edits.js';
+import { acceptProjectFeedback, routeProjectEdits, projectedFeedback } from './project-edits.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
@@ -142,12 +142,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const notation = commands.filter(edit => !isArrangementEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
-      const routed = routeProjectEdits(prepared, notation);
+      const projection = prepared, routed = routeProjectEdits(projection, notation);
       let changed = false;
       const sources = score.sources.map(source => {
         const operations = routed.get(source.id);
         if (!operations) return source;
-        const result = applyLeafScoreEdits(source.document, operations.map(op => op.edit), (i, feedback) => { operations[i]!.feedback = feedback; });
+        const result = applyLeafScoreEdits(source.document, operations.map(op => op.edit), (i, feedback) => acceptProjectFeedback(projection,source.id,operations[i]!,feedback));
         if (isDeepStrictEqual(source.document, result.document)) return source;
         changed = true;
         return { ...source, document: result.document };

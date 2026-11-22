@@ -1,3 +1,4 @@
+import Fraction from 'fraction.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { rational } from './rhythm-time.js';
@@ -136,13 +137,14 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
   function conflict(): never {
     throw new ScoreError('invalid-edit', 'These occurrences request different edits to the same source item. Choose one value or edit the source.');
   }
-  const lifetimes = new Map<string, { used: Set<string>; deleted: Set<string> }>();
-  function claimSustain(node: ProjectNode, id: string, deleting: boolean) {
+  const lifetimes = new Map<string, Record<'used' | 'deleted' | 'overwritten', Set<string>>>();
+  function claimSustain(node: ProjectNode, id: string, use: 'used' | 'deleted' | 'overwritten') {
     const key = JSON.stringify([node.sourceId, id]);
-    const claims = lifetimes.get(key) ?? { used: new Set<string>(), deleted: new Set<string>() };
-    const other = deleting ? claims.used : claims.deleted;
-    if (other.size > 1 || (other.size === 1 && !other.has(visitKey(node)))) conflict();
-    (deleting ? claims.deleted : claims.used).add(visitKey(node));
+    const claims = lifetimes.get(key) ?? { used: new Set<string>(), deleted: new Set<string>(), overwritten: new Set<string>() };
+    const visit = visitKey(node);
+    for (const kind of ['used','deleted','overwritten'] as const) if (kind !== use &&
+        (claims[kind].size > 1 || claims[kind].size === 1 && !claims[kind].has(visit))) conflict();
+    claims[use].add(visit);
     lifetimes.set(key, claims);
   }
   function duration(edit: Extract<ScoreEdit, { type: 'set-duration' }>, order: number) {
@@ -154,7 +156,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       const visit=visitKey(node), seen = selected.get(visit) ?? new Set<string>();
       if (seen.has(node.sustainId)) continue;
       seen.add(node.sustainId); selected.set(visit, seen);
-      claimSustain(node, node.sustainId, false);
+      claimSustain(node, node.sustainId, 'used');
       const key = JSON.stringify([node.sourceId, node.sustainId]), previous = durationClaims.get(key);
       let operation: RoutedEdit;
       if (previous && previous.occurrence !== visit) {
@@ -231,6 +233,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     return declarationKey;
   }
   const pitchRequests: { operation: RoutedEdit; node: ProjectNode }[] = [];
+  const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; command: Extract<ScoreEdit,{type:'insert-event'}> }[]>();
   const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
   function route(edit: ScoreEdit, order: number) {
     const refs: ProjectNode[] = [];
@@ -240,8 +243,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       const resolved = projection.resolve(id, occurrence ?? refs[0]?.occurrenceId);
       const node = traversal === undefined ? resolved : { ...resolved, traversal };
       if (refs.length && (refs[0]!.occurrenceId !== node.occurrenceId || refs[0]!.traversal!==undefined && node.traversal!==undefined && refs[0]!.traversal!==node.traversal)) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
-      if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note');
-      if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, false);
+      if (node.sustainId) claimSustain(node, node.sustainId, edit.type === 'delete-note' ? 'deleted' : 'used');
+      if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, 'used');
       refs.push(node); return node.localId;
     }, projection.measures, anchor);
     const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
@@ -249,6 +252,34 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     if(routed.type==='set-time-signature')command=meterPosition(primary.sourceId,routed);
     else if(routed.type==='move-declaration' && projection.sourceDeclarations(primary.sourceId).some(d=>d.view.id===routed.declarationId && d.view.kind==='time-signature'))
       command={...routed,position:meterPosition(primary.sourceId,routed.position)};
+    if (command.type === 'insert-event' && edit.type === 'insert-event') {
+      const pos = command.position, offset = rational(pos.offset);
+      const clock = projection.sourceClock(primary.sourceId);
+      const measure = clock.measureMap.get(measureKey(pos.partId, pos.measureIndex))!;
+      const next = offset.equals(measure.span) && clock.measureMap.get(measureKey(pos.partId, pos.measureIndex + 1));
+      command = { ...command, placement: command.placement ?? 'empty', position: { partId: pos.partId, staff: pos.staff, voice: pos.voice,
+        measureIndex: next ? next.measureIndex : pos.measureIndex, offset: next ? '0' : offset.toFraction() } };
+      const { start, end, sustains } = projection.entrySpan(primary.sourceId, command.position, command.duration,command.placement === 'overwrite');
+      if (command.placement === 'overwrite') for (const sustain of sustains) claimSustain(primary,sustain,'overwritten');
+      let column = edit.position.measureIndex;
+      let origin = projection.measures.local(edit.position.partId, column);
+      if (origin.window && command.placement === 'overwrite') {
+        let available = origin.span.sub(rational(edit.position.offset));
+        while (available.compare(end.sub(start)) < 0) {
+          const following = projection.measures.local(edit.position.partId, ++column);
+          if (!following.window || following.occurrence !== origin.occurrence || following.window.traversal !== origin.window!.traversal ||
+              !following.window.start.equals(origin.window!.start.add(origin.span))) throw new ScoreError('invalid-edit','Keep the overwrite inside one continuous visible source interval.');
+          available = available.add(following.span);
+          origin = following;
+        }
+      }
+      const lane = JSON.stringify([primary.sourceId, pos.partId, pos.voice]);
+      const claims = entries.get(lane) ?? [];
+      for (const prior of claims) if (prior.visit !== visit && (prior.command.placement === 'overwrite' || command.placement === 'overwrite') &&
+          start.compare(prior.end) < 0 && end.compare(prior.start) > 0 && !isDeepStrictEqual(prior.command, command)) conflict();
+      claims.push({ visit,start,end,command });
+      entries.set(lane, claims);
+    }
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
     const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
@@ -288,6 +319,20 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     }
   }
   return sources;
+}
+
+/** Validate dependent annotation writes against every initiating visit's original half-open source window. */
+export function acceptProjectFeedback(projection: ProjectNotation, sourceId: string, operation: RoutedEdit, feedback: LeafEditFeedback) {
+  for (const view of operation.views) {
+    if (view.traversal === undefined) continue;
+    for (const position of feedback.overwriteMarkPositions ?? []) {
+      const part = projection.displayId(view.occurrence,position.partId,view.traversal);
+      const source = projection.sourceClock(sourceId).locate(position.partId,new Fraction(position.at));
+      if (!part || source.kind !== 'measure' || !projection.measures.display(view.occurrence,part,source.measure.measureIndex,source.offset.toFraction(),view.traversal,false))
+        throw new ScoreError('invalid-edit','Open the original score source to overwrite a marking outside this visible interval.');
+    }
+  }
+  operation.feedback = feedback;
 }
 
 export function projectedFeedback(projection: ProjectNotation, edits: Map<string, RoutedEdit[]>): Partial<ScoreEditFeedback> {

@@ -56,6 +56,11 @@ export function ratioFor(tuplet: RhythmTuplet | undefined): Fraction {
   return ratio;
 }
 
+export function entryRhythm(notes: IndexedScoreNote[], partId: string, voice: string, start: Fraction, duration: WrittenDuration) {
+  const tuplet = tupletAt(notes, partId, voice, start), ratio = ratioFor(tuplet);
+  return { tuplet, ratio, end: start.add(durationBeats(duration).mul(ratio)) };
+}
+
 export interface TupletTransform { source: RhythmTuplet; partId: string; voice: string; changes: Change[]; complete: boolean; target: RhythmTuplet; targetPartId: string; targetVoice: string; reuseTarget: boolean }
 export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], sourceNotes: IndexedScoreNote[] = notes): TupletTransform[] {
   const selected = new Set(changes.flatMap(c => c.originals.map(n => n.view.id))), groups = new Map<string, { source: RhythmTuplet; changes: Change[] }>();
