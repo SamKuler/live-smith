@@ -11,7 +11,7 @@ import {
   type BarPosition,
   type SymbolInsert,
 } from './symbol-types.js';
-import { child, directText } from './xml.js';
+import { child, childElements, directText } from './xml.js';
 
 function member<T extends string>(values: readonly T[], text: string): text is T {
   return values.includes(text as T);
@@ -39,6 +39,14 @@ export function readNoteMark(element: Element): NoteMark | null | undefined {
     case 'pluck':
     case 'fingering':
       return text ? { type: name, text: directText(element) } : null;
+    case 'harmonic': {
+      const children = childElements(element).filter(e => e.namespaceURI === element.namespaceURI);
+      const kinds = children.filter(e => e.localName === 'natural' || e.localName === 'artificial');
+      const pitches = children.filter(e => ['base-pitch','touching-pitch','sounding-pitch'].includes(e.localName!));
+      const harmonic = kinds[0]?.localName, pitch = pitches[0]?.localName;
+      if (kinds.length !== 1 || pitches.length > 1 || harmonic !== 'natural' && harmonic !== 'artificial') return null;
+      return {type:'harmonic', harmonic, ...(pitch === 'base-pitch' || pitch === 'touching-pitch' || pitch === 'sounding-pitch' ? {pitch} : {})};
+    }
     case 'bend': {
       const alter = child(element, 'bend-alter');
       return alter && directText(alter).trim() && Number.isFinite(Number(directText(alter)))

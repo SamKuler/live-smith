@@ -51,6 +51,7 @@ export type NoteMark =
   | { type: 'ornament'; symbol: (typeof ORNAMENT_SYMBOLS)[number] }
   | { type: 'tremolo'; strokes: number }
   | { type: 'fingering' | 'pluck'; text: string }
+  | { type: 'harmonic'; harmonic: 'natural' | 'artificial'; pitch?: 'base-pitch' | 'touching-pitch' | 'sounding-pitch' }
   | { type: 'bend'; semitones: number }
   | { type: (typeof TECHNICAL_SYMBOLS)[number] };
 export interface BarPosition {

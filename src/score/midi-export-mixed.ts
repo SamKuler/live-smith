@@ -1,3 +1,8 @@
+import { effectiveMeters, tempoSamples, tempoPeriod } from './project-timing.js';
+import { midiTempoPeriod } from './global-controls.js';
+import { midiMeter } from './meter-projection.js';
+import { createStorageId } from '../storage/id.js';
+import type { ScoreProjectTiming } from './types.js';
 import type { ScoreSection } from './section-mark.js';
 import { rational } from './rhythm-time.js';
 import { occurrenceVisits, visitSourceWindow } from './occurrence-playback.js';
@@ -16,12 +21,13 @@ import { allocatePlaybackLanes } from './playback-routing.js';
 import { validateSharedChannels } from './midi-export-state.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { deriveXmlPlayback, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
-import { midiTickGrid, sectionTickGrid } from './midi-tick-grid.js';
+import { midiTickGrid, sectionTickGrid, sampledTempoGrid } from './midi-tick-grid.js';
 import { materializeMidiPorts, midiTrackPortAt, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import { type ScoreProjectSource, type ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scorePerformanceView } from './performance-groups.js';
-import type { IndexedScoreNote } from './index.js';
+import { measureTimeline } from './measure-timeline.js';
+import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2 } from './types.js';
@@ -254,8 +260,8 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
       at: xml.cursor, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
   }
   for (const track of tracks.values()) if (expanded || track.id === 'conductor' || track.id.startsWith('xml:') || track.id === 'clip:silent' || track.notes.some(note => clipGroups.has(note.groupId))) track.events.push({ event: { id: 'author-end', tick: 0, kind: 'meta', metaType: 0x2f, dataBase64: '' }, at: track.id==='conductor' && conductorEnd ? xml.mapTime(conductorEnd,true) : clipEnd, exact: false, port: 0, order: Number.MAX_SAFE_INTEGER, traversal: xml.runs.length, intervalIndex: 0, source: 'xml:end' });
-  if (options.projectMeter === 'omit') {
-    for (const track of tracks.values()) track.events = track.events.filter(point => !isMapEvent(point, 0x58));
+  if (options.projectMeter === 'omit' || options.omitTempo) {
+    for (const track of tracks.values()) track.events = track.events.filter(point => !(options.projectMeter==='omit' && isMapEvent(point,0x58) || options.omitTempo && isMapEvent(point,0x51)));
   }
   if (xml.itinerary.terminal.fine) for (const track of tracks.values()) {
     const endpoints = new Set(track.notes.flatMap(note=>[note.on,note.off]));
@@ -343,32 +349,155 @@ function compareOccurrenceTempo(source: PlaybackEvent[], conductor: PlaybackEven
   }
 }
 
-export async function exportProjectMidi(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
-  const sources = new Map(project.sources.map(source => [source.id, source]));
+function projectConductor(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
+  const sources = new Map(project.sources.map((source) => [source.id, source]));
   const cache = new Map<string, ReturnType<typeof projectScorePerformance>>();
   const reference = project.sources[0]!;
   const performanceFor = (id: string) => {
     let result = cache.get(id);
     if (!result) {
-      const backing = sources.get(id)!.document, notation = placedSourceNotation(backing);
-      result = projectScorePerformance({ ...backing, xml: notation.xml }, { ...options, authoredRestTail: notation.authoredRestTail, projectMeter: id === reference.id ? 'primary' : 'omit' });
+      const backing = sources.get(id)!.document,
+        notation = placedSourceNotation(backing);
+      result = projectScorePerformance(
+        { ...backing, xml: notation.xml },
+        {
+          ...options,
+          authoredRestTail: notation.authoredRestTail,
+          projectMeter: !project.timing?.meter && id === reference.id ? 'primary' : 'omit',
+          omitTempo: !!project.timing?.tempo,
+        }
+      );
       cache.set(id, result);
     }
     return result;
   };
-  const activeSources = new Set(project.occurrences.map(item => item.sourceId));
+  const activeSources = new Set(project.occurrences.map((item) => item.sourceId));
   const mapFor = async (source: ScoreProjectSource, type: 0x51 | 0x58) => {
     if (activeSources.has(source.id)) return projectMap((await performanceFor(source.id)).tracks, type);
     const retained = await retainedConductorTracks(source.document, type, options.signal);
     validateTrackMaps(retained.tracks, retained.end);
     return projectMap(retained.tracks, type);
   };
-  const meter = await mapFor(reference, 0x58);
-  let tempo: PlaybackEvent[] = [], tempoSource: string | undefined;
-  for (const source of project.sources) if (sourceDeclaresTempo(source)) {
-    tempo = await mapFor(source, 0x51);
-    if (tempo.length) { tempoSource = source.id; break; }
+  async function fallbackTempo() {
+    for (const source of project.sources)
+      if (sourceDeclaresTempo(source)) {
+        const points = await mapFor(source, 0x51);
+        if (points.length) return { points, sourceId: source.id };
+      }
+    return { points: [] as PlaybackEvent[], sourceId: undefined };
   }
+  return { mapFor, reference, fallbackTempo, activeSources, performanceFor };
+}
+
+export async function adoptProjectTiming(
+  project: ScoreProjectV3,
+  kind: 'meter' | 'tempo',
+  end: Fraction,
+  signal?: AbortSignal
+): Promise<ScoreProjectTiming> {
+  const { mapFor, reference, fallbackTempo } = projectConductor(project, signal ? { signal } : {});
+  const points = kind === 'meter' ? await mapFor(reference, 0x58) : (await fallbackTempo()).points;
+  const values = new Map<string, Buffer>();
+  for (const point of points)
+    if (point.at.compare(end) < 0 && point.at.compare(0) >= 0 && point.event.kind === 'meta')
+      values.set(point.at.toFraction(), Buffer.from(point.event.dataBase64, 'base64'));
+  if (kind === 'tempo') {
+    function bpm(period: number) {
+      const exact = 60000000 / period;
+      for (let digits = 0; digits < 7; digits++) {
+        const candidate = Number(exact.toFixed(digits));
+        if (midiTempoPeriod(candidate) === period) return candidate;
+      }
+      return exact;
+    }
+    const tempo = [...values].map(([at, data]) => ({
+      id: createStorageId('timing'),
+      at,
+      bpm: bpm(data.readUIntBE(0, 3)),
+    }));
+    if (tempo[0]?.at !== '0') tempo.unshift({ id: createStorageId('timing'), at: '0', bpm: 120 });
+    return { tempo };
+  }
+  const index = indexMusicXml(parseMusicXml(reference.document.xml)),
+    clock = measureTimeline(index);
+  const native = index.declarations.flatMap((d) =>
+    d.view.kind === 'time-signature' &&
+    d.view.partId === index.view.parts[0]?.id &&
+    d.view.staff === null &&
+    d.view.value
+      ? [
+          {
+            at: clock
+              .start(clock.measureMap.get(JSON.stringify([d.view.partId, d.view.measureIndex]))!)
+              .add(d.view.offset)
+              .toFraction(),
+            value: d.view.value,
+          },
+        ]
+      : []
+  );
+  const meter = [...values].map(([at, data]) => {
+    const groups = [{ beats: data[0]!, beatType: 2 ** data[1]! }];
+    const original = native.find(
+      (d) =>
+        d.at === at &&
+        midiMeter(d.value.groups)?.numerator === groups[0]!.beats &&
+        midiMeter(d.value.groups)?.denominator === groups[0]!.beatType
+    );
+    return {
+      id: createStorageId('timing'),
+      at,
+      ...(original?.value ?? { groups }),
+      ...(data[2] !== 24 || data[3] !== 8 ? { midi: { metronome: data[2]!, thirtyseconds: data[3]! } } : {}),
+    };
+  });
+  if (meter[0]?.at !== '0')
+    meter.unshift({ id: createStorageId('timing'), at: '0', groups: [{ beats: 4, beatType: 4 }] });
+  return { meter };
+}
+export async function exportProjectMidi(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
+  const { mapFor, reference, fallbackTempo, activeSources, performanceFor } = projectConductor(project, options);
+  function point(id: string, at: Fraction, event: Parameters<typeof authorMidiEvent>[0], order: number): PlaybackEvent {
+    return {
+      at,
+      event: authorMidiEvent(event, id),
+      order,
+      exact: true,
+      port: 0,
+      traversal: 0,
+      intervalIndex: 0,
+      source: 'project:timing',
+    };
+  }
+  const meter = project.timing?.meter
+    ? effectiveMeters(project.timing.meter).map((e, i) =>
+        point(
+          e.id,
+          rational(e.at),
+          {
+            type: 'timeSignature',
+            deltaTime: 0,
+            ...midiMeter(e.groups)!,
+            metronome: e.midi?.metronome ?? 24,
+            thirtyseconds: e.midi?.thirtyseconds ?? 8,
+          },
+          i
+        )
+      )
+    : await mapFor(reference, 0x58);
+  const fallback = project.timing?.tempo ? undefined : await fallbackTempo(),
+    tempoSource = fallback?.sourceId;
+  const samples = new Set<PlaybackEvent>();
+  const tempo =
+    fallback?.points ??
+    tempoSamples(project.timing!.tempo!).map((e, i) => {
+      const event = point(e.id, e.at, { type: 'setTempo', deltaTime: 0, microsecondsPerBeat: tempoPeriod(e.bpm) }, i);
+      if (!e.visible && e.eventId) {
+        event.exact = false;
+        samples.add(event);
+      }
+      return event;
+    });
   const events = [...meter, ...tempo].sort(comparePlaybackEvents);
   const tracks: PlaybackTrack[] = [], destinations = new Map<string, PlaybackTrack>();
   const projected = new Map<string, Awaited<ReturnType<typeof projectScorePerformance>>>();
@@ -386,7 +515,7 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
     if (previousEnd && previousEnd.compare(at) > 0) fail('These performances overlap on one MIDI staff. Choose another beat or a separate staff.');
     ends.set(lane, terminal); let nextTraversal = traversal + 1;
     if (terminal.compare(end) > 0) end = terminal;
-    if (occurrence.sourceId !== tempoSource) {
+    if (!project.timing?.tempo && occurrence.sourceId !== tempoSource) {
       const own = projectMap(performance.tracks, 0x51);
       compareOccurrenceTempo(window ? windowPlaybackMap(own, window.start, window.end) : own, tempo, at, terminal);
     }
@@ -441,15 +570,56 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
   const divisions = [...projected.values()].flatMap(source => source.score.groups.flatMap(group => group.kind === 'midi' ? [group.performance.ticksPerQuarterNote] : []));
   const preferred = divisions.reduce((grid, division) => grid.compare(32767)>0 ? grid : grid.lcm(division), new Fraction(1));
   const useSourceGrid = project.occurrences.some(occurrence => occurrence.sourceStart !== undefined) && preferred.compare(32767) <= 0;
-  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1, sections);
+  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1, sections,samples);
 }
 
-async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1, sections: readonly ScoreSection[] = []) {
-  const positions = tracks.flatMap(track => track.events.map(value => value.at));
-  const exactPreferred = preferredDivision === 1 || positions.reduce((division, at) => division.compare(32767) > 0 ? division : division.lcm(at.d), new Fraction(preferredDivision)).compare(32767) <= 0;
-  const musicGrid = midiTickGrid(positions, end, exactPreferred ? preferredDivision : 1);
-  const grid = sections.length ? sectionTickGrid(musicGrid,[...positions,end],sections.map(s=>rational(s.at))) : musicGrid;
-  if (positions.length + tracks.length + sections.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32) fail('Mixed MIDI export exceeds track or event limits.');
+async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1, sections: readonly ScoreSection[] = [], samples:ReadonlySet<PlaybackEvent>=new Set()) {
+  const all = tracks.flatMap((track) => track.events);
+  if (all.length + tracks.length + sections.length > MAX_STANDARD_MIDI_EVENTS || tracks.length > 32)
+    fail('Mixed MIDI export exceeds track or event limits.');
+  const musical = all.filter((event) => !samples.has(event)),
+    positions = musical.map((point) => point.at);
+  const exactPreferred =
+    preferredDivision === 1 ||
+    positions
+      .reduce(
+        (division, at) => (division.compare(32767) > 0 ? division : division.lcm(at.d)),
+        new Fraction(preferredDivision)
+      )
+      .compare(32767) <= 0;
+  const musicGrid = midiTickGrid(
+    positions,
+    end,
+    exactPreferred ? preferredDivision : 1,
+    musical.filter((e) => e.exact).map((e) => e.at)
+  );
+  const fixedGrid = sections.length
+    ? sectionTickGrid(
+        musicGrid,
+        [...positions, end],
+        sections.map((s) => rational(s.at))
+      )
+    : musicGrid;
+  const grid = samples.size
+    ? sampledTempoGrid(
+        fixedGrid,
+        [...positions, end],
+        [...samples].map((e) => e.at)
+      )
+    : fixedGrid;
+  if (samples.size) {
+    const marked = new Set(musical.filter((p) => isMapEvent(p, 0x51)).map((p) => grid.tick(p.at)));
+    const selected = new Map<number, PlaybackEvent>();
+    for (const sample of samples) {
+      const tick = grid.tick(sample.at);
+      if (marked.has(tick)) continue;
+      const prior = selected.get(tick),
+        at = new Fraction(tick, grid.division);
+      if (!prior || sample.at.sub(at).abs().compare(prior.at.sub(at).abs()) < 0) selected.set(tick, sample);
+    }
+    const keep = new Set(selected.values());
+    tracks = tracks.map((track) => ({ ...track, events: track.events.filter((e) => !samples.has(e) || keep.has(e)) }));
+  }
   const mapTicks = new Map<string, PlaybackEvent>();
   for (const value of tracks.flatMap(track => track.events).sort(comparePlaybackEvents)) if (value.event.kind === 'meta' && [0x51, 0x58].includes(value.event.metaType)) {
     const key = `${value.event.metaType}:${grid.tick(value.at)}`, prior = mapTicks.get(key);

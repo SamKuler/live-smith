@@ -130,14 +130,16 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const commands = Array.isArray(edits) && edits.length === 0 ? [] : parseScoreOwnerEdits(edits);
     const arrangement = commands.filter(isArrangementEdit);
     if (arrangement.length) {
-      const promotes = score.version !== 3 && arrangement.some(e => e.type === 'add-section');
-      if (score.version !== 3 && !promotes || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Arrange occurrences in a separate full-score edit.');
+      const promotes = score.version !== 3 && arrangement.some(e => e.type === 'add-section' || e.type === 'set-project-tempo' || e.type === 'set-project-meter');
+      if (score.version !== 3 && !promotes || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Use the full-score view for a separate project edit.');
       const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);
-      const candidate = arrangeScore(project, arrangement);
-      if (!isDeepStrictEqual(project.occurrences,candidate.occurrences) || !isDeepStrictEqual(project.sections,candidate.sections)) await commit(candidate, revision, work, promotes ? work.savePromotion : undefined);
+      const candidate = await arrangeScore(project, arrangement,work.signal);
+      if (!isDeepStrictEqual(project.timing,candidate.timing) || !isDeepStrictEqual(project.occurrences,candidate.occurrences) || !isDeepStrictEqual(project.sections,candidate.sections)) await commit(candidate, revision, work, promotes ? work.savePromotion : undefined);
       const last = arrangement.at(-1)!;
       const selected = last.type === 'add-section' ? candidate.sections?.at(-1)?.id : last.type === 'update-section' ? last.sectionId : undefined;
-      return { document: snapshot(), selection: [], ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
+      const timingEvent=last.type==='set-project-meter' || last.type==='set-project-tempo'
+        ? candidate.timing?.[last.type==='set-project-meter'?'meter':'tempo']?.find(e=>e.at===rational(last.at).toFraction()) : undefined;
+      return { document: snapshot(), selection: [], ...(timingEvent ? {projectTimingSelection:timingEvent.id}:{}), ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
     const notation = commands.filter(edit => !isArrangementEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
@@ -172,6 +174,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;
     },
     get sectionAnchorBeats() { return prepared.sectionAnchors(); },
+    get timingGlyphs() { return 'timingGlyphs' in prepared ? {...prepared.timingGlyphs} : undefined; },
+    get timing() { return score.version === 3 && score.timing ? cloneJsonValue(score.timing) : undefined; },
     get sections() { return score.version === 3 ? score.sections?.map(s=>({...s})) : undefined; },
     get occurrences() { return score.version === 3 ? score.occurrences.map(item => ({ ...item, at: item.at ?? '0' })) : undefined; },
     get isProject() { return score.version === 3; },

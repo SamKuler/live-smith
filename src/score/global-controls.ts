@@ -11,6 +11,10 @@ import { child, childElements, childText } from './xml.js';
 import { ScoreError, type NoteValue } from './types.js';
 
 export const DEFAULT_PLAYBACK_TEMPO = 500000;
+export function midiTempoPeriod(bpm:number):number | undefined {
+  const period=Math.round(60000000 / bpm);
+  return Number.isSafeInteger(period) && period>=1 && period<=0xffffff ? period : undefined;
+}
 export interface GlobalControl { part: string; measure: number; at: Fraction; anchor: Fraction; key: 'tempo' | 'meter'; event: MidiEvent; pass?: number[]; element: Element; owner: Element }
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
 export function playbackPasses(value: string | null): number[] | undefined {
@@ -20,7 +24,7 @@ export function playbackPasses(value: string | null): number[] | undefined {
   return result;
 }
 /** Read global controls at an indexed XML entry without assigning instruments. */
-export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor, includeMeter = true): GlobalControl[] {
+export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor, includeMeter = true, includeTempo = true): GlobalControl[] {
   if (entry.node.nodeType !== 1) return [];
   const owner = entry.node as Element;
   if (owner.namespaceURI !== measure.element.namespaceURI) return [];
@@ -31,6 +35,7 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
     let event: MidiEvent | undefined; try { event = scoreMeterEvent(time); } catch { return fail('MIDI export cannot represent this meter.'); }
     if (event) add(time, anchor, 'meter', event);
   }
+  if (!includeTempo) return result;
   if (owner.localName !== 'direction' && owner.localName !== 'sound') return result;
   const direction = owner.localName === 'direction' ? owner : undefined, sound = direction ? child(direction, 'sound') : owner;
   if (!sound?.hasAttribute('tempo') && !direction?.getElementsByTagName('metronome').length) return result;
@@ -40,15 +45,13 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
     const tempo = Number(sound.getAttribute('tempo'));
     if (!Number.isFinite(tempo)) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('tempo') }));
     if (tempo <= 0) fail('MIDI export requires a positive explicit tempo.');
-    const microsecondsPerBeat = Math.round(60000000 / tempo);
-    if (!Number.isSafeInteger(microsecondsPerBeat) || microsecondsPerBeat < 1 || microsecondsPerBeat > 0xffffff) fail('MIDI export cannot represent this MIDI tempo.');
+    const microsecondsPerBeat = midiTempoPeriod(tempo) ?? fail('MIDI export cannot represent this MIDI tempo.');
     add(sound, at, 'tempo', { type: 'setTempo', deltaTime: 0, microsecondsPerBeat }, pass);
   } else if (direction) for (const type of childElements(direction, 'direction-type')) for (const metronome of childElements(type, 'metronome')) {
     const unit = childText(metronome, 'beat-unit'), perMinute = childText(metronome, 'per-minute');
     if (!unit || !perMinute) fail('MIDI export requires a numeric metronome beat and rate.');
     const bpm = new Fraction(perMinute!).mul(durationBeats({ value: unit as NoteValue, dots: childElements(metronome, 'beat-unit-dot').length })).valueOf();
-    const microsecondsPerBeat = Math.round(60000000 / bpm);
-    if (!Number.isSafeInteger(microsecondsPerBeat) || microsecondsPerBeat < 1 || microsecondsPerBeat > 0xffffff) fail('MIDI export cannot represent this metronome tempo.');
+    const microsecondsPerBeat = midiTempoPeriod(bpm) ?? fail('MIDI export cannot represent this metronome tempo.');
     add(metronome, at, 'tempo', { type: 'setTempo', deltaTime: 0, microsecondsPerBeat });
   }
   return result;

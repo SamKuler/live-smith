@@ -28,7 +28,7 @@ const saveSchema = {
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'xml'] },
+  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'xml'] },
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
@@ -39,7 +39,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, parts, notes, tuplets, declarations, annotations, directions or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Sources list stable IDs and titles. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, parts, notes, tuplets, declarations, annotations, directions or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -73,7 +73,7 @@ export function createScoreArtifactToolset(input: {
         }
       } catch (error) { throwIfAborted(input.signal); return invalid(error); }
 
-      let reservedId: string | undefined;
+      let reservedId: string | undefined, projectTimingSelection:string|undefined;
       try {
         current();
         if (call.name === 'inspect_score_artifact') {
@@ -88,10 +88,11 @@ export function createScoreArtifactToolset(input: {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
           const work = { signal: input.signal, assertCurrent: current, ...(source.artifact.original ? {promotion:{originals:{current:'original'}}} : {}), ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}) };
           const editor = await createScoreOwnerEditor(source.document, work);
-          document = (await editor.apply(args.edits as import('../../score/types.js').ScoreOwnerEdit[], args.expectedRevision as number, work)).document;
+          const edited=await editor.apply(args.edits as import('../../score/types.js').ScoreOwnerEdit[], args.expectedRevision as number, work);
+          document=edited.document; projectTimingSelection=edited.projectTimingSelection;
           if (document.revision === source.document.revision) {
             current();
-            return savedResult(source.artifact, true);
+            return savedResult(source.artifact, true,projectTimingSelection);
           }
           label = args.label as string ?? source.artifact.label;
           revisionSource = source.artifact;
@@ -106,7 +107,7 @@ export function createScoreArtifactToolset(input: {
         };
         const artifact = await saveScoreArtifact(input.storageDirectory, input.sessionId,
           revisionSource ? { ...savedInput, revisionOf: revisionSource } : savedInput);
-        return savedResult(artifact);
+        return savedResult(artifact,false,projectTimingSelection);
       } catch (error) {
         const outcomeUnknown = isStorageCommitOutcomeUnknownError(error);
         if (!outcomeUnknown) throwIfAborted(input.signal);
@@ -119,8 +120,8 @@ export function createScoreArtifactToolset(input: {
   };
 }
 
-function savedResult(artifact: ScoreArtifact, unchanged = false) {
-  return { content: JSON.stringify({ artifacts: [scoreArtifactView(artifact)], ...(unchanged ? { unchanged: true } : {}) }),
+function savedResult(artifact: ScoreArtifact, unchanged = false,projectTimingSelection?:string) {
+  return { content: JSON.stringify({ artifacts: [scoreArtifactView(artifact)], ...(projectTimingSelection?{projectTimingSelection}:{}), ...(unchanged ? { unchanged: true } : {}) }),
     artifacts: [{ kind: 'score' as const, id: artifact.id }], progressKey: JSON.stringify([artifact.id, artifact.sha256]) };
 }
 function invalid(error: unknown) {
@@ -136,6 +137,14 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
     const page = items.slice(offset, offset + limit).map(item => ({ ...item, at: item.at ?? '0' }));
     return { ...scoreArtifactView(artifact), section, offset, limit, total: items.length, paginationUnit: 'items', occurrences: page,
       ...(offset + page.length < items.length ? { nextOffset: offset + page.length } : {}) };
+  }
+  if (section === 'timing') {
+    if (args.sourceId !== undefined || limit>256) throw new ScoreError('invalid-edit','Choose a full project timing page of up to 256 events.');
+    const timing=owner.version===3 ? owner.timing : undefined;
+    const items=[...(timing?.meter??[]).map(e=>({kind:'meter',...e})),...(timing?.tempo??[]).map(e=>({kind:'tempo',...e}))];
+    if (offset>items.length) throw new ScoreError('invalid-edit','Score page is out of range.');
+    return {...scoreArtifactView(artifact),section,offset,limit,total:items.length,timing:items.slice(offset,offset+limit),paginationUnit:'items',
+      ...(offset+limit<items.length?{nextOffset:offset+limit}:{})};
   }
   if (section === 'sections') {
     if (args.sourceId !== undefined || limit > 256) throw new ScoreError('invalid-edit','Score item pages accept a limit of at most 256 items.');

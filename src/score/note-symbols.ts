@@ -36,6 +36,24 @@ function markContainer(note: Element, mark: NoteMark): Element {
 function writeMark(element: Element, mark: NoteMark): void {
   if ('shape' in mark) replaceText(element, mark.shape);
   if ('text' in mark) replaceText(element, mark.text);
+  if (mark.type === 'harmonic') {
+    const change = (names: string[], value?: string) => {
+      const old = childElements(element).find(e => e.namespaceURI === element.namespaceURI && names.includes(e.localName!));
+      if (old?.localName === value) return;
+      if (old && !value && (old.attributes.length || old.hasChildNodes())) failAnnotation('This harmonic pitch role carries additional notation.');
+      if (value) {
+        const next = appendElement(element,value);
+        if (old) {
+          for (const a of Array.from(old.attributes)) next.setAttributeNS(a.namespaceURI,a.name,a.value);
+          while(old.firstChild) next.appendChild(old.firstChild);
+          element.insertBefore(next,old);
+        }
+      }
+      if (old) element.removeChild(old);
+    };
+    change(['natural','artificial'],mark.harmonic);
+    change(['base-pitch','touching-pitch','sounding-pitch'],mark.pitch);
+  }
   if (mark.type === 'bend')
     replaceText(child(element, 'bend-alter') ?? appendElement(element, 'bend-alter'), numberText(mark.semitones));
   if (mark.type === 'vibrato') replaceText(element, 'vibrato');
@@ -62,11 +80,10 @@ export function updateMark(
   if (markTag(mark) !== old.localName) {
     if (accidentals.length && mark.type !== 'ornament' && mark.type !== 'tremolo')
       failAnnotation('Keep ornament accidentals with an ornament.');
-    const knownChild = current.mark.type === 'bend' ? child(old, 'bend-alter') : undefined;
+    const editableChildren = current.mark.type==='harmonic' ? ['natural','artificial','base-pitch','touching-pitch','sounding-pitch'] : current.mark.type==='bend' ? ['bend-alter'] : [];
     if (
       Array.from(old.attributes).some((attr) => attr.name !== 'id') ||
-      childElements(old).some((el) => el !== knownChild) ||
-      (knownChild && (knownChild.attributes.length || childElements(knownChild).length))
+      childElements(old).some(el => el.namespaceURI!==old.namespaceURI || !editableChildren.includes(el.localName!) || el.attributes.length || childElements(el).length)
     )
       failAnnotation('This imported mark has properties that require retaining its symbol type.');
     const replacement = appendElement(markContainer(target.element, mark), markTag(mark));

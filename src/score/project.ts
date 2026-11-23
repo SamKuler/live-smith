@@ -1,3 +1,6 @@
+import {adoptProjectTiming} from './midi-export-mixed.js';
+import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
+import type {ScoreProjectTiming} from './types.js';
 import {navigationMarker} from './symbol-read.js';
 import { isScoreSymbolElement } from './symbol-identity.js';
 import { Buffer } from 'node:buffer';
@@ -39,6 +42,7 @@ export interface ScoreProjectV3 {
   sources: ScoreProjectSource[];
   occurrences: ScoreProjectOccurrence[];
   sections?: ScoreSection[];
+  timing?: ScoreProjectTiming;
 }
 export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
 
@@ -73,7 +77,8 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   if (value.sections !== undefined && !Array.isArray(value.sections)) invalid();
   const sections = value.sections?.map(scoreSection);
   if (sections && !hasUniqueStorageIds(sections)) invalid();
-  return { format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  const timing=snapshotProjectTiming(value.timing);
+  return { ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
 }
 
 function occurrenceBeat(value: unknown): string {
@@ -83,10 +88,20 @@ function occurrenceBeat(value: unknown): string {
   return beat.toFraction();
 }
 
-export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[]): ScoreProjectV3 {
+export async function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[], signal?:AbortSignal): Promise<ScoreProjectV3> {
+  let timing=project.timing;
   let occurrences = [...project.occurrences], sections = [...project.sections ?? []];
   for (const edit of edits) {
-    if (edit.type === 'add-section') sections.push(scoreSection({id:createStorageId('section'), at:edit.at, text:edit.text}));
+    if (edit.type==='set-project-meter' || edit.type==='set-project-tempo' || edit.type==='remove-project-timing') {
+      const kind=edit.type==='set-project-meter' ? 'meter' : edit.type==='set-project-tempo' ? 'tempo' : undefined;
+      if (kind && !timing?.[kind]) {
+        const {timing:_previous,...base}=project;
+        const current={...base,occurrences,sections,...(timing?{timing}:{})};
+        timing={...timing,...await adoptProjectTiming(current,kind,projectNotation(current).playbackEnd,signal)};
+      }
+      timing=editProjectTiming(timing,edit);
+    }
+    else if (edit.type === 'add-section') sections.push(scoreSection({id:createStorageId('section'), at:edit.at, text:edit.text}));
     else if (edit.type === 'update-section' || edit.type === 'remove-section') {
       const index = sections.findIndex(s=>s.id === edit.sectionId);
       if (index < 0) throw new ScoreError('invalid-edit','Choose an existing project section.');
@@ -113,8 +128,8 @@ export function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArran
     }
   }
   if (!occurrences.length) throw new ScoreError('invalid-edit', 'Keep at least one occurrence in the score project.');
-  const { sections: _previous, ...owner } = project;
-  return { ...owner, occurrences, ...(sections.length ? {sections} : {}) };
+  const { sections: _previous, timing:_oldTiming, ...owner } = project;
+  return { ...owner, ...(timing?{timing}:{}), occurrences, ...(sections.length ? {sections} : {}) };
 }
 
 export interface AppendScoreSourceOptions {
@@ -145,7 +160,12 @@ export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDo
     const existing = shift.equals(0) ? current.occurrences : current.occurrences.map(item => ({
       ...item, at: rational(item.at ?? '0').add(shift).toFraction()
     }));
-    return { ...current, sources: [...current.sources, added], occurrences: [...existing, placed],
+    const timing=current.timing;
+    const shifted=(at:string)=>rational(at).add(shift).toFraction();
+    return { ...current, ...(timing && !shift.equals(0) ? {timing:{
+      ...(timing.meter ? {meter:timing.meter.map(e=>relocateProjectMeter(e,shifted(e.at)))} : {}),
+      ...(timing.tempo ? {tempo:timing.tempo.map(e=>({...e,at:shifted(e.at),...(e.ramp?{ramp:{...e.ramp,endAt:shifted(e.ramp.endAt)}}:{})}))} : {}),
+    }} : {}), sources: [...current.sources, added], occurrences: [...existing, placed],
       ...(current.sections && !shift.equals(0) ? {sections:current.sections.map(s=>({...s,at:rational(s.at).add(shift).toFraction()}))} : {}) };
   }
   const project = projectFromLeaf(current,options);
@@ -232,8 +252,8 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
     }
     if (missingMarkerIds.size) for (const mark of editableMarkers(expected)) {
       const id=mark.getAttribute('id'); if (!id) continue;
-      const origin=projection.resolve(id);
-      if (missingMarkerIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');
+      const origin=projection.sourceNode(id);
+      if (origin && missingMarkerIds.get(origin.sourceId)?.has(origin.localId)) mark.removeAttribute('id');
     }
     return body.isEqualNode(expected);
   }

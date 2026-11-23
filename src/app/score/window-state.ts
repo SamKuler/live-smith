@@ -271,17 +271,17 @@ export async function createScoreWindowState(options: {
           case 'edit': {
             const input = record(params, ['draftId', 'expectedRevision', 'edits', ...viewField]); selected(input);
             if (!Array.isArray(input.edits) || !input.edits.length) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
-            const sectionOnly = input.edits.every(edit=>['add-section','update-section','remove-section'].includes(edit?.type));
-            const converting = sectionOnly && !editor.isProject && work.sourceId === undefined;
+            const projectTimingOrSections = input.edits.every(edit=>['add-section','update-section','remove-section','set-project-tempo','set-project-meter','remove-project-timing'].includes(edit?.type));
+            const converting = projectTimingOrSections && !editor.isProject && work.sourceId === undefined;
             if (converting) {
               await save(); await live?.drain();
               work.promotion = await promotionOptions();
               work.savePromotion = doc=>storeSectionProject(doc,input.expectedRevision as number,()=>{work.assertCurrent?.(); selected(input);});
             }
             const result = await editor.apply(input.edits, input.expectedRevision as number, work);
-            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.tupletSelection ? { tupletSelection:result.tupletSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
+            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.projectTimingSelection ? {projectTimingSelection:result.projectTimingSelection}:{}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.tupletSelection ? { tupletSelection:result.tupletSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             if (converting) { await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
-            else if (sectionOnly) await save();
+            else if (projectTimingOrSections) await save();
             else await saveGesture(input.expectedRevision as number, authority);
             return;
           }
@@ -305,12 +305,14 @@ export async function createScoreWindowState(options: {
           case 'history': {
             const input = record(params, ['draftId', 'expectedRevision', 'direction', ...viewField]); selected(input);
             if (input.direction !== 'undo' && input.direction !== 'redo') throw invalid();
-            const before = editor.projectSources?.map(source => source.id);
+            const before = editor.projectSources?.map(source => source.id), priorTiming=editor.timing;
             await editor[input.direction](input.expectedRevision as number, work);
             if (!isDeepStrictEqual(before, editor.projectSources?.map(source => source.id))) {
               await live?.drain(); await save(); await attachDraft(); return;
             }
-            await saveGesture(input.expectedRevision as number, authority); return;
+            if (!isDeepStrictEqual(priorTiming,editor.timing)) await save();
+            else await saveGesture(input.expectedRevision as number, authority);
+            return;
           }
           case 'save': {
             const input = record(params, ['draftId', 'expectedRevision']); selected(input);

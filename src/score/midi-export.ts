@@ -46,7 +46,7 @@ function instrumentEvents(value: Instrument): MidiEvent[] {
   }
   return result;
 }
-async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal, includeMeter = true, meterPart?: string): Promise<SourceEvent[]> {
+async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal, includeMeter = true, meterPart?: string, includeTempo = true): Promise<SourceEvent[]> {
   const result: SourceEvent[] = [];
   let work = 0;
   for (const measure of measures) {
@@ -57,7 +57,7 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
       const element = entry.node as Element;
       if (element.namespaceURI !== measure.element.namespaceURI) continue;
       const base = measure.start.add(entry.before);
-      result.push(...globalControlsAt(measure, entry, includeMeter && (!meterPart || meterPart === measure.partId)));
+      result.push(...globalControlsAt(measure, entry, includeMeter && (!meterPart || meterPart === measure.partId), includeTempo));
       if (element.localName === 'attributes') {
         for (const transpose of childElements(element, 'transpose')) if (child(transpose, 'double')) fail('MIDI export does not yet interpret doubled instrument transposition.');
         if (child(element, 'measure-style') && childElements(child(element, 'measure-style')!).some(value => ['measure-repeat', 'beat-repeat'].includes(value.localName ?? ''))) fail('MIDI export does not yet expand measure or beat repeat shorthand.');
@@ -135,7 +135,7 @@ export async function exportScoreMidi(document: import('./project.js').ScoreOwne
 }
 
 interface MixedXmlContext { excluded: ReadonlySet<string> }
-export interface ScorePlaybackOptions { signal?: AbortSignal; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit' }
+export interface ScorePlaybackOptions { signal?: AbortSignal; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit'; omitTempo?:boolean }
 async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed: boolean, projection = false) {
   const { signal } = options;
   await yieldToHost(signal);
@@ -144,7 +144,7 @@ async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybac
   const instruments = new Map<string,Instrument[]>();
   const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]));
   for(const part of childElements(partList,'score-part')) instruments.set(part.getAttribute('id')!,partInstruments(part,channels));
-  const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined);
+  const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,!options.omitTempo);
   if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   const clock = measureTimeline(index);
   for (const event of events) {

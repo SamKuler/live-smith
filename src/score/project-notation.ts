@@ -1,3 +1,6 @@
+import { projectMeterBars } from './meter-edit.js';
+import { effectiveMeters } from './project-timing.js';
+import { writeProjectTempo } from './project-tempo-notation.js';
 import { overwriteRhythm } from './overwrite-entry.js';
 import { entryRhythm } from './rhythm-tuplets.js';
 import type { ScorePosition, WrittenDuration } from './types.js';
@@ -27,6 +30,7 @@ export interface ProjectNode {
   markingSustains: ReadonlySet<string> | undefined;
   traversal?: number;
   phase?: number;
+  fragmentId?:string;
   cropOffset?: Fraction;
   sustainOffset?: Fraction;
 }
@@ -95,7 +99,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     let playbackSpan: Fraction | undefined;
     let range = visitSourceWindow(occurrence);
     let localFine:ReturnType<typeof writtenPlaybackClock> | undefined, globalFine=false, compress=false, renderLength:Fraction|undefined;
-    if (!range && owner.sections?.length) {
+    if (!range && (owner.sections?.length || owner.timing)) {
       const time=timing(source.index,source.clock);
       if (time.unfolds && time.end.compare(0)>0) {
         range={ start:new Fraction(0),end:time.end };
@@ -217,27 +221,30 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     writtenLanes.add(lane);
   }
   const reference = inputs.get(owner.sources[0]!.id)!;
-  const measures = placeProjectMeasures(parts, legacyBody, { measures: reference.index.measures, clock: reference.clock });
+  const placed = placeProjectMeasures(parts, legacyBody, { measures: reference.index.measures, clock: reference.clock });
   function playbackEnd() {
     return regions.reduce((end,{part,time})=>{
       const stop=part.at.add(part.playbackSpan ?? time().end);
       return stop.compare(end)>0 ? stop : end;
     },new Fraction(0));
   }
-  if (owner.sections?.length) {
-    const end=playbackEnd();
-    writeProjectSections(xml,owner.sections,at=>{
-      if (at.compare(end)>=0) throw new ScoreError('invalid-edit','Choose a section beat within the project.');
+  function locateProjectBeat(at:Fraction) {
       for (const {part,time,toWritten} of regions) {
         const local = at.sub(part.at), duration = part.playbackSpan ?? time().end;
         if (local.compare(0)<0 || local.compare(duration)>=0) continue;
         const written = toWritten(local);
         if (!written || written.compare(part.clock.scoreEnd)>=0) continue;
-        return { partId:part.element.getAttribute('id')!, at:measures.placement(part).add(written) };
+        return { partId:part.element.getAttribute('id')!, at:placed.placement(part).add(written) };
       }
       if (regions.some(({part,time})=>at.compare(part.at)>=0 && at.compare(part.at.add(part.playbackSpan??time().end))<0))
         throw new ScoreError('invalid-edit','This section beat falls inside playback time without a written position.');
       return {at};
+  }
+  if (owner.sections?.length) {
+    const end=playbackEnd();
+    writeProjectSections(xml,owner.sections,at=>{
+      if (at.compare(end)>=0) throw new ScoreError('invalid-edit','Choose a section beat within the project.');
+      return locateProjectBeat(at);
     });
   }
   let anchors:Record<string,string> | undefined;
@@ -246,7 +253,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     anchors = {};
     const cached=new Map<ReturnType<typeof indexMusicXml>,Map<string,Fraction>>();
     for (const {part,index,partId,display,time,toPerformed} of regions) {
-      const placement=measures.placement(part);
+      const placement=placed.placement(part);
       let beats=cached.get(index);
       if (!beats) {
         try { beats=sectionNoteBeats(index,part.clock,time()); }
@@ -260,12 +267,17 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
         if (!actual.equals(placement.add(written))) anchors[display(id)]=actual.toFraction();
       }
     }
+    for (const {originalId,noteId} of bars?.segments??[]) {
+      const anchor=anchors[originalId];
+      const left=bars!.notes.get(originalId),right=bars!.notes.get(noteId);
+      if (anchor && left && right) anchors[noteId]=rational(anchor).add(right.view.at).sub(left.view.at).toFraction();
+    }
     return anchors;
   }
   if (terminalFines.length) {
     const completed=indexMusicXml(xml), clock=measureTimeline(completed);
     for (const tail of terminalFines) {
-      const partId=tail.part.element.getAttribute('id')!, terminal=measures.placement(tail.part).add(tail.part.clock.scoreEnd);
+      const partId=tail.part.element.getAttribute('id')!, terminal=placed.placement(tail.part).add(tail.part.clock.scoreEnd);
       const here=clock.locate(partId,terminal,'end');
       if (here.kind!=='measure') throw new ScoreError('invalid-edit','The section position is outside the written project.');
       const measure=here.measure, last=measure.entries.at(-1), divisions=last?.divisions??measure.divisions, cursor=last?.after??new Fraction(0);
@@ -284,6 +296,85 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
         if (right) measure.element.insertBefore(direction??sound,right);
       }
     }
+  }
+  const timingGlyphs: Record<string, string> = {};
+  let bars: ReturnType<typeof projectMeterBars> | undefined;
+  if (owner.timing) {
+    const end = playbackEnd();
+    if (
+      [...(owner.timing.meter ?? []), ...(owner.timing.tempo ?? [])].some(
+        (e) => rational(e.at).compare(end) >= 0 || ('ramp' in e && e.ramp && rational(e.ramp.endAt).compare(end) > 0)
+      )
+    )
+      throw new ScoreError('invalid-edit', 'Choose project timing positions within the arrangement.');
+    if (owner.timing.meter) {
+      const events = effectiveMeters(owner.timing.meter).map(event => {
+        const start=rational(event.at), written=locateProjectBeat(start).at;
+        const short=event.pickup??event.firstBarLength;
+        if (short===undefined) return {...event,at:written.toFraction()};
+        const end=locateProjectBeat(start.add(short)).at;
+        if (end.compare(written)<=0) throw new ScoreError('invalid-edit','Choose a first bar with a positive written duration.');
+        const length=end.sub(written).toFraction();
+        return {...event,at:written.toFraction(),...(event.pickup ? {pickup:length} : {firstBarLength:length})};
+      });
+      bars = projectMeterBars(xml, events, timingGlyphs);
+      for (const { originalId, noteId } of bars.segments) {
+        const origin = nodes.get(originalId),
+          left = bars.notes.get(originalId),
+          right = bars.notes.get(noteId);
+        if (!origin?.sustainId || !left || !right) continue;
+        const distance = rational(right.view.at).sub(left.view.at);
+        const src = inputs.get(origin.sourceId)!;
+        const initial = src.starts.get(origin.localId)!.sub(src.sustainStarts.get(origin.sustainId!)!);
+        nodes.set(noteId, {
+          ...origin,
+          fragmentId: noteId,
+          cropOffset: distance.add(origin.cropOffset ?? 0),
+          sustainOffset: distance.add(origin.sustainOffset ?? initial),
+        });
+      }
+    }
+    if (owner.timing.tempo) writeProjectTempo(xml, owner.timing.tempo, timingGlyphs, locateProjectBeat);
+  }
+  function originalPosition<T extends { partId: string; measureIndex?: number; offset?: string; location?: string }>(
+    p: T
+  ): T {
+    if (!bars || p.measureIndex === undefined) return p;
+    const source = bars.after.measureMap.get(JSON.stringify([p.partId, p.measureIndex]));
+    const offset = p.location === 'right' ? source?.span : rational(p.offset ?? '0');
+    if (!source || !offset || offset.compare(0) < 0 || offset.compare(source.span) > 0)
+      throw new ScoreError('invalid-edit', 'Choose a position within the written measure.');
+    const at = bars.after.start(source).add(offset),
+      target = bars.before.locate(p.partId, at, offset.equals(source.span) ? 'end' : 'start');
+    if (target.kind !== 'measure') throw new ScoreError('invalid-edit', 'Choose a beat inside a source occurrence.');
+    if (p.location && !(p.location === 'left' ? target.offset.equals(0) : target.offset.equals(target.measure.span)))
+      throw new ScoreError('invalid-edit', 'Choose an original measure boundary or edit the source.');
+    return {
+      ...p,
+      measureIndex: target.measure.measureIndex,
+      ...(p.offset !== undefined ? { offset: target.offset.toFraction() } : {}),
+    };
+  }
+  const measures = {
+    ...placed,
+    originalPosition,
+    sourceClock: (sourceId: string) => inputs.get(sourceId)!.clock,
+    display(...args: Parameters<typeof placed.display>) {
+      const old = placed.display(...args);
+      if (!old || !bars) return old;
+      const part = args[1],
+        measure = bars.before.measureMap.get(JSON.stringify([part, old.measureIndex]))!,
+        at = bars.before.start(measure).add(old.offset);
+      const target = bars.after.locate(part, at, at.equals(bars.after.scoreEnd) ? 'end' : 'start');
+      return target.kind === 'measure'
+        ? { measureIndex: target.measure.measureIndex, offset: target.offset.toFraction() }
+        : undefined;
+    },
+  };
+  // Replaced local timing declarations no longer offer editable aliases in the full view.
+  if (owner.timing) {
+    const visible = new Set(Array.from(root.getElementsByTagName('*')).map((el) => el.getAttribute('id')));
+    for (const key of nodes.keys()) if (!visible.has(key)) nodes.delete(key);
   }
   const view: ScoreDocumentView = { format: 'musicxml', version: 1, revision: owner.revision, xml: serializeMusicXml(xml), ...(diagnostics.length ? { diagnostics } : {}) };
   let clock: MeasureTimeline | undefined;
@@ -305,12 +396,13 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     return { start, end, sustains };
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, sources, entrySpan, writtenNavigationIds, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
+  return { view, sources, timing:owner.timing, timingGlyphs, entrySpan, writtenNavigationIds, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId: string) { return inputs.get(sourceId)!.index.declarations; }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
       const ids = displays.get(occurrence);
       const common = ids?.get(id);
       const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));
       return visibleOnly && result && !xml.getElementById(result) ? undefined : result;
     },
+    sourceNode(id:string) {return nodes.get(id);},
     resolve(id: string, occurrence?: string): ProjectNode {
       const node = nodes.get(id);
       if (!node) throw new ScoreError('invalid-edit', 'Choose an item in the current full score.');

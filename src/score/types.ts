@@ -136,7 +136,33 @@ export type ScoreSectionEdit =
   | { type: 'add-section'; at: string; text: string }
   | { type: 'update-section'; sectionId: string; at: string; text: string }
   | { type: 'remove-section'; sectionId: string };
-export type ScoreArrangementEdit = ScoreSectionEdit
+export interface ProjectMeterEvent {
+  id: string;
+  at: string;
+  groups: ScoreMeter[];
+  symbol?: 'normal' | 'common' | 'cut';
+  pickup?: string;
+  firstBarLength?: string;
+  midi?: { metronome: number; thirtyseconds: number };
+}
+export interface ProjectTempoEvent {
+  id: string;
+  at: string;
+  bpm: number;
+  ramp?: { endAt: string; endBpm: number };
+}
+export interface ScoreProjectTiming {
+  meter?: ProjectMeterEvent[];
+  tempo?: ProjectTempoEvent[];
+}
+export type ScoreTimingEdit =
+  | ({ type: 'set-project-meter'; eventId?: string; pickup?: string | null; firstBarLength?:string|null } & Omit<
+      ProjectMeterEvent,
+      'id' | 'pickup' | 'firstBarLength' | 'midi'
+    >)
+  | ({ type: 'set-project-tempo'; eventId?: string } & Omit<ProjectTempoEvent, 'id'>)
+  | { type: 'remove-project-timing'; eventId: string };
+export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit
   | ({ type: 'place-occurrence'; playLength?: string; repeatFrom?: string; sourcePadding?: string; sourceId: string; at: string; laneId?: string } & Partial<ScoreOccurrenceWindow>)
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
@@ -144,10 +170,10 @@ export type ScoreArrangementEdit = ScoreSectionEdit
 export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
-  return edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
+  return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
+export interface ScoreEditFeedback { projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;

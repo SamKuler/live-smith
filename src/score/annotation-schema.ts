@@ -25,6 +25,7 @@ const mark: Schema = { oneOf: [
   object({type:{const:'ornament'},symbol:{enum:[...ORNAMENT_SYMBOLS]}}),
   object({type:{const:'tremolo'},strokes}),
   object({type:{enum:['fingering','pluck']},text:id}),
+  object({type:{const:'harmonic'},harmonic:{enum:['natural','artificial']},pitch:{enum:['base-pitch','touching-pitch','sounding-pitch']}},['type','harmonic']),
   object({type:{const:'bend'},semitones:{type:'number'}}),
   object({type:{enum:[...TECHNICAL_SYMBOLS]}}),
 ] };

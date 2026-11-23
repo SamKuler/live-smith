@@ -43,6 +43,7 @@ const marks: NoteMark[] = [
   { type: 'fingering', text: '2' },
   { type: 'pluck', text: 'p' },
   { type: 'bend', semitones: 1.5 },
+  { type: 'harmonic', harmonic: 'natural', pitch: 'touching-pitch' },
   { type: 'tremolo', strokes: 3 },
   ...ORNAMENT_SYMBOLS.map((symbol) => ({ type: 'ornament' as const, symbol })),
   ...TECHNICAL_SYMBOLS.map((type) => ({ type })),

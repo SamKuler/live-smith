@@ -11,6 +11,7 @@ const leaves = new Set<string>([
   'fingering',
   'pluck',
   'bend',
+  'harmonic',
   ...TECHNICAL_SYMBOLS,
   'other-technical',
   'hammer-on',

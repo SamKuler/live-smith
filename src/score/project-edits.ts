@@ -14,13 +14,14 @@ import { ScoreError, type ScoreEdit, type ScoreEditFeedback } from './types.js';
 
 interface RoutedEdit {
   edit: ScoreEdit & { requestedTabString?: number };
-  views: { occurrence: string; order: number; member?: number; durationNote?: string; selectedId?: string; traversal?: number }[];
+  views: { occurrence: string; order: number; member?: number; durationNote?: string; selectedId?: string; fragments?:string[]; traversal?: number }[];
   feedback?: LeafEditFeedback;
 }
 
 /** Translate a displayed position back to its source measure. A dragged crop anchor also has a source offset. */
 function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, traversal?: number) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
-  const position = <T extends { partId: string }>(value: T): T => {
+  const position = <T extends { partId: string }>(display: T): T => {
+    const value=measures.originalPosition(display);
     const origin = 'measureIndex' in value ? measures.local(value.partId, value.measureIndex as number) : undefined;
     if (origin?.window && 'offset' in value) {
       const offset=rational(value.offset as string), end=offset.compare(origin.span);
@@ -31,7 +32,8 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
     return { ...value, partId: local(value.partId, origin?.occurrence,origin?.window?.traversal), ...(origin ? { measureIndex: origin.index } : {}),
       ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
-  function declarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(value: T): T {
+  function declarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(display: T): T {
+    const value=measures.originalPosition(display);
     if (value.measureIndex === undefined || value.offset === undefined) return { ...value, partId: local(value.partId) };
     const origin = measures.local(value.partId,value.measureIndex), offset = rational(value.offset);
     const right = offset.compare(origin.span);
@@ -57,9 +59,14 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
       const noteIds = [...new Set(edit.noteIds.map(id => local(id)))], anchorNoteId = local(edit.anchorNoteId);
       let target = position(edit.target);
       if (anchor?.cropOffset && 'measureIndex' in edit.target) {
-        const origin = measures.local(edit.target.partId,edit.target.measureIndex);
-        if (!origin.window || origin.window.traversal !== anchor.traversal) throw new ScoreError('invalid-edit', 'Move notes within the same written visit or open the source.');
-        target = { partId:target.partId, sharedAt:origin.window.start.add(edit.target.offset).sub(anchor.cropOffset).toFraction() };
+        const dest=measures.originalPosition(edit.target);
+        const origin = measures.local(dest.partId,dest.measureIndex);
+        if (origin.window?.traversal !== anchor.traversal) throw new ScoreError('invalid-edit', 'Move notes within the same written visit or open the source.');
+        if (origin.window) target = { partId:target.partId, sharedAt:origin.window.start.add(dest.offset).sub(anchor.cropOffset).toFraction() };
+        else if ('measureIndex' in target) {
+          const clock=measures.sourceClock(anchor.sourceId), m=clock.measureMap.get(measureKey(target.partId,target.measureIndex))!;
+          target={partId:target.partId,sharedAt:clock.start(m).add(target.offset).sub(anchor.cropOffset).toFraction()};
+        }
       }
       return { ...edit, noteIds, anchorNoteId, target,
         ...(edit.lanes ? { lanes: edit.lanes.map(({ from, to }) => ({ from: position(from), to: { ...position(to), ...(to.instrumentId ? { instrumentId: local(to.instrumentId) } : {}) } })) } : {}) };
@@ -124,7 +131,7 @@ function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown
   }
 }
 
-const visitKey = (node: ProjectNode) => JSON.stringify([node.occurrenceId,node.traversal ?? null]);
+const visitKey = (node: ProjectNode) => JSON.stringify([node.occurrenceId,node.traversal ?? null,node.fragmentId??null]);
 
 export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[]) {
   const sources = new Map<string, RoutedEdit[]>();
@@ -172,7 +179,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
         operation = group;
         durationClaims.set(key, { occurrence: visit, operation });
       }
-      operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote: node.localId, ...(node.traversal === undefined ? {} : { traversal:node.traversal }) });
+      operation.views.push({ occurrence: node.occurrenceId, order, member, durationNote: node.localId, ...(node.fragmentId ? {fragments:[node.fragmentId]} : {}), ...(node.traversal === undefined ? {} : { traversal:node.traversal }) });
     }
   }
   const properties = new Map<string, { occurrences: Set<string>; value: unknown }>();
@@ -236,6 +243,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
   const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; command: Extract<ScoreEdit,{type:'insert-event'}> }[]>();
   const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
   function route(edit: ScoreEdit, order: number) {
+    if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
+      throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
     const refs: ProjectNode[] = [];
     const anchor = edit.type === 'transform-events' ? projection.resolve(edit.anchorNoteId) : edit.type === 'split-event' ? projection.resolve(edit.noteId) : undefined;
     const written = edit.type === 'transform-events' ? { ...edit, target: projection.writtenTarget(edit.target) } : edit;
@@ -247,7 +256,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       if (node.markingSustains) for (const sustain of node.markingSustains) claimSustain(node, sustain, 'used');
       refs.push(node); return node.localId;
     }, projection.measures, anchor);
-    const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
+    const fragments=refs.flatMap(ref=>ref.fragmentId?[ref.fragmentId]:[]);
+    const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(fragments.length ? {fragments}:{}), ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
     let command=routed;
     if(routed.type==='set-time-signature')command=meterPosition(primary.sourceId,routed);
     else if(routed.type==='move-declaration' && projection.sourceDeclarations(primary.sourceId).some(d=>d.view.id===routed.declarationId && d.view.kind==='time-signature'))
@@ -261,10 +271,11 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
         measureIndex: next ? next.measureIndex : pos.measureIndex, offset: next ? '0' : offset.toFraction() } };
       const { start, end, sustains } = projection.entrySpan(primary.sourceId, command.position, command.duration,command.placement === 'overwrite');
       if (command.placement === 'overwrite') for (const sustain of sustains) claimSustain(primary,sustain,'overwritten');
-      let column = edit.position.measureIndex;
+      const displayPosition=projection.measures.originalPosition(edit.position);
+      let column = displayPosition.measureIndex;
       let origin = projection.measures.local(edit.position.partId, column);
       if (origin.window && command.placement === 'overwrite') {
-        let available = origin.span.sub(rational(edit.position.offset));
+        let available = origin.span.sub(rational(displayPosition.offset));
         while (available.compare(end.sub(start)) < 0) {
           const following = projection.measures.local(edit.position.partId, ++column);
           if (!following.window || following.occurrence !== origin.occurrence || following.window.traversal !== origin.window!.traversal ||
@@ -347,6 +358,11 @@ export function projectedFeedback(projection: ProjectNotation, edits: Map<string
     const display = (id: string) => projection.displayId(entry.occurrence, id, entry.traversal);
     for (const id of entry.feedback.selection) {
       const localId = entry.selectedId && 'noteId' in entry.command && id === entry.command.noteId ? entry.selectedId : id;
+      const surviving=entry.fragments?.filter(fragment=>projection.sourceNode(fragment)?.localId===localId);
+      if (surviving?.length) {
+        for (const fragment of surviving) selection.add(fragment);
+        continue;
+      }
       const visible = display(localId);
       if (visible) selection.add(visible);
     }
