@@ -1,11 +1,11 @@
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, StaffLine, VexFlowMeasure } from 'opensheetmusicdisplay';
 import { contextAt, midiToPitch } from '../../../score/index.js';
-import { parseMusicXml, child, childElements, childText } from '../../../score/xml.js';
 import { noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
-import type { WrittenPitch } from '../../../score/types.js';
+import type { WrittenPitch, ScorePosition } from '../../../score/types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { ScoreEntryControls, ScoreEntryTarget, ScoreTransformDrop, ScoreTransformPreview, ScoreTransformTicket } from './workspace.js';
+import { octaveLineOffset } from './octave-context.js';
 
 type Library = typeof import('opensheetmusicdisplay');
 type Row = { svg: SVGSVGElement; measure: VexFlowMeasure; line: StaffLine; partId: string; staff: number; measureIndex: number; left: number; right: number; top: number; bottom: number; entryTop: number; entryBottom: number };
@@ -18,6 +18,7 @@ const fraction = (value: import('opensheetmusicdisplay').Fraction) => new Fracti
 /** OSMD supplies geometry and local source time; canonical measures supply the actual duration. */
 export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, source: ScoreEngravingSource, bindings: readonly ScoreHeadBinding[], library: Library) {
   const rows: Row[] = [], layers: SVGElement[] = [];
+  let caret: SVGElement | undefined;
   const timeAnchors = new Map<Row, TimeAnchor[]>();
   const entryAnchors = new Map<Row, EntryAnchor[]>();
   const onsetKey = (partId: string, staff: number, voice: string, at: string) => JSON.stringify([partId, staff, voice, at]);
@@ -26,10 +27,6 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const measure = source.timeline.measureMap.get(JSON.stringify([note.partId, note.measureIndex]))!;
     return [onsetKey(note.partId, note.staff, note.voice, source.timeline.at(measure, new Fraction(note.at)).toFraction())];
   }));
-  const unsafePitch = new Set<string>();
-  for (const part of childElements(parseMusicXml(source.xml).documentElement!, 'part')) for (const measure of childElements(part, 'measure')) for (const direction of childElements(measure, 'direction')) {
-    if (childElements(direction, 'direction-type').some(type => child(type, 'octave-shift'))) unsafePitch.add(JSON.stringify([part.getAttribute('id'), Number(childText(direction, 'staff') ?? 1)]));
-  }
   for (const [pageIndex, page] of renderer.GraphicSheet.MusicPages.entries()) {
     const backend = renderer.Drawer.Backends[pageIndex];
     const svg = (backend as typeof backend & { getSvgElement(): SVGSVGElement }).getSvgElement();
@@ -148,13 +145,19 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     return clef;
   }
   const isPitchedClef = (clef: ReturnType<typeof activeClef>) => !!clef && [library.ClefEnum.G, library.ClefEnum.F, library.ClefEnum.C].includes(clef.ClefType);
+  function octaveOffset(row: Row, offset: Fraction): number | undefined {
+    const time = source.intervals[row.measureIndex]!.start.add(offset);
+    const place = source.timeline.locate(row.partId, time), owner = place.kind === 'measure' ? place.measure : place.before;
+    return owner && octaveLineOffset(source.index, { partId: row.partId, staff: row.staff, measureIndex: owner.measureIndex, offset: time.sub(source.timeline.start(owner)).toFraction() });
+  }
   function written(row: Row, offset: Fraction, y: number, alter: number): WrittenPitch | undefined {
-    if (row.measure.isTabMeasure || unsafePitch.has(JSON.stringify([row.partId, row.staff]))) return;
+    const shift = octaveOffset(row, offset);
+    if (row.measure.isTabMeasure || shift === undefined) return;
     const clef = activeClef(row, offset);
     if (!isPitchedClef(clef)) return;
     const k = Math.round(2 * (clef.ReferenceCyPosition - (y - row.line.PositionAndShape.AbsolutePosition.y)));
     const [letter, carry] = library.Pitch.lineShiftFromNoteEnum(library.NoteEnum.C, k % 7);
-    const octave = clef.ClefPitch.Octave + library.Pitch.OctaveXmlDifference + Math.trunc(k / 7) + carry;
+    const octave = clef.ClefPitch.Octave + library.Pitch.OctaveXmlDifference + Math.trunc(k / 7) + carry + shift;
     if (octave < 0 || octave > 9) return;
     return { step: library.Pitch.getNoteEnumString(letter) as WrittenPitch['step'], octave, ...(alter ? { alter } : {}) };
   }
@@ -168,13 +171,30 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       ?? rows.findLast(row => eligible(row) && source.intervals[row.measureIndex]!.end.equals(at));
   }
   function yFor(row: Row, offset: Fraction, pitch?: WrittenPitch) {
-    if (!pitch || row.measure.isTabMeasure || unsafePitch.has(JSON.stringify([row.partId, row.staff]))) return;
+    const shift = octaveOffset(row, offset);
+    if (!pitch || row.measure.isTabMeasure || shift === undefined) return;
     const clef = activeClef(row, offset);
     if (!isPitchedClef(clef)) return;
     const step = ['C', 'D', 'E', 'F', 'G', 'A', 'B'].indexOf(pitch.step);
-    return row.line.PositionAndShape.AbsolutePosition.y + clef.ReferenceCyPosition - ((pitch.octave - clef.ClefPitch.Octave - library.Pitch.OctaveXmlDifference) * 7 + step) / 2;
+    return row.line.PositionAndShape.AbsolutePosition.y + clef.ReferenceCyPosition - ((pitch.octave - shift - clef.ClefPitch.Octave - library.Pitch.OctaveXmlDifference) * 7 + step) / 2;
   }
   function clear() { for (const layer of layers) layer.remove(); layers.length = 0; }
+  function clearCursor() { caret?.remove(); caret = undefined; }
+  function paintEntryCursor(position: ScorePosition | undefined) {
+    clearCursor(); if (!position) return;
+    const measures = [...source.timeline.measureMap.values()].filter(measure => measure.partId === position.partId);
+    const owner = measures.find(measure => measure.measureIndex === position.measureIndex) ?? (position.measureIndex === measures.length ? measures.at(-1) : undefined);
+    if (!owner) return;
+    const at = position.measureIndex === owner.measureIndex ? source.timeline.start(owner).add(position.offset) : source.timeline.rightBoundary(owner);
+    const row = rowFor(position.partId, position.staff, at, owner.measureIndex); if (!row) return;
+    const x = xAt(row, at.sub(source.intervals[row.measureIndex]!.start)); if (x === undefined) return;
+    caret = document.createElementNS(svgNamespace, 'g'); caret.classList.add('score-entry-cursor'); caret.setAttribute('aria-hidden', 'true'); caret.setAttribute('pointer-events', 'none');
+    caret.dataset.partId = position.partId; caret.dataset.staff = String(position.staff); caret.dataset.measure = String(position.measureIndex); caret.dataset.offset = position.offset; caret.dataset.voice = position.voice;
+    const line = document.createElementNS(svgNamespace, 'line');
+    line.setAttribute('x1', String(x * library.unitInPixels - 7)); line.setAttribute('x2', String(x * library.unitInPixels - 7));
+    line.setAttribute('y1', String(row.measure.getVFStave().getYForLine(0) - 8)); line.setAttribute('y2', String(row.measure.getVFStave().getYForLine(row.measure.getVFStave().getNumLines() - 1) + 8));
+    line.setAttribute('stroke', 'var(--color-accent)'); line.setAttribute('stroke-width', '2'); line.setAttribute('stroke-linecap', 'round'); caret.append(line); row.svg.append(caret);
+  }
   function paintTransformPreview(preview: ScoreTransformPreview) {
     clear();
     for (const projected of preview.notes) {
@@ -231,16 +251,19 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
         if (controls.input.kind === 'rest') return { row, target: { ...position, kind: 'rest' }, x: best.x, y: middle };
         const open = context.tuning?.[string - 1];
         if (context.clef !== 'TAB' || open === undefined) continue;
+        const shift = controls.input.kind === 'pitched' ? octaveOffset(row, best.offset) : 0;
+        if (shift === undefined) continue;
+        const input = controls.input.kind === 'pitched'
+          ? { ...controls.input, pitch: { ...controls.input.pitch, octave: controls.input.pitch.octave + shift } }
+          : { ...controls.input, string };
         let fret: number;
         try {
-          const soundingPitch = noteInputSoundingPitch(context, { ...controls.input, ...(controls.input.kind === 'tab' ? { string } : {}) });
+          const soundingPitch = noteInputSoundingPitch(context, input);
           fret = soundingPitch - open;
           if (!Number.isSafeInteger(fret) || fret < 0) continue;
           midiToPitch(soundingPitch - context.transpose);
         } catch { continue; }
-        const target: ScoreEntryTarget = controls.input.kind === 'pitched'
-          ? { ...position, ...controls.input, string }
-          : { ...position, kind: 'tab', string, fret };
+        const target: ScoreEntryTarget = input.kind === 'pitched' ? { ...position, ...input, string } : { ...position, ...input, fret };
         return { row, target, fret, x: best.x, y: stave.getYForLine(string - 1) / library.unitInPixels };
       }
       if (controls.input.kind === 'rest') return { row, target: { ...position, kind: 'rest' }, x: best.x, y: middle };
@@ -250,7 +273,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       }
     }
   }
-  function paintEntryPreview(preview: EntryPreview | undefined) {
+  function paintEntryPreview(preview: EntryPreview | undefined, symbol?: ScoreEntryControls['symbol']) {
     clear();
     if (!preview) return;
     const { row, target } = preview;
@@ -268,7 +291,14 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       layer.append(element);
     };
     const line = (x1: number, x2: number, y1: number, y2: number) => add('line', { x1, x2, y1, y2, stroke: 'var(--color-accent)', 'stroke-width': 1.4 });
-    if (preview.fret !== undefined) {
+    if (symbol) {
+      const top = row.measure.getVFStave().getYForLine(0), bottom = row.measure.getVFStave().getYForLine(row.measure.getVFStave().getNumLines() - 1);
+      line(x, x, top - 4, bottom + 4);
+      if (symbol.artwork) {
+        const art = symbol.artwork.cloneNode(true) as SVGSVGElement;
+        art.setAttribute('x', String(x - 18)); art.setAttribute('y', String(top - 44)); art.setAttribute('width', '36'); art.setAttribute('height', '36'); art.style.color = 'var(--color-accent)'; layer.append(art);
+      } else add('text', { x: x + 6, y: top - 10, 'font-size': 12 }, symbol.label);
+    } else if (preview.fret !== undefined) {
       add('text', { x, y, 'text-anchor': 'middle', 'dominant-baseline': 'central', 'font-weight': 600, 'font-size': 13 }, String(preview.fret));
     } else if (target.kind === 'rest') {
       line(x, x, y - 11, y + 11);
@@ -293,13 +323,13 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       seen.add(key);
       if (!isPitchedClef(clef)) return [];
       if (!measure.getVFStave().getModifiers(library.StavePositionEnum.BEGIN, 'clefs').length) return [];
-      const element = measure.getSVGGElement()?.querySelector<SVGElement>(':scope > .vf-clef');
+      const element = measure.getSVGGElement()?.querySelector<SVGElement>(':scope > .vf-clef, :scope > .vf-score-declaration > .vf-clef');
       return element?.querySelector('path') ? [{ element, partId, staff, measureIndex: row.measureIndex }] : [];
     });
   }
   let activeSnap = '1', activeAnchor = '';
   return {
-    clear, paintTransformPreview, entryTargetAt, paintEntryPreview, initialClefBindings,
+    clear, clearCursor, paintEntryCursor, paintTransformPreview, entryTargetAt, paintEntryPreview, initialClefBindings,
     transformTargetAt(ticket: ScoreTransformTicket, binding: ScoreHeadBinding, clientX: number, clientY: number, vertical: boolean): ScoreTransformDrop | undefined {
       activeSnap = ticket.snap; activeAnchor = ticket.anchorNoteId;
       for (const row of rows) {

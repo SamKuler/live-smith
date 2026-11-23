@@ -2,9 +2,12 @@ import { autoUpdate, computePosition, flip, offset, shift, size } from "@floatin
 import { isImeKeyboardEvent } from "./ime-keyboard.js";
 
 type HelpControl = HTMLButtonElement | HTMLSelectElement;
+interface InlineHelpSurface { refresh(): void; close(): void; contains(owner: Element, target: EventTarget | null): boolean }
+let helpSurface: InlineHelpSurface | undefined;
 
 /** One help surface serves both authored fields and dynamically rendered controls. */
-export function createInlineHelp() {
+export function createInlineHelp(): InlineHelpSurface {
+  if (helpSurface) return helpSurface;
   const tip = document.createElement("div");
   tip.id = "inline-help-content"; tip.className = "inline-help-content";
   tip.setAttribute("role", "tooltip"); tip.hidden = true;
@@ -144,7 +147,7 @@ export function createInlineHelp() {
   document.addEventListener("pointerdown", onOutside, true);
   document.addEventListener("keydown", onKey, true);
   window.addEventListener("pagehide", close);
-  return {
+  return helpSurface = {
     refresh,
     close,
     contains(owner: Element, target: EventTarget | null) {

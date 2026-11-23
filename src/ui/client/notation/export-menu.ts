@@ -15,15 +15,16 @@ export function originalChoiceLabel(files: readonly { id: string; metadata: { na
 export const notationExportFormats = ['pdf', 'svg', 'musicxml'] as const;
 
 /** A local action menu using the shared score controls. */
-export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined) {
+export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined, anchor?: HTMLButtonElement) {
   let formats = [...initialFormats], items: HTMLButtonElement[] = [];
-  const menu = createScoreActionMenu('Export score', []); menu.element.hidden = true;
+  const menu = createScoreActionMenu('Export score', [], anchor); menu.element.hidden = !anchor;
+  menu.button.hidden = !!anchor;
   function renderItems() {
     items = formats.map(format => { const item = document.createElement('button'); item.type = 'button'; item.addEventListener('click', () => run(format)); return item; });
     menu.setItems(items);
   }
   renderItems();
-  return { element: menu.element, button: menu.button, close: menu.close, dispose: menu.dispose,
+  return { element: menu.element, button: menu.button, open: menu.open, close: menu.close, dispose: menu.dispose,
     update(busy: boolean, available?: readonly Format[]) {
       const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
       if (available && (available.length !== formats.length || available.some((value, index) => value !== formats[index]))) { formats = [...available]; renderItems(); }

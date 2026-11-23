@@ -25,18 +25,23 @@ export function createToolScoreEditor(options: {
   let disposed = false, disconnected = false, unsubscribe: (() => void) | undefined, exporting: AbortController | undefined, busy = false;
   const listeners = new Set<(state: ToolScoreState) => void>();
   const showError = (reason: unknown) => { if (!disposed) { error.hidden = false; error.textContent = t(reason instanceof Error ? reason.message : String(reason)); } };
-  const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); });
-  const fileMenu = createScoreActionMenu('File', [publish, save, reload]);
-  menu.element.hidden = false; controls.append(fileMenu.element, menu.element, cancel, status); element.append(error);
+  const exportButton = button('Export score');
+  const fileMenu = createScoreActionMenu('File', [publish, save, reload, 'separator', exportButton]);
+  const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); }, undefined, fileMenu.button);
+  exportButton.addEventListener('click', () => menu.open());
+  const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
+  fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
   function sourceParams() { return workspace?.sourceId ? { sourceId: workspace.sourceId } : {}; }
   function translate() {
     for (const node of controls.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
+    exportButton.textContent = t('Export score');
     fileMenu.translate(); menu.update(Boolean(exporting)); workspace?.translate(); refresh();
   }
   function refresh() {
     reload.dataset.label = state?.saveState === 'unsaved' ? 'Discard changes and reload' : 'Reload saved score'; reload.textContent = t(reload.dataset.label);
     fileMenu.button.disabled = !state; fileMenu.setBusy(busy);
     save.hidden = state?.saveState !== 'unsaved'; save.disabled = publish.disabled = reload.disabled = busy || !state;
+    exportButton.disabled = busy || !state || !!exporting;
     cancel.hidden = !exporting; menu.update(Boolean(exporting));
     status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published?.documentRevision === state?.workspace.document.revision && state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
   }
@@ -47,7 +52,7 @@ export function createToolScoreEditor(options: {
     if (rebuild) {
       workspace?.dispose();
       const draftId = state.draftId;
-      workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls,
+      workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls, fileMenu: fileControl,
         actions: {
           async sourceView(sourceId, expectedRevision) {
             const result = await options.call('scoreSourceView', { editorId: state!.editorId, draftId, expectedRevision, sourceId }) as ToolScoreState;

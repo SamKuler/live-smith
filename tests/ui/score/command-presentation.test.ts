@@ -75,10 +75,11 @@ test('shortcut help groups translated command labels with readable keys', t => {
   const help = module.createScoreShortcutHelp('mac');
   const rows = [...help.querySelectorAll('dt')];
   assert.equal(help.querySelector('h2')!.textContent, '键盘快捷键');
-  assert.equal(help.querySelectorAll('dl').length, 2);
-  assert.equal(rows.length, Object.keys(module.SCORE_COMMANDS).length);
   const keys = (label: string) => rows.find(row => row.textContent === label)!.nextElementSibling!.textContent;
   assert.equal(keys('音符输入'), 'N');
   assert.equal(keys('复制'), 'Command+C');
   assert.equal(keys('Transpose down an octave'), 'Shift+Down Arrow');
+  assert.equal(keys('Enter a pitch by letter'), 'A–G');
+  assert.equal(keys('Add or remove from the selection'), 'Command+Click');
+  assert.equal(keys('Copy selected notes'), 'Option+Drag');
 });

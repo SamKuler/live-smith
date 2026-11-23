@@ -3,11 +3,12 @@ import { isImeKeyboardEvent } from '../ime-keyboard.js';
 
 type ScoreActionMenuItem = HTMLButtonElement | 'separator';
 
-export function createScoreActionMenu(label: string, initialItems: readonly ScoreActionMenuItem[]) {
+export function createScoreActionMenu(label: string, initialItems: readonly ScoreActionMenuItem[], anchor?: HTMLButtonElement) {
   const element = document.createElement('div'); element.className = 'score-export';
   const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary score-menu-trigger';
   button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
   const menu = document.createElement('div'); menu.className = 'score-export-menu'; menu.setAttribute('role', 'menu'); menu.hidden = true;
+  const focusTarget = anchor ?? button;
   let items: HTMLButtonElement[] = [], generation = 0;
   let stopPositioning: (() => void) | undefined;
   Object.assign(menu.style, { position: 'fixed', right: 'auto', overflow: 'auto' });
@@ -17,7 +18,7 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
     menu.hidden = true; button.setAttribute('aria-expanded', 'false');
     document.removeEventListener('pointerdown', outside);
     for (const item of items) item.tabIndex = -1;
-    if (focus && button.isConnected) button.focus();
+    if (focus && focusTarget.isConnected) focusTarget.focus();
   }
   const outside = (event: Event) => { if (!element.contains(event.target as Node)) close(); };
   function setItems(next: readonly ScoreActionMenuItem[]) {
@@ -30,7 +31,7 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
         return separator;
       }
       items.push(item);
-      item.setAttribute('role', 'menuitem');
+      if (!item.hasAttribute('role')) item.setAttribute('role', 'menuitem');
       item.tabIndex = -1;
       return item;
     }));
@@ -57,8 +58,8 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
     updateSeparators();
     menu.hidden = false; button.setAttribute('aria-expanded', 'true');
     const current = ++generation;
-    stopPositioning = autoUpdate(button, menu, () => {
-      void computePosition(button, menu, { strategy: 'fixed', placement: 'bottom-end', middleware: [
+    stopPositioning = autoUpdate(focusTarget, menu, () => {
+      void computePosition(focusTarget, menu, { strategy: 'fixed', placement: 'bottom-end', middleware: [
         offset(6), flip({ padding: 8 }), shift({ padding: 8 }), size({ padding: 8, apply({ availableHeight, availableWidth }) {
           if (current === generation) Object.assign(menu.style, { maxHeight: `${Math.max(0, availableHeight)}px`, maxWidth: `${Math.max(0, availableWidth)}px` });
         } }),
@@ -102,5 +103,5 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
     button.setAttribute('aria-disabled', String(value)); button.setAttribute('aria-busy', String(value));
   }
   setItems(initialItems); translate(); element.append(button, menu);
-  return { element, button, menu, close, setItems, setBusy, translate, dispose: close };
+  return { element, button, menu, open, close, setItems, setBusy, translate, dispose: close };
 }

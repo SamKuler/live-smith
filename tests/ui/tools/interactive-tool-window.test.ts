@@ -1232,9 +1232,13 @@ test('a child export handed to the system receives its actual result after paren
   await editor.ready(); t.after(() => editor.dispose());
   let save: { id: string } | undefined;
   Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string }) { save = value; } } } } });
-  const doc = scoreDoc(editor.element); await waitForCondition(() => [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].some(node => node.textContent?.includes('Export score')));
-  const menu = [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')].find(node => node.textContent?.includes('Export score'))!;
-  menu.click(); [...doc.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(node => node.textContent === 'MusicXML')!.click();
+  const doc = scoreDoc(editor.element), file = () => doc.querySelector<HTMLElement>('[role=menu][aria-label=File]');
+  await waitForCondition(() => !!file());
+  (file()!.previousElementSibling as HTMLButtonElement).click();
+  file()!.querySelector<HTMLButtonElement>('button[data-label="Export score"]')!.click();
+  const formats = doc.querySelector<HTMLElement>('[role=menu][aria-label="Export score"]')!;
+  assert.equal(formats.hidden, false);
+  [...formats.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(node => node.textContent === 'MusicXML')!.click();
   await waitForCondition(() => Boolean(save));
   const result = new Promise<{ result?: string }>(resolve => { const listener = (value: { result?: string }) => { if (value.result === 'saved') { channels.get(editor.element as HTMLIFrameElement)!.port1.off('message', listener); resolve(value); } }; channels.get(editor.element as HTMLIFrameElement)!.port1.on('message', listener); });
   const channel = new URL(fixture.bridge.url); channel.pathname = '/channel'; channel.protocol = 'ws:';

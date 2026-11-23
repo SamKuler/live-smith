@@ -3,6 +3,7 @@ import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandRes
 import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
+import { createScoreActionMenu } from './score/action-menu.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 import { createMusicXmlScoreFile } from './notation/export.js';
@@ -33,13 +34,13 @@ const pending = new Map<string, { method: string; resolve(value: ScoreWindowComm
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
-const fileButton = button('File'); fileButton.classList.add('score-menu-trigger'); fileButton.setAttribute('aria-expanded', 'false'); fileButton.setAttribute('aria-controls', 'scoreFilePanel');
-const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true;
-const fileActions = document.createElement('div'); fileActions.className = 'score-file-actions';
-const newButton = button('New score'), importButton = button('Import score'), appendButton = button('Add to project…'); fileActions.append(newButton, importButton, appendButton);
+const fileMenu = createScoreActionMenu('File', []), fileButton = fileMenu.button; fileButton.dataset.text = 'File';
+const panel = document.createElement('div'); panel.id = 'scoreFilePanel'; panel.className = 'floating-surface score-file-panel'; panel.hidden = true; panel.setAttribute('role', 'dialog');
+const panelHeader = document.createElement('header'); panelHeader.className = 'score-file-panel-header';
+const panelTitle = document.createElement('h2'), closeFilePanel = button('Close'); panelHeader.append(panelTitle, closeFilePanel); panel.append(panelHeader);
+const newButton = button('New score'), openSaved = button('Open saved score…'), importButton = button('Import score'), appendButton = button('Add to project…');
 let appendTarget: { draftId: string; expectedRevision: number } | undefined;
-const publishActions = document.createElement('div'); publishActions.className = 'score-file-actions';
-const publishButton = button('Save version'), favoriteButton = button('Save to Library'); publishActions.append(publishButton, favoriteButton);
+const publishButton = button('Save version'), favoriteButton = button('Save to Library');
 const drafts = document.createElement('select'); drafts.name = 'score-draft';
 const draftField = field('Saved scores', drafts);
 const reload = button('Reload saved score'); reload.classList.add('score-reload');
@@ -59,9 +60,8 @@ const formActions = document.createElement('div'); formActions.className = 'scor
 const cancelNew = button('Cancel'), create = button('Create score'); create.type = 'submit'; create.className = 'primary';
 formActions.append(cancelNew, create);
 form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
-panel.append(fileActions, publishActions, draftField, reload, form); fileControl.append(fileButton, panel, upload);
-const liveActions = document.createElement('div'); liveActions.className = 'score-file-actions';
-const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators'); liveActions.append(chooseLive, rereadLive, importLocators);
+panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
+const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators');
 const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
 const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
 const readLive = button('Open Clip'), appendLive = button('Add Clip to score');
@@ -79,20 +79,26 @@ const liveReview = document.createElement('div'); liveReview.className = 'score-
 const actionPreview = createActionPreview(), previewContent = document.createElement('div');
 const syncLive = button('Sync current changes'), keepOffline = button('Continue offline');
 const reviewActions = document.createElement('div'); reviewActions.className = 'score-file-actions'; reviewActions.append(syncLive, keepOffline);
-liveReview.append(previewContent, reviewActions); panel.append(liveActions, liveChoiceField, beatField, readLive, appendLive, liveReview);
+liveReview.append(previewContent, reviewActions); panel.append(liveChoiceField, beatField, readLive, appendLive, liveReview);
 const linkLive = button('Linked editing'); linkLive.setAttribute('aria-pressed', 'false');
 const liveState = document.createElement('span'); liveState.className = 'score-live-state'; liveState.setAttribute('role', 'status');
 const checkLive = button('Check Live result');
 let previewToken: string | undefined;
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
-const retry = button('Retry save'); retry.hidden = true; panel.append(retry);
+const retry = button('Retry save'); retry.hidden = true;
 type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | OriginalChoice;
 const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
-const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }, format => originalChoiceLabel(snapshot?.draft.originals, format)); exportMenu.element.hidden = false;
+const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }, format => originalChoiceLabel(snapshot?.draft.originals, format), fileButton);
+const exportButton = button('Export score');
+exportButton.addEventListener('click', () => exportMenu.open());
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
-panel.append(linkLive, checkLive);
-controls.append(fileControl, exportMenu.element, cancelExport, saveState, published, liveState);
+fileMenu.setItems([newButton, openSaved, importButton, appendButton, 'separator', publishButton, favoriteButton, exportButton, 'separator', reload, retry]);
+fileControl.append(exportMenu.element);
+const liveMenu = createScoreActionMenu('Live', [chooseLive, rereadLive, importLocators, 'separator', linkLive, checkLive]);
+liveMenu.button.dataset.text = 'Live';
+controls.append(cancelExport, saveState, published, liveState);
+let panelMode: 'new' | 'saved' | 'clips' | 'review' | undefined;
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -106,21 +112,24 @@ function numberInput(name: string, value: string, min: number, max: number): HTM
 function showError(reason: unknown) {
   const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : t('The score could not be updated. Try again.');
   if (workspace) workspace.showError(new Error(message));
-  else { const status = document.getElementById('scoreStartup'); if (status) { status.textContent = message; status.setAttribute('role', 'alert'); } }
+  else { const status = document.getElementById('scoreStartup'); if (status) { status.textContent = t(message); status.setAttribute('role', 'alert'); } }
 }
 function updateControls() {
-  fileButton.disabled = !connected || !snapshot || fileBusy || closing;
+  fileButton.disabled = !snapshot || fileBusy || closing;
+  fileMenu.setBusy(fileBusy || closing); liveMenu.setBusy(fileBusy || closing); liveMenu.button.disabled = fileButton.disabled || !connected;
+  for (const action of [newButton, openSaved, importButton, appendButton, publishButton, favoriteButton, reload]) action.disabled = fileButton.disabled || !connected;
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
   saveState.hidden = retry.hidden; saveState.textContent = t('Unsaved changes');
   exportMenu.update(Boolean(exportController), [...generatedFormats, ...originalChoices(snapshot?.draft.originals, !!snapshot?.draft.original)]);
-  exportMenu.button.disabled ||= !snapshot || fileBusy || closing;
+  exportButton.disabled = !snapshot || fileBusy || closing || !!exportController;
+  exportButton.setAttribute('aria-busy', String(!!exportController));
   cancelExport.hidden = !exportController;
   const version = snapshot?.draft.published;
   published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
-  liveActions.hidden = !live?.canChoose && !live?.canReadSource;
+  liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length;
   importLocators.hidden = !live?.canImportLocators;
   chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.source || !live.canReadSource;
   linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
@@ -145,16 +154,18 @@ function updateControls() {
   liveReview.hidden = !live?.preview;
   if (live?.preview && live.preview.token !== previewToken) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
-    openPanel(); syncLive.focus();
+    openPanel('review'); syncLive.focus();
   }
-  if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); }
+  if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); if (panelMode === 'review') closePanel(); }
   if (workspace) {
     workspace.element.inert = fileBusy || closing;
     workspace.setReadOnly(!connected);
   }
 }
 function translate() {
-  for (const node of controls.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
+  for (const parent of [controls, fileControl, liveMenu.element]) for (const node of parent.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
+  fileMenu.translate(); liveMenu.translate();
+  if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
   actionPreview.refreshLocale(previewContent); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
 function apply(next: ScoreWindowSnapshot) {
@@ -166,7 +177,7 @@ function apply(next: ScoreWindowSnapshot) {
   if (rebuild) {
     exportController?.abort(); exportMenu.close(); closePanel();
     workspace?.dispose();
-    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, canvas: createScoreCanvas,
+    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, canvas: createScoreCanvas,
       actions: {
         async sourceView(sourceId, expectedRevision) { const result = await request('source_view', { sourceId, expectedRevision, draftId: next.draft.id }); return result.workspace; },
         async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
@@ -219,16 +230,21 @@ async function mutate(method: string, params: unknown) {
 }
 function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  panel.hidden = true; form.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false;
-  fileButton.setAttribute('aria-expanded', 'false'); if (focus) fileButton.focus();
+  const anchor = panelMode === 'clips' || panelMode === 'review' ? liveMenu.button : fileButton;
+  panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
+  if (focus) anchor.focus();
 }
-function openPanel() {
-  if (fileButton.disabled) return;
+function openPanel(mode: NonNullable<typeof panelMode>) {
+  if (!connected || !snapshot || fileBusy || closing) return;
   stopPanelPositioning?.();
   const generation = ++panelGeneration;
-  panel.hidden = false; fileButton.setAttribute('aria-expanded', 'true'); newButton.focus();
-  stopPanelPositioning = autoUpdate(fileButton, panel, () => {
-    void computePosition(fileButton, panel, {
+  panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
+  liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips'; liveReview.hidden = mode !== 'review';
+  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : 'Review changes';
+  panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
+  const anchor = mode === 'clips' || mode === 'review' ? liveMenu.button : fileButton;
+  stopPanelPositioning = autoUpdate(anchor, panel, () => {
+    void computePosition(anchor, panel, {
       strategy: 'fixed', placement: 'bottom-end',
       middleware: [offset(6), flip({ padding: 8 }), shift({ padding: 8 }), size({ padding: 8,
         apply({ availableHeight, availableWidth }) {
@@ -314,7 +330,7 @@ chooseLive.addEventListener('click', () => {
       option.dataset.location = choice.location.kind;
       option.textContent = [choice.trackName === undefined ? '' : String((choice.trackIndex ?? 0) + 1) + ' · ' + choice.trackName, choice.name, place].filter(Boolean).join(' · '); return option;
     }));
-    liveChoiceField.hidden = readLive.hidden = appendLive.hidden = false; showBeat(); readLive.disabled = appendLive.disabled = !liveChoices.options.length; liveChoices.focus();
+    openPanel('clips'); showBeat(); readLive.disabled = appendLive.disabled = !liveChoices.options.length; liveChoices.focus();
   }).catch(showError).finally(() => { chooseLive.disabled = false; });
 });
 readLive.addEventListener('click', () => { if (liveChoices.value) void fileOperation(() => request('live_import', { token: liveChoices.value }), true); });
@@ -340,12 +356,12 @@ syncLive.addEventListener('click', () => {
 keepOffline.addEventListener('click', () => { if (snapshot) void request('live_off', { draftId: snapshot.draft.id }).then(() => closePanel()).catch(showError); });
 checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });
 
-fileButton.addEventListener('click', () => { if (panel.hidden) openPanel(); else closePanel(); });
 newButton.addEventListener('click', () => {
-  fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = true; form.hidden = false;
+  openPanel('new');
   title.value = ''; title.placeholder = t('Untitled score'); title.focus();
 });
-cancelNew.addEventListener('click', () => { form.hidden = true; fileActions.hidden = publishActions.hidden = draftField.hidden = reload.hidden = false; newButton.focus(); });
+openSaved.addEventListener('click', () => { openPanel('saved'); drafts.focus(); });
+cancelNew.addEventListener('click', () => closePanel(true)); closeFilePanel.addEventListener('click', () => closePanel(true));
 for (const [element, method] of [[publishButton, 'publish'], [favoriteButton, 'favorite']] as const) element.addEventListener('click', () => {
   void fileOperation(async () => {
     const current = snapshot!;
@@ -386,11 +402,10 @@ upload.addEventListener('change', () => {
 });
 retry.addEventListener('click', () => { void fileOperation(save); });
 cancelExport.addEventListener('click', () => { exportController?.abort(); });
-document.addEventListener('pointerdown', event => { if (!fileControl.contains(event.target as Node)) closePanel(); });
-document.addEventListener('focusin', event => { if (!fileControl.contains(event.target as Node)) closePanel(); });
+document.addEventListener('pointerdown', event => { if (!fileControl.contains(event.target as Node) && !liveMenu.element.contains(event.target as Node)) closePanel(); });
+document.addEventListener('focusin', event => { if (!fileControl.contains(event.target as Node) && !liveMenu.element.contains(event.target as Node)) closePanel(); });
 fileControl.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePanel(true); }
-  else if (event.key === 'ArrowDown' && event.target === fileButton) { event.preventDefault(); openPanel(); }
+  if (!panel.hidden && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePanel(true); }
 });
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
@@ -417,6 +432,6 @@ socket.addEventListener('close', disconnected); socket.addEventListener('error',
 window.addEventListener('beforeunload', event => {
   if (snapshot?.saveState === 'unsaved' || mutations > 0 || fileMutation) { event.preventDefault(); event.returnValue = ''; }
 });
-window.addEventListener('pagehide', () => { closePanel(); exportController?.abort(); importController?.abort(); exportMenu.dispose(); workspace?.dispose(); socket.close(); });
+window.addEventListener('pagehide', () => { closePanel(); fileMenu.dispose(); liveMenu.dispose(); exportController?.abort(); importController?.abort(); exportMenu.dispose(); workspace?.dispose(); socket.close(); });
 browser.LiveSmithUI = { requestClose };
 updateControls();

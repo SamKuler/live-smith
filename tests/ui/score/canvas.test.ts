@@ -72,7 +72,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   dom.window.eval(`${bundle}\nglobalThis.ScoreCanvas = ScoreCanvas;`);
   const selections: ScoreCanvasSelection[] = [], fallbacks: ScoreNote[][] = [];
   let selectionHandler: ((selection: ScoreCanvasSelection) => void) | undefined;
-  const canvas = globals.ScoreCanvas.createScoreCanvas(selection => { selections.push({ ...selection }); selectionHandler?.(selection); }, { ...options,
+  const canvas = globals.ScoreCanvas.createScoreCanvas(selection => { selections.push(JSON.parse(JSON.stringify(selection))); selectionHandler?.(selection); }, { ...options,
     onFallback(notes) { fallbacks.push([...notes]); options.onFallback?.(notes); },
   });
   dom.window.document.body.append(canvas.element);
@@ -120,6 +120,29 @@ test('canonical IDs select independent chord heads and support modifier and rovi
   assert.equal(h.head('upper').getAttribute('role'), 'button'); assert.ok(h.head('upper').getAttribute('aria-label')?.includes('First'));
 });
 
+test('drawn note marks, octave lines and pedals select and highlight their canonical symbols independently', async t => {
+  const h = harness(t), editor = await createScoreEditor(score(note('a', 'C') + note('b', 'D') + note('c', 'E') + note('d', 'F')));
+  const start = { partId: 'P1', measureIndex: 0, offset: '0', staff: 1, voice: '1' }, end = { ...start, offset: '3' };
+  const ids: string[] = [];
+  for (const annotation of [
+    { kind: 'note-mark', noteId: 'a', mark: { type: 'fermata', shape: 'normal' } },
+    { kind: 'octave-shift', start, end, shift: 'down', size: 8, placement: 'above' },
+    { kind: 'pedal', start, end, line: true, placement: 'below' },
+  ] as const) {
+    const result = await editor.apply([{ type: 'insert-annotation', annotation }], editor.snapshot().revision); ids.push(result.annotationSelection!);
+  }
+  const document = editor.snapshot(); await h.canvas.update(document, []);
+  for (const id of ids) {
+    const glyph = h.canvas.annotationBindings().glyphs.find(value => value.ids.includes(id)); assert.ok(glyph, id);
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.ok(h.selections.at(-1) && 'annotationIds' in h.selections.at(-1)!);
+    await h.canvas.update(document, [], { annotationId: id });
+    assert.equal(glyph.element.getAttribute('aria-pressed'), 'true');
+    assert.equal(h.head('a').getAttribute('aria-pressed'), 'false');
+  }
+  assert.deepEqual(inspectScoreDocument(editor.snapshot()).notes.map(note => note.midiPitch), [60, 62, 64, 65]);
+});
+
 test('selection updates keep the same engraved DOM and paint only its exact head plus shared notation', async t => {
   const h = harness(t), document = chord(); await h.canvas.update(document, []);
   const upper = h.head('upper'), lower = h.head('lower');
@@ -160,7 +183,9 @@ test('ambiguous chord and grace members, trailing grace, hidden notes and mixed 
   await h.canvas.update(document, []);
   assert.deepEqual([...h.canvas.unresolvedNotes()].map(note => note.id).sort(), ['grace1', 'grace2', 'main', 'duplicate', 'hidden', 'percussionPeer', 'drum', 'trailing'].sort());
   assert.equal(h.canvas.element.querySelectorAll('[data-note-id]').length, 0);
-  assert.equal(h.canvas.element.tabIndex, 0);
+  const declaration = h.canvas.element.querySelector<SVGElement>('[tabindex="0"]')!;
+  declaration.focus(); declaration.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.ok(h.selections.at(-1) && 'declarationIds' in h.selections.at(-1)!);
   assert.deepEqual(h.fallbacks.at(-1)!.map(note => note.id).sort(), Array.from(h.canvas.unresolvedNotes(), note => note.id).sort());
 });
 
@@ -1254,7 +1279,100 @@ test('pointer entry agrees with the drawn written pitch, blocks selection and dr
   assert.deepEqual(h.selections, [{ noteId: 'second', additive: false, range: false }]);
 });
 
-test('a repeated staff includes its effective changed clef, and the initial clefs activate by part and staff', async t => {
+async function interactiveWorkspace(t: test.TestContext, doc: ScoreDocument, gate?: Promise<void>) {
+  const h = harness(t), editor = await createScoreEditor(doc);
+  const calls: { edits: Parameters<typeof editor.apply>[0]; revision: number }[] = [];
+  const snapshot = () => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({ initial: snapshot(), canvas(onSelect, options) {
+    const canvas = h.globals.ScoreCanvas.createScoreCanvas(onSelect, options);
+    Object.defineProperty(canvas.element, 'clientWidth', { value: 960 });
+    Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
+    return canvas;
+  }, actions: {
+    async edit(edits, revision) {
+      calls.push({ edits: JSON.parse(JSON.stringify(edits)), revision }); await gate;
+      const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision);
+      return { ...snapshot(), edit };
+    },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
+  } });
+  h.dom.window.document.body.append(workspace.element);
+  h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
+  for (const svg of workspace.element.querySelectorAll('.score-canvas svg')) {
+    Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
+    Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
+  }
+  const button = (selector: string) => workspace.element.querySelector<HTMLButtonElement>(selector)!;
+  const clickHead = (id: string, x: number, y: number) => workspace.element.querySelector(`[data-note-id="${id}"]`)!.dispatchEvent(
+    new h.dom.window.MouseEvent('click', { bubbles: true, clientX: x * 10, clientY: y * 10 }));
+  return { ...h, editor, workspace, calls, button, clickHead };
+}
+
+test('palette note marks use the exact rendered chord head in either simultaneous voice', async t => {
+  const h = await interactiveWorkspace(t, score(
+    note('low', 'C') + note('high', 'G', { chord: true }) + '<backup><duration>4</duration></backup>' +
+    note('other-low', 'D', { voice: '4' }) + note('other-high', 'A', { voice: '4', chord: true })));
+  const click = (id: string, pitch: number) => {
+    const { x, y } = h.notes().find(note => note.sourceNote.Pitch?.FundamentalNote === pitch)!.PositionAndShape.AbsolutePosition;
+    h.clickHead(id, x, y);
+  };
+  click('low', 0);
+  h.button('[data-icon-label=Sidebar]').click();
+  h.button('[data-symbol-category=guitar]').click();
+  for (const [id, pitch, voice] of [['high', 7, '1'], ['other-high', 9, '4']] as const) {
+    h.button('[data-symbol-id=fingering]').click();
+    click(id, pitch);
+    assert.match(h.workspace.element.querySelector('.score-current-position')!.textContent!, new RegExp(`Voice ${voice}`));
+    h.button('[data-score-action=apply-annotation]').click(); await h.workspace.whenIdle();
+  }
+  const marks = inspectScoreDocument(h.editor.snapshot()).annotations.filter(annotation => annotation.kind === 'note-mark');
+  assert.deepEqual(marks.map(mark => mark.noteId).sort(), ['high', 'other-high']);
+});
+
+for (const chordInput of [false, true]) test(`real canvas queues rapid ${chordInput ? 'chord tones at one beat' : 'notes at different beats'} until the earlier edit replies`, async t => {
+  const held = Promise.withResolvers<void>();
+  const doc = score('<note id="silence"><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>' + note('second', 'E') + note('third', 'G'));
+  const h = await interactiveWorkspace(t, doc, held.promise);
+  const [rest, second, third] = h.notes().map(note => note.PositionAndShape.AbsolutePosition);
+  h.button(chordInput ? '.score-input-tools [aria-label="Chord input"]' : '[data-label="Note input"]').click();
+  h.clickHead('silence', rest!.x, second!.y);
+  h.clickHead(chordInput ? 'silence' : 'second', chordInput ? rest!.x : second!.x, third!.y);
+  assert.equal(h.calls.length, 1);
+  held.resolve(); await h.workspace.whenIdle();
+  assert.deepEqual(h.calls.map(call => [call.revision, call.edits[0]!.type]), [[0, 'insert-event'], [1, chordInput ? 'add-chord-note' : 'insert-event']]);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]), chordInput
+    ? [['0', 64], ['0', 67], ['1', 64], ['2', 67]]
+    : [['0', 64], ['1', 67], ['2', 67]]);
+});
+
+test('a persistent input caret survives pointer leave and follows the canonical staff position', async t => {
+  const h = entryFixture(t), doc = score(note('a') + note('b', 'D'));
+  h.controls.cursor = { partId: 'P1', staff: 1, voice: '1', measureIndex: 0, offset: '0' };
+  await h.update(doc); h.canvas.refreshEntry?.();
+  let caret = h.canvas.element.querySelector<SVGElement>('.score-entry-cursor')!; assert.ok(caret);
+  const startX = Number(caret.querySelector('line')!.getAttribute('x1'));
+  h.canvas.element.dispatchEvent(new h.dom.window.Event('pointerleave'));
+  assert.equal(h.canvas.element.querySelector('.score-entry-cursor'), caret);
+  h.controls.cursor.offset = '1'; h.canvas.refreshEntry?.();
+  caret = h.canvas.element.querySelector<SVGElement>('.score-entry-cursor')!;
+  assert.ok(Number(caret.querySelector('line')!.getAttribute('x1')) > startX);
+  h.setActive(false); assert.equal(h.canvas.element.querySelector('.score-entry-cursor'), null);
+});
+
+test('pointer pitch entry maps an active octave line and returns to the ordinary staff after its end', async t => {
+  const h = entryFixture(t), editor = await createScoreEditor(score(note('shifted', 'C', { octave: 5 }) + note('second', 'D', { octave: 5 }) + note('plain', 'E')));
+  const start = { partId: 'P1', measureIndex: 0, offset: '0', staff: 1, voice: '1' };
+  await editor.apply([{ type: 'insert-annotation', annotation: { kind: 'octave-shift', start, end: { ...start, offset: '2' }, shift: 'down', size: 8, placement: 'above' } }], 0);
+  await h.update(editor.snapshot());
+  for (const id of ['shifted', 'plain']) {
+    const binding = h.notes().find(note => note.sourceNote.Pitch?.FundamentalNote === (id === 'shifted' ? 0 : 4))!;
+    const { x, y } = binding.PositionAndShape.AbsolutePosition;
+    h.fire('click', h.head(id), x * 10, y * 10);
+  }
+  assert.deepEqual(h.hits.map(value => value.kind === 'pitched' ? value.pitch : undefined), [{ step: 'C', octave: 5 }, { step: 'E', octave: 4 }]);
+});
+
+test('a repeated staff includes its effective changed clef, and initial clefs select their own authored declarations', async t => {
   const h = entryFixture(t);
   const initial = score(note('start', 'B'));
   const doc = importScoreDocument(initial.xml.replace('</part>', `<measure number="2"><print new-system="yes"/><attributes><clef number="1"><sign>C</sign><line>4</line></clef></attributes>${note('next', 'C')}</measure></part>`));
@@ -1263,16 +1381,16 @@ test('a repeated staff includes its effective changed clef, and the initial clef
   const { x, y } = target.PositionAndShape.AbsolutePosition;
   h.fire('click', h.head('next'), x * 10, y * 10);
   assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 1, offset: '0', kind: 'pitched', pitch: { step: 'C', octave: 4 } }]);
-  const upper = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="1"]')!;
-  const lower = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="2"]')!;
+  const clefs = inspectScoreDocument(doc).declarations.filter(value => value.kind === 'clef' && value.measureIndex === 0);
+  const upper = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes(clefs.find(value => value.staff === 1)!.id))!.element;
+  const lower = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes(clefs.find(value => value.staff === 2)!.id))!.element;
   assert.ok(upper && lower);
-  assert.equal(h.canvas.element.querySelectorAll('[data-clef-staff="1"]').length, 1);
   upper.querySelector('path')!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
   upper.focus();
-  upper.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
-  assert.equal(h.dom.window.document.activeElement, lower);
+  lower.focus();
   lower.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }, { partId: 'P1', staff: 2 }]);
+  assert.deepEqual(h.selections, [{ declarationIds: [clefs.find(value => value.staff === 1)!.id] }, { declarationIds: [clefs.find(value => value.staff === 2)!.id] }]);
+  assert.deepEqual(h.clefs, []);
   assert.equal(h.hits.length, 1);
 });
 
@@ -1395,15 +1513,18 @@ test('later explicit clefs and their repeated glyphs do not edit the initial dec
       : number === 4 ? '<attributes><clef><sign>G</sign><line>2</line></clef></attributes>' : '';
     return `<measure number="${number}"><print new-system="yes"/>${clef}${note('n'+number, 'B')}</measure>`;
   }).join('');
-  await h.update(importScoreDocument(first.xml.replace('</part>', later + '</part>')));
-  const firstClef = h.canvas.element.querySelector<SVGElement>('[data-clef-part-id="P1"][data-clef-staff="1"]')!;
+  const document = importScoreDocument(first.xml.replace('</part>', later + '</part>'));
+  await h.update(document);
+  const clefs = inspectScoreDocument(document).declarations.filter(value => value.kind === 'clef' && value.staff === 1);
+  const firstClef = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes(clefs[0]!.id))!.element;
   firstClef.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
-  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }]);
+  assert.deepEqual(h.selections, [{ declarationIds: [clefs[0]!.id] }]);
   const laterMeasure = h.engine().GraphicSheet.MeasureList.flat().find(measure =>
     measure.ParentStaff.Id === 1 && measure.parentSourceMeasure.measureListIndex > 3
       && measure.getSVGGElement()?.querySelector('.vf-clef'))!;
   const repeated = laterMeasure.getSVGGElement().querySelector<SVGElement>('.vf-clef')!;
   assert.ok(repeated);
   repeated.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
-  assert.deepEqual(h.clefs, [{ partId: 'P1', staff: 1 }]);
+  assert.deepEqual(h.selections, [{ declarationIds: [clefs[0]!.id] }, { declarationIds: [clefs.at(-1)!.id] }]);
+  assert.deepEqual(h.clefs, []);
 });

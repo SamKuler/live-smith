@@ -47,7 +47,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       host.style.cssText = 'position:fixed;left:-100000px;top:0;width:794px;background:#fff;color:#111;pointer-events:none';
       host.setAttribute('aria-hidden', 'true'); host.inert = true; document.body.append(host);
       const engraving = fullDocument ? prepareScoreEngraving(xml) : undefined;
-      const Engine = engraving ? selectionEngraver(library, [], [], () => engraving, false) : OpenSheetMusicDisplay;
+      const Engine = engraving ? selectionEngraver(library, { getSource: () => engraving, captureGlyphs: false }) : OpenSheetMusicDisplay;
       engine = new Engine(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
         drawTitle: fullDocument, drawSubtitle: fullDocument, drawComposer: fullDocument, drawLyricist: fullDocument, drawPartNames: fullDocument,
         drawPartAbbreviations: fullDocument, drawMeasureNumbers: true, pageFormat: 'A4_P',

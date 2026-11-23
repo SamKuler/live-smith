@@ -1,5 +1,8 @@
 import { placeRehearsals } from './rehearsal-engraving.js';
+import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
+import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
+import type { VexFlowPedal } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/Graphical/VexFlow/VexFlowPedal.js';
 import type { GraphicalLabel, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
 import type { ScoreEngravingSource } from './binding.js';
 
@@ -7,22 +10,37 @@ type VexNote = VexFlowGraphicalNote['vfnote'][0];
 interface Drawable {
   draw(): unknown;
   getAttribute(name: string): string;
-  getContext(): { openGroup(name: string, id: string): Node | undefined; closeGroup(): void };
+  getContext(): { openGroup(name: string, id?: string): Node | undefined; closeGroup(): void };
 }
-interface Modifier extends Drawable { getNote(): VexNote; getIndex(): number }
+interface Modifier extends Drawable { getNote(): VexNote; getIndex(): number; getCategory(): string }
 interface RenderedTuplet extends Drawable { getNotes(): VexNote[] }
 interface Tie extends Drawable { first_note?: VexNote; last_note?: VexNote; first_indices: number[]; last_indices: number[] }
 export interface EngravingGlyph {
   element: Element;
   heads: { note: VexNote; index: number }[];
   kind: 'modifier' | 'tie' | 'tuplet';
+  category?: string;
 }
 
 export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] });
+export interface DrawnDeclaration {
+  element: Element;
+  kind: 'clef' | 'key-signature' | 'time-signature';
+  partId: string;
+  staff: number;
+  column: number;
+  offset: string | 'end';
+  inherited: boolean;
+}
 interface StaveModifier { getCategory(): string; draw(stave: ReturnType<VexFlowMeasure['getVFStave']>, ...args: unknown[]): unknown }
 
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
-export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), glyphs: EngravingGlyph[], expressions: DrawnExpression[] = [], getSource?: () => ScoreEngravingSource | undefined, captureGlyphs = true): typeof OpenSheetMusicDisplay {
+export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), {
+  glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true,
+}: {
+  glyphs?: EngravingGlyph[]; expressions?: DrawnExpression[]; declarations?: DrawnDeclaration[];
+  getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean;
+}): typeof OpenSheetMusicDisplay {
   return class extends library.OpenSheetMusicDisplay {
     override render() {
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
@@ -137,23 +155,51 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       super.createOrRefreshRenderBackend(pageWidth);
       const drawer = this.Drawer, drawSheet = drawer.drawSheet;
       drawer.drawSheet = function (sheet) {
-        glyphs.length = 0;
+        glyphs.length = 0; declarations.length = 0;
         const restore: (() => void)[] = [], seen = new Set<Drawable>();
-        function capture(drawable: Drawable, kind: EngravingGlyph['kind'], heads: EngravingGlyph['heads']) {
-          if (seen.has(drawable)) return;
-          seen.add(drawable);
+        function captureDrawing(drawable: { draw(...args: never[]): unknown }, name: string, context: () => ReturnType<Drawable['getContext']>, record: (element: Element) => void, id?: string) {
           const draw = drawable.draw;
-          drawable.draw = function () {
-            const context = this.getContext(), group = context.openGroup(`score-${kind}`, this.getAttribute('id'));
-            try {
-              const result = draw.call(this);
-              if (group instanceof Element) glyphs.push({ element: group, heads, kind });
-              return result;
-            } finally { context.closeGroup(); }
+          drawable.draw = function (...args) {
+            const surface = context(), group = surface.openGroup(name, id);
+            try { const result = draw.apply(this, args); if (group instanceof Element) record(group); return result; }
+            finally { surface.closeGroup(); }
           };
           restore.push(() => { drawable.draw = draw; });
         }
+        function capture(drawable: Drawable, kind: EngravingGlyph['kind'], heads: EngravingGlyph['heads'], category?: string) {
+          if (seen.has(drawable)) return;
+          seen.add(drawable);
+          captureDrawing(drawable, `score-${kind}`, () => drawable.getContext(), element => glyphs.push({ element, heads, kind, ...(category ? { category } : {}) }), drawable.getAttribute('id'));
+        }
+        function captureDeclaration(drawable: { draw(...args: never[]): unknown }, info: Omit<DrawnDeclaration, 'element'>, context: () => ReturnType<Drawable['getContext']>) {
+          captureDrawing(drawable, 'score-declaration', context, element => declarations.push({ ...info, element }));
+        }
+        function spanIds(kind: 'pedal' | 'octave-shift', partId: string, staff: number, start: MultiExpression) {
+          const source = getSource?.(), interval = source?.intervals[start.SourceMeasureParent.measureListIndex];
+          if (!source || !interval) return [];
+          const time = interval.start.add(new Fraction(start.Timestamp.GetExpandedNumerator(), start.Timestamp.Denominator).mul(4));
+          return source.index.annotations.filter(value => {
+            if (value.kind !== kind || value.position.partId !== partId || value.position.staff !== null && value.position.staff !== staff) return false;
+            const owner = source.timeline.measureMap.get(JSON.stringify([partId, value.position.measureIndex]));
+            return owner && source.timeline.start(owner).add(value.position.offset).equals(time);
+          }).map(value => value.id);
+        }
         try {
+          if (captureGlyphs) for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
+            const part = line.ParentStaff.ParentInstrument.IdString, staff = line.ParentStaff.Id;
+            for (const value of line.OctaveShifts as import('opensheetmusicdisplay').VexFlowOctaveShift[]) {
+              const ids = spanIds('octave-shift', part, staff, value.getOctaveShift.ParentStartMultiExpression); if (!ids.length) continue;
+              const get = value.getTextBracket;
+              value.getTextBracket = function () { const bracket = get.call(this), drawable = bracket as unknown as Drawable; captureDrawing(drawable, 'score-octave', () => drawable.getContext(), element => expressions.push({ element, ids })); return bracket; };
+              restore.push(() => { value.getTextBracket = get; });
+            }
+            for (const value of line.Pedals as VexFlowPedal[]) {
+              const ids = spanIds('pedal', part, staff, value.getPedal.ParentStartMultiExpression); if (!ids.length) continue;
+              const get = value.getPedalMarking;
+              value.getPedalMarking = function () { const marking = get.call(this), drawable = marking as unknown as Drawable; captureDrawing(drawable, 'score-pedal', () => drawable.getContext(), element => expressions.push({ element, ids })); return marking; };
+              restore.push(() => { value.getPedalMarking = get; });
+            }
+          }
           for (const staves of sheet.MeasureList) for (const measure of staves) {
             if (measure && getSource?.()?.sliced) {
               const source = getSource()!, part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
@@ -172,9 +218,24 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             }
             if (!measure) continue;
             if (!captureGlyphs) continue;
+            const stave = (measure as VexFlowMeasure).getVFStave();
+            const owner = { partId: measure.ParentStaff.ParentInstrument.IdString, staff: measure.ParentStaff.Id, column: measure.parentSourceMeasure.measureListIndex };
+            const declarationKinds: Record<string, DrawnDeclaration['kind']> = { clefs: 'clef', keysignatures: 'key-signature', timesignatures: 'time-signature' };
+            for (const position of [library.StavePositionEnum.BEGIN, library.StavePositionEnum.END]) {
+              for (const modifier of stave.getModifiers(position)) {
+                const kind = declarationKinds[modifier.getCategory()]; if (!kind) continue;
+                captureDeclaration(modifier as unknown as StaveModifier, { ...owner, kind, offset: position === library.StavePositionEnum.END ? 'end' : '0', inherited: position === library.StavePositionEnum.BEGIN }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
+              }
+            }
+            for (const entry of measure.staffEntries) {
+              const native = entry as import('opensheetmusicdisplay').VexFlowStaffEntry;
+              const time = entry.relInMeasureTimestamp, offset = time.GetExpandedNumerator() * 4 + '/' + time.Denominator;
+              if (native.vfClefBefore) captureDeclaration(native.vfClefBefore, { ...owner, kind: 'clef', offset, inherited: false }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
+              for (const key of native.vfKeys ?? []) captureDeclaration(key, { ...owner, kind: 'key-signature', offset, inherited: false }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
+            }
             for (const entry of measure.staffEntries) for (const voice of entry.graphicalVoiceEntries) for (const note of voice.notes) {
               const vex = (note as VexFlowGraphicalNote).vfnote?.[0] as (VexNote & { getModifiers(): Modifier[] }) | undefined;
-              for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }]);
+              for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }], modifier.getCategory());
             }
             for (const tie of (measure as VexFlowMeasure).vfTies as unknown as Tie[]) {
               const heads = [
@@ -188,7 +249,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             }
           }
           return drawSheet.call(this, sheet);
-        } catch (error) { glyphs.length = 0; throw error; }
+        } catch (error) { glyphs.length = 0; declarations.length = 0; throw error; }
         finally { for (const reset of restore) reset(); drawer.drawSheet = drawSheet; }
       };
     }
