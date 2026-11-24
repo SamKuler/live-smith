@@ -54,7 +54,10 @@ const identitySchema: Schema = { type: 'object', additionalProperties: false, re
 const sourcesSchema: Schema = { type: 'array', items: { type: 'object', required: ['id', 'pitch', 'startTime', 'duration'], properties: { id: { type: 'string', minLength: 1 } } } };
 const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
   required: ['clipName', 'trackName', 'location', 'notes', 'startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'],
-  properties: { clipName: { type: 'string' }, trackName: { type: 'string' }, location: { oneOf: [
+  properties: { setTempo: { type: 'number' }, sceneTempo: { type: 'number' },
+    sceneMeter: { type: 'object', additionalProperties: false, required: ['beats','beatType'], properties: { beats: integer, beatType: integer } },
+    scale: { type: 'object', additionalProperties: false, required: ['rootNote','name','intervals','enabled'], properties: { rootNote: integer, name: { type: 'string' }, intervals: { type:'array', items:{ type:'integer' } }, enabled: { type:'boolean' } } },
+    clipName: { type: 'string' }, trackName: { type: 'string' }, location: { oneOf: [
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'clipIndex'], properties: { kind: { const: 'arrangement' }, trackIndex: integer, clipIndex: integer } },
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'slotIndex'], properties: { kind: { const: 'session' }, trackIndex: integer, slotIndex: integer } },
     { type: 'object', additionalProperties: false, required: ['kind', 'trackIndex', 'laneIndex', 'laneName', 'clipIndex'], properties: { kind: { const: 'take-lane' }, trackIndex: integer, laneIndex: integer, laneName: { type: 'string' }, clipIndex: integer } },
@@ -101,6 +104,11 @@ async function read(directory: string, sessionId: string, draftId: string) {
 export function readScoreLiveRecordInDraft(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string) {
   requireActiveStorageTransaction(transaction, directory);
   return read(directory, sessionId, draftId);
+}
+export async function prepareLeafClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
+  const record = await readScoreLiveRecordInDraft(transaction,directory,sessionId,draftId);
+  if (!record || record.pending || record.receipts.some(r=>!r.eventRecorded) || !isDeepStrictEqual(record.baseline,before)) throw new ScoreDraftRevisionError();
+  return {key:key(sessionId,draftId),bytes:Buffer.from(JSON.stringify(validateScoreLiveRecord({...record,baseline})))};
 }
 async function write(directory: string, sessionId: string, draftId: string, record: ScoreLiveRecord, options: ScoreDraftMutation) {
   const bytes = Buffer.from(JSON.stringify(validateScoreLiveRecord(record)));

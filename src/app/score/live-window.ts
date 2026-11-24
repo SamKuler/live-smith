@@ -1,3 +1,6 @@
+import { prepareScoreSet, recheckScoreSet } from './set-operation.js';
+import type { ScoreCueBinding, ScoreSetLedger } from '../../storage/score-live-project.js';
+import { cloneJsonValue } from '../../model/json-clone.js';
 import { materialIdentity } from '../../storage/material-reference.js';
 import { MidiClip, MidiTrack, type ExtensionContext } from '@ableton-extensions/sdk';
 import { isDeepStrictEqual } from 'node:util';
@@ -6,7 +9,7 @@ import { validateAgentPlan } from '../../agent/actions.js';
 import { assertEditScopesAllow } from '../../agent/edit-scopes.js';
 import { uiMessage, UiMessageError, type UiMessage } from '../../i18n/ui-message.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
-import { captureScoreClip, readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from '../../live/score-binding.js';
+import { captureScoreClip, observedSetTempo, readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from '../../live/score-binding.js';
 import { deriveScoreClipEditAction, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditResolver } from '../../live/score-edit.js';
 import { AgentPlanExecutionError, executeAgentPlanWithProgress } from '../../live/executor.js';
 import type { LiveInteractionContext } from '../../live/context.js';
@@ -45,6 +48,8 @@ export async function captureWindowScoreClip(context: Api, clip: MidiClip<'1.0.0
   const identity = { song: String(context.application.song.handle.id), track: String(binding.track.handle.id),
     parent: String(binding.clip.parent!.handle.id), clip: String(binding.clip.handle.id) };
   const imported = await importClipScore(snapshot.notes, { title: snapshot.clipName, partName: snapshot.trackName,
+    ...(snapshot.sceneMeter ? {meter: snapshot.sceneMeter} : {}),
+    ...(snapshot.setTempo === undefined ? {} : {tempo:snapshot.setTempo}),
     sourceStartBeat: Math.min(snapshot.startMarker, snapshot.loopStart),
     sourceEndBeat: Math.max(snapshot.startMarker, snapshot.endMarker, snapshot.loopStart, snapshot.loopEnd) });
   return { binding, document: imported.document, targetGroupId: 'legacy-clip', targetPartId: imported.clipSource.partId, baseline: { identity, sourceRevision: 0, documentRevision: imported.document.revision,
@@ -72,6 +77,9 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       sourceId: change.sourceId, ...(change.result ? { outcome: change.result } : {}),
     })) };
   }
+  let setLedger: ScoreSetLedger | undefined;
+  let setController: AbortController | undefined;
+  let setReview: { view:NonNullable<ScoreLiveView['preview']>; apply(confirmingAuthority:()=>void):Promise<void> } | undefined;
   let projectAvailability: { revision: number; available: boolean } | undefined;
   let projectBindings = new Map<string, ScoreClipBinding>();
   let binding: ScoreClipBinding | undefined, record: ScoreLiveRecord | undefined, draftId: string | undefined;
@@ -99,6 +107,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   const notify = () => input.changed();
   function stop() {
+    setController?.abort(); setReview=undefined;
     choices.clear(); grant = undefined; queued.length = 0; preview = undefined; preparing?.abort();
     if (active && !active.started) active.controller.abort();
     if (status !== 'unconfirmed' && status !== 'conflict') status = 'offline';
@@ -124,27 +133,41 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       origin:clipNumberFraction(t.baseline.snapshot.startTime).sub(clipNumberFraction(t.projectBeat).add(shift)),
     }));
     const first = references.find(t=>t.bound);
-    if (first && references.every(t=>t.origin.equals(first.origin))) return first;
+    if (first && references.every(t=>t.origin.equals(first.origin))) return {...first,references};
+  }
+  function locatorOrigin() {
+    assertSet();
+    const ref=locatorReference();
+    if (!ref?.bound || !draftId) throw problem('Open a score linked to an Arrangement Clip to import Live locators.');
+    for (const reference of ref.references) {
+      if (!reference.bound) continue;
+      const actual=readBoundScoreClip(context,reference.bound);
+      if (actual.location.kind==='session' || actual.startTime!==reference.baseline.snapshot.startTime) throw problem('The source Clip or its location changed. Import the Clip again.');
+    }
+    return ref.origin;
   }
   function readLocators() {
-    assertSet();
-    const ref = locatorReference();
-    if (!ref?.bound || !draftId) throw problem('Open a score linked to an Arrangement Clip to import Live locators.');
-    const actual = readBoundScoreClip(context,ref.bound);
-    if (actual.location.kind === 'session' || actual.startTime !== ref.baseline.snapshot.startTime) throw problem('The source Clip or its location changed. Import the Clip again.');
-    const owner = draftId;
-    return (context.application.song.cuePoints ?? []).filter(cue=>cue.name.trim()).map(cue=>({
-      id:'section_' + materialIdentity([owner,String(songId),String(cue.handle.id)]),
-      at:clipNumberFraction(cue.time).sub(ref.origin).toFraction(), text:cue.name,
-    }));
+    const origin=locatorOrigin();
+    return context.application.song.cuePoints.filter(cue=>cue.name.trim()).map(cue=>{
+      const cueId=String(cue.handle.id);
+      const id=setLedger?.cues.find(c=>c.cueId===cueId)?.sectionId ?? 'section_' + materialIdentity([draftId!,String(songId),cueId]);
+      return {id,at:clipNumberFraction(cue.time).sub(origin).toFraction(),text:cue.name,
+        binding:{sectionId:id,cueId,name:cue.name,time:cue.time} satisfies ScoreCueBinding};
+    });
+  }
+  function sourceView(snapshot: ScoreClipSnapshot) {
+    const { notes: _notes, duration: _duration, clipName, trackName, location, ...context } = snapshot;
+    return { clipName, trackName, location:{...location}, context:cloneJsonValue(context) };
   }
   function view(): ScoreLiveView {
     const current = input.current();
+    const setTempo = closed || setRetired ? undefined : observedSetTempo(context.application.song);
+    const shownPreview = setReview?.view ?? (preview ? {purpose:'notes' as const,token:preview.token,revision:preview.revision,previews:preview.previews} : undefined);
+    const capabilities = { ...(shownPreview ? {preview:shownPreview} : {}), ...(setLedger?.operation ? {canRecheck:true} : {}), canSetTempo: setTempo !== undefined, ...(setTempo === undefined ? {} : {setTempo}), canSyncLocators: !!locatorReference() && !!project && !project.leaf };
     const readable = Boolean(binding && !closed && !setRetired && draftId === current.draftId);
     if (project) {
       const shift = clipNumberFraction(projectFrontExtension(project.targets));
-      const sources = project.targets.map(({ sourceId, baseline, projectBeat }) => ({ sourceId, trackName: baseline.snapshot.trackName,
-        clipName: baseline.snapshot.clipName, projectBeat: clipFractionNumber(clipNumberFraction(projectBeat).add(shift)), available: !closed && !setRetired && projectBindings.has(sourceId) }));
+      const sources = project.targets.map(({ sourceId, baseline, projectBeat }) => ({ sourceId, ...sourceView(baseline.snapshot), projectBeat: clipFractionNumber(clipNumberFraction(projectBeat).add(shift)), available: !closed && !setRetired && projectBindings.has(sourceId) }));
       const allAvailable = sources.length > 0 && sources.every(source => source.available);
       if (allAvailable && projectAvailability?.revision !== current.revision) {
         const doc = input.ownerDocument?.();
@@ -155,16 +178,17 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         projectAvailability = { revision: current.revision, available };
       }
       const leaf = project.leaf && project.targets.find(t => t.sourceId === project?.leafSourceId)?.baseline.snapshot;
-      return { status, canImportLocators:!!locatorReference(), ...(leaf ? { source: { clipName: leaf.clipName, trackName: leaf.trackName, location: leaf.location } } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canRecheck: status === 'unconfirmed', sources,
-        ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}), ...(error ? { error } : {}) };
+      return { ...capabilities, status, canImportLocators:!!locatorReference(), ...(leaf ? { source: sourceView(leaf) } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canRecheck: !!setLedger?.operation || status === 'unconfirmed', sources,
+        ...(error ? { error } : {}) };
     }
     const waitingForSave = readable && grant && status === 'synced' && !current.saved;
-    return { canImportLocators:!!locatorReference(), status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: !closed && !setRetired,
-      ...(record ? { source: { clipName: record.baseline.snapshot.clipName, trackName: record.baseline.snapshot.trackName, location: record.baseline.snapshot.location }, canLink: readable && targetAvailable(current), canReadSource: readable } : {}),
-      ...(error ? { error } : {}), ...(preview ? { preview: { token: preview.token, revision: preview.revision, previews: preview.previews } } : {}) };
+    return { ...capabilities, canImportLocators:!!locatorReference(), status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: !closed && !setRetired,
+      ...(record ? { source: sourceView(record.baseline.snapshot), canLink: readable && targetAvailable(current), canReadSource: readable } : {}),
+      ...(error ? { error } : {}) };
   }
-  async function attach(id: string, saved: ScoreLiveRecord | undefined, capture?: ScoreClipCapture) {
+  async function attach(id: string, saved: ScoreLiveRecord | undefined, capture?: ScoreClipCapture, observedSet?: ScoreSetLedger) {
     stop(); project = undefined; lastResult = undefined; projectAvailability = undefined; projectBindings = new Map(); draftId = id; record = saved; binding = undefined; error = undefined; targetPartId = undefined; targetAvailability = undefined;
+    setLedger = observedSet;
     if (saved) {
       if (!targets.has(id)) {
         let target = saved.targetPartId;
@@ -181,7 +205,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       binding = capture.binding;
       capturedDrafts.set(id, binding);
     }
-    status = saved?.pending || saved?.receipts.some(receipt => !receipt.eventRecorded) ? 'unconfirmed' : 'offline';
+    status = setLedger?.operation || saved?.pending || saved?.receipts.some(receipt => !receipt.eventRecorded) ? 'unconfirmed' : 'offline';
     if (saved?.pending?.observed) error = scoreClipSnapshotMatches(saved.pending.observed, saved.pending.baseline.snapshot, saved.pending.sources)
       ? uiMessage('The Live score operation needs checking. Your score is saved locally.')
       : new ScoreClipEditError('readback-mismatch', true, saved.pending.observed).displayMessage;
@@ -190,19 +214,19 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   function assertSet() {
     if (setRetired || context.application.song.handle.id !== songId) { retireSet(); throw problem('The Live Set changed. Import the Clip from the current Set again.'); }
   }
-  async function attachProject(id: string, readOwner: () => ScoreOwnerDocument) {
-    const ledger = await readProjectClipLedger(storageDirectory, sessionId, id, storageOptions), pending = ledger && unresolvedProjectOperation(ledger);
+  async function attachProject(id: string, readOwner: () => ScoreOwnerDocument, ledger: ProjectClipLedger | undefined) {
+    const pending = ledger && unresolvedProjectOperation(ledger);
     if (!ledger) return false;
     const document = readOwner();
     if (document.version !== 3 && !pending && !ledger.leafSourceId) return false;
-    await attach(id, undefined);
+    await attach(id, undefined,undefined,ledger.set);
     const visible = new Set(document.version === 3 ? document.sources.map(source => source.id) : ledger.leafSourceId ? [ledger.leafSourceId] : []);
     pending?.changes.forEach(change => visible.add(change.sourceId));
     project = { leaf: document.version !== 3, targets: ledger.targets.filter(target => visible.has(target.sourceId)), ...(ledger.leafSourceId ? { leafSourceId: ledger.leafSourceId } : {}) };
     rememberResult(pending ?? ledger.operations.at(-1));
     if (!project.targets.length) { project = undefined; return false; }
     if (!setRetired) refreshBindings(project.targets, projectBindings);
-    status = pending ? 'unconfirmed' : 'offline'; notify(); return true;
+    status = setLedger?.operation || pending ? 'unconfirmed' : 'offline'; notify(); return true;
   }
   function currentClips() {
     assertSet();
@@ -263,6 +287,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   function accepted(document: ScoreOwnerDocument, authority?: () => void) {
     if (!authority) { stop(); return; }
     try { authority(); } catch { stop(); return; }
+    if (setReview) { setController?.abort(); setReview=undefined; }
     preview = undefined;
     if (document.version !== 3 && record && draftId === input.current().draftId && !targetAvailable({ draftId, revision: document.revision, document: () => document })) { stop(); return; }
     if (project && input.current().revision === document.revision && !view().canLink) { stop(); return; }
@@ -424,6 +449,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   async function enable(authority: () => void) {
     authority();
+    if (setLedger?.operation) throw problem('Check the previous Live score operation before syncing again.');
+    if (setReview) { setController?.abort(); setReview=undefined; }
     if (active) throw problem('Wait for the current Live score operation to finish.');
     const current = input.current();
     if (project) {
@@ -513,6 +540,18 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     authority(); stop();
     const previous = active?.work;
     const id = draftId, ownedBinding = binding, ownedProject = project && projectBindings;
+    if (id && setLedger?.operation && !closed) {
+      const check=()=>{authority(); assertSet(); if (draftId!==id) throw problem('Choose a current Live Clip.');};
+      const op=setLedger.operation, controller=createHostAbortController(); setController=controller;
+      try {
+        await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,async()=>{
+          await recoveryAvailable(op.id);
+          await input.mutationQueue.run(controller.signal,()=>recheckScoreSet({storageDirectory,sessionId,projectKey,draftId:id},context,()=>{check();throwIfAborted(controller.signal);}));
+        });
+        setLedger=(await readProjectClipLedger(storageDirectory,sessionId,id,storageOptions))?.set;
+        status='offline';error=undefined;notify(); return;
+      } finally {if (setController===controller) setController=undefined;}
+    }
     if (!id || (!ownedBinding && !ownedProject) || closed) throw problem('Open the source Clip again before checking its result.');
     const controller = createHostAbortController();
     const job = { controller, started: false, uncertain: false, work: Promise.resolve() };
@@ -563,7 +602,68 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     })().finally(() => { invalidateSessionState(storageDirectory, { sessionId, source: eventSource }); if (active === job) active = undefined; });
     return job.work;
   }
-  return { view, readLocators, attach, attachProject, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
+  async function prepareSet(kind:'tempo'|'locators',bpm:number | undefined,authority:()=>void) {
+    authority(); assertSet();
+    if (active || preparing || status==='unconfirmed' || setLedger?.operation) throw problem('Check the previous Live score operation before syncing again.');
+    setController?.abort(); setReview=undefined; preview=undefined;
+    const current=input.current(), document=input.ownerDocument!();
+    const controller=createHostAbortController(); setController=controller;
+    let confirmingAuthority:(()=>void) | undefined;
+    const request=kind==='tempo' ? {kind, bpm:bpm!} : {kind, origin:locatorOrigin().toFraction()};
+    const check=()=>{
+      authority(); confirmingAuthority?.(); assertSet(); throwIfAborted(controller.signal);
+      if (!current.saved || !input.current().saved || current.draftId!==input.current().draftId || current.revision!==input.current().revision || request.kind==='locators' && request.origin!==locatorOrigin().toFraction()) throw problem('The score changed. Review its current changes.');
+    };
+    const owner={storageDirectory,sessionId,projectKey,draftId:current.draftId};
+    const prepared=await prepareScoreSet(owner,input,await session(),document,request,controller.signal,check,recoveryAvailable);
+    check();
+    if (!prepared) {status=grant ? 'synced' : 'offline'; notify(); return;}
+    async function apply(confirmed:boolean) {
+      try {
+        check(); setReview=undefined;
+        await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,()=>prepared!.execute(confirmed));
+        status=grant ? 'synced' : 'offline'; error=undefined;
+      } catch (reason) {
+        status='conflict';
+        error=reason instanceof UiMessageError ? reason.displayMessage : uiMessage('The Live Set or its locators changed. Check the current values before syncing.');
+        throw reason;
+      } finally {
+        setLedger=(await readProjectClipLedger(storageDirectory,sessionId,current.draftId,storageOptions))?.set;
+        if (setLedger?.operation) {stop();status='unconfirmed';}
+        if (setController===controller) setController=undefined;
+        invalidateSessionState(storageDirectory,{sessionId,source:eventSource}); notify();
+      }
+    }
+    if (prepared.requiresReview) {
+      setReview={view:{purpose:kind,actions:prepared.actions,token:createStorageId('score-set-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};
+      status='review';notify();
+    } else await apply(false);
+  }
+  function reviewedSet(token:string,authority:()=>void) {
+    authority();
+    if (!setReview || setReview.view.token!==token || setReview.view.revision!==input.current().revision) throw problem('The score changed. Review its current changes.');
+    return setReview;
+  }
+  function confirmSet(token:string,authority:()=>void) { return reviewedSet(token,authority).apply(authority); }
+  function cancelSet(token:string,authority:()=>void) {
+    reviewedSet(token,authority);
+    setController?.abort(); setController=undefined; setReview=undefined;
+    status=grant ? 'synced' : 'offline'; error=undefined; notify();
+  }
+  async function sourceTarget(sourceId?: string) {
+    assertSet();
+    if (project) {
+      const id = sourceId ?? (project.leaf ? project.leafSourceId : undefined);
+      const saved = await readProjectClipLedger(storageDirectory,sessionId,input.current().draftId,storageOptions);
+      const target = saved?.targets.find(t=>t.sourceId===id);
+      const bound = id && projectBindings.get(id);
+      if (target && bound) return { ...target, binding:bound };
+    } else if (sourceId === undefined && binding && record) {
+      return { baseline:record.baseline, binding, groupId:record.targetGroupId ?? 'legacy-clip', partId:targetPartId, sourceId:undefined };
+    }
+    throw problem('Choose a current Live Clip.');
+  }
+  return { view, readLocators, sourceTarget, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectBeat);
@@ -576,13 +676,10 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       if (!known || known !== binding || known.clip.handle.id !== clip.handle.id) return;
       try { readBoundScoreClip(context, known); return { draftId, binding: known }; } catch { return; }
     },
-    async recapture() {
-      if (project?.leaf && project.leafSourceId) {
-        assertSet(); const source = projectBindings.get(project.leafSourceId);
-        if (!source) throw problem('Choose a current Live Clip.');
-        readBoundScoreClip(context, source); return captureWindowScoreClip(context, source.clip);
-      }
-      assertBinding(); return captureWindowScoreClip(context, binding!.clip);
+    refreshFailed(reason: unknown) {
+      if (status !== 'unconfirmed') status='conflict';
+      error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage('The source Clip could not be read. Try again or import the Clip again.');
+      notify();
     },
     async close() { closed = true; stop(); await active?.work.catch(() => {}); },
     reopen() { closed = false; },

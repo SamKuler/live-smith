@@ -180,6 +180,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     get occurrences() { return score.version === 3 ? score.occurrences.map(item => ({ ...item, at: item.at ?? '0' })) : undefined; },
     get isProject() { return score.version === 3; },
     documentView: (sourceId?: string) => sourceId === undefined ? { ...prepared.view } : scoreOwnerView(score, sourceId),
+    async refreshSource(document: ScoreDocument, sourceId: string | undefined, revision: number, save: (owner:ScoreOwnerDocument)=>Promise<void>, work: ScoreEditorWork) {
+      current(revision);
+      const candidate = score.version === 3 ? { ...score, sources: score.sources.map(source =>
+        source.id === sourceId ? {...source, document:scorePerformanceView(document)} : source) } : document;
+      await commit(candidate,revision,work,save);
+    },
     async importLocators(sections: ScoreSection[], revision: number, save: (project:ScoreProjectV3)=>Promise<void>, work: ScoreEditorWork) {
       assertWorkCurrent(work); current(revision);
       const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);

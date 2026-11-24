@@ -19,8 +19,43 @@ export type ScoreClipLocation =
   | { kind: 'session'; trackIndex: number; slotIndex: number }
   | { kind: 'take-lane'; trackIndex: number; laneIndex: number; laneName: string; clipIndex: number };
 
+export interface ScoreSongContext {
+  setTempo?: number;
+  sceneTempo?: number;
+  sceneMeter?: { beats: number; beatType: number };
+  scale?: { rootNote: number; name: string; intervals: number[]; enabled: boolean };
+}
+
+function optionalRead<T>(read: () => T) {
+  try { return read(); } catch { return undefined; }
+}
+
+export function observedSetTempo(song: Song<'1.0.0'>) {
+  const tempo = optionalRead(() => song.tempo);
+  return tempo !== undefined && Number.isFinite(tempo) && tempo > 0 ? tempo : undefined;
+}
+
+function observeSongContext(song: Song<'1.0.0'>, location: ScoreClipLocation): ScoreSongContext {
+  const result: ScoreSongContext = {};
+  const tempo = observedSetTempo(song);
+  if (tempo !== undefined) result.setTempo = tempo;
+  const scale = optionalRead(() => ({ rootNote: song.rootNote, name: song.scaleName, intervals: song.scaleIntervals.slice(), enabled: song.scaleMode }));
+  if (scale && Number.isInteger(scale.rootNote) && scale.rootNote >= 0 && scale.rootNote < 12 && typeof scale.name === 'string' &&
+    typeof scale.enabled === 'boolean' && scale.intervals.every(Number.isInteger)) result.scale = scale;
+  if (location.kind === 'session') {
+    const scene = optionalRead(() => song.scenes[location.slotIndex]);
+    if (scene) {
+      const tempo = optionalRead(() => scene.tempo);
+      if (tempo !== undefined && Number.isFinite(tempo) && tempo > 0) result.sceneTempo = tempo;
+      const meter = optionalRead(() => ({ beats: scene.signatureNumerator, beatType: scene.signatureDenominator }));
+      if (meter && Number.isSafeInteger(meter.beats) && meter.beats > 0 && [1,2,4,8,16,32].includes(meter.beatType)) result.sceneMeter = meter;
+    }
+  }
+  return result;
+}
+
 /** A detached observation in the SDK's original beat coordinates. */
-export interface ScoreClipSnapshot {
+export interface ScoreClipSnapshot extends ScoreSongContext {
   clipName: string;
   trackName: string;
   location: ScoreClipLocation;
@@ -139,7 +174,7 @@ function observeClip(context: Api, target: MidiClip<'1.0.0'>, song: Song<'1.0.0'
   }
 
   const snapshot: ScoreClipSnapshot = {
-    clipName: clip.name, trackName: track.name, location,
+    ...observeSongContext(song, location), clipName: clip.name, trackName: track.name, location,
     notes: clip.notes.map(note => ({ ...note })),
     startTime: clip.startTime, endTime: clip.endTime, duration: clip.duration,
     startMarker: clip.startMarker, endMarker: clip.endMarker,

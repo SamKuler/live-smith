@@ -136,7 +136,7 @@ test('legacy target identity is retained across deletion and is not guessed afte
   await reopened.trustedOperate('live_import', { token: list.liveClips![0]!.token });
   assert.equal(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canReadSource, true); assert.equal(reopened.snapshot().live?.canLink, false);
   await assert.rejects(reopened.trustedOperate('live_enable', { draftId: id, expectedRevision: reopened.snapshot().workspace.document.revision }));
-  await reopened.trustedOperate('live_reload', { draftId: id });
+  await reopened.trustedOperate('live_capture_new', {draftId:id,expectedRevision:reopened.snapshot().draft.revision});
   assert.notEqual(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canLink, true);
 });
 test('an already started write settles its original receipt when the target is deleted', async t => {
@@ -385,10 +385,10 @@ test('unknown readback keeps pending when current music differs and recheck neve
   assert.equal((await readScoreDraft(h.directory, h.session.id, h.input().draftId)).document.revision, 2);
 });
 
-test('explicit reread preserves the edited draft and creates a fresh offline capture', async t => {
+test('explicit new capture preserves the edited draft and creates a fresh offline score', async t => {
   const h = await fixture(t); const originalId = h.input().draftId;
   await h.edit('D'); await h.state.openClip(h.clip); assert.equal(h.input().draftId, originalId);
-  await h.state.trustedOperate('live_reload', { draftId: originalId });
+  await h.state.trustedOperate('live_capture_new', h.input());
   assert.notEqual(h.input().draftId, originalId); assert.equal(h.state.snapshot().live?.linked, false);
   assert.equal((await listScoreDrafts(h.directory, h.session.id)).length, 2);
   assert.equal((await projectLinkedClip((await readScoreDraft(h.directory, h.session.id, originalId)).document, 'legacy-clip', 'P1'))[0]!.pitch, 62);
@@ -627,7 +627,7 @@ for (const reopen of [false, true]) test(`pending original draft keeps its recov
   h.setWrite(notes => { h.clipData.notes = notes; throw new Error('lost setter acknowledgement'); });
   await h.edit('D'); await h.settled();
   const originalId = h.input().draftId, pendingId = (await h.liveRecord())!.pending!.operationId;
-  await h.state.trustedOperate('live_reload', { draftId: originalId });
+  await h.state.trustedOperate('live_capture_new', h.input());
   const newerId = h.input().draftId; assert.notEqual(newerId, originalId);
   let state = h.state;
   try {

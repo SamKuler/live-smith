@@ -254,7 +254,8 @@ export async function saveScoreDraft(directory: string | undefined, sessionId: s
     await requireSession(directory, sessionId, true, projectKey);
     const previous = await readDraftRecord(directory, sessionId, id);
     current();
-    if (document.revision === previous.summary.revision && isDeepStrictEqual(document, previous.document) && expectedRevision <= document.revision) {
+    // A matching document alone cannot prove that a separately proposed Live baseline was saved.
+    if (!input.liveCapture && document.revision === previous.summary.revision && isDeepStrictEqual(document, previous.document) && expectedRevision <= document.revision) {
       if (added && !(await draftOriginalFiles(directory, previous.summary)).some(file => file.id === added.id && isDeepStrictEqual(file.metadata, added.metadata))) throw new ScoreDraftRevisionError();
       return previous.summary;
     }
@@ -321,7 +322,8 @@ export async function deleteScoreDraft(directory: string | undefined, sessionId:
     await removeStoredTree(directory, sourceKey + '.files', current);
     const originalRemoved = await removeStoredEntry(directory, sourceKey, current);
     const liveRemoved = await removeStoredEntry(directory, `${sessionRoot(sessionId)}/live/${id}.json`, current);
-    return removed || originalRemoved || liveRemoved;
+    const projectRemoved = await removeStoredEntry(directory, `${sessionRoot(sessionId)}/live-project/${id}.json`, current);
+    return removed || originalRemoved || liveRemoved || projectRemoved;
   });
 }
 

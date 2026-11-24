@@ -46,7 +46,12 @@ export interface ScoreLiveClipChoice {
   location: { kind: 'arrangement'; clipIndex: number } | { kind: 'session'; slotIndex: number } |
     { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
 }
+export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
+export type ScoreLiveSourceContext = Omit<import('../live/score-binding.js').ScoreClipSnapshot, 'notes' | 'trackName' | 'clipName' | 'location' | 'duration'>;
 export interface ScoreLiveView {
+  canSetTempo?: boolean;
+  setTempo?: number;
+  canSyncLocators?: boolean;
   status: 'offline' | 'review' | 'pending' | 'synced' | 'conflict' | 'unconfirmed';
   linked: boolean;
   canChoose: boolean;
@@ -55,8 +60,8 @@ export interface ScoreLiveView {
   canReadSource?: boolean;
   canRecheck?: boolean;
   lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { sourceId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
-  sources?: { sourceId: string; trackName: string; clipName: string; projectBeat: number; available: boolean }[];
-  source?: { clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
+  sources?: { sourceId: string; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
+  source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
-  preview?: { token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
+  preview?: { purpose?: 'tempo' | 'locators' | 'notes'; actions?: ScoreSetAction[]; token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
 }

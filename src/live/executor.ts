@@ -103,6 +103,7 @@ export async function executeAgentPlanWithProgress(
   initialBindings?: AgentPlanBindings,
   beforeAction?: (actionIndex: number, action: AgentAction) => void,
   parameterWrites?: ParameterWriteHooks,
+  createdCue?: (id: bigint) => Promise<void>,
 ): Promise<AgentPlanExecutionOutcome> {
   const bindings = initialBindings ?? bindAgentPlanTargets(context, plan, target);
   const results: string[] = [];
@@ -154,6 +155,7 @@ export async function executeAgentPlanWithProgress(
         () => beforeAction?.(actionIndex, action),
         parameterWrites,
         writtenParameterValues,
+        createdCue,
       );
       results.push(typeof result === "string" ? result : result.result);
       if (typeof result !== "string" && "scoreEdit" in result) scoreEdits.push(result.scoreEdit);
@@ -391,6 +393,7 @@ async function executeAction(
   assertActionCurrent?: () => void,
   parameterWrites?: ParameterWriteHooks,
   writtenParameterValues?: Map<string, number>,
+  createdCue?: (id: bigint) => Promise<void>,
 ): Promise<string | NoMutationActionOutcome | ScoreEditActionOutcome> {
   const bound = actionObjects.get(actionIndex);
   switch (action.type) {
@@ -481,6 +484,11 @@ async function executeAction(
     }
     case "create_cue_point": {
       const cuePoint = await context.application.song.createCuePoint(action.timeBeat);
+      if (createdCue) {
+        await createdCue(cuePoint.handle.id);
+        throwIfAborted(signal);
+        assertActionCurrent?.();
+      }
       const createdName = safeObjectName(cuePoint, "unnamed Cue Point");
       if (action.name) {
         try {

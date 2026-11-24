@@ -222,7 +222,11 @@ function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | u
   try { return readBoundScoreClip(context, binding); } catch { return undefined; }
 }
 
+export function scoreClipGeometryMatches(left: ScoreClipSnapshot, right: ScoreClipSnapshot) {
+  return geometryKey(left) === geometryKey(right);
+}
+
 /** Shared by readback and an explicit recovery read; labels and selection are presentation state. */
 export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, geometry: ScoreClipSnapshot, sources: readonly ClipScoreSource[]): boolean {
-  return validNotes(snapshot.notes) && geometryKey(snapshot) === geometryKey(geometry) && sameMusic(sources, snapshot.notes);
+  return validNotes(snapshot.notes) && scoreClipGeometryMatches(snapshot,geometry) && sameMusic(sources, snapshot.notes);
 }

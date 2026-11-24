@@ -1,3 +1,5 @@
+import type { AgentAction } from '../agent/action-schema.js';
+import { parseAgentAction } from '../agent/action-schema.js';
 import { sourcesFromScoreClipReadback } from '../live/score-edit.js';
 import { uiMessage, UiMessageError } from '../i18n/ui-message.js';
 import { createHash } from 'node:crypto';
@@ -64,7 +66,13 @@ export function finishProjectClipIntent(ledger: ProjectClipLedger, intent: Proje
   ledger.operations[ledger.operations.indexOf(intent)] = receipt;
   return receipt;
 }
+export interface ScoreCueBinding { sectionId: string; cueId: string; time: number; name: string }
+export type ScoreSetAction = Extract<AgentAction, {type:'set_tempo' | 'create_cue_point' | 'rename_cue_point' | 'delete_cue_point'}>;
+export interface ScoreSetStep { action: ScoreSetAction; sectionId?: string; cueId?: string; beforeTempo?: number }
+export interface ScoreSetOperation { id: string; revision: number; total: number; applied: number; observations: string[]; partial?: true; step?: ScoreSetStep }
+export interface ScoreSetLedger { songId: string; cues: ScoreCueBinding[]; operation?: ScoreSetOperation }
 export interface ProjectClipLedger {
+  set?: ScoreSetLedger;
   leafSourceId?: string;
   version: 1;
   targets: ProjectClipTarget[];
@@ -78,6 +86,21 @@ function validate(ledger: ProjectClipLedger) {
   if (ledger.version !== 1 || !Array.isArray(ledger.targets) || !Array.isArray(ledger.operations) ||
       new Set(ledger.targets.map(item => item.sourceId)).size !== ledger.targets.length) throw new ScoreDraftRevisionError();
   if (ledger.leafSourceId !== undefined && (!isSafeStorageId(ledger.leafSourceId) || !ledger.targets.some(t => t.sourceId === ledger.leafSourceId))) throw new ScoreDraftRevisionError();
+  if (ledger.set) {
+    const {songId,cues,operation} = ledger.set;
+    if (!/^\d+$/.test(songId) || !Array.isArray(cues) || new Set(cues.map(c=>c.cueId)).size!==cues.length ||
+        new Set(cues.map(c=>c.sectionId)).size!==cues.length || cues.some(c=>!isSafeStorageId(c.sectionId) || !/^\d+$/.test(c.cueId) || !Number.isFinite(c.time) || typeof c.name!=='string')) throw new ScoreDraftRevisionError();
+    if (operation) {
+      if (!isSafeStorageId(operation.id) || !Number.isSafeInteger(operation.revision) || !Number.isSafeInteger(operation.applied) ||
+          !Array.isArray(operation.observations) || operation.observations.length!==operation.applied || operation.observations.some(o=>typeof o!=='string') || !Number.isSafeInteger(operation.total) || operation.total<1 || operation.applied<0 || operation.applied>operation.total) throw new ScoreDraftRevisionError();
+      if (operation.step) {
+        const {action,sectionId,cueId,beforeTempo} = operation.step;
+        parseAgentAction(action);
+        if (action.type==='set_tempo' ? !Number.isFinite(beforeTempo) :
+          !['create_cue_point','rename_cue_point','delete_cue_point'].includes(action.type) || !isSafeStorageId(sectionId) || (action.type!=='create_cue_point' || cueId!==undefined) && !/^\d+$/.test(cueId ?? '')) throw new ScoreDraftRevisionError();
+      }
+    }
+  }
   for (const target of ledger.targets) {
     if (!isSafeStorageId(target.sourceId) || !target.groupId || !target.partId || !Number.isFinite(target.projectBeat)) throw new ScoreDraftRevisionError();
     validateScoreLiveRecord({ version: 1, baseline: target.baseline, receipts: [] });
@@ -112,14 +135,22 @@ export function readProjectClipLedger(directory: string, sessionId: string, draf
   });
 }
 export function withProjectClipLedger<T>(directory: string, sessionId: string, draftId: string, options: ScoreDraftMutation,
-  inspect: (ledger: ProjectClipLedger, head: ScoreOwnerDocument, tx: StorageTransactionContext, persist: () => Promise<void>) => Promise<T>) {
+  inspect: (ledger: ProjectClipLedger, head: ScoreOwnerDocument, tx: StorageTransactionContext, persist: () => Promise<void>) => Promise<T>, createForSet = false) {
   return withStorageTransaction(directory, async tx => {
     const { document } = await readScoreDraftInTransaction(tx, directory, sessionId, draftId, options);
-    const ledger = await read(directory, sessionId, draftId);
+    const ledger = await read(directory, sessionId, draftId) ?? (createForSet ? {version:1 as const, targets:[],operations:[]} : undefined);
     if (!ledger) throw new ScoreDraftRevisionError();
     const persist = () => writeStoredBytes(directory, key(sessionId, draftId), Buffer.from(JSON.stringify(validate(ledger))), options.assertCurrent ? { assertCurrent: options.assertCurrent } : {});
     return inspect(ledger, document, tx, persist);
   });
+}
+export async function prepareProjectClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, sourceId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
+  requireActiveStorageTransaction(transaction,directory);
+  const ledger = await read(directory, sessionId, draftId);
+  const target = ledger?.targets.find(t=>t.sourceId===sourceId);
+  if (!ledger || !target || unresolvedProjectOperation(ledger) || !isDeepStrictEqual(target.baseline,before)) throw new ScoreDraftRevisionError();
+  target.baseline = baseline;
+  return {key:key(sessionId,draftId),bytes:Buffer.from(JSON.stringify(validate(ledger)))};
 }
 export function projectFrontExtension(targets: readonly Pick<ProjectClipTarget, 'projectBeat'>[]): number {
   return targets.reduce((shift, target) => Math.max(shift, -target.projectBeat), 0);
@@ -139,9 +170,9 @@ export function capturedClipPlacement(targets: readonly Pick<ProjectClipTarget, 
 }
 /** Prepare the companion row under the same storage lock as the owner document. */
 export async function prepareProjectClipCapture(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, previous: ScoreOwnerDocument,
-  project: ScoreProjectV3, capture?: { baseline: ScoreLiveBaseline; targetGroupId: string; targetPartId: string; projectBeat?: number }) {
+  project: ScoreProjectV3, capture?: { baseline: ScoreLiveBaseline; targetGroupId: string; targetPartId: string; projectBeat?: number }, imported?: {songId:string; cues:ScoreCueBinding[]}) {
   requireActiveStorageTransaction(transaction, directory);
-  if (previous.version === 3 && !capture) return;
+  if (previous.version === 3 && !capture && !imported) return;
   const ledger: ProjectClipLedger = await read(directory, sessionId, draftId) ?? { version: 1, targets: [], operations: [] };
   if (unresolvedProjectOperation(ledger)) throw new ScoreDraftRevisionError();
   if (previous.version !== 3 && ledger.leafSourceId && project.sources[0]!.id !== ledger.leafSourceId) throw new ScoreDraftRevisionError();
@@ -162,6 +193,16 @@ export async function prepareProjectClipCapture(transaction: StorageTransactionC
     if (!isDeepStrictEqual(await projectLinkedClip(added.document, capture.targetGroupId, capture.targetPartId), capture.baseline.sources)) throw new ScoreDraftRevisionError();
     ledger.targets.push({ sourceId: added.id, groupId: capture.targetGroupId, partId: capture.targetPartId,
       baseline: { ...capture.baseline, documentRevision: project.revision }, projectBeat: sourceBeat });
+  }
+  if (imported) {
+    ledger.set ??= {songId:imported.songId,cues:[]};
+    if (ledger.set.songId!==imported.songId || ledger.set.operation) throw new ScoreDraftRevisionError();
+    const ids = new Set(project.sections?.map(s=>s.id));
+    for (const cue of imported.cues.filter(c=>ids.has(c.sectionId))) {
+      const bound=ledger.set.cues.find(c=>c.sectionId===cue.sectionId);
+      if (bound && bound.cueId!==cue.cueId) throw new ScoreDraftRevisionError();
+      if (bound) Object.assign(bound,cue); else ledger.set.cues.push(cue);
+    }
   }
   if (!ledger.targets.length) return;
   return { key: key(sessionId, draftId), bytes: Buffer.from(JSON.stringify(validate(ledger))) };
