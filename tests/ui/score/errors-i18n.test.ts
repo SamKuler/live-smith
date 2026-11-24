@@ -11,6 +11,7 @@ import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { parseScoreEdits } from '../../../src/score/commands.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { childElements, parseMusicXml, serializeMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import { createSession } from '../../../src/storage/sessions.js';
@@ -44,11 +45,20 @@ function blank(title = '') {
   return createScoreDocument({ title, parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 }
 
+function freeMeter(xml: string) {
+  const document = parseMusicXml(xml);
+  for (const time of Array.from(document.getElementsByTagName('time'))) {
+    for (const child of childElements(time)) time.removeChild(child);
+    time.appendChild(document.createElement('senza-misura'));
+  }
+  return importScoreDocument(serializeMusicXml(document));
+}
+
 test('insert-measures diagnostics identify the invalid boundary and free-meter duration in both languages',async t=>{
   const check=localization(t),score=blank(),editor=await createScoreEditor(score);
   check(await thrown(async ()=>await editor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:2}],0)),
     'Choose an existing measure boundary.','请选择已有的小节边界。');
-  const free=importScoreDocument(score.xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>')),freeEditor=await createScoreEditor(free);
+  const free=freeMeter(score.xml),freeEditor=await createScoreEditor(free);
   check(await thrown(async ()=>await freeEditor.apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0}],0)),
     'A free-meter insertion requires an exact positive duration.','自由节拍插入需要明确的大于零的时长。');
   assert.deepEqual(editor.snapshot(),score);assert.deepEqual(freeEditor.snapshot(),free);
@@ -81,7 +91,7 @@ test('score editing and import failures retain their meaning in both UI language
     [() => importScoreDocument(document.xml.replace('<divisions>4</divisions>', '<divisions>0</divisions>')),
       'MusicXML divisions must be positive.', 'MusicXML 时值精度需要大于零。'],
     [() => importScoreDocument(document.xml.replace('<beat-type>4</beat-type>', '<beat-type>0</beat-type>')),
-      'MusicXML meter denominator is invalid.', 'MusicXML 拍号分母无效。'],
+      'MusicXML contains an invalid time signature.', 'MusicXML 含无效拍号，请修正后重新导入。'],
     [() => blank('A\u0001title'), 'MusicXML contains characters or markup that cannot be saved.', 'MusicXML 含无法保存的字符或标记。'],
   ];
   for (const [operation, english, chinese] of cases) {
@@ -143,7 +153,7 @@ test('shared score timing errors localize actual command and playback diagnostic
   const origin=importScoreDocument(xml.replace('<part id="P2"><measure number="start">','<part id="P2"><measure number="start" non-controlling="yes">'));
   check(await thrown(async ()=>await (await createScoreEditor(origin)).apply([{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:1}],0)),
     'Part P2, measure 1 has no controlling origin.','分部 P2 的第 1 小节缺少共同控制起点。');
-  const free=importScoreDocument(blank().xml.replace(/<time>[\s\S]*?<\/time>/u,'<time><senza-misura/></time>'));
+  const free=freeMeter(blank().xml);
   const id=inspectScoreDocument(free).notes[0]!.id;
   check(await thrown(async ()=>await (await createScoreEditor(free)).apply([{type:'set-duration',noteIds:[id],duration:{value:'breve',dots:0}}],0)),
     'Extending free meter requires an explicit measure duration.','自由节拍续接需要明确的小节时长。');

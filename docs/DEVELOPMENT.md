@@ -207,6 +207,11 @@ await editor.saveVersion(state.workspace.document.revision);
 `create-tuplet` 使用 `position`、`actual`、`normal` 与 `unit`（`WrittenDuration`）建立完整的一组休止占位，回执给出 `tupletSelection` 和第一个输入游标。用相同单位的普通 `insert-event` 填充，按回执游标前进。`edit-tuplet` 使用组 ID `tupletId` 与 `change`。可设 `{kind:"ratio",actual,normal}`、`{kind:"bracket",visible}` 或 `{kind:"dissolve"}`。前者重排完整等分组，后者恢复各单位的普通时值。通过 `inspect_score_artifact` 的 `tuplets` 段读取组 ID 和音符成员。
 `transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
+`insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标声部的输入时段，延续片段与未覆盖来源保持可追踪。
+`set-clef` 可携带小节、精确 offset、八度标记及声明 ID；`set-key-signature` 指定升降号数、调式和谱表作用域；`set-time-signature` 指定分组拍号与分部或来源全谱范围。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
+音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
+`set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
+
 `export(format, expectedRevision, { signal }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
 返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
@@ -228,10 +233,11 @@ await editor.saveVersion(state.workspace.document.revision);
 目标间隙和只读来源保留。小节插入用例核对全谱与分部局部时钟、原始 MIDI/Clip 端点、持久残差、控制事件次序、
 首端初始化与尾部空白区间；后续时值编辑和批次撤销同时验证 XML、来源与拍号基线。
 条件延音、反复边界、正负 offset 和倚音借时通过重新解析导出 MIDI 的端点验证，
-MusicXML XSD 检查负责格式与元素顺序。共享命令另经作者 SDK、模型修订入口及 fake Live
+MusicXML XSD 检查负责格式与元素顺序。工程时间图用例覆盖裁切、循环、多来源、弱起前移、投影续音选择与原始控制事件；渐变速度需同时核对作者端点的精确 tick 和积分播放时长。共享命令另经作者 SDK、模型修订入口及 fake Live
 联动验证，Clip 几何与音符表达继续遵循原授权写入合同。
 混合导出需重新解析输出 MIDI，核对来源整数 tick、控制器与其他原始事件、打击乐通道、
 端口隔离和无来源音符；只统计音符数量不足以验证演奏保留。
+Live 来源刷新用例通过实际窗口事务核对重合音符归属、歌词与表现值、来源重排、持久化失败和撤销后的写入。工程控制用例核对 scope 收紧、窗口断开、定位点身份漂移、未知创建及多阶段同步；阶段之间的外部变化须保留无关标记和此前已确认的身份。SDK 模拟覆盖调用协议，实机检查另外确认当前 Live 版本的读写与设备行为。
 `tests/app/score/` 使用临时存储及真实 loopback HTTP/WebSocket 检查文件导入、草稿恢复、
 修订冲突、未知写入结果、MIDI 下载及取消与窗口关闭；`tests/ui/score/` 驱动实际文档脚本和 OSMD，验证
 音符与标注选择、连续输入、时值编辑、游标撤销、菜单键盘归属及编辑请求。标注用例覆盖

@@ -4,6 +4,8 @@ import type { UiMessage } from '../../i18n/ui-message.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
+import { createScoreLiveContext } from './score/live-context.js';
+import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 import { createMusicXmlScoreFile } from './notation/export.js';
@@ -62,6 +64,8 @@ formActions.append(cancelNew, create);
 form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
 panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
 const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators');
+const captureNew = button('Capture as new score'), setTempo = button('Set Live tempo…'), syncLocators = button('Sync sections to Live');
+const reviewLive = button('Review changes');
 const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
 const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
 const readLive = button('Open Clip'), appendLive = button('Add Clip to score');
@@ -78,8 +82,22 @@ let clipChoiceDraft: { draftId: string; expectedRevision: number } | undefined;
 const liveReview = document.createElement('div'); liveReview.className = 'score-live-review'; liveReview.hidden = true;
 const actionPreview = createActionPreview(), previewContent = document.createElement('div');
 const syncLive = button('Sync current changes'), keepOffline = button('Continue offline');
-const reviewActions = document.createElement('div'); reviewActions.className = 'score-file-actions'; reviewActions.append(syncLive, keepOffline);
+syncLive.className = 'primary';
+const reviewActions = document.createElement('div'); reviewActions.className = 'score-form-actions'; reviewActions.append(keepOffline, syncLive);
 liveReview.append(previewContent, reviewActions); panel.append(liveChoiceField, beatField, readLive, appendLive, liveReview);
+const tempoForm = document.createElement('form'); tempoForm.className = 'score-new-form'; tempoForm.hidden = true;
+const liveTempo = numberInput('live-tempo', '', 20, 999); liveTempo.step = 'any';
+const applyTempo = button('Apply to Live'); applyTempo.type = 'submit';
+tempoForm.append(field('Tempo (BPM)', liveTempo), applyTempo);
+const sourceForm = document.createElement('form'); sourceForm.className = 'score-new-form'; sourceForm.hidden = true;
+const sourceChoice = document.createElement('select'); sourceChoice.name = 'live-source';
+const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
+panel.append(tempoForm, sourceForm);
+let sourceRead: { method: 'live_reload' | 'live_capture_new'; draftId: string; expectedRevision: number } | undefined;
+const liveContext = createScoreLiveContext(sourceId => {
+  const target = snapshot?.workspace.sources?.some(source => source.id === sourceId) ? sourceId : undefined;
+  void workspace?.editSourceMeter(target).catch(showError);
+});
 const linkLive = button('Linked editing'); linkLive.setAttribute('aria-pressed', 'false');
 const liveState = document.createElement('span'); liveState.className = 'score-live-state'; liveState.setAttribute('role', 'status');
 const checkLive = button('Check Live result');
@@ -90,15 +108,16 @@ type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | OriginalChoice;
 const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
 const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }, format => originalChoiceLabel(snapshot?.draft.originals, format), fileButton);
 const exportButton = button('Export score');
+exportButton.setAttribute('aria-haspopup', 'menu');
 exportButton.addEventListener('click', () => exportMenu.open());
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
 fileMenu.setItems([newButton, openSaved, importButton, appendButton, 'separator', publishButton, favoriteButton, exportButton, 'separator', reload, retry]);
 fileControl.append(exportMenu.element);
-const liveMenu = createScoreActionMenu('Live', [chooseLive, rereadLive, importLocators, 'separator', linkLive, checkLive]);
+const liveMenu = createScoreActionMenu('Live', [chooseLive, rereadLive, captureNew, 'separator', importLocators, syncLocators, setTempo, 'separator', linkLive, reviewLive, checkLive]);
 liveMenu.button.dataset.text = 'Live';
 controls.append(cancelExport, saveState, published, liveState);
-let panelMode: 'new' | 'saved' | 'clips' | 'review' | undefined;
+let panelMode: 'new' | 'saved' | 'clips' | 'review' | 'tempo' | 'source' | undefined;
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -129,13 +148,15 @@ function updateControls() {
   published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
-  liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length;
+  liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length && !live?.canSetTempo;
   importLocators.hidden = !live?.canImportLocators;
-  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.source || !live.canReadSource;
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = captureNew.hidden = !live?.canReadSource;
+  setTempo.hidden = !live?.canSetTempo; syncLocators.hidden = !live?.canSyncLocators;
+  reviewLive.hidden = !live?.preview;
   linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
   const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
-  liveState.hidden = !live?.source && !live?.sources?.length;
+  liveState.hidden = !live?.source && !live?.sources?.length && (!live?.status || live.status === 'offline');
   const outcomeLabels = { candidate: 'Matches score change', baseline: 'Matches previous Clip', external: 'Changed externally', unavailable: 'Unavailable' };
   if (live?.sources) {
     const checked = live.lastResult, summary = live.status === 'offline' && checked?.status === 'partial' ? t('Partially synced') : t(labels[live.status]);
@@ -147,13 +168,19 @@ function updateControls() {
     if (live.error) targets.push(localization.format(live.error));
     liveState.title = targets.join('\n');
   } else {
-    liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : '';
+    liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : live && live.status !== 'offline' ? t(labels[live.status]) : '';
     liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
   }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
   liveReview.hidden = !live?.preview;
-  if (live?.preview && live.preview.token !== previewToken) {
+  const projectReview = live?.preview?.purpose === 'tempo' || live?.preview?.purpose === 'locators';
+  syncLive.dataset.text = projectReview ? 'Apply to Live' : 'Sync current changes';
+  keepOffline.dataset.text = projectReview ? 'Cancel' : 'Continue offline';
+  syncLive.textContent = t(syncLive.dataset.text); keepOffline.textContent = t(keepOffline.dataset.text);
+  syncLive.disabled = keepOffline.disabled = fileBusy || closing || !connected;
+  if (live?.preview && live.preview.token !== previewToken && !fileBusy && !closing) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
+    renderSetPreview();
     openPanel('review'); syncLive.focus();
   }
   if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); if (panelMode === 'review') closePanel(); }
@@ -161,12 +188,22 @@ function updateControls() {
     workspace.element.inert = fileBusy || closing;
     workspace.setReadOnly(!connected);
   }
+  liveContext.update(live, fileBusy || closing || !connected);
+}
+function renderSetPreview() {
+  previewContent.querySelector('.score-set-preview')?.remove();
+  const actions = snapshot?.live?.preview?.actions; if (!actions?.length) return;
+  const list = document.createElement('ul'); list.className = 'score-set-preview';
+  for (const group of actionDiffGroups(actions, {}, 'summary')) for (const row of group.rows) {
+    const item = document.createElement('li'); item.textContent = localization.format(row); list.append(item);
+  }
+  previewContent.append(list);
 }
 function translate() {
   for (const parent of [controls, fileControl, liveMenu.element]) for (const node of parent.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
   fileMenu.translate(); liveMenu.translate();
   if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
-  actionPreview.refreshLocale(previewContent); workspace?.translate(); exportMenu.update(Boolean(exportController));
+  actionPreview.refreshLocale(previewContent); renderSetPreview(); liveContext.translate(); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
 function apply(next: ScoreWindowSnapshot) {
   if (snapshot && next.sequence <= snapshot.sequence) return;
@@ -177,7 +214,7 @@ function apply(next: ScoreWindowSnapshot) {
   if (rebuild) {
     exportController?.abort(); exportMenu.close(); closePanel();
     workspace?.dispose();
-    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, canvas: createScoreCanvas,
+    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, projectContext: liveContext.element, canvas: createScoreCanvas,
       actions: {
         async sourceView(sourceId, expectedRevision) { const result = await request('source_view', { sourceId, expectedRevision, draftId: next.draft.id }); return result.workspace; },
         async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
@@ -230,8 +267,9 @@ async function mutate(method: string, params: unknown) {
 }
 function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  const anchor = panelMode === 'clips' || panelMode === 'review' ? liveMenu.button : fileButton;
+  const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
+  tempoForm.hidden = sourceForm.hidden = true; sourceRead = undefined;
   if (focus) anchor.focus();
 }
 function openPanel(mode: NonNullable<typeof panelMode>) {
@@ -240,9 +278,10 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
   const generation = ++panelGeneration;
   panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips'; liveReview.hidden = mode !== 'review';
-  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : 'Review changes';
+  tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source';
+  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : 'Review changes';
   panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
-  const anchor = mode === 'clips' || mode === 'review' ? liveMenu.button : fileButton;
+  const anchor = mode === 'new' || mode === 'saved' ? fileButton : liveMenu.button;
   stopPanelPositioning = autoUpdate(anchor, panel, () => {
     void computePosition(anchor, panel, {
       strategy: 'fixed', placement: 'bottom-end',
@@ -342,18 +381,56 @@ appendLive.addEventListener('click', () => {
 importLocators.addEventListener('click', () => {
   if (snapshot) void fileOperation(() => request('live_import_locators',{draftId:snapshot!.draft.id,expectedRevision:snapshot!.workspace.document.revision}),true);
 });
-rereadLive.addEventListener('click', () => { if (snapshot) void fileOperation(() => request('live_reload', { draftId: snapshot!.draft.id }), true); });
+async function readBoundSource(method: 'live_reload' | 'live_capture_new') {
+  await workspace?.whenIdle();
+  if (!snapshot || !connected || fileBusy || closing) return;
+  const input = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision };
+  const choices = snapshot.live?.sources?.filter(source => source.available) ?? [];
+  const selected = choices.find(source => source.sourceId === workspace?.sourceId) ?? (choices.length === 1 ? choices[0] : undefined);
+  if (selected || !choices.length) {
+    await fileOperation(() => request(method, { ...input, ...(selected ? { sourceId: selected.sourceId } : {}) }), true); return;
+  }
+  sourceRead = { method, ...input };
+  sourceChoice.replaceChildren(...choices.map(source => { const option = document.createElement('option'); option.value = source.sourceId; option.textContent = `${source.trackName} · ${source.clipName}`; return option; }));
+  readSource.dataset.text = method === 'live_reload' ? 'Read Clip again' : 'Capture as new score'; readSource.textContent = t(readSource.dataset.text);
+  openPanel('source'); sourceChoice.focus();
+}
+rereadLive.addEventListener('click', () => { void readBoundSource('live_reload').catch(showError); });
+captureNew.addEventListener('click', () => { void readBoundSource('live_capture_new').catch(showError); });
+sourceForm.addEventListener('submit', event => {
+  event.preventDefault(); if (!sourceRead || !sourceChoice.value) return;
+  const { method, ...input } = sourceRead, sourceId = sourceChoice.value;
+  void fileOperation(() => request(method, { ...input, sourceId }), true);
+});
+setTempo.addEventListener('click', () => {
+  if (!snapshot?.live?.canSetTempo) return;
+  liveTempo.value = snapshot.live.setTempo === undefined ? '' : String(snapshot.live.setTempo);
+  openPanel('tempo'); liveTempo.focus(); liveTempo.select();
+});
+tempoForm.addEventListener('submit', event => {
+  event.preventDefault(); if (!snapshot || !tempoForm.reportValidity()) return;
+  const bpm = liveTempo.valueAsNumber;
+  void fileOperation(() => request('live_set_tempo', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision, bpm }));
+});
+syncLocators.addEventListener('click', () => {
+  if (snapshot) void fileOperation(() => request('live_sync_locators', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision }));
+});
+reviewLive.addEventListener('click', () => { if (snapshot?.live?.preview) { openPanel('review'); syncLive.focus(); } });
 linkLive.addEventListener('click', () => {
   if (!snapshot) return;
-  if (snapshot.live?.linked || snapshot.live?.preview) { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
+  if (snapshot.live?.linked || snapshot.live?.preview && (snapshot.live.preview.purpose ?? 'notes') === 'notes') { void request('live_off', { draftId: snapshot.draft.id }).catch(showError); return; }
   void workspace?.whenIdle().then(() => request('live_enable', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision })).catch(showError);
 });
 syncLive.addEventListener('click', () => {
   if (!snapshot?.live?.preview) return;
-  const { token, revision } = snapshot.live.preview;
-  void request('live_confirm', { draftId: snapshot.draft.id, expectedRevision: revision, token }).then(() => closePanel()).catch(showError);
+  const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
+  void fileOperation(() => request(purpose === 'notes' ? 'live_confirm' : 'live_confirm_project', { draftId, expectedRevision: revision, token }));
 });
-keepOffline.addEventListener('click', () => { if (snapshot) void request('live_off', { draftId: snapshot.draft.id }).then(() => closePanel()).catch(showError); });
+keepOffline.addEventListener('click', () => {
+  if (!snapshot?.live?.preview) return;
+  const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
+  void fileOperation(() => purpose === 'notes' ? request('live_off', { draftId }) : request('live_cancel_project', { draftId, expectedRevision: revision, token }));
+});
 checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });
 
 newButton.addEventListener('click', () => {

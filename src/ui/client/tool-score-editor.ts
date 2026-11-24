@@ -26,6 +26,7 @@ export function createToolScoreEditor(options: {
   const listeners = new Set<(state: ToolScoreState) => void>();
   const showError = (reason: unknown) => { if (!disposed) { error.hidden = false; error.textContent = t(reason instanceof Error ? reason.message : String(reason)); } };
   const exportButton = button('Export score');
+  exportButton.setAttribute('aria-haspopup', 'menu');
   const fileMenu = createScoreActionMenu('File', [publish, save, reload, 'separator', exportButton]);
   const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); }, undefined, fileMenu.button);
   exportButton.addEventListener('click', () => menu.open());

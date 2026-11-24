@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { clipMusicFields, clipMusicKey, clipMusicValue } from './clip-note-values.js';
 import { captureClipNote } from './clip-validation.js';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { indexMusicXml, midiToPitch } from './index.js';
@@ -10,9 +11,7 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { NOTE_VALUES, ScoreError, type ClipScoreSource, type ClipSourceNote, type ScoreDocument } from './types.js';
 import { parseMusicXml } from './xml.js';
 
-const fields = ['pitch', 'startTime', 'duration', 'velocity', 'muted', 'probability', 'velocityDeviation', 'releaseVelocity'] as const;
 const fail = (): never => { throw new ScoreError('invalid-edit', 'The Live notes cannot be matched to this score safely. Keep this draft or capture the Clip as a new score.'); };
-const musicKey = (note: ClipSourceNote) => JSON.stringify(fields.map(field => note[field] ?? null));
 const coordinates = [['pitch', 'startTime'], ['pitch', 'duration'], ['startTime', 'duration']] as const;
 type Side = 'before' | 'after';
 type Bucket = Record<Side, Set<number>>;
@@ -68,16 +67,16 @@ function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNot
   const remaining = new Map<string, number>();
   for (const [i, note] of after.entries()) {
     if (matches.after.has(i)) continue;
-    const key = musicKey(note);
+    const key = clipMusicKey(note);
     remaining.set(key, (remaining.get(key) ?? 0) + 1);
   }
   return before.map((source, i) => {
     const partner = matches.before.get(i);
     if (partner !== undefined) {
       const next = after[partner]!;
-      if (musicKey(next) !== musicKey(source)) return { ...next, id: source.id };
+      if (clipMusicKey(next) !== clipMusicKey(source)) return { ...next, id: source.id };
     } else {
-      const key = musicKey(source), count = remaining.get(key);
+      const key = clipMusicKey(source), count = remaining.get(key);
       if (!count) return fail();
       remaining.set(key, count - 1);
     }
@@ -96,9 +95,9 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
   };
   for (const [i, host] of sources.entries()) {
     const old = before[i]!, local = expected.get(old.id);
-    const changed = fields.filter(key => host[key] !== old[key]);
+    const changed = clipMusicFields.filter(key => clipMusicValue(host, key) !== clipMusicValue(old, key));
     if (!changed.length) continue;
-    if (!local || changed.some(key => local[key] !== old[key] && local[key] !== host[key])) return fail();
+    if (!local || changed.some(key => clipMusicValue(local, key) !== clipMusicValue(old, key) && clipMusicValue(local, key) !== clipMusicValue(host, key))) return fail();
     const source = group().sources.find(s => s.id === old.id);
     if (!source) return fail();
     const root = () => {
@@ -144,6 +143,6 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
     for (const id of ids(document.xml)) if (!retained.has(id)) fail();
   }
   const projected = await projectLinkedClip(candidate, groupId, partId);
-  if (projected.length !== expected.size || projected.some(source => !expected.has(source.id) || musicKey(source) !== musicKey(expected.get(source.id)!))) fail();
+  if (projected.length !== expected.size || projected.some(source => !expected.has(source.id) || clipMusicKey(source) !== clipMusicKey(expected.get(source.id)!))) fail();
   return { document: isDeepStrictEqual(scorePerformanceView(document), candidate) ? document : candidate, sources };
 }

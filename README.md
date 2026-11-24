@@ -22,8 +22,9 @@ stay together in Sessions.
   with its own controls. Run it locally, refine a preview and save the MIDI you
   want to keep.
 - **Write and edit notation.** Open the independent score editor, create or import
-  MIDI and MusicXML, edit staff notation or guitar TAB, and export MIDI, MusicXML,
-  PDF or SVG. Ask the model to create or revise saved score versions.
+  MIDI and MusicXML, write staff notation or guitar TAB with graphical input and
+  categorized symbols, and edit a shared project tempo and meter map. Export MIDI,
+  MusicXML, PDF or SVG, or ask the model to create and revise saved score versions.
 - **Explore device settings.** Capture parameter snapshots, compare variations,
   apply a saved version, and restore the previous values after listening.
 - **Keep useful versions.** Save MIDI and audio results as artifacts, compare

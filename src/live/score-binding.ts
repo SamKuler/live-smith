@@ -10,6 +10,7 @@ import {
 } from '@ableton-extensions/sdk';
 
 import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
+import { clipExpressionFields } from '../score/clip-note-values.js';
 
 type Api = ExtensionContext<'1.0.0'>;
 type Parent = Track<'1.0.0'> | ClipSlot<'1.0.0'> | TakeLane<'1.0.0'>;
@@ -144,6 +145,13 @@ function readSafely<T>(read: () => T): T {
   }
 }
 
+const optionalNoteFields = [...clipExpressionFields, 'selected'] as const;
+function snapshotNote(note: NoteDescription): NoteDescription {
+  const result = { pitch: note.pitch, startTime: note.startTime, duration: note.duration };
+  for (const key of optionalNoteFields) if (Object.hasOwn(note, key)) Object.assign(result, { [key]: note[key] });
+  return result;
+}
+
 function observeClip(context: Api, target: MidiClip<'1.0.0'>, song: Song<'1.0.0'>) {
   let clip: MidiClip<'1.0.0'>;
   try { clip = context.getObjectFromHandle(target.handle, MidiClip); }
@@ -175,7 +183,7 @@ function observeClip(context: Api, target: MidiClip<'1.0.0'>, song: Song<'1.0.0'
 
   const snapshot: ScoreClipSnapshot = {
     ...observeSongContext(song, location), clipName: clip.name, trackName: track.name, location,
-    notes: clip.notes.map(note => ({ ...note })),
+    notes: clip.notes.map(snapshotNote),
     startTime: clip.startTime, endTime: clip.endTime, duration: clip.duration,
     startMarker: clip.startMarker, endMarker: clip.endMarker,
     loopStart: clip.loopStart, loopEnd: clip.loopEnd, looping: clip.looping,

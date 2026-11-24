@@ -5,12 +5,35 @@ import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/d
 import Fraction from 'fraction.js';
 import type { Fraction as OsmdFraction, OpenSheetMusicDisplay, Note } from 'opensheetmusicdisplay';
 import type { ScoreAnnotation } from '../../../score/annotation-types.js';
+import { NOTE_SPANS, type NoteMark } from '../../../score/symbol-types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { DrawnExpression, EngravingGlyph } from './engraving-ownership.js';
 
 export interface AnnotationGlyph { element: SVGElement; ids: string[] }
 export interface AnnotationBindings { glyphs: AnnotationGlyph[]; unrendered: string[]; unresolved: string[] }
 const beats = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
+
+// Native variants from OSMD's VexFlowConverter. Several MusicXML shapes share one native glyph.
+const articulationMarks: ReadonlyMap<string, readonly NoteMark['type'][]> = new Map([
+  ['a@a', ['fermata']], ['a@u', ['fermata']], ['abr', ['breath-mark']], ['a|', ['up-bow']],
+  ['am', ['down-bow']], ['ah', ['harmonic', 'open-string']], ['ao', ['snap-pizzicato']],
+]);
+const ornamentSymbols: ReadonlyMap<string, Extract<NoteMark, { type: 'ornament' }>['symbol']> = new Map([
+  ['tr', 'trill-mark'], ['turn', 'turn'], ['turn_inverted', 'inverted-turn'],
+  ['turn:delayed', 'delayed-turn'], ['turn_inverted:delayed', 'delayed-inverted-turn'],
+  ['mordent', 'inverted-mordent'], ['mordent_inverted', 'mordent'],
+]);
+function matchesNoteMark(mark: NoteMark, glyph: EngravingGlyph, category: string) {
+  const modifier = glyph.modifier;
+  if (category === 'articulations' && modifier?.type !== undefined) return articulationMarks.get(modifier.type)?.includes(mark.type) ?? false;
+  if (category === 'ornaments' && modifier?.type !== undefined) {
+    return mark.type === 'ornament' && ornamentSymbols.get(modifier.type + (modifier.delayed ? ':delayed' : '')) === mark.symbol;
+  }
+  if (['fermata', 'breath-mark', 'caesura', 'up-bow', 'down-bow', 'open-string', 'snap-pizzicato', 'harmonic'].includes(mark.type)) return category.includes('articulation');
+  if (mark.type === 'ornament') return category.includes('ornament');
+  if (mark.type === 'fingering' || mark.type === 'pluck') return category.includes('fret') || category.includes('finger');
+  return category.includes(mark.type);
+}
 
 /** OSMD source objects establish location; ambiguous source merges retain every canonical candidate. */
 export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
@@ -46,7 +69,8 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     if (glyph.kind === 'tuplet') continue;
     const ids = new Set(glyph.heads.flatMap(owner => heads.filter(head => head.graphical.vfnote[0] === owner.note && head.graphical.vfnoteIndex === owner.index).map(head => head.note.id)));
     if (glyph.kind === 'tie') {
-      add(glyph.element, annotations.filter(value => ['tie', 'hammer-on', 'pull-off', 'slide', 'paired-tremolo'].includes(value.kind) && 'endpoints' in value
+      const kinds: readonly string[] = glyph.noteSpan ? [glyph.noteSpan] : NOTE_SPANS;
+      add(glyph.element, annotations.filter(value => kinds.includes(value.kind) && 'endpoints' in value
         && 'noteId' in value.start && 'noteId' in value.end && ids.has(value.start.noteId) && ids.has(value.end.noteId)));
       continue;
     }
@@ -54,11 +78,7 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
     add(glyph.element, annotations.filter(value => {
       if (value.kind === 'dynamics') return value.owner.kind === 'note' && ids.has(value.owner.noteId) && category.includes('dynamic');
       if (value.kind !== 'note-mark' || !ids.has(value.noteId) || !value.mark) return false;
-      const kind = value.mark.type;
-      if (['fermata', 'breath-mark', 'caesura', 'up-bow', 'down-bow', 'open-string', 'snap-pizzicato', 'harmonic'].includes(kind)) return category.includes('articulation');
-      if (kind === 'ornament') return category.includes('ornament');
-      if (kind === 'fingering' || kind === 'pluck') return category.includes('fret') || category.includes('finger');
-      return category.includes(kind);
+      return matchesNoteMark(value.mark, glyph, category);
     }));
   }
   for (const page of engine.GraphicSheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {

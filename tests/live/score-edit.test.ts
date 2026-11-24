@@ -254,6 +254,40 @@ test('readback permits getter reorder and selected-only changes while verifying 
   assert.equal(f.writes(), 1);
 });
 
+test('an omitted expression and its explicit default produce no setter; undoing a nondefault value writes its default', () => {
+  const f = scoreEditFixture('session', [{ pitch: 60, startTime: 0, duration: 1, velocity: 100, releaseVelocity: 64,
+    muted: false, probability: 1, velocityDeviation: 0 }]);
+  f.entry.candidateSources = [{ id: 'source-0', pitch: 60, startTime: 0, duration: 1 }];
+  const noChange = f.action();
+  assert.equal(executeScoreClipEdit(f.context, noChange, bindScoreClipEdit(f.context, noChange, f.resolver)).mutated, false);
+  assert.equal(f.writes(), 0);
+
+  const changed = scoreEditFixture('session', [{ pitch: 60, startTime: 0, duration: 1, probability: 0.5 }]);
+  changed.entry.candidateSources = f.entry.candidateSources;
+  const undo = changed.action();
+  executeScoreClipEdit(changed.context, undo, bindScoreClipEdit(changed.context, undo, changed.resolver));
+  assert.equal(changed.clipData.notes[0]!.probability, 1);
+  assert.equal(changed.writes(), 1);
+});
+
+for (const field of ['pitch', 'startTime', 'duration', 'velocity', 'muted', 'probability', 'velocityDeviation', 'releaseVelocity'] as const) {
+  test(`readback rejects different ${field} after an insert`, () => {
+    const f = scoreEditFixture('session', []);
+    f.entry.candidateSources = [{ id: 'new', pitch: 60, startTime: 1, duration: 0.5, velocity: 80,
+      muted: true, probability: 0.5, velocityDeviation: -3.5, releaseVelocity: 32 }];
+    f.setWrite(notes => {
+      const note = { ...notes[0]! };
+      if (field === 'pitch' || field === 'startTime' || field === 'duration') note[field] += 1;
+      else delete note[field];
+      f.clipData.notes = [note];
+    });
+    const action = f.action();
+    assert.throws(() => executeScoreClipEdit(f.context, action, bindScoreClipEdit(f.context, action, f.resolver)),
+      error => error instanceof ScoreClipEditError && error.code === 'readback-mismatch' && error.writeAttempted);
+    assert.equal(f.writes(), 1);
+  });
+}
+
 function isCode(code: ScoreClipEditError['code']) {
   return (error: unknown) => error instanceof ScoreClipEditError && error.code === code && !error.writeAttempted;
 }

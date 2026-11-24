@@ -124,13 +124,15 @@ test('unique external start and duration changes use written event edits and the
   const projected = await projectLinkedClip(await h.leaf(), 'legacy-clip', 'P1'); assert.deepEqual(projected.map(n => [n.startTime, n.duration]), [[1, 1], [2, 2]]);
   assert.equal(h.writes(), 0);
 });
-test('coincident expressions can reorder unchanged but a surviving velocity cannot identify its annotated source', async t => {
+test('coincident notes retain their annotated sources across reorder and equivalent readback defaults', async t => {
   const h = await fixture(t, 'arrangement', { pitch: 60, startTime: 0, duration: 1, velocity: 80 });
   const note = inspectScoreDocument(await h.leaf()).notes.find(n => n.midiPitch === 60)!;
   await h.window.trustedOperate('edit', { ...h.params(), edits: [{ type: 'set-lyric', noteId: note.id, verse: '1', text: 'First' }] });
-  h.clipData.notes.reverse();
+  const originalSources = await projectLinkedClip(await h.leaf(), 'legacy-clip', 'P1');
+  h.clipData.notes = h.clipData.notes.map(note => ({ ...note, muted: false, probability: 1, velocityDeviation: 0 })).reverse();
   await h.window.trustedOperate('live_reload', h.params());
   const before = await h.leaf(), record = await h.read(), head = h.params();
+  assert.deepEqual(await projectLinkedClip(before, 'legacy-clip', 'P1'), originalSources);
   assert.equal(parseMusicXml(before.xml).getElementById(note.id)?.getElementsByTagName('lyric')[0]?.textContent, 'First');
   h.clipData.notes = h.clipData.notes.map(n => ({ ...n, velocity: n.velocity! + 10 }));
   await assert.rejects(h.window.trustedOperate('live_reload', head));

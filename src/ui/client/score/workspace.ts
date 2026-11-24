@@ -99,6 +99,7 @@ export function createScoreWorkspace(options: {
   toolbar?: HTMLElement;
   fileMenu?: HTMLElement;
   liveMenu?: HTMLElement;
+  projectContext?: HTMLElement;
 }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
     ?? Object.entries(values ?? {}).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), text);
@@ -225,7 +226,7 @@ export function createScoreWorkspace(options: {
   const footer = document.createElement('footer'); footer.append(feedback, currentPosition);
   const scoreBody = document.createElement('div'); scoreBody.className = 'score-workspace-body';
   const symbolsButton = historyButton('Sidebar', 'M3 4h18v16H3zM9 4v16'); editBar.append(symbolsButton);
-  const sidebar = createScoreSidebar({ button: symbolsButton, sourcePicker,
+  const sidebar = createScoreSidebar({ button: symbolsButton, sourcePicker, ...(options.projectContext ? { context: options.projectContext } : {}),
     onOpen(value) { scoreBody.dataset.sidebar = String(value); },
     onChoose(choice, preview) {
       if (busy || readOnly || historyPending) return;
@@ -1715,6 +1716,18 @@ export function createScoreWorkspace(options: {
   return {
     get sourceId() { return selectedSource; },
     element, update, showError, clearError,
+    async editSourceMeter(id?: string) {
+      await whenIdle();
+      if (disposed || readOnly || busy || historyPending || id && !owner.sources?.some(source => source.id === id) || !id && owner.sources?.length) return;
+      if (selectedSource !== id) {
+        closeContextDrafts(); selection = { kind: 'notes', ids: new Set() }; cursor = undefined;
+        pendingView = undefined; selectedSource = id; update(owner); await whenIdle();
+      }
+      if (disposed || readOnly || selectedSource !== id) return;
+      const part = index.parts[0], first = part && firstWritablePosition(indexed, part.id); if (!first) return;
+      cursor = first; positionDirty = false; selection = { kind: 'notes', ids: new Set() };
+      openSymbol('time-signature'); symbolForm?.focus();
+    },
     cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? symbolPrior; closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
     setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!pendingView; if (value) { closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
     whenIdle,

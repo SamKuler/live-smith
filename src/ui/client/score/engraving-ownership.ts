@@ -1,9 +1,11 @@
+import { octaveClefEngraver } from '../notation/octave-clefs.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
 import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
 import type { VexFlowPedal } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/Graphical/VexFlow/VexFlowPedal.js';
 import type { GraphicalLabel, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { NoteSpanKind } from '../../../score/symbol-types.js';
 import type { ScoreEngravingSource } from './binding.js';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
@@ -12,14 +14,22 @@ interface Drawable {
   getAttribute(name: string): string;
   getContext(): { openGroup(name: string, id?: string): Node | undefined; closeGroup(): void };
 }
-interface Modifier extends Drawable { getNote(): VexNote; getIndex(): number; getCategory(): string }
+interface Modifier extends Drawable {
+  getNote(): VexNote;
+  getIndex(): number;
+  getCategory(): string;
+  type?: string;
+  delayed?: boolean;
+}
 interface RenderedTuplet extends Drawable { getNotes(): VexNote[] }
-interface Tie extends Drawable { first_note?: VexNote; last_note?: VexNote; first_indices: number[]; last_indices: number[] }
+interface Tie extends Drawable { first_note?: VexNote; last_note?: VexNote; first_indices: number[]; last_indices: number[]; text?: string }
 export interface EngravingGlyph {
   element: Element;
   heads: { note: VexNote; index: number }[];
   kind: 'modifier' | 'tie' | 'tuplet';
   category?: string;
+  modifier?: Pick<Modifier, 'type' | 'delayed'>;
+  noteSpan?: NoteSpanKind;
 }
 
 export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] });
@@ -41,7 +51,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
   glyphs?: EngravingGlyph[]; expressions?: DrawnExpression[]; declarations?: DrawnDeclaration[];
   getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean;
 }): typeof OpenSheetMusicDisplay {
-  return class extends library.OpenSheetMusicDisplay {
+  const tabTieKinds = new Map<string, NoteSpanKind>([
+    [library.TieTypes.SIMPLE, 'tie'], [library.TieTypes.HAMMERON, 'hammer-on'],
+    [library.TieTypes.PULLOFF, 'pull-off'], [library.TieTypes.SLIDE, 'slide'],
+  ]);
+  return class extends octaveClefEngraver(library) {
     override render() {
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
         calculateRehearsalMark(measure: SourceMeasure): void;
@@ -166,10 +180,10 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           };
           restore.push(() => { drawable.draw = draw; });
         }
-        function capture(drawable: Drawable, kind: EngravingGlyph['kind'], heads: EngravingGlyph['heads'], category?: string) {
+        function capture(drawable: Drawable, kind: EngravingGlyph['kind'], heads: EngravingGlyph['heads'], details: Pick<EngravingGlyph, 'category' | 'modifier' | 'noteSpan'> = {}) {
           if (seen.has(drawable)) return;
           seen.add(drawable);
-          captureDrawing(drawable, `score-${kind}`, () => drawable.getContext(), element => glyphs.push({ element, heads, kind, ...(category ? { category } : {}) }), drawable.getAttribute('id'));
+          captureDrawing(drawable, `score-${kind}`, () => drawable.getContext(), element => glyphs.push({ element, heads, kind, ...details }), drawable.getAttribute('id'));
         }
         function captureDeclaration(drawable: { draw(...args: never[]): unknown }, info: Omit<DrawnDeclaration, 'element'>, context: () => ReturnType<Drawable['getContext']>) {
           captureDrawing(drawable, 'score-declaration', context, element => declarations.push({ ...info, element }));
@@ -235,14 +249,16 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             }
             for (const entry of measure.staffEntries) for (const voice of entry.graphicalVoiceEntries) for (const note of voice.notes) {
               const vex = (note as VexFlowGraphicalNote).vfnote?.[0] as (VexNote & { getModifiers(): Modifier[] }) | undefined;
-              for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }], modifier.getCategory());
+              for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }], { category: modifier.getCategory(), modifier });
             }
             for (const tie of (measure as VexFlowMeasure).vfTies as unknown as Tie[]) {
               const heads = [
                 ...(tie.first_note ? tie.first_indices.map(index => ({ note: tie.first_note!, index })) : []),
                 ...(tie.last_note ? tie.last_indices.map(index => ({ note: tie.last_note!, index })) : []),
               ];
-              capture(tie, 'tie', heads);
+              const native = tie.getAttribute('type');
+              const noteSpan = native === 'TabSlide' ? 'slide' : native === 'TabTie' && tie.text !== undefined ? tabTieKinds.get(tie.text) : undefined;
+              capture(tie, 'tie', heads, noteSpan ? { noteSpan } : {});
             }
             for (const tuplet of Object.values((measure as unknown as { vftuplets: Record<string,RenderedTuplet[]> }).vftuplets).flat()) {
               capture(tuplet,'tuplet',tuplet.getNotes().map(note=>({note,index:0})));

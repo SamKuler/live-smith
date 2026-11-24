@@ -9,6 +9,7 @@ const SOURCE_SYMBOL_CHOICES = SCORE_SYMBOL_CHOICES.filter(choice => choice.kind 
 
 export function createScoreSidebar(options: {
   button: HTMLButtonElement; sourcePicker: HTMLSelectElement;
+  context?: HTMLElement;
   onOpen(value: boolean): void; onChoose(choice: ScoreSymbolCatalogChoice, preview: HTMLElement): void; onPart(id: string): void;
   onTiming(id: string): void;
 }) {
@@ -18,7 +19,9 @@ export function createScoreSidebar(options: {
   const projectTab = button('Project'), symbolsTab = button('Symbols'); tabs.append(projectTab, symbolsTab);
   const project = document.createElement('section'); project.id = `${element.id}-project`; project.setAttribute('role', 'tabpanel'); project.className = 'score-project-panel';
   const sourceField = document.createElement('label'), sourceLabel = document.createElement('span'); sourceLabel.dataset.label = 'Score source'; sourceLabel.textContent = t('Score source'); sourceField.append(sourceLabel, options.sourcePicker);
-  const parts = document.createElement('div'); parts.className = 'score-project-parts'; project.append(sourceField, parts);
+  const parts = document.createElement('div'); parts.className = 'score-project-parts'; project.append(sourceField);
+  if (options.context) project.append(options.context);
+  project.append(parts);
   const timing = document.createElement('section'); timing.className = 'score-project-timing'; timing.hidden = true;
   const timingTitle = document.createElement('h3'); timingTitle.dataset.label = 'Project timing'; timingTitle.textContent = t('Project timing');
   const timingEvents = document.createElement('div'); timingEvents.className = 'score-project-parts'; timing.append(timingTitle, timingEvents); project.append(timing);

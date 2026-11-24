@@ -89,7 +89,11 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
   const reply = (request: Request, result: ScoreWindowCommandResult = state()) => socket.receive({ id: request.id, result });
-  const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? dom.window.document.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : dom.window.document.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`) ?? dom.window.document.querySelector<HTMLElement>(`button > span[data-label="${label}"]`)!.closest('button')!;
+  const button = (label: string) => {
+    if (label === 'Apply annotation' || label === 'Cancel annotation') return dom.window.document.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)!;
+    const matches = [...dom.window.document.querySelectorAll<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)];
+    return matches.find(node => node.getAttribute('role') === 'menuitem') ?? matches.find(node => !node.closest('[hidden]')) ?? matches[0] ?? dom.window.document.querySelector<HTMLElement>(`button > span[data-label="${label}"]`)!.closest('button')!;
+  };
   const field = <T extends HTMLElement>(name: string) => dom.window.document.querySelector<T>(`[name="${name}"]`)!;
   const note = async (id: string) => { await wait(() => Boolean(dom.window.document.querySelector(`[data-note-id="${id}"]`))); return dom.window.document.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!; };
   const clickNote = async (id: string) => {
@@ -517,9 +521,73 @@ test('a readable source with a missing target permits checking and rereading whi
   assert.equal(h.button('Check Live result').disabled, false);
   h.button('Check Live result').click(); const check = await h.next('live_recheck');
   assert.deepEqual(check.params, { draftId: 'first' }); h.reply(check, h.state({ live: { ...live, status: 'offline' } }));
-  h.button('File').click(); assert.equal(h.button('Read Clip again').hidden, false);
+  h.button('Live').click(); assert.equal(h.button('Read Clip again').hidden, false);
   h.button('Read Clip again').click(); const reload = await h.next('live_reload');
-  assert.deepEqual(reload.params, { draftId: 'first' }); h.reply(reload);
+  assert.deepEqual(reload.params, { draftId: 'first', expectedRevision: 0 }); h.reply(reload);
+});
+
+test('Set tempo and locator review use their own confirmation and cancellation without changing Linked editing', async t => {
+  const h = await harness(t);
+  const source = { clipName: 'Phrase', trackName: 'Lead', location: { kind: 'arrangement' as const, trackIndex: 0, clipIndex: 0 } };
+  const live = { status: 'synced' as const, linked: true, canChoose: true, canLink: true, canSetTempo: true, setTempo: 96, canSyncLocators: true, source };
+  h.socket.receive({ state: h.state({ live }) });
+  h.button('Live').click(); h.button('Set Live tempo…').click();
+  const bpm = h.field<HTMLInputElement>('live-tempo'); assert.equal(bpm.value, '96'); bpm.value = '112';
+  bpm.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const set = await h.next('live_set_tempo'); assert.deepEqual(set.params, { draftId: 'first', expectedRevision: 0, bpm: 112 });
+  h.reply(set, h.state({ live: { ...live, status: 'review', preview: { purpose: 'tempo', token: 'tempo-review', revision: 0, actions: [{ type: 'set_tempo', tempo: 112 }], previews: [] } } }));
+  const review = () => h.dom.window.document.querySelector<HTMLElement>('.score-live-review')!;
+  await wait(() => !review().closest('[hidden]') && !review().querySelector<HTMLButtonElement>('[data-text=Cancel]')!.disabled);
+  assert.ok(review().textContent!.includes('112'));
+  review().querySelector<HTMLButtonElement>('[data-text=Cancel]')!.click(); const cancel = await h.next('live_cancel_project');
+  assert.deepEqual(cancel.params, { draftId: 'first', expectedRevision: 0, token: 'tempo-review' }); h.reply(cancel, h.state({ live }));
+  await wait(() => !h.button('Live').disabled); assert.equal(h.button('Linked editing').getAttribute('aria-pressed'), 'true');
+  h.button('Sync sections to Live').click(); const prepare = await h.next('live_sync_locators');
+  const actions = Array.from({ length: 66 }, (_, i) => ({ type: 'create_cue_point' as const, name: `Section ${i + 1}`, timeBeat: i * 4 }));
+  h.reply(prepare, h.state({ live: { ...live, status: 'review', preview: { purpose: 'locators', token: 'cue-review', revision: 0, actions, previews: [] } } }));
+  await wait(() => !review().closest('[hidden]') && review().querySelector<HTMLButtonElement>('[data-text="Apply to Live"]')?.disabled === false);
+  assert.ok(review().textContent!.includes('Section 66'));
+  review().querySelector<HTMLButtonElement>('[data-text="Apply to Live"]')!.click(); const confirm = await h.next('live_confirm_project');
+  assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'cue-review' }); h.reply(confirm, h.state({ live }));
+  await wait(() => !h.button('Live').disabled);
+  assert.equal(h.requests.some(request => request.method === 'live_confirm' || request.method === 'live_off'), false);
+});
+
+test('multi-source refresh and new capture keep the chosen source and exact draft revision', async t => {
+  const h = await harness(t);
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, sources: ['one', 'two'].map((sourceId, i) => ({ sourceId, trackName: `Track ${i + 1}`, clipName: `Clip ${i + 1}`, projectBeat: i * 4, available: true })) };
+  h.socket.receive({ state: h.state({ live }) });
+  h.button('Read Clip again').click(); await wait(() => !!h.field('live-source') && !h.field('live-source').closest('[hidden]'));
+  const source = h.field<HTMLSelectElement>('live-source'); source.value = 'two';
+  source.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const reload = await h.next('live_reload'); assert.deepEqual(reload.params, { draftId: 'first', expectedRevision: 0, sourceId: 'two' }); h.reply(reload, h.state({ live }));
+  await wait(() => !h.button('Live').disabled); h.button('Capture as new score').click();
+  await wait(() => !source.closest('[hidden]')); source.value = 'one'; source.closest('form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  const capture = await h.next('live_capture_new'); assert.deepEqual(capture.params, { draftId: 'first', expectedRevision: 0, sourceId: 'one' }); h.reply(capture, h.state({ live }));
+});
+
+test('Live source context opens its local meter without overwriting project timing', async t => {
+  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Context', parts: [{ id: 'P1', name: 'Lead', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } }));
+  await editor.apply([{ type: 'set-project-meter', at: '0', groups: [{ beats: 3, beatType: 4 }] }], 0);
+  const sourceId = editor.projectSources![0]!.id;
+  const context = { startTime: 8, endTime: 16, startMarker: 0, endMarker: 8, loopStart: 0, loopEnd: 4, looping: true, sceneMeter: { beats: 4, beatType: 4 }, setTempo: 96 };
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, canSetTempo: true, setTempo: 96,
+    sources: [{ sourceId, trackName: 'Lead', clipName: 'Theme', projectBeat: 0, available: true, location: { kind: 'session' as const, trackIndex: 0, slotIndex: 2 }, context }] };
+  const state = () => h.state({ workspace: scoreWorkspaceState(editor), live }); h.socket.receive({ state: state() });
+  const sourceButton = () => h.dom.window.document.querySelector<HTMLButtonElement>(`[data-source-meter="${sourceId}"]`)!;
+  await wait(() => !!sourceButton() && !sourceButton().disabled); sourceButton().click();
+  const read = await h.next('source_view'); assert.equal(read.params.sourceId, sourceId);
+  h.reply(read, { ...state(), workspace: scoreWorkspaceState(editor, sourceId) });
+  await wait(() => Boolean(h.field('declaration-beats')));
+  assert.equal(h.field<HTMLInputElement>('declaration-beats').value, '4');
+  h.field<HTMLInputElement>('declaration-beats').value = '5'; h.button('Apply annotation').click();
+  const edit = await h.next('edit'); assert.equal(edit.params.sourceId, sourceId);
+  const result = await editor.apply(edit.params.edits as Parameters<typeof editor.apply>[0], editor.snapshot().revision, { sourceId });
+  h.reply(edit, { ...state(), workspace: scoreWorkspaceState(editor, sourceId), edit: { selection: [], ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}) } });
+  const local = inspectScoreDocument(editor.documentView(sourceId));
+  const meter = local.declarations.find(value => value.kind === 'time-signature')!;
+  assert.ok(meter.kind === 'time-signature'); assert.equal(meter.value!.groups[0]!.beats, 5);
+  assert.equal(editor.timing!.meter![0]!.groups[0]!.beats, 3);
 });
 
 for (const linked of [true, false]) test(`Link can stop ${linked ? 'a retained grant after save failure' : 'an outstanding preview'} when the target is unavailable`, async t => {

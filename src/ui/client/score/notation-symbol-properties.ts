@@ -62,8 +62,8 @@ export function createNotationSymbolProperties(options: {
     const control = select(name, [['', 'Select a note'], ...options.index.notes.map(note => [note.id, note.id] as const)], value, caption, parent, false);
     const translate = () => {
       control.options[0]!.textContent = t('Select a note');
-      for (const option of [...control.options].slice(1)) {
-        const note = options.index.notes.find(note => note.id === option.value)!;
+      for (const [index, option] of [...control.options].slice(1).entries()) {
+        const note = options.index.notes[index]!;
         option.textContent = `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Staff')} ${note.staff} · ${note.pitch ? writtenPitchLabel(note.pitch) : t('Rest')}`;
       }
     }; translate(); translateCallbacks.push(translate); notePicks.push(control);

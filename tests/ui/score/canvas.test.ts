@@ -143,6 +143,65 @@ test('drawn note marks, octave lines and pedals select and highlight their canon
   assert.deepEqual(inspectScoreDocument(editor.snapshot()).notes.map(note => note.midiPitch), [60, 62, 64, 65]);
 });
 
+test('distinct VexFlow articulations on one note select only the canonical marks drawn by that glyph', async t => {
+  const h = harness(t);
+  const document = score(note('a', 'C', { extra: '<notations><fermata>normal</fermata><fermata>square</fermata>'
+    + '<articulations><breath-mark/><staccato/></articulations><technical><down-bow/><open-string/><harmonic><natural/></harmonic></technical></notations>' }));
+  await h.canvas.update(document, []);
+  const marks = inspectScoreDocument(document).annotations.filter(value => value.kind === 'note-mark');
+  const graphical = h.notes().find(note => !note.sourceNote.isRest())!;
+  const rendered = modifiers(graphical).filter(modifier => modifier.getCategory() === 'articulations') as (Modifier & { type: string })[];
+  const expected = new Map([
+    ['a@a', ['fermata']], ['abr', ['breath-mark']], ['am', ['down-bow']], ['ah', ['harmonic', 'open-string']], ['a.', []],
+  ]);
+  assert.deepEqual(new Set(rendered.map(modifier => modifier.type)), new Set(expected.keys()));
+  for (const modifier of rendered) {
+    const shape = glyphShapes(h, modifier)[0]!;
+    const ids = marks.filter(mark => mark.mark && expected.get(modifier.type)!.includes(mark.mark.type)).map(mark => mark.id);
+    const before = h.selections.length;
+    shape.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.slice(before), ids.length ? [{ annotationIds: ids }] : []);
+    if (ids.length === 1) {
+      await h.canvas.update(document, [], { annotationId: ids[0]! });
+      const selected = h.canvas.annotationBindings().glyphs.filter(glyph => glyph.element.getAttribute('aria-pressed') === 'true');
+      assert.deepEqual(Array.from(selected, glyph => [...glyph.ids]), [ids]);
+    }
+  }
+  assert.equal(marks.filter(mark => mark.mark?.type === 'fermata').length, 2);
+});
+
+test('the printed ornament matches the native delayed variant while the other canonical ornament stays in the picker', async t => {
+  const h = harness(t);
+  const document = score(note('a', 'C', { extra: '<notations><ornaments><delayed-inverted-turn/><delayed-turn/></ornaments></notations>' }));
+  await h.canvas.update(document, []);
+  const ornaments = inspectScoreDocument(document).annotations.filter(value => value.kind === 'note-mark' && value.mark?.type === 'ornament');
+  const visible = ornaments.find(value => value.kind === 'note-mark' && value.mark?.type === 'ornament' && value.mark.symbol === 'delayed-turn')!;
+  const hidden = ornaments.find(value => value.id !== visible.id)!;
+  const rendered = modifiers(h.notes().find(note => !note.sourceNote.isRest())!).find(modifier => modifier.getCategory() === 'ornaments')!;
+  glyphShapes(h, rendered)[0]!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.selections, [{ annotationIds: [visible.id] }]);
+  assert.ok(h.canvas.annotationBindings().unrendered.includes(hidden.id));
+});
+
+test('the labeled TAB hammer-on selects its span when a slide has the same endpoints', async t => {
+  const h = harness(t);
+  const tabAttributes = '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time>'
+    + '<clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines></staff-details></attributes>';
+  const notation = (edge: 'start' | 'stop', fret: number) =>
+    `<notations><slide type="${edge}" number="1"/><technical><string>2</string><fret>${fret}</fret><hammer-on type="${edge}" number="1">H</hammer-on></technical></notations>`;
+  const document = score(note('a', 'C', { extra: notation('start', 1) }) + note('b', 'D', { extra: notation('stop', 3) }), '', tabAttributes);
+  await h.canvas.update(document, []);
+  const annotations = inspectScoreDocument(document).annotations;
+  const hammer = annotations.find(value => value.kind === 'hammer-on')!;
+  assert.ok(annotations.some(value => value.kind === 'slide'));
+  const measure = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[0]![0] as unknown as { vfTies: Modifier[] };
+  const tie = measure.vfTies.find(value => value.getAttribute('type') === 'TabTie')!;
+  const label = glyphShapes(h, tie).find(shape => shape.textContent === 'H')!;
+  assert.ok(label);
+  label.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.selections, [{ annotationIds: [hammer.id] }]);
+});
+
 test('selection updates keep the same engraved DOM and paint only its exact head plus shared notation', async t => {
   const h = harness(t), document = chord(); await h.canvas.update(document, []);
   const upper = h.head('upper'), lower = h.head('lower');
@@ -1370,6 +1429,59 @@ test('pointer pitch entry maps an active octave line and returns to the ordinary
     h.fire('click', h.head(id), x * 10, y * 10);
   }
   assert.deepEqual(h.hits.map(value => value.kind === 'pitched' ? value.pitch : undefined), [{ step: 'C', octave: 5 }, { step: 'E', octave: 4 }]);
+});
+
+// VexFlow scales and translates the same font outlines between score symbols.
+const glyphCommands = (path: Element) => path.getAttribute('d')!.replace(/[^a-z]/gi, '');
+
+test('octave clefs keep the engraved staff pitch and print the octave number on the selectable clef', async t => {
+  const h = entryFixture(t);
+  // The time signature supplies reference outlines from VexFlow's music font for 1, 5 and 8.
+  for (const [sign, line, shift] of [['C', 3, -1], ['C', 4, 1], ['F', 4, 1], ['G', 2, -2], ['C', 3, 2]] as const) {
+    const doc = score(note('middle-c'), '', `<attributes><divisions>4</divisions><time><beats>15</beats><beat-type>8</beat-type></time><clef><sign>${sign}</sign><line>${line}</line><clef-octave-change>${shift}</clef-octave-change></clef></attributes>`);
+    await h.update(doc);
+    const declarations = inspectScoreDocument(doc).declarations;
+    const glyph = (kind: 'clef' | 'time-signature') => h.canvas.declarationBindings().glyphs.find(g =>
+      g.ids.includes(declarations.find(d => d.kind === kind)!.id))!.element;
+    const numerals = [...glyph('time-signature').querySelectorAll('path')].map(glyphCommands);
+    const mark = [...glyph('clef').querySelectorAll('path')].slice(1);
+    assert.deepEqual(mark.map(glyphCommands), Math.abs(shift) === 1 ? numerals.slice(2) : numerals.slice(0, 2));
+    const head = h.notes().find(n => !n.sourceNote.isRest())!;
+    const staveNote = head.vfnote[0] as import('vexflow').Flow.StaveNote;
+    assert.equal(staveNote.getKeyProps()[head.vfnoteIndex]!.octave, 4 - shift);
+    const { x, y } = head.PositionAndShape.AbsolutePosition;
+    h.fire('click', h.head('middle-c'), x * 10, y * 10);
+    const entered = h.hits.at(-1)!;
+    assert.deepEqual(entered.kind === 'pitched' && entered.pitch, { step: 'C', octave: 4 });
+    mark[0]!.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.at(-1), { declarationIds: [declarations.find(d => d.kind === 'clef')!.id] });
+  }
+});
+
+test('inline, courtesy and repeated octave clefs retain their printed number and declaration owner', async t => {
+  const h = entryFixture(t);
+  h.resize(250); h.flushFrames();
+  const clef = (sign: string, line: number, shift: number) =>
+    `<attributes><clef><sign>${sign}</sign><line>${line}</line><clef-octave-change>${shift}</clef-octave-change></clef></attributes>`;
+  const first = score(note('start') + clef('C', 4, -1) + note('next', 'D'), '',
+    '<attributes><divisions>4</divisions><clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef></attributes>');
+  const later = Array.from({ length: 8 }, (_, i) =>
+    `<measure number="${i + 2}">${i === 0 ? clef('F', 4, 1) : ''}${note('n' + i)}</measure>`).join('');
+  const doc = importScoreDocument(first.xml.replace('</part>', later + '</part>'));
+  await h.update(doc);
+  const clefs = inspectScoreDocument(doc).declarations.filter(d => d.kind === 'clef');
+  const glyphs = (id: string) => h.canvas.declarationBindings().glyphs.filter(g => g.ids.includes(id));
+  const nativeEight = glyphCommands(glyphs(clefs[0]!.id)[0]!.element.querySelectorAll('path')[1]!);
+  const inline = glyphs(clefs[1]!.id);
+  const bass = glyphs(clefs[2]!.id);
+  assert.equal(inline.length, 1);
+  assert.ok(bass.length > 1);
+  for (const glyph of [...inline, ...bass]) {
+    const number = glyph.element.querySelectorAll('path')[1]!;
+    assert.equal(glyphCommands(number), nativeEight);
+    number.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.at(-1), { declarationIds: Array.from(glyph.ids) });
+  }
 });
 
 test('a repeated staff includes its effective changed clef, and initial clefs select their own authored declarations', async t => {

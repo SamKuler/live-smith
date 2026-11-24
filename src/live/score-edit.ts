@@ -2,6 +2,7 @@ import type { ExtensionContext, NoteDescription } from '@ableton-extensions/sdk'
 import { parseAgentAction, validateScoreNoteExpression, type AgentAction, type ScoreNoteChange } from '../agent/action-schema.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
+import { clipMusicFields, clipMusicKey, clipMusicValue } from '../score/clip-note-values.js';
 import { captureClipNote } from '../score/clip-validation.js';
 import type { ClipScoreSource } from '../score/types.js';
 import { readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from './score-binding.js';
@@ -58,8 +59,6 @@ export class ScoreClipEditError extends UiMessageError {
   }
 }
 
-const editableFields = ['pitch', 'startTime', 'duration', 'velocity', 'muted', 'probability', 'velocityDeviation', 'releaseVelocity'] as const;
-const musicalFields = editableFields;
 const geometryFields = ['startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'] as const;
 
 /** Compare validated Clip backings, preserving fields that do not change. */
@@ -73,11 +72,10 @@ export function deriveScoreClipEditAction(
     const next = candidate.get(source.id);
     if (!next) { changes.push({ type: 'delete', sourceId: source.id }); continue; }
     const update: Extract<ScoreNoteChange, { type: 'update' }> = { type: 'update', sourceId: source.id };
-    for (const field of editableFields) if (source[field] !== next[field]) {
-      if (next[field] === undefined) throw new ScoreClipEditError('invalid-changes');
-      Object.assign(update, { [field]: next[field] });
+    for (const field of clipMusicFields) {
+      const value = clipMusicValue(next, field);
+      if (clipMusicValue(source, field) !== value) Object.assign(update, { [field]: value });
     }
-    if (musicalKey({ ...source, ...noteFields(update) }) !== musicalKey(next)) throw new ScoreClipEditError('invalid-changes');
     if (Object.keys(update).length > 2) changes.push(update);
   }
   for (const source of after) if (!previous.has(source.id)) {
@@ -137,7 +135,7 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   const parsed = parseAgentAction(action) as ScoreClipEditAction;
   const expected = deriveScoreClipEditAction(action.bindingId, action.expectedSourceRevision, entry.sources, entry.candidateSources);
   const canonicalChanges = (changes: readonly ScoreNoteChange[]) => changes.map(change => JSON.stringify([
-    change.type, change.sourceId, ...editableFields.map(key => change.type === 'update' ? change[key] ?? null : null),
+    change.type, change.sourceId, ...clipMusicFields.map(key => change.type === 'update' ? change[key] ?? null : null),
   ])).sort();
   if (JSON.stringify(canonicalChanges(parsed.changes)) !== JSON.stringify(canonicalChanges(expected.changes))) throw new ScoreClipEditError('invalid-changes');
   const snapshot = readBoundScoreClip(context, entry.binding);
@@ -154,7 +152,7 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
     const change = changes.get(source.id);
     if (change?.type === 'delete') { removed.add(index); continue; }
     if (change?.type === 'update') notes[index] = { ...notes[index]!, ...noteFields(change) };
-    sources.push({ id: source.id, ...notes[index]! });
+    sources.push({ ...notes[index]!, id: source.id });
   }
   const output = notes.filter((_note, index) => !removed.has(index));
   const candidates = sourceMap(entry.candidateSources);
@@ -167,8 +165,8 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   }
   const fingerprint = JSON.stringify({ clip: String(entry.binding.clip.handle.id), track: String(entry.binding.track.handle.id),
     geometry: geometryKey(snapshot), notes: musicKeys(snapshot.notes),
-    sources: entry.sources.map(source => [source.id, musicalKey(source)]).sort(),
-    candidate: entry.candidateSources.map(source => [source.id, musicalKey(source)]).sort(), revision: entry.sourceRevision });
+    sources: entry.sources.map(source => [source.id, clipMusicKey(source)]).sort(),
+    candidate: entry.candidateSources.map(source => [source.id, clipMusicKey(source)]).sort(), revision: entry.sourceRevision });
   return { snapshot, notes: output, sources, fingerprint, mutated: action.changes.length > 0 };
 }
 
@@ -183,14 +181,13 @@ function sourceMap(sources: readonly ClipScoreSource[]): Map<string, ClipScoreSo
 }
 function noteFields(change: Extract<ScoreNoteChange, { type: 'update' }>): Partial<NoteDescription> {
   const result: Partial<NoteDescription> = {};
-  for (const key of editableFields) if (change[key] !== undefined) Object.assign(result, { [key]: change[key] });
+  for (const key of clipMusicFields) if (change[key] !== undefined) Object.assign(result, { [key]: change[key] });
   return result;
 }
 function validNotes(notes: readonly NoteDescription[]): boolean {
   try { notes.forEach(note => captureClipNote(note)); return true; } catch { return false; }
 }
-function musicalKey(note: NoteDescription): string { return JSON.stringify(musicalFields.map(key => note[key] ?? null)); }
-function musicKeys(notes: readonly NoteDescription[]): string[] { return notes.map(musicalKey).sort(); }
+function musicKeys(notes: readonly NoteDescription[]): string[] { return notes.map(clipMusicKey).sort(); }
 function sameMusic(a: readonly NoteDescription[], b: readonly NoteDescription[]): boolean { return JSON.stringify(musicKeys(a)) === JSON.stringify(musicKeys(b)); }
 function geometryKey(snapshot: ScoreClipSnapshot): string { return JSON.stringify(geometryFields.map(key => snapshot[key])); }
 
@@ -198,9 +195,9 @@ function geometryKey(snapshot: ScoreClipSnapshot): string { return JSON.stringif
 function matchSources(sources: readonly ClipScoreSource[], notes: readonly NoteDescription[], touched: ReadonlySet<string>, snapshot: ScoreClipSnapshot): Map<string, number> {
   if (!sameMusic(sources, notes)) throw new ScoreClipEditError('source-conflict', false, snapshot);
   const groups = new Map<string, number[]>();
-  notes.forEach((note, index) => { const key = musicalKey(note); const group = groups.get(key) ?? []; group.push(index); groups.set(key, group); });
+  notes.forEach((note, index) => { const key = clipMusicKey(note); const group = groups.get(key) ?? []; group.push(index); groups.set(key, group); });
   const original = new Map<string, ClipScoreSource[]>();
-  for (const source of sources) { const key = musicalKey(source); const group = original.get(key) ?? []; group.push(source); original.set(key, group); }
+  for (const source of sources) { const key = clipMusicKey(source); const group = original.get(key) ?? []; group.push(source); original.set(key, group); }
   const result = new Map<string, number>();
   for (const [key, group] of original) {
     const current = groups.get(key)!;

@@ -26,8 +26,10 @@ import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js'
 import { waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
-async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement', changed?: () => void) {
+async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement', changed?: () => void,
+  initial?: Partial<ReturnType<typeof scoreEditFixture>['clipData']>) {
   const f = scoreEditFixture(kind, [{ pitch: 60, startTime: -0.25, duration: 1.125, velocity: 87.5, muted: true, probability: 0.5, velocityDeviation: -3.5, releaseVelocity: 17.5, selected: true }]);
+  Object.assign(f.clipData, initial);
   const directory = await mkdtemp(join(tmpdir(), 'score-live-'));
   const session = await createSession(directory, { title: 'Score', projectKey: 'score', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const queue = new LiveMutationQueue();
@@ -51,6 +53,60 @@ async function addOtherPart(h: Awaited<ReturnType<typeof fixture>>) {
 async function deletePart(h: Awaited<ReturnType<typeof fixture>>, partId: string) {
   return h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'delete-part', partId }] });
 }
+
+async function insertIntoEmptySessionClip(t: test.TestContext, loseReply = false) {
+  const h = await fixture(t, 'session', undefined, { notes: [], startTime: 0, endTime: 4, duration: 4,
+    startMarker: 0, endMarker: 4, loopStart: 0, loopEnd: 4 });
+  h.setWrite(notes => {
+    h.clipData.notes = notes.map(({ pitch, startTime, duration, velocity = 100, muted = false, probability = 1, velocityDeviation = 0 }, id) =>
+      ({ id, pitch, startTime, duration, velocity, muted, probability, velocityDeviation }));
+    if (loseReply) throw new Error('Setter reply lost');
+  });
+  await h.enable();
+  await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'insert-event',
+    position: { partId: h.options.initialClip.targetPartId, measureIndex: 0, offset: '0', voice: '1', staff: 1 },
+    duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }] } }] });
+  await waitForScore(() => ['synced', 'conflict', 'unconfirmed'].includes(h.state.snapshot().live!.status));
+  return h;
+}
+
+test('linked Session note input, pitch edit and undo retain the score identity across host readbacks', async t => {
+  const h = await insertIntoEmptySessionClip(t);
+  assert.equal(h.state.snapshot().live?.status, 'synced');
+  const first = (await h.liveRecord())!;
+  const id = first.baseline.sources[0]!.id;
+  assert.equal(typeof id, 'string');
+  assert.deepEqual(first.baseline.snapshot.notes, [{ pitch: 60, startTime: 0, duration: 1, velocity: 80, muted: false, probability: 1, velocityDeviation: 0 }]);
+  await h.edit('D'); await h.synced();
+  assert.equal((await h.liveRecord())!.baseline.sources[0]!.id, id);
+  assert.equal(h.clipData.notes[0]!.pitch, 62);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' }); await h.synced();
+  const final = (await h.liveRecord())!;
+  assert.equal(final.baseline.sources[0]!.id, id);
+  assert.equal(h.clipData.notes[0]!.pitch, 60);
+  assert.equal(h.writes(), 3);
+  assert.deepEqual(final.receipts.map(r => [r.documentRevision, r.status, r.eventRecorded]),
+    [[1, 'applied', true], [2, 'applied', true], [3, 'applied', true]]);
+});
+
+test('reopening a persisted pending Session insert confirms default-valued readback without replaying the write', async t => {
+  const h = await insertIntoEmptySessionClip(t, true);
+  const record = (await h.liveRecord())!, pending = record.pending!, id = h.input().draftId;
+  assert.equal(h.state.snapshot().live?.status, 'unconfirmed');
+  assert.equal(pending.sources[0]!.releaseVelocity, 64);
+  await h.state.close();
+  // Older records retained the host note ID inside the optional readback snapshot.
+  pending.observed!.notes = h.clipData.notes;
+  await writeStoredBytes(h.directory, `live-smith-score-drafts/${h.session.id}/live/${id}.json`, Buffer.from(JSON.stringify(record)), { storage: 'file' });
+  const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) });
+  t.after(() => reopened.close());
+  await reopened.trustedOperate('live_recheck', { draftId: id });
+  const recovered = (await readScoreLiveRecord(h.directory, h.session.id, id))!;
+  assert.equal(recovered.pending, undefined);
+  assert.equal(recovered.baseline.sources[0]!.id, pending.sources[0]!.id);
+  assert.deepEqual(recovered.receipts.map(r => [r.operationId, r.status, r.eventRecorded]), [[pending.operationId, 'applied', true]]);
+  assert.equal(h.writes(), 1);
+});
 test('insert measures updates linked source endpoints and preserves Clip geometry and expressive values',async t=>{
   const h=await fixture(t),before=structuredClone(h.clipData.notes),geometry={startTime:h.clipData.startTime,endTime:h.clipData.endTime,startMarker:h.clipData.startMarker,endMarker:h.clipData.endMarker,loopStart:h.clipData.loopStart,loopEnd:h.clipData.loopEnd,looping:h.clipData.looping};
   await h.enable();

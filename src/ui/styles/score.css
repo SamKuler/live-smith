@@ -53,6 +53,15 @@
 .score-project-parts > button { text-align: start; background: transparent; border-color: transparent; min-width: 0; overflow-wrap: anywhere; }
 .score-project-parts > button[aria-pressed='true'] { background: var(--color-surface-hover-soft); color: var(--color-accent); }
 .score-project-timing h3 { margin: var(--spacing-4) var(--spacing-2) var(--spacing-2); font-size: var(--text-label); color: var(--color-muted); font-weight: 500; }
+.score-live-context { margin-bottom: var(--spacing-3); }
+.score-live-tempo { margin: var(--spacing-2); font-size: var(--text-label); color: var(--color-muted); }
+.score-live-source { padding: var(--spacing-2); }
+.score-live-source + .score-live-source { border-top: 1px solid var(--color-divider); }
+.score-live-source h3 { margin: 0 0 var(--spacing-2); font-size: var(--text-label); font-weight: 500; overflow-wrap: anywhere; }
+.score-live-source dl { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--spacing-2); row-gap: var(--spacing-1); margin: 0 0 var(--spacing-2); font-size: var(--text-caption); }
+.score-live-source dt { color: var(--color-muted); }
+.score-live-source dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.score-live-source button { min-height: var(--spacing-control-compact); font-size: var(--text-label); }
 @media (prefers-reduced-motion: reduce) { .score-workspace-body { transition: none; } }
 
 .score-note-properties {

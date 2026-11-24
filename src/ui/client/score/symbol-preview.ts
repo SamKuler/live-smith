@@ -1,3 +1,4 @@
+import { octaveClefEngraver } from '../notation/octave-clefs.js';
 import type { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
 import { selectionEngraver, type EngravingGlyph } from './engraving-ownership.js';
 
@@ -20,7 +21,7 @@ export function createScoreSymbolPreview(xml: string, focus?: string | { modifie
     let renderer: OpenSheetMusicDisplay | undefined;
     try {
       const glyphs: EngravingGlyph[] = [];
-      const Engraver = typeof focus === 'object' ? selectionEngraver(library, { glyphs }) : library.OpenSheetMusicDisplay;
+      const Engraver = typeof focus === 'object' ? selectionEngraver(library, { glyphs }) : octaveClefEngraver(library);
       renderer = new Engraver(host, {
         backend: 'svg', autoResize: false, autoBeam: true, disableCursor: true, drawingParameters: 'compacttight',
         drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false,
