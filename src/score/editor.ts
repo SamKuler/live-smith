@@ -19,7 +19,14 @@ import { scorePerformanceView } from './performance-groups.js';
 import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isArrangementEdit, ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
-export type ScoreEditorWork = { signal?: AbortSignal; assertCurrent?: () => void; sourceId?: string; promotion?: AppendScoreSourceOptions; savePromotion?(project: ScoreProjectV3): Promise<void> };
+export type ScoreEditorWork = {
+  signal?: AbortSignal;
+  assertCurrent?: () => void;
+  sourceId?: string;
+  revisionAccepted?(revision: number, sourceChanged: boolean): void;
+  promotion?: AppendScoreSourceOptions;
+  savePromotion?(project: ScoreProjectV3): Promise<void>;
+};
 
 function assertWorkCurrent(work: ScoreEditorWork) {
   work.assertCurrent?.();
@@ -93,6 +100,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if (score.version === 3 && sourceId !== undefined) return projectSource(score, sourceId).document;
     throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
   }
+  function publish(candidate: ScoreOwnerDocument, view: ReturnType<typeof prepare>, work: ScoreEditorWork) {
+    const previous = score;
+    score = candidate;
+    prepared = view;
+    work.revisionAccepted?.(score.revision, previous.version !== 3 || score.version !== 3 || !isDeepStrictEqual(previous.sources, score.sources));
+  }
   async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>, inspect?: (view: ReturnType<typeof prepare>)=>void) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate));
@@ -102,7 +115,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       publishing = true;
       try { await save(candidate); } finally { publishing = false; }
     }
-    history.push(score); future.length = 0; score = candidate; prepared = candidateView;
+    history.push(score); future.length = 0; publish(candidate, candidateView, work);
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork, alwaysChanged = false) {
     if (alwaysChanged || comparable(old) !== comparable(result.document)) {
@@ -120,7 +133,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const candidate = { ...restored, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate));
     assertWorkCurrent(work); current(revision);
-    from.pop(); into.push(score); score = candidate; prepared = candidateView;
+    from.pop(); into.push(score); publish(candidate, candidateView, work);
     return snapshot();
   }
   function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], revision: number, work?: ScoreEditorWork): Promise<{ document: ScoreOwnerDocument } & ScoreEditFeedback>;

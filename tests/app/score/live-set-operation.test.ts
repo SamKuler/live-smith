@@ -3,6 +3,8 @@ import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { indexMusicXml } from '../../../src/score/index.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 import { CuePoint } from '@ableton-extensions/sdk';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
@@ -201,4 +203,59 @@ for (const interrupted of [false, true]) test(`33 locator moves receive one comp
   assert.deepEqual(bound.cues.map(c=>c.time),sections.map((_,i)=>16+(2*i+1)/16));
   assert.deepEqual(h.cues.map(c=>String(c.handle.id)),[String(h.unrelated.handle.id),...bound.cues.map(c=>c.cueId)]);
   assert.equal((await h.call('live_sync_locators')).live?.preview,undefined);
+});
+
+for (const linked of [false, true]) test(`project edits and history retire only the pending review with note linking ${linked ? 'on' : 'off'}`, async t => {
+  const h = await fixture(t);
+  const initial = await h.call('live_import_locators'), section = initial.workspace.sections![0]!;
+  if (linked) await h.call('live_enable');
+  const rename = { type: 'update-section', sectionId: section.id, at: section.at };
+  const steps = [
+    () => h.call('edit', { edits: [{ ...rename, text: 'Verse' }] }),
+    () => h.call('history', { direction: 'undo' }),
+    () => h.call('edit', { edits: [{ type: 'set-project-tempo', at: '2', bpm: 88 }] }),
+    () => h.call('history', { direction: 'undo' }),
+    () => h.call('history', { direction: 'redo' }),
+    () => h.call('edit', { edits: [{ type: 'move-occurrence', occurrenceId: initial.workspace.occurrences![0]!.id, at: '1' }] }),
+  ];
+  const currentReview = (await h.call('live_set_tempo', { bpm: 130 })).live!.preview!;
+  const unchanged = await h.call('edit', { edits: [{ ...rename, text: section.text }] });
+  assert.equal(unchanged.live?.preview?.token, currentReview.token);
+  await h.call('live_cancel_project', { token: currentReview.token });
+  for (const step of steps) {
+    const review = (await h.call('live_set_tempo', { bpm: 130 })).live!.preview!;
+    const changed = await step();
+    assert.equal(changed.draft.revision, review.revision + 1);
+    assert.equal(changed.live?.preview, undefined);
+    assert.equal(changed.live?.status, linked ? 'synced' : 'offline');
+    assert.equal(changed.live?.linked, linked);
+    await assert.rejects(h.call('live_confirm_project', { token: review.token }));
+    await assert.rejects(h.call('live_cancel_project', { token: review.token }));
+  }
+  assert.deepEqual(h.cues.map(c => [c.time, c.name]), [[8, 'Elsewhere'], [16, 'A']]);
+  assert.equal(h.song.tempo, 120);
+  assert.equal(h.writes(), 0);
+  assert.equal(h.setters(), 0);
+});
+
+test('an unsaved new revision retires a pending note review and a retry saves the edit offline', async t => {
+  const h = await fixture(t);
+  const document = h.window.snapshot().workspace.document;
+  const note = indexMusicXml(parseMusicXml(document.xml)).view.notes.find(n => n.kind === 'pitched')!;
+  await h.call('edit', { edits: [{ type: 'set-pitch', noteId: note.id, pitch: { step: 'D', octave: 4 } }] });
+  const review = (await h.call('live_enable')).live!.preview!;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.includes('/drafts/')) throw new Error('save failed');
+  } });
+  try {
+    await assert.rejects(h.call('edit', { edits: [{ type: 'set-lyric', noteId: note.id, verse: '1', text: 'First' }] }), /save failed/);
+  } finally { restore(); }
+  const unsaved = h.window.snapshot();
+  assert.equal(unsaved.saveState, 'unsaved');
+  assert.equal(unsaved.live?.preview, undefined);
+  assert.equal(unsaved.live?.status, 'offline');
+  await assert.rejects(h.call('live_confirm', { token: review.token }));
+  assert.equal((await h.call('save')).saveState, 'saved');
+  assert.equal(h.clipData.notes[0]!.pitch, 60);
+  assert.equal(h.writes(), 0);
 });

@@ -284,11 +284,19 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (!found) throw problem('The owning Session is unavailable for this score.');
     return found;
   }
+  function revisionAccepted(revision: number) {
+    if (setReview && setReview.view.revision !== revision) {
+      setController?.abort();
+      setController = undefined;
+      setReview = undefined;
+    } else if (preview && preview.revision !== revision) {
+      preview = undefined;
+    } else return;
+    if (status === 'review') { status = grant ? 'synced' : 'offline'; error = undefined; }
+  }
   function accepted(document: ScoreOwnerDocument, authority?: () => void) {
     if (!authority) { stop(); return; }
     try { authority(); } catch { stop(); return; }
-    if (setReview) { setController?.abort(); setReview=undefined; }
-    preview = undefined;
     if (document.version !== 3 && record && draftId === input.current().draftId && !targetAvailable({ draftId, revision: document.revision, document: () => document })) { stop(); return; }
     if (project && input.current().revision === document.revision && !view().canLink) { stop(); return; }
     if (!grant || !draftId || draftId !== input.current().draftId) return;
@@ -663,7 +671,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     throw problem('Choose a current Live Clip.');
   }
-  return { view, readLocators, sourceTarget, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, select, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, sourceTarget, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectBeat);

@@ -116,8 +116,15 @@ export async function createScoreWindowState(options: {
   let unsavedGesture: PreparedGesture | undefined;
   let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number; gesture?: PreparedGesture } | undefined;
 
-  function editorWork(assertConnection?: () => void): ScoreEditorWork {
-    return { signal: preparation.signal, assertCurrent: () => { options.assertCurrent?.(); assertConnection?.(); } };
+  function editorWork(assertConnection?: () => void, sourceEdited?: () => void): ScoreEditorWork {
+    return {
+      signal: preparation.signal,
+      assertCurrent: () => { options.assertCurrent?.(); assertConnection?.(); },
+      revisionAccepted(revision, sourceChanged) {
+        live?.revisionAccepted(revision);
+        if (sourceChanged) sourceEdited?.();
+      },
+    };
   }
   function provisionalSummary(id: string): ScoreDraftSummary {
     return { id, sessionId, title: inspectScoreDocument(editor.documentView()).title, revision: editor.documentView().revision, updatedAt: new Date().toISOString() };
@@ -176,10 +183,6 @@ export async function createScoreWindowState(options: {
       unsavedGesture = undefined;
       await persistPendingSave();
     }
-  }
-  function saveGesture(previousRevision: number, authority?: () => void) {
-    if (editor.documentView().revision !== previousRevision) unsavedGesture = live?.prepareGesture(authority);
-    return save();
   }
   function selected(params: Record<string, unknown>, revision = true) {
     if (params.draftId !== summary.id || revision && params.expectedRevision !== editor.documentView().revision) {
@@ -260,7 +263,12 @@ export async function createScoreWindowState(options: {
       return run(async () => {
         await ensureOwner();
         assertConnection?.();
-        const work = editorWork(assertConnection);
+        let gesture: PreparedGesture | undefined;
+        const work = editorWork(assertConnection, () => { gesture = live?.prepareGesture(authority); });
+        const saveEdits = () => {
+          if (gesture) unsavedGesture = gesture;
+          return save();
+        };
         const viewField = typeof params === 'object' && params && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [];
         if (viewField.length) {
           const id = (params as Record<string, unknown>).sourceId;
@@ -283,8 +291,7 @@ export async function createScoreWindowState(options: {
             const result = await editor.apply(input.edits, input.expectedRevision as number, work);
             if (result.selection !== undefined) edit = { selection: result.selection, ...(result.projectTimingSelection ? {projectTimingSelection:result.projectTimingSelection}:{}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.tupletSelection ? { tupletSelection:result.tupletSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
             if (converting) { await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
-            else if (projectTimingOrSections) await save();
-            else await saveGesture(input.expectedRevision as number, authority);
+            else await saveEdits();
             return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
@@ -293,7 +300,7 @@ export async function createScoreWindowState(options: {
             if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work.sourceId).text }; return; }
             const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await saveGesture(input.expectedRevision as number, authority); return;
+            await saveEdits(); return;
           }
           case 'clipboard_inspect': case 'clipboard_paste': {
             const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : []), ...viewField]); selected(input);
@@ -302,18 +309,17 @@ export async function createScoreWindowState(options: {
             if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.leaf(work.sourceId), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
             const result = await editor.pasteClipboard(input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
-            await saveGesture(input.expectedRevision as number, authority); return;
+            await saveEdits(); return;
           }
           case 'history': {
             const input = record(params, ['draftId', 'expectedRevision', 'direction', ...viewField]); selected(input);
             if (input.direction !== 'undo' && input.direction !== 'redo') throw invalid();
-            const before = editor.projectSources?.map(source => source.id), priorTiming=editor.timing;
+            const before = editor.projectSources?.map(source => source.id);
             await editor[input.direction](input.expectedRevision as number, work);
             if (!isDeepStrictEqual(before, editor.projectSources?.map(source => source.id))) {
               await live?.drain(); await save(); await attachDraft(); return;
             }
-            if (!isDeepStrictEqual(priorTiming,editor.timing)) await save();
-            else await saveGesture(input.expectedRevision as number, authority);
+            await saveEdits();
             return;
           }
           case 'save': {

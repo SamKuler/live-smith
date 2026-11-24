@@ -18,9 +18,9 @@ import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js'
 import { waitForScore } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
-async function fixture(t: test.TestContext, kind: 'session' | 'arrangement' = 'arrangement', duplicate: boolean | number = false) {
-  const first = { pitch: 60, startTime: 0, duration: 1, velocity: 90 }, second = { pitch: 67, startTime: 2, duration: 1, velocity: 80 };
-  const h = scoreEditFixture(kind, [first, typeof duplicate === 'number' ? {...first, velocity:duplicate} : duplicate ? { ...first } : second]);
+async function fixture(t: test.TestContext, kind: 'session' | 'arrangement' = 'arrangement', second = { pitch: 67, startTime: 2, duration: 1, velocity: 80 }) {
+  const first = { pitch: 60, startTime: 0, duration: 1, velocity: 90 };
+  const h = scoreEditFixture(kind, [first, second]);
   Object.assign(h.clipData, { startMarker: 0, loopStart: 0, endMarker: 8, loopEnd: 8 });
   const meter = { handle: { id: 77n }, signatureNumerator: 3, signatureDenominator: 4, tempo: 98 };
   const scene = h.object(Scene.prototype, meter);
@@ -76,7 +76,7 @@ test('refresh keeps unsent local pitch and external expression separate until ex
   assert.equal((await h.window.trustedOperate('live_enable', h.params())).live?.status, 'review'); assert.equal(h.writes(), 0);
 });
 for (const reason of ['duplicate', 'conflict', 'geometry', 'persistence'] as const) test('refresh preserves draft and baseline on ' + reason, async t => {
-  const h = await fixture(t, 'arrangement', reason === 'duplicate');
+  const h = await fixture(t, 'arrangement', reason === 'duplicate' ? { pitch: 60, startTime: 0, duration: 1, velocity: 90 } : undefined);
   if (reason === 'conflict') {
     const note = inspectScoreDocument(await h.leaf()).notes.find(n => n.midiPitch === 60)!;
     await h.window.trustedOperate('edit', { ...h.params(), edits: [{ type: 'set-pitch', noteId: note.id, pitch: { step: 'E', octave: 4 } }] });
@@ -125,7 +125,7 @@ test('unique external start and duration changes use written event edits and the
   assert.equal(h.writes(), 0);
 });
 test('coincident expressions can reorder unchanged but a surviving velocity cannot identify its annotated source', async t => {
-  const h = await fixture(t, 'arrangement', 80);
+  const h = await fixture(t, 'arrangement', { pitch: 60, startTime: 0, duration: 1, velocity: 80 });
   const note = inspectScoreDocument(await h.leaf()).notes.find(n => n.midiPitch === 60)!;
   await h.window.trustedOperate('edit', { ...h.params(), edits: [{ type: 'set-lyric', noteId: note.id, verse: '1', text: 'First' }] });
   h.clipData.notes.reverse();
@@ -138,5 +138,29 @@ test('coincident expressions can reorder unchanged but a surviving velocity cann
   assert.deepEqual(await h.read(), record);
   assert.deepEqual(h.params(), head);
   assert.equal(h.window.snapshot().live?.status, 'conflict');
+  assert.equal(h.writes(), 0);
+});
+
+test('a shared beat after shifting repeated notes cannot identify the source carrying a lyric', async t => {
+  const h = await fixture(t, 'arrangement', { pitch: 60, startTime: 1, duration: 1, velocity: 90 });
+  const note = inspectScoreDocument(await h.leaf()).notes.find(n => n.kind === 'pitched' && n.at === '0')!;
+  await h.window.trustedOperate('edit', { ...h.params(), edits: [{ type: 'set-lyric', noteId: note.id, verse: '1', text: 'First' }] });
+  const head = h.params(), before = await h.leaf(), record = await h.read();
+  assert.equal(parseMusicXml(before.xml).getElementById(note.id)?.getElementsByTagName('lyric')[0]?.textContent, 'First');
+  h.clipData.notes = h.clipData.notes.map(n => ({ ...n, startTime: n.startTime + 1 }));
+  await assert.rejects(h.window.trustedOperate('live_reload', head));
+  assert.deepEqual(await h.leaf(), before);
+  assert.deepEqual(await h.read(), record);
+  assert.deepEqual(h.params(), head);
+  assert.equal(h.window.snapshot().live?.status, 'conflict');
+  assert.equal(h.writes(), 0);
+});
+
+test('the only complete correspondence retains source IDs when one old note initially has two candidates', async t => {
+  const h = await fixture(t);
+  h.clipData.notes = [{ ...h.second, pitch: 60 }, { ...h.first, startTime: 3 }];
+  await h.window.trustedOperate('live_reload', h.params());
+  const baseline = (await h.read())!.baseline.sources;
+  assert.deepEqual(baseline.map(note => [note.id, note.pitch, note.startTime]), [['clip-note-1', 60, 3], ['clip-note-2', 60, 2]]);
   assert.equal(h.writes(), 0);
 });
