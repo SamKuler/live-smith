@@ -1388,18 +1388,23 @@ test('palette note marks use the exact rendered chord head in either simultaneou
   assert.deepEqual(marks.map(mark => mark.noteId).sort(), ['high', 'other-high']);
 });
 
-for (const chordInput of [false, true]) test(`real canvas queues rapid ${chordInput ? 'chord tones at one beat' : 'notes at different beats'} until the earlier edit replies`, async t => {
+for (const insertMode of [false, true]) for (const chordInput of [false, true]) test(`real canvas ${insertMode ? 'inserts' : 'overwrites'} queued ${chordInput ? 'chord tones at one beat' : 'notes at different beats'}`, async t => {
   const held = Promise.withResolvers<void>();
   const doc = score('<note id="silence"><rest/><duration>4</duration><voice>1</voice><type>quarter</type><staff>1</staff></note>' + note('second', 'E') + note('third', 'G'));
   const h = await interactiveWorkspace(t, doc, held.promise);
   const [rest, second, third] = h.notes().map(note => note.PositionAndShape.AbsolutePosition);
+  if (insertMode) h.button('button[data-label="Insert mode"]').click();
   h.button(chordInput ? '.score-input-tools [aria-label="Chord input"]' : '[data-label="Note input"]').click();
   h.clickHead('silence', rest!.x, second!.y);
   h.clickHead(chordInput ? 'silence' : 'second', chordInput ? rest!.x : second!.x, third!.y);
   assert.equal(h.calls.length, 1);
   held.resolve(); await h.workspace.whenIdle();
   assert.deepEqual(h.calls.map(call => [call.revision, call.edits[0]!.type]), [[0, 'insert-event'], [1, chordInput ? 'add-chord-note' : 'insert-event']]);
-  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]), chordInput
+  const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]);
+  if (insertMode) assert.deepEqual(notes, chordInput
+    ? [['0', 64], ['0', 67], ['2', 64], ['3', 67]]
+    : [['0', 64], ['1', 67], ['3', 64], ['4', 67]]);
+  else assert.deepEqual(notes, chordInput
     ? [['0', 64], ['0', 67], ['1', 64], ['2', 67]]
     : [['0', 64], ['1', 67], ['2', 67]]);
 });

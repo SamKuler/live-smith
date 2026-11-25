@@ -141,7 +141,7 @@ export function applyTimeEdit(
           uiMessage('Part {part}, measure {measure}: {reason}', {
             part: n.view.partId,
             measure: n.view.measureIndex + 1,
-            reason: 'Imported note data would be removed.',
+            reason: uiMessage('Imported note data would be removed.'),
           })
         );
       }

@@ -1,22 +1,28 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { build } from 'esbuild';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { createScoreEditor } from '../../../src/score/editor.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { appendScoreSource } from '../../../src/score/project.js';
 import { indexMusicXml } from '../../../src/score/index.js';
 import { measureDeclarations } from '../../../src/score/measure-declarations.js';
 import { childElements, parseMusicXml } from '../../../src/score/xml.js';
 import type { ScoreDocument, ScoreOwnerEdit, ScoreEdit, ScorePosition } from '../../../src/score/types.js';
-import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import type { createScoreWorkspace, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
+import { scoreWorkspaceState, type ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import type { createScoreWorkspace, ScoreWorkspaceActions, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
-import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
+import { serializeUiI18nData, uiCatalogs } from '../../../src/ui/i18n/messages.js';
+import { UiMessageError } from '../../../src/i18n/ui-message.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-async function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>) {
+async function harness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: { locale: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions }) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
-  Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
+  if (options && 'locale' in options) {
+    const script = readFileSync(new URL('../../../src/ui/client/i18n.script.html', import.meta.url), 'utf8').replace('__UI_I18N__', serializeUiI18nData());
+    dom.window.eval(`${script}\nwindow.LiveSmithI18n.configure(${JSON.stringify(options.locale)});`);
+  } else Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreOwnerEdit[]; revision: number }[] = [];
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
@@ -25,7 +31,8 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   let previewRefreshes = 0;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
-  const view = factory({ initial: snapshot(), actions: {
+  const workspace = options && 'workspace' in options ? options : undefined;
+  const view = factory({ initial: workspace?.workspace ?? snapshot(), actions: workspace?.actions ?? {
     async edit(edits, revision) {
       calls.push({ edits, revision }); await gate;
       try {
@@ -35,7 +42,11 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
         return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}) } } : {}) };
-      } catch (reason) { throw new dom.window.Error((reason as Error).message); }
+      } catch (reason) {
+        const error = new dom.window.Error((reason as Error).message);
+        if (reason instanceof UiMessageError) Object.assign(error, { displayMessage: reason.displayMessage });
+        throw error;
+      }
     },
     async history(direction, revision) { await editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
   }, canvas(onSelect, canvasInteractions) {
@@ -98,6 +109,188 @@ async function enter(h: Awaited<ReturnType<typeof harness>>) {
   await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(h.editor.snapshot()).notes[0]!.id);
   h.control('Note input').click(); change(h, 'note-value', 'quarter'); change(h, 'dots', '0');
 }
+
+function insertionScore(extra = '') {
+  const quarter = (id: string, step: string, chord = false) => `<note id="${id}">${chord ? '<chord/>' : ''}<pitch><step>${step}</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note>`;
+  const meter = '<attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>';
+  return importScoreDocument(`<score-partwise><part-list><score-part id="P1"><part-name>First</part-name></score-part><score-part id="P2"><part-name>Second</part-name></score-part></part-list><part id="P1"><measure number="1">${meter}${quarter('first', 'C')}${quarter('tone', 'E', true)}<note id="gap"><rest/>${extra}<duration>2</duration><voice>1</voice><type>quarter</type></note>${quarter('next', 'D')}${quarter('last', 'F')}</measure></part><part id="P2"><measure number="1">${meter}${quarter('parallel-first', 'A')}${quarter('parallel-next', 'B')}<forward><duration>2</duration></forward>${quarter('parallel-last', 'G')}</measure></part></score-partwise>`);
+}
+
+test('keyboard entry captures Insert mode for queued gestures and restores the advanced caret on redo', async t => {
+  const h = await harness(t, insertionScore()); await h.view.whenIdle(); await h.clickNote('gap');
+  h.control('Note input').click(); change(h, 'note-value', 'quarter');
+  const toggle = h.control('Insert mode'); assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  await h.key('i'); assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  const held = Promise.withResolvers<void>(); h.setGate(held.promise);
+  sendKey(h, 'g'); sendKey(h, 'a');
+  sendKey(h, 'i'); assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  change(h, 'pitch', 'B'); sendKey(h, 'Enter');
+  assert.equal(h.calls.length, 1);
+  held.resolve(); await h.view.whenIdle();
+  const pitched = () => inspectScoreDocument(h.editor.snapshot()).notes.filter(n => n.partId === 'P1' && n.kind === 'pitched').map(n => [n.pitch?.step, n.at]);
+  assert.deepEqual(pitched(), [['C', '0'], ['E', '0'], ['G', '1'], ['A', '2'], ['B', '3'], ['D', '4'], ['F', '5']]);
+  assert.deepEqual(h.calls.map(call => [call.revision, 'insertion' in call.edits[0]! ? call.edits[0].insertion?.scope : undefined]), [[0, 'voice'], [1, 'voice'], [2, undefined]]);
+  const caret = () => h.interactions().entry?.current()?.cursor;
+  const after = caret(); assert.equal(after?.measureIndex, 1); assert.equal(after?.offset, '0');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.ok(!pitched().some(([pitch, at]) => pitch === 'B' && at === '3'));
+  assert.equal(caret()?.measureIndex, 0); assert.equal(caret()?.offset, '3');
+  h.control('Redo').click(); await h.view.whenIdle(); assert.deepEqual(caret(), after);
+  assert.ok(pitched().some(([pitch, at]) => pitch === 'B' && at === '3'));
+});
+
+test('Insert scope and dotted toolbar or property edits resize the selected event in one revision', async t => {
+  const h = await harness(t, insertionScore()); await h.view.whenIdle(); await h.clickNote('next');
+  const inputMenu = h.view.element.querySelector<HTMLElement>('[role=menu][aria-label=Input]')!;
+  const open = () => (inputMenu.previousElementSibling as HTMLButtonElement).click();
+  const menuToggle = inputMenu.querySelector<HTMLButtonElement>('[data-score-command=insertMode]')!;
+  const whole = h.control('Entire source score'), scope = h.control('Current part'), toolbarToggle = h.control('Insert mode');
+  open(); assert.equal(h.control('Current voice').getAttribute('aria-checked'), 'true'); whole.click();
+  open(); menuToggle.click(); assert.equal(toolbarToggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(menuToggle.getAttribute('aria-checked'), 'true'); assert.equal(menuToggle.getAttribute('aria-keyshortcuts'), 'I');
+  assert.match(toolbarToggle.dataset.tooltip!, /Entire source score/);
+  const at = (id: string) => inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === id);
+  h.view.element.querySelector<HTMLButtonElement>('.score-input-tools [aria-label=Dotted]')!.click(); await h.view.whenIdle();
+  assert.equal(at('next')?.duration, '3/2'); assert.equal(at('last')?.at, '7/2'); assert.equal(at('parallel-last')?.at, '7/2');
+  assert.equal(h.editor.snapshot().revision, 1);
+  open(); scope.click(); assert.equal(scope.getAttribute('aria-checked'), 'true'); assert.equal(whole.getAttribute('aria-checked'), 'false');
+  const dots = change(h, 'dots', '0'); dots.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+  assert.equal(at('next')?.duration, '1'); assert.equal(at('last')?.at, '3'); assert.equal(at('parallel-last')?.at, '7/2');
+  assert.deepEqual(h.calls.map(call => [call.revision, call.edits[0]?.type, 'insertion' in call.edits[0]! ? call.edits[0].insertion?.scope : undefined]), [[0, 'set-duration', 'score'], [1, 'set-duration', 'part']]);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(at('last')?.at, '7/2');
+});
+
+test('Insert mode closes complete chord and rest intervals while partial chords keep their time', async t => {
+  const h = await harness(t, insertionScore()); await h.view.whenIdle(); await h.clickNote('gap');
+  const at = (id: string) => inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === id)?.at;
+  assert.equal(h.control('Delete note').disabled, true); await h.key('Delete'); assert.equal(h.editor.snapshot().revision, 0);
+  h.control('Insert mode').click(); assert.equal(h.control('Delete note').disabled, false);
+  await h.key('Delete'); assert.equal(at('gap'), undefined); assert.equal(at('next'), '1');
+  h.control('Undo').click(); await h.view.whenIdle();
+  await h.clickNote('tone'); await h.key('Backspace');
+  assert.equal(at('tone'), undefined); assert.equal(at('first'), '0'); assert.equal(at('next'), '2');
+  h.control('Undo').click(); await h.view.whenIdle();
+  await h.clickNote('first'); await h.clickNote('next', { shiftKey: true });
+  h.control('Delete note').click(); await h.view.whenIdle();
+  assert.equal(at('first'), undefined); assert.equal(at('tone'), undefined); assert.equal(at('gap'), undefined); assert.equal(at('next'), undefined);
+  assert.equal(at('last'), '0'); assert.equal(at('parallel-next'), '1');
+  assert.deepEqual(h.calls.map(call => [call.revision, call.edits.length, call.edits[0]!.type]), [[0, 1, 'delete-events'], [2, 1, 'delete-events'], [4, 1, 'delete-events']]);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(at('last'), '3');
+});
+
+test('Insert shortcut respects score focus, menu, editing controls, IME, modifiers and read-only state', async t => {
+  const h = await harness(t, insertionScore()); await h.view.whenIdle(); await h.clickNote('first');
+  const toggle = h.control('Insert mode'), canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!;
+  const key = (target: HTMLElement, options: KeyboardEventInit = {}) => {
+    const event = new h.dom.window.KeyboardEvent('keydown', { key: 'i', bubbles: true, cancelable: true, ...options });
+    target.dispatchEvent(event); return event.defaultPrevented;
+  };
+  const input = h.view.element.querySelector<HTMLInputElement>('input[name=octave]')!;
+  input.focus(); assert.equal(key(input), false); assert.equal(key(canvas), false);
+  const editable = h.dom.window.document.createElement('div'); editable.setAttribute('contenteditable', 'true'); editable.tabIndex = 0;
+  const text = h.dom.window.document.createElement('span'); editable.append(text); canvas.append(editable);
+  editable.focus(); assert.equal(key(text), false);
+  const menu = h.view.element.querySelector<HTMLElement>('[role=menu][aria-label=Input]')!;
+  (menu.previousElementSibling as HTMLButtonElement).click();
+  assert.equal(key(h.dom.window.document.activeElement as HTMLElement), false); assert.equal(menu.hidden, false);
+  canvas.focus();
+  canvas.dispatchEvent(new h.dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+  assert.equal(key(canvas), false);
+  canvas.dispatchEvent(new h.dom.window.CompositionEvent('compositionend', { bubbles: true }));
+  for (const options of [{ repeat: true }, { shiftKey: true }, { ctrlKey: true }, { metaKey: true }, { altKey: true }, { isComposing: true }]) assert.equal(key(canvas, options), false);
+  h.view.setReadOnly(true); assert.equal(toggle.disabled, true); assert.equal(key(canvas), false); assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  h.view.setReadOnly(false); assert.equal(key(canvas), true); assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+});
+
+test('changing from a source to the full score clears Insert mode and retires entry for that source', async t => {
+  const leaf = insertionScore(), project = appendScoreSource(leaf, blankScore());
+  const editor = await createScoreOwnerEditor(project);
+  const [first, second] = project.sources;
+  const heldView = Promise.withResolvers<void>(), heldEdit = Promise.withResolvers<void>(), committed = Promise.withResolvers<void>();
+  const edits: (string | undefined)[] = [];
+  let sourceId: () => string | undefined;
+  const h = await harness(t, leaf, undefined, { workspace: scoreWorkspaceState(editor), actions: {
+    async sourceView(id) { if (id === first!.id) await heldView.promise; return scoreWorkspaceState(editor, id); },
+    async edit(commands, revision) {
+      const id = sourceId(); edits.push(id);
+      const result = await editor.apply(JSON.parse(JSON.stringify(commands)), revision, id ? { sourceId: id } : {}).catch(reason => { committed.reject(reason); throw reason; });
+      committed.resolve();
+      await heldEdit.promise;
+      return { ...scoreWorkspaceState(editor, id), edit: { selection: result.selection ?? [], ...(result.cursor ? { cursor: result.cursor } : {}) } };
+    },
+    async history(direction, revision) { await editor[direction](revision); return scoreWorkspaceState(editor); },
+  } });
+  sourceId = () => h.view.sourceId;
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!, toggle = h.control('Insert mode');
+  const choose = (id: string) => { picker.value = id; picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); };
+  await h.view.whenIdle(); assert.equal(toggle.disabled, true);
+  choose(first!.id); assert.equal(toggle.disabled, true);
+  choose(''); heldView.resolve(); await h.view.whenIdle();
+  assert.equal(h.view.sourceId, undefined); assert.equal(toggle.disabled, true);
+  choose(first!.id); await h.view.whenIdle(); assert.equal(toggle.disabled, false);
+  await h.clickNote('gap'); toggle.click(); h.control('Note input').click(); change(h, 'note-value', 'quarter');
+  sendKey(h, 'g'); sendKey(h, 'a');
+  assert.equal(picker.disabled, true); assert.deepEqual(edits, [first!.id]);
+  await committed.promise;
+  // A host snapshot can retire a view while a previously submitted edit is still replying.
+  const current = scoreWorkspaceState(editor);
+  h.view.update({ ...current, sources: current.sources!.filter(source => source.id !== first!.id) });
+  assert.equal(toggle.disabled, true); assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  heldEdit.resolve(); await h.view.whenIdle();
+  assert.deepEqual(edits, [first!.id]); assert.equal(h.view.sourceId, undefined);
+  choose(second!.id); await h.view.whenIdle();
+  assert.equal(toggle.disabled, false); assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+  assert.equal(h.control('Note input').getAttribute('aria-pressed'), 'false');
+  assert.equal(editor.leaf(second!.id).xml, project.sources[1]!.document.xml);
+});
+
+test('appending a source retires the leaf editing view before its queued entry can continue', async t => {
+  const leaf = insertionScore(), editor = await createScoreOwnerEditor(leaf);
+  const committed = Promise.withResolvers<void>(), held = Promise.withResolvers<void>();
+  const revisions: number[] = [];
+  const snapshot = () => scoreWorkspaceState(editor);
+  const h = await harness(t, leaf, undefined, { workspace: snapshot(), actions: {
+    async edit(edits, revision) {
+      revisions.push(revision);
+      const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision).catch(reason => { committed.reject(reason); throw reason; });
+      const receipt = { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}) } } : {}) };
+      committed.resolve(); await held.promise; return receipt;
+    },
+    async history(direction, revision) { await editor[direction](revision); return snapshot(); },
+  } });
+  await h.view.whenIdle(); await h.clickNote('gap');
+  const mode = h.control('Insert mode'), entry = h.control('Note input');
+  mode.click(); entry.click(); change(h, 'note-value', 'quarter');
+  sendKey(h, 'g'); sendKey(h, 'a'); assert.deepEqual(revisions, [0]); await committed.promise;
+  await editor.append(blankScore(), 1, async () => {});
+  h.view.update(snapshot()); held.resolve(); await h.view.whenIdle();
+  const alert = h.view.element.querySelector<HTMLElement>('[role=alert]')!;
+  assert.equal(alert.hidden, true, alert.textContent ?? '');
+  assert.deepEqual(revisions, [0]); assert.equal(snapshot().document.revision, 2);
+  assert.equal(mode.disabled, true); assert.equal(mode.getAttribute('aria-pressed'), 'false');
+  assert.equal(entry.getAttribute('aria-pressed'), 'false'); assert.deepEqual([...h.view.selection()], []);
+  assert.equal(h.view.element.querySelector<HTMLElement>('.score-position')!.hidden, true);
+  const projectedNote = inspectScoreDocument(snapshot().document).notes.find(note => note.kind === 'pitched')!;
+  await h.clickNote(projectedNote.id); entry.click(); assert.equal(entry.getAttribute('aria-pressed'), 'true');
+  await editor.undo(2); h.view.update(snapshot()); await h.view.whenIdle();
+  assert.equal(mode.disabled, false); assert.equal(mode.getAttribute('aria-pressed'), 'false');
+  assert.equal(entry.getAttribute('aria-pressed'), 'false'); assert.deepEqual([...h.view.selection()], []);
+  assert.equal(h.view.element.querySelector<HTMLElement>('.score-position')!.hidden, true);
+  assert.ok(inspectScoreDocument(snapshot().document).notes.some(note => note.pitch?.step === 'G' && note.at === '1'));
+});
+
+for (const locale of ['en', 'zh-CN'] as const) test(`Insert labels and positioned time-map errors render in ${locale}`, async t => {
+  const before = insertionScore('<v:extension xmlns:v="urn:vendor"/>');
+  const h = await harness(t, before, undefined, { locale }); await h.view.whenIdle(); await h.clickNote('gap');
+  const toggle = h.control('Insert mode'); toggle.click();
+  assert.equal(toggle.textContent, locale === 'en' ? 'Insert mode' : '插入模式');
+  assert.equal(h.control('Current part').textContent, locale === 'en' ? 'Current part' : '当前分部');
+  assert.equal(toggle.dataset.tooltip, locale === 'en' ? 'Insert mode · I · Current voice' : '插入模式 · I · 当前声部');
+  await h.key('Delete');
+  const alert = h.view.element.querySelector<HTMLElement>('[role=alert]')!;
+  assert.equal(alert.hidden, false);
+  assert.equal(alert.textContent, locale === 'en' ? 'Part P1, measure 1: Imported note data would be removed.' : '分部 P1 第 1 小节：此次编辑会移除导入音符的附加数据。');
+  assert.deepEqual(h.editor.snapshot(), before); assert.equal(h.editor.canUndo, false);
+});
 
 test('starting note input from its toolbar button transfers keyboard entry to the score', async t => {
   const h = await harness(t, blankScore()); await h.view.whenIdle();
@@ -175,7 +368,7 @@ test('Input menu shares chord mode and staff voice with the toolbar and persiste
   assert.match(footer.value, /Staff 1 · Voice 2.*Beat \(1\/4\) 1/);
   toolbarVoice.value = '3'; toolbarVoice.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   trigger.click();
-  assert.equal(menu.querySelector('[role=menuitemradio][aria-checked=true]')?.textContent, 'Voice 3');
+  assert.equal(menu.querySelector('[data-voice][aria-checked=true]')?.textContent, 'Voice 3');
   menuChord.click(); assert.equal(toolbarChord.getAttribute('aria-pressed'), 'false');
   await h.key('c');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')?.voice, '3');

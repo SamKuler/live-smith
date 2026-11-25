@@ -226,10 +226,10 @@ function apply(next: ScoreWindowSnapshot) {
             await writeScoreClipboard(async () => (await request('clipboard_prepare', params) as unknown as { text: string }).text);
           },
           async cut(ticket) {
-            const draftId = next.draft.id, params = { draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId };
+            const draftId = next.draft.id, { revision: expectedRevision, ...selection } = ticket;
             if (!connected || closing || snapshot?.draft.id !== draftId) throw new Error('Copied, but the score was not cut.');
-            if (snapshot.workspace.document.revision !== ticket.revision) throw new Error('Copied, but the score changed before it could be cut.');
-            try { return await mutate('clipboard_cut', params); }
+            if (snapshot.workspace.document.revision !== expectedRevision) throw new Error('Copied, but the score changed before it could be cut.');
+            try { return await mutate('clipboard_cut', { ...selection, draftId, expectedRevision }); }
             catch { throw new Error('Copied, but the cut result could not be confirmed. Check the score before trying again.'); }
           },
           read: readScoreClipboard,

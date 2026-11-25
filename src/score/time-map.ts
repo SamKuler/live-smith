@@ -45,7 +45,7 @@ export function mappedBeat(change: TimeChange, beat: Fraction, release = false) 
 const located = (part: string, measure: number, reason: string) =>
   new ScoreError(
     'unsupported-musicxml',
-    uiMessage('Part {part}, measure {measure}: {reason}', { part, measure: measure + 1, reason })
+    uiMessage('Part {part}, measure {measure}: {reason}', { part, measure: measure + 1, reason: uiMessage(reason) })
   );
 
 /** Project one physical interval through the existing measure clocks and keep written segment identities. */

@@ -9,6 +9,7 @@ export const SCORE_COMMANDS = {
   selectAll: { label: 'Select all', shortcuts: [{ key: 'A', primary: true }] },
   delete: { label: 'Delete', shortcuts: [{ key: 'Delete' }, { key: 'Backspace' }] },
   noteInput: { label: 'Note input', shortcuts: [{ key: 'N' }] },
+  insertMode: { label: 'Insert mode', shortcuts: [{ key: 'I' }] },
   endInput: { label: 'End note input', shortcuts: [{ key: 'Escape' }] },
   enterNote: { label: 'Insert note', shortcuts: [{ key: 'Enter' }] },
   transposeUp: { label: 'Transpose up a semitone', shortcuts: [{ key: 'ArrowUp' }] },
@@ -72,7 +73,7 @@ export function decorateScoreCommand(button: HTMLButtonElement, id: ScoreCommand
 }
 
 const shortcutGroups: readonly { label: string; commands: readonly ScoreCommandId[] }[] = [
-  { label: 'Input', commands: ['noteInput', 'endInput', 'enterNote'] },
+  { label: 'Input', commands: ['noteInput', 'insertMode', 'endInput', 'enterNote'] },
   { label: 'Edit', commands: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll', 'delete', 'transposeUp', 'transposeDown', 'octaveUp', 'octaveDown'] },
 ];
 

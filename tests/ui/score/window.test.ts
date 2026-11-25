@@ -661,6 +661,30 @@ test('the trusted score menu copies through one RPC, waits for its receipt and u
   await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');
 });
 
+test('standalone Insert cut prepares the clipboard before sending the selected scope', async t => {
+  const h = await harness(t, false, true); await h.clickNote('bass');
+  const native = h.dom.window as unknown as { webkit: { messageHandlers: Record<string, { postMessage(value: unknown): void }> }; LiveSmithScoreClipboard: { receive(value: unknown): void } };
+  const writes: { id: string; type: string; text: string }[] = [];
+  native.webkit.messageHandlers.scoreClipboard = { postMessage(value) { writes.push(value as typeof writes[number]); } };
+  const inputMenu = h.dom.window.document.querySelector<HTMLElement>('[role=menu][aria-label=Input]')!;
+  (inputMenu.previousElementSibling as HTMLButtonElement).click();
+  h.button('Current voice').click(); h.button('Insert mode').click();
+  const canvas = h.dom.window.document.querySelector<HTMLElement>('.score-canvas-scroll')!;
+  canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true }));
+  const prepare = await h.next('clipboard_prepare');
+  assert.deepEqual(prepare.params, { draftId: 'first', expectedRevision: 0, noteIds: ['bass'], anchorNoteId: 'bass' });
+  const { text } = h.editor.prepareClipboard(['bass'], 'bass', 0);
+  h.socket.receive({ id: prepare.id, result: { text } });
+  await wait(() => writes.length === 1); assert.equal(writes[0]!.text, text); assert.equal(writes[0]!.type, 'write');
+  assert.equal(h.requests.at(-1), prepare);
+  native.LiveSmithScoreClipboard.receive({ id: writes[0]!.id, status: 'ok' });
+  const cut = await h.next('clipboard_cut'); assert.deepEqual(cut.params, { ...prepare.params, insertion: { scope: 'voice' } });
+  const result = await h.editor.cutClipboard(['bass'], 'bass', 0, {}, { scope: 'voice' });
+  h.reply(cut, { ...h.state(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } });
+  await wait(() => h.button('Undo').disabled === false);
+  assert.equal(h.editor.documentView().revision, 1);
+});
+
 test('score clipboard errors follow locale through the window bridge and allow a later paste', async t => {
   const h = await harness(t, false, true);
   const { scoreWindowError } = await import('../../../src/app/score/window-state.js');

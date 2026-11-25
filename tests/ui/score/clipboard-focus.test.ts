@@ -6,6 +6,7 @@ import { TextEncoder } from 'node:util';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { inspectScoreClipboard } from '../../../src/score/clipboard-inspect.js';
+import type { ScoreDocument } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
@@ -13,8 +14,9 @@ import type { createScoreWorkspace } from '../../../src/ui/client/score/workspac
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
 const one = importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
 const two = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
+const phrase = importScoreDocument(`<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${[['first', 'A'], ['second', 'D'], ['third', 'E']].map(([id, pitch]) => `<note id="${id}"><pitch><step>${pitch}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>`).join('')}</measure></part></score-partwise>`);
 async function until(condition: () => boolean) { for (let i = 0; i < 100; i++) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 5)); } assert.fail('Condition was not reached'); }
-async function harness(t: test.TestContext, multi = false, annotated = false) {
+async function harness(t: test.TestContext, multi = false, annotated = false, destination?: ScoreDocument) {
   const dom = new JSDOM('<!doctype html><body><input id="outside"></body>', { runScripts: 'outside-only' });
   const win = dom.window; let documentFocused = true; Object.defineProperty(win, 'TextEncoder', { value: TextEncoder }); Object.defineProperty(win.document, 'hasFocus', { value: () => documentFocused });
   Object.defineProperty(win, 'LiveSmithI18n', { value: { t: (text: string) => text } });
@@ -26,7 +28,7 @@ async function harness(t: test.TestContext, multi = false, annotated = false) {
   };
   win.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const create = (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
-  const document = annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : one);
   const text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
@@ -35,7 +37,9 @@ async function harness(t: test.TestContext, multi = false, annotated = false) {
     async edit(edits, revision) { const result = await editor.apply(edits, revision); return { ...snapshot(), ...(result.selection !== undefined ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } } : {}) }; },
     async history(direction, revision) { await editor[direction](revision); return snapshot(); },
     clipboard: {
-      async write() { await writeGate; }, async cut() { cutCalls++; return snapshot(); }, async read() { await readGate; return text; },
+      async write({ noteIds, anchorNoteId, revision }) { await writeGate; editor.prepareClipboard(noteIds, anchorNoteId, revision); },
+      async cut({ noteIds, anchorNoteId, revision, insertion }) { cutCalls++; const result = await editor.cutClipboard(noteIds, anchorNoteId, revision, {}, insertion); return { ...snapshot(), edit: result }; },
+      async read() { await readGate; return text; },
       async inspect(value, target, _revision, lanes) { inspections++; await inspectGate; return inspectScoreClipboard(editor.snapshot(), value, target, lanes); },
       async paste(value, target, revision, lanes) { pasteCalls++; const result = await editor.pasteClipboard(value, target, lanes, revision); return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } }; },
     },
@@ -49,16 +53,43 @@ async function harness(t: test.TestContext, multi = false, annotated = false) {
     }, unresolvedNotes() { return []; }, focusNote(id) { const target = [...element.querySelectorAll<HTMLButtonElement>('button')].find(node => node.dataset.noteId === id); (target ?? element).focus({ preventScroll: true }); }, dispose() { element.remove(); } };
   } });
   win.document.body.append(view.element); t.after(() => { view.dispose(); win.close(); });
+  async function keyboardClipboard(key: 'x' | 'v', id?: string) {
+    await view.whenIdle(); const selector = id ? `[data-note-id="${id}"]` : '[data-note-id]';
+    const note = view.element.querySelector<HTMLButtonElement>(selector)!; note.focus(); note.click(); await view.whenIdle();
+    const active = view.element.querySelector<HTMLButtonElement>(selector)!; active.focus(); active.dispatchEvent(new win.KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }));
+  }
   return { win, view, editor, snapshot, outside: win.document.getElementById('outside') as HTMLInputElement,
-    async start() { await view.whenIdle(); const rest = view.element.querySelector<HTMLButtonElement>('[data-note-id]')!; rest.focus(); rest.click(); await view.whenIdle(); const active = view.element.querySelector<HTMLButtonElement>('[data-note-id]')!; active.focus(); active.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'v', metaKey: true, bubbles: true, cancelable: true })); },
+    start: (id?: string) => keyboardClipboard('v', id),
     leaveWindow() { documentFocused = false; win.dispatchEvent(new win.Event('blur')); }, pasteCalls: () => pasteCalls, inspections: () => inspections, cutCalls: () => cutCalls,
     holdWrite() { const wait = Promise.withResolvers<void>(); writeGate = wait.promise; return wait; },
-    async startCut() { await view.whenIdle(); const rest = view.element.querySelector<HTMLButtonElement>('[data-note-id]')!; rest.focus(); rest.click(); await view.whenIdle(); const active = view.element.querySelector<HTMLButtonElement>('[data-note-id]')!; active.focus(); active.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true })); },
+    startCut: (id?: string) => keyboardClipboard('x', id),
     holdRead() { const wait = Promise.withResolvers<void>(); readGate = wait.promise; return wait; },
     holdInspect() { const wait = Promise.withResolvers<void>(); inspectGate = wait.promise; return wait; },
     holdRender() { const wait = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(); gate = wait.promise; renderStarted = started.resolve; return { wait, started }; },
   };
 }
+
+test('Insert paste opens one interval at the selected caret and Undo restores the whole phrase', async t => {
+  const h = await harness(t, false, false, phrase); await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('button[data-label="Insert mode"]')!.click();
+  await h.start('second'); await h.view.whenIdle();
+  assert.equal(h.inspections(), 1); assert.equal(h.pasteCalls(), 1); assert.equal(h.snapshot().document.revision, 1);
+  const pitched = inspectScoreDocument(h.snapshot().document).notes.filter(note => note.kind === 'pitched');
+  assert.deepEqual(pitched.map(note => [note.pitch?.step, note.at]), [['A', '0'], ['C', '1'], ['D', '2'], ['E', '3']]);
+  assert.deepEqual([...h.view.selection()], [pitched[1]!.id]);
+  h.view.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click(); await h.view.whenIdle();
+  assert.equal(h.snapshot().document.xml, phrase.xml); assert.deepEqual([...h.view.selection()], ['second']);
+});
+
+test('Insert cut closes time after the clipboard write and creates one undoable revision', async t => {
+  const h = await harness(t, false, false, phrase); await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('button[data-label="Insert mode"]')!.click();
+  const held = h.holdWrite(); await h.startCut('first'); assert.equal(h.cutCalls(), 0); assert.equal(h.snapshot().document.revision, 0);
+  held.resolve(); await h.view.whenIdle(); assert.equal(h.cutCalls(), 1); assert.equal(h.snapshot().document.revision, 1);
+  assert.deepEqual(inspectScoreDocument(h.snapshot().document).notes.filter(note => note.kind === 'pitched').map(note => [note.id, note.at]), [['second', '0'], ['third', '1']]);
+  h.view.element.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click(); await h.view.whenIdle();
+  assert.equal(h.snapshot().document.xml, phrase.xml); assert.deepEqual([...h.view.selection()], ['first']);
+});
 
 test('direct paste focuses its rendered anchor and Undo restores the original selection', async t => {
   const h = await harness(t), original = inspectScoreDocument(h.snapshot().document).notes[0]!.id; await h.start(); await until(() => h.snapshot().document.revision === 1); await h.view.whenIdle();
@@ -98,15 +129,19 @@ test('paste does not reclaim focus moved to a text field during rendering', asyn
   assert.equal(h.win.document.activeElement, h.outside);
 });
 
-test('mapped paste focuses its anchor after the property form is submitted', async t => {
-  const h = await harness(t, true); await h.start(); await until(() => h.view.element.querySelectorAll('[data-lane]').length === 2);
+for (const insertion of [false, true]) test(`mapped ${insertion ? 'Insert paste shifts the destination and' : 'paste'} focuses its anchor after applying`, async t => {
+  const h = await harness(t, true, false, insertion ? phrase : undefined); await h.view.whenIdle();
+  if (insertion) h.view.element.querySelector<HTMLButtonElement>('button[data-label="Insert mode"]')!.click();
+  await h.start(insertion ? 'second' : undefined); await until(() => h.view.element.querySelectorAll('[data-lane]').length === 2);
   const form = h.view.element.querySelector<HTMLElement>('.score-transform-properties')!;
   const rows = [...form.querySelectorAll<HTMLElement>('[data-lane]')]; const other = rows.find(row => !(row.querySelector<HTMLSelectElement>('[name="lane-part"]')!.disabled))!;
   const part = other.querySelector<HTMLSelectElement>('[name="lane-part"]')!, voice = other.querySelector<HTMLInputElement>('[name="lane-voice"]')!, staff = other.querySelector<HTMLInputElement>('[name="lane-staff"]')!;
   part.value = 'P1'; voice.value = '2'; staff.value = '1';
   const apply = [...form.querySelectorAll<HTMLButtonElement>('button')].find(node => node.dataset.label === 'Apply')!; apply.focus(); apply.click();
   await until(() => h.snapshot().document.revision === 1); await h.view.whenIdle(); await until(() => h.win.document.activeElement?.getAttribute('data-note-id') === h.view.selection()[0]);
-  const selected = inspectScoreDocument(h.snapshot().document).notes.find(note => note.id === h.view.selection()[0])!; assert.equal(selected.midiPitch, 67);
+  const notes = inspectScoreDocument(h.snapshot().document).notes;
+  const selected = notes.find(note => note.id === h.view.selection()[0])!; assert.equal(selected.midiPitch, 67);
+  if (insertion) assert.equal(notes.find(note => note.id === 'second')?.at, '2');
 });
 
 

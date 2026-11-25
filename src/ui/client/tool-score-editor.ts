@@ -1,5 +1,5 @@
 import { createScoreActionMenu } from './score/action-menu.js';
-import { createScoreWorkspace } from './score/workspace.js';
+import { createScoreWorkspace, type ScoreWorkspaceActions } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreExportMenu } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreFormat, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
@@ -63,23 +63,23 @@ export function createToolScoreEditor(options: {
             ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
           async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
           ...(options.clipboard ? { clipboard: {
-            async write(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
+            async write(ticket) {
               await options.call('clipboard_write', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId });
             },
-            async cut(ticket: { revision: number; noteIds: string[]; anchorNoteId: string }) {
+            async cut({ revision: expectedRevision, ...selection }) {
               if (disposed || disconnected) throw new Error('Copied, but the score was not cut.');
-              const next = await options.call('clipboard_cut', { ...sourceParams(), draftId, expectedRevision: ticket.revision, noteIds: ticket.noteIds, anchorNoteId: ticket.anchorNoteId }) as ToolScoreUpdate;
+              const next = await options.call('clipboard_cut', { ...selection, ...sourceParams(), draftId, expectedRevision }) as ToolScoreUpdate;
               apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
             async read() { return await options.call('clipboard_read', {}) as string | undefined; },
-            async inspect(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
+            async inspect(text, target, expectedRevision, lanes) {
               return await options.call('clipboard_inspect', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
             },
-            async paste(text: string, target: import('../../score/types.js').ScorePosition, expectedRevision: number, lanes?: import('../../score/clipboard-paste.js').ClipboardLaneMapping[]) {
+            async paste(text, target, expectedRevision, lanes) {
               const next = await options.call('clipboard_paste', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
               apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
-          } } : {}),
+          } satisfies NonNullable<ScoreWorkspaceActions['clipboard']> } : {}),
         } });
       element.replaceChildren(workspace.element, error);
     } else workspace!.update(state.workspace);

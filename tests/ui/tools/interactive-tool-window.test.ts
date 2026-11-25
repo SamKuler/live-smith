@@ -1038,9 +1038,12 @@ test('child cut waits for write and reports stale or unknown outcomes without re
     return operation(scope, method, params);
   });
   mode = 'ok'; await startCut(); await waitForCondition(() => error().includes('cut result could not be confirmed')); assert.equal(attempts, 1);
+  const insert = doc.querySelector<HTMLButtonElement>('button[data-label="Insert mode"]')!;
+  await waitForCondition(() => !insert.disabled); insert.click(); assert.equal(insert.getAttribute('aria-pressed'), 'true');
   failure = 'after'; await startCut(); await waitForCondition(() => attempts === 2 && editor.getState().workspace.document.revision === 2);
   await waitForCondition(() => error().includes('cut result could not be confirmed'));
-  assert.ok(!inspectScoreDocument(editor.getState().workspace.document).notes.some(value => value.id === note.id && value.kind === 'pitched'));
+  const remaining = inspectScoreDocument(editor.getState().workspace.document).notes.filter(value => value.kind === 'pitched');
+  assert.deepEqual(remaining.map(value => [value.midiPitch, value.at]), [[64, '0'], [67, '1']]);
 });
 test('private component consumes its nonce once and rejects forged public clipboard requests', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
