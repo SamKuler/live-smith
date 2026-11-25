@@ -6,7 +6,7 @@ import { durationBeats } from './rhythm-time.js';
 import { NOTE_VALUES, ScoreError, type WrittenDuration } from './types.js';
 import type { Change } from './rhythm-edit.js';
 import { uiMessage } from '../i18n/ui-message.js';
-export interface RhythmTuplet { start: Fraction; end: Fraction; template: Element; complete?: boolean }
+export interface RhythmTuplet { start: Fraction; end: Fraction; template: Element; complete?: boolean; members?: readonly IndexedScoreNote[] }
 export function tupletRatio(actual: number, normal: number): Fraction {
   if (!Number.isSafeInteger(actual) || actual < 2 || actual > 32 || !Number.isSafeInteger(normal) || normal < 1 || normal > 32 || actual === normal) {
     throw new ScoreError('invalid-edit', 'Choose different tuplet counts with 2–32 actual and 1–32 normal notes.');
@@ -49,6 +49,26 @@ export function tupletAt(notes: IndexedScoreNote[], partId: string, voice: strin
   }
   return { start, end, template };
 }
+/** Resolve the bracket of a particular written note even when other staves sound at the same beat. */
+export function memberTuplets(notes: IndexedScoreNote[], supplied?: ReadonlyMap<string,RhythmTuplet>) {
+  const owned=new Map<string,RhythmTuplet[]>(),byId=new Map(notes.map(n=>[n.view.id,n]));
+  for(const group of markedTuplets(notes).values()){
+    const first=group.notes[0],last=group.notes.at(-1);
+    const template=first&&child(first.element,'time-modification');
+    if(!group.stop || !first || !last || !template)continue;
+    const rhythm={start:new Fraction(first.view.at),end:group.notes.reduce((end,n)=>end.compare(endOf(n))>=0?end:endOf(n),endOf(last)),template,members:group.notes};
+    for(const n of group.notes){const groups=owned.get(n.view.id)??[];groups.push(rhythm);owned.set(n.view.id,groups);}
+  }
+  return (note:IndexedScoreNote):RhythmTuplet|undefined=>{
+    const groups=owned.get(note.view.id),foreign=supplied?.get(note.view.id);
+    if(groups && groups.length>1)throw new ScoreError('unsupported-musicxml','Nested tuplets require a group-aware rhythm edit.');
+    if(foreign)return groups?.length?{...foreign,members:groups[0]!.members!}:foreign;
+    if(groups?.length)return groups[0];
+    const leader=byId.get(note.chordLeaderId)??note;
+    return child(leader.element,'time-modification')?tupletAt(notes,leader.view.partId,leader.view.voice,new Fraction(leader.view.at)):undefined;
+  };
+}
+
 export function ratioFor(tuplet: RhythmTuplet | undefined): Fraction {
   if (!tuplet) return new Fraction(1);
   const ratio = new Fraction(childText(tuplet.template, 'normal-notes')!).div(childText(tuplet.template, 'actual-notes')!);
@@ -62,38 +82,41 @@ export function entryRhythm(notes: IndexedScoreNote[], partId: string, voice: st
 }
 
 export interface TupletTransform { source: RhythmTuplet; partId: string; voice: string; changes: Change[]; complete: boolean; target: RhythmTuplet; targetPartId: string; targetVoice: string; reuseTarget: boolean }
-export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], sourceNotes: IndexedScoreNote[] = notes): TupletTransform[] {
+export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], sourceNotes: IndexedScoreNote[],
+  written: readonly { change:Change;partId:string;staff:number;voice:string;start:Fraction;end:Fraction }[],
+  destinationTuplet:(note:IndexedScoreNote)=>RhythmTuplet|undefined): TupletTransform[] {
   const selected = new Set(changes.flatMap(c => c.originals.map(n => n.view.id))), groups = new Map<string, { source: RhythmTuplet; changes: Change[] }>();
   for (const change of changes) {
     if (!change.tuplet) continue;
-    const root = change.originals[0]!, key = JSON.stringify([root.view.partId, root.view.voice, change.tuplet.start.toFraction(), change.tuplet.end.toFraction()]);
+    const root = change.originals[0]!, key = JSON.stringify([root.view.partId, root.view.voice, change.tuplet.members?.[0]?.view.id, change.tuplet.start.toFraction(), change.tuplet.end.toFraction()]);
     const group = groups.get(key) ?? { source: change.tuplet, changes: [] }; group.changes.push(change); groups.set(key, group);
   }
   return [...groups.values()].map(({ source, changes: members }) => {
-    const root = members[0]!.originals[0]!, all = sourceNotes.filter(n => n.view.partId === root.view.partId && n.view.voice === root.view.voice && !n.view.grace && new Fraction(n.view.at).compare(source.start) >= 0 && endOf(n).compare(source.end) <= 0);
+    const root = members[0]!.originals[0]!, all = source.members ?? sourceNotes.filter(n => n.view.partId === root.view.partId && n.view.voice === root.view.voice && !n.view.grace && new Fraction(n.view.at).compare(source.start) >= 0 && endOf(n).compare(source.end) <= 0);
     const complete = source.complete ?? all.every(n => selected.has(n.view.id)), first = members[0]!, delta = first.after.start.sub(first.before!.start);
-    let target: RhythmTuplet, reuseTarget = false;
-    if (complete) {
-      if (members.some(c => c.partId !== first.partId || c.voice !== first.voice || !c.after.start.sub(c.before!.start).equals(delta))) throw new ScoreError('invalid-edit', uiMessage('Keep the complete tuplet in one destination voice.'));
-      target = { ...source, start: source.start.add(delta), end: source.end.add(delta) };
-      const destinations = new Map<string, RhythmTuplet>();
-      for (const note of notes) if (note.view.partId === first.partId && note.view.voice === first.voice && !note.view.chord && !note.view.grace && child(note.element, 'time-modification') && new Fraction(note.view.at).compare(target.end) < 0 && endOf(note).compare(target.start) > 0) {
-        const existing = tupletAt(notes, first.partId, first.voice, new Fraction(note.view.at))!;
-        const members = notes.filter(n => n.view.partId === first.partId && n.view.voice === first.voice && !n.view.grace && new Fraction(n.view.at).compare(existing.start) >= 0 && endOf(n).compare(existing.end) <= 0);
-        if (first.source === 'retain' && members.every(n => selected.has(n.view.id))) continue;
-        destinations.set(`${existing.start.toFraction()}:${existing.end.toFraction()}`, existing);
-      }
-      if (destinations.size) {
-        const existing = [...destinations.values()][0]!;
-        if (destinations.size !== 1 || !ratioFor(existing).equals(first.ratio) || target.start.compare(existing.start) < 0 || target.end.compare(existing.end) > 0) throw new ScoreError('invalid-edit', uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
-        reuseTarget = true;
-      }
-    } else {
-      const existing = tupletAt(notes, first.partId, first.voice, first.after.start);
-      if (!existing || !ratioFor(existing).equals(first.ratio) || members.some(c => c.partId !== first.partId || c.voice !== first.voice || c.after.start.compare(existing.start) < 0 || c.after.end.compare(existing.end) > 0)) throw new ScoreError('invalid-edit', uiMessage('Select the complete tuplet, or choose an existing compatible destination tuplet.'));
-      target = existing;
+    const slots=written.filter(span=>members.includes(span.change));
+    const destinations=new Map<string,RhythmTuplet>();
+    for(const n of notes){
+      if(n.view.grace || n.view.chord || !child(n.element,'time-modification') || !slots.some(s=>
+        s.partId===n.view.partId && s.voice===n.view.voice && s.staff===n.view.staff && s.start.compare(endOf(n))<0 && s.end.compare(n.view.at)>0))continue;
+      const existing=destinationTuplet(n);
+      if(!existing)continue;
+      if(first.source==='retain' && (existing.members??[n]).every(member=>selected.has(member.view.id)))continue;
+      destinations.set(JSON.stringify([existing.members?.[0]?.view.id,existing.start.toFraction(),existing.end.toFraction()]),existing);
     }
-    return { source, partId: root.view.partId, voice: root.view.voice, changes: members, complete, target, targetPartId: first.partId, targetVoice: first.voice, reuseTarget };
+    const existing=[...destinations.values()][0];
+    let target:RhythmTuplet;
+    if(complete){
+      if(members.some(c=>c.partId!==first.partId || c.voice!==first.voice || !c.after.start.sub(c.before!.start).equals(delta)))throw new ScoreError('invalid-edit',uiMessage('Keep the complete tuplet in one destination voice.'));
+      target={...source,start:source.start.add(delta),end:source.end.add(delta)};
+      if(existing && (destinations.size!==1 || !ratioFor(existing).equals(first.ratio) || target.start.compare(existing.start)<0 || target.end.compare(existing.end)>0))
+        throw new ScoreError('invalid-edit',uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
+    }else{
+      if(!existing || destinations.size!==1 || !ratioFor(existing).equals(first.ratio) || slots.some(s=>s.start.compare(existing.start)<0||s.end.compare(existing.end)>0))
+        throw new ScoreError('invalid-edit',uiMessage('Select the complete tuplet, or choose an existing compatible destination tuplet.'));
+      target=existing;
+    }
+    return {source, partId:root.view.partId,voice:root.view.voice,changes:members,complete,target,targetPartId:first.partId,targetVoice:first.voice,reuseTarget:complete&&!!existing};
   });
 }
 
@@ -126,6 +149,7 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
     const members=cohorts.get(note.chordLeaderId) ?? [];
     members.push(note); cohorts.set(note.chordLeaderId,members);
   }
+  const ends=new Map<MarkedTuplet,Fraction>();
   const groups=new Map<string,MarkedTuplet>(), duplicates=new Set<string>(), active=new Map<string,MarkedTuplet[]>(), nested=new Set<MarkedTuplet>();
   const events=[...cohorts.values()].map(members=>({ members, note:members[0]!, at:new Fraction(members[0]!.view.at) }))
     .sort((a,b)=>a.at.compare(b.at));
@@ -145,14 +169,27 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
         ...(unit ? {unit} : {}),bracket:bracket==='yes' ? true : bracket==='no' ? false : null,canReshape:false}};
       if (groups.has(id)) duplicates.add(id); else groups.set(id,group);
       open.push(group);
-      if (open.length>1) for (const member of open) nested.add(member);
+
     }
-    for (const group of open) for (const member of members) {
-      group.notes.push(member); group.view.noteIds.push(member.view.id);
+    const slots=new Map<string,MarkedTuplet[]>();
+    const at=new Fraction(note.view.at);
+    for(const group of open){
+      const end=ends.get(group);
+      const closing=marks.some(mark=>mark.getAttribute('type')==='stop' && number(mark)===number(group.start));
+      if(end && (end.compare(at)>0 || !closing && (!end.equals(at)||!child(note.element,'time-modification'))))continue;
+      const key=number(group.start),matches=slots.get(key)??[];
+      matches.push(group);slots.set(key,matches);
     }
-    for (const mark of marks.filter(value=>value.getAttribute('type')==='stop')) {
-      const index=open.findLastIndex(group=>number(group.start)===number(mark));
-      if (index>=0) { open[index]!.stop=mark; open.splice(index,1); }
+    const owners=[...slots.values()].map(matches=>matches.find(g=>!g.notes.length) ??
+      matches.find(g=>g.notes.at(-1)!.view.staff===staff) ?? matches.at(-1)!);
+    if(owners.length>1)for(const group of owners)nested.add(group);
+    for(const group of owners){
+      for(const member of members){group.notes.push(member);group.view.noteIds.push(member.view.id);}
+      ends.set(group,endOf(note));
+    }
+    for(const mark of marks.filter(value=>value.getAttribute('type')==='stop')){
+      const owner=owners.findLast(group=>number(group.start)===number(mark));
+      if(owner){owner.stop=mark;open.splice(open.indexOf(owner),1);}
     }
   }
   for (const id of duplicates) groups.delete(id);

@@ -2,7 +2,7 @@ import { Decimal } from 'decimal.js';
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { child, childElements, appendElement, replaceText, orderedChild } from './xml.js';
+import { child, childElements, childText, appendElement, replaceText, orderedChild } from './xml.js';
 import { indexMusicXml, contextAt, type IndexedScoreMeasure } from './index.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { decimalText, rational } from './rhythm-time.js';
@@ -134,7 +134,7 @@ export function moveTimedElement(document: Document, element: Element, position:
   }) : [];
   if (timed.length && old && (position.partId !== old.partId || position.measureIndex !== old.measureIndex))
     failAnnotation('Playback and listening directions retain their owning measure.');
-  const oldStaff = child(element, 'staff')?.textContent ?? null;
+  const oldStaff = childText(element, 'staff') ?? null;
   if (child(element, 'sound')?.hasAttribute('dynamics') && String(position.staff) !== String(oldStaff))
     failAnnotation('A sounding dynamic retains its staff scope.');
   const offset = rational(position.offset), measure = normalize(document, position, [offset, ...timed.map(value => value.at.sub(old!.start))]);

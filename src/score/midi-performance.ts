@@ -362,16 +362,16 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
 }
 
 /** Move non-note events once; the source transaction supplies the note endpoints before final validation. */
-export function insertMidiPerformanceTime(state: MidiPerformanceState,effect: { boundaryBeat: string; durationBeats: string; endBeat: string }, notes: readonly MidiPerformanceNote[]): MidiPerformanceState {
+export function insertMidiPerformanceTime(state: MidiPerformanceState,effect: { boundaryBeat: string; durationBeats: string; endBeat?: string }, notes: readonly MidiPerformanceNote[]): MidiPerformanceState {
   const ppq=state.ticksPerQuarterNote,boundary=new Fraction(effect.boundaryBeat).mul(ppq),delta=roundTick(new Fraction(effect.durationBeats).mul(ppq));
   const paired=new Set(notes.flatMap(note=>[note.onEventId,note.offEventId]));
   const tracks=state.tracks.map(track=>{
     const initial: MidiPerformanceEvent[]=[];
     const events=track.events.map(original=>{
       const event=copyEvent(original);
-      if(!paired.has(event.id)&&new Fraction(event.tick).compare(boundary)>=0)event.tick+=delta;
-      if(isEnd(event))event.tick=Math.max(event.tick,roundTick(new Fraction(effect.endBeat).mul(ppq)));
-      if(boundary.equals(0)&&original.tick===0&&(original.kind==='meta'&&[0x51,0x58].includes(original.metaType)||original.kind==='channel'&&[0xb0,0xc0].includes(original.status&0xf0))) initial.push({...copyEvent(original),id:`initial-${randomUUID()}`});
+      if(!paired.has(event.id)&&new Fraction(event.tick).compare(boundary)>=0)event.tick=Math.max(Number(boundary.ceil().valueOf()),event.tick+delta);
+      if(isEnd(event)&&effect.endBeat!==undefined)event.tick=Math.max(event.tick,roundTick(new Fraction(effect.endBeat).mul(ppq)));
+      if(delta>0&&boundary.equals(0)&&original.tick===0&&(original.kind==='meta'&&[0x51,0x58].includes(original.metaType)||original.kind==='channel'&&[0xb0,0xc0].includes(original.status&0xf0))) initial.push({...copyEvent(original),id:`initial-${randomUUID()}`});
       return event;
     });
     return {...track,events:[...initial,...events]};

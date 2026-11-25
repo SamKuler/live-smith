@@ -1,3 +1,6 @@
+import { serializeMusicXml } from './xml.js';
+import { projectedMeterMaps } from './meter-projection.js';
+import { mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
 import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
@@ -5,7 +8,7 @@ import { applyScoreEdit } from './operations.js';
 import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { assertUnambiguousTie, indexScoreTies } from './ties.js';
 import { sourceSpans, type SourceSpan } from './source-spans.js';
-import { ScoreError, type ScoreSourceEdit, type ScoreNote } from './types.js';
+import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNote } from './types.js';
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
 import { measureTimeline } from './measure-timeline.js';
 
@@ -26,8 +29,9 @@ export interface SourceOperations<Source> extends ArticulationOperations<Source>
   reshape(source: Source, before: SourceSpan | undefined, after: SourceSpan): void;
   remove(source: Source): void;
   rebase(source: Source, before: SourceSpan, after: SourceSpan): void;
-  shiftEndpoints(source: Source, delta: SourceSpan, before: SourceSpan, after: SourceSpan): void;
+  shiftEndpoints(source: Source, delta: SourceSpan, before: SourceSpan, after: SourceSpan, controlsMove?:boolean): void;
 }
+type PerformanceTimeChange = {boundaryBeat:string;durationBeats:string;endBeat?:string};
 interface SourceHandle { groupId: string; value: unknown }
 export interface SourceBackend<Result> extends ArticulationOperations<SourceHandle> {
   groupId: string;
@@ -37,12 +41,12 @@ export interface SourceBackend<Result> extends ArticulationOperations<SourceHand
   reshape(source: SourceHandle, before: SourceSpan | undefined, after: SourceSpan): void;
   remove(source: SourceHandle): void;
   rebase(source: SourceHandle, before: SourceSpan, after: SourceSpan): void;
-  shiftEndpoints(source: SourceHandle, delta: SourceSpan, before: SourceSpan, after: SourceSpan): void;
-  insertTime(effect: InsertMeasuresEffect): void;
+  shiftEndpoints(source: SourceHandle, delta: SourceSpan, before: SourceSpan, after: SourceSpan, controlsMove?:boolean): void;
+  insertTime(effect: PerformanceTimeChange): void;
   finish(bindings: Map<string, SourceHandle>): Result;
 }
 export function sourceBackend<Source, Result>(groupId: string, initial: Map<string, Source[]>, operations: SourceOperations<Source>,
-  finish: (bindings: Map<string, Source[]>) => Result, insertTime: (effect: InsertMeasuresEffect) => void = () => {}): SourceBackend<Result> {
+  finish: (bindings: Map<string, Source[]>) => Result, insertTime: (effect: PerformanceTimeChange) => void = () => {}): SourceBackend<Result> {
   const handles = new Map<Source, SourceHandle>();
   const handle = (source: Source): SourceHandle => {
     let value = handles.get(source); if (!value) { value = { groupId, value: source }; handles.set(source, value); } return value;
@@ -56,14 +60,14 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
     reshape: (source, before, after) => operations.reshape(source.value as Source, before, after),
     remove: source => operations.remove(source.value as Source),
     rebase: (source, before, after) => operations.rebase(source.value as Source, before, after),
-    shiftEndpoints: (source, delta, before, after) => operations.shiftEndpoints(source.value as Source, delta, before, after),
+    shiftEndpoints: (source, delta, before, after, controlsMove) => operations.shiftEndpoints(source.value as Source, delta, before, after, controlsMove),
     insertTime,
     finish: bindings => finish(new Map([...bindings].filter(([, source]) => source.groupId === groupId).map(([id, source]) => [id, [source.value as Source]]))),
   };
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>) {
+export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections']) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -169,7 +173,37 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       for(const backend of backends)backend.insertTime(effect);
       pitchIdentity=undefined;return effect;
     },
-    apply(document: Document, edit: ScoreSourceEdit): RhythmEffect {
+    peers: peersFor,
+    mapTime(document:Document, change:TimeChange) {
+      const before=indexMusicXml(document),clock=measureTimeline(before);
+      const sourceIds=new Map([...active].map((source,i)=>[source,String(i)]));
+      const capture=(index:ReturnType<typeof indexMusicXml>,timeline:ReturnType<typeof measureTimeline>)=>{
+        const groups=new Map<SourceHandle,string[]>();
+        for(const [noteId,source] of bindings){
+          const ids=groups.get(source)??[];
+          ids.push(noteId);groups.set(source,ids);
+        }
+        const local=sourceSpans([...bindings].map(([noteId,source])=>({noteId,sourceIds:[sourceIds.get(source)!]})),index);
+        return new Map([...groups].map(([source,ids])=>[source,{local:local.get(sourceIds.get(source)!)!,shared:sharedSpan(index,ids,timeline)}]));
+      };
+      const previous=capture(before,clock);
+      const meters=change.scope==='score'&&meterProjections?.length?projectedMeterMaps(serializeMusicXml(document)):undefined;
+      const segments=mapScoreTime(document,change);
+      if(meters)for(const projection of meterProjections!){
+        const authored=new Set(meters.get(projection.partId)?.map(value=>JSON.stringify(value)));
+        projection.changes=projection.changes.filter(value=>authored.has(JSON.stringify(value))).map(value=>({...value,at:value.at==='0'?'0':mappedBeat(change,new Fraction(value.at)).toFraction()}));
+      }
+      for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
+      const after=reconcile(document);prune();pitchIdentity=undefined;
+      for(const [source,current] of capture(after,measureTimeline(after))){
+        const old=previous.get(source)!;
+        const delta={start:new Fraction(current.shared.start).sub(old.shared.start).toFraction(),end:new Fraction(current.shared.end).sub(old.shared.end).toFraction()};
+        if(delta.start==='0' && delta.end==='0')byGroup.get(source.groupId)!.rebase(source,old.local,current.local);
+        else byGroup.get(source.groupId)!.shiftEndpoints(source,delta,old.local,current.local,change.scope==='score');
+      }
+      if(change.scope==='score')for(const backend of backends)backend.insertTime({boundaryBeat:change.at.toFraction(),durationBeats:change.delta.toFraction(),});
+    },
+    apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>): RhythmEffect {
       if (edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
         pitchIdentity = undefined;
         const index = indexMusicXml(document);

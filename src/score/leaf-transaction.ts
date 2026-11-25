@@ -1,3 +1,4 @@
+import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
 import { checkDiscardedContent } from './score-xml-structure.js';
 import { deleteSpan, spanEndpoints } from './annotation-spans.js';
@@ -43,7 +44,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       : createClipScoreTransaction(group.id, { ...group, partId: '', bindings }, next);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults);
+  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults,working.meterProjections);
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -120,11 +121,11 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       feedback?.(index, marking);
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; continue;
     }
-    const overwrite = edit.type === 'insert-event' && edit.placement === 'overwrite';
+    const overwrite = edit.type === 'insert-event' && (edit.placement === 'overwrite' || !!edit.insertion);
     const verifyReferences = overwrite ? preserveOverwriteReferences(next) : undefined;
     const beforeOverwrite = overwrite ? indexMusicXml(next) : undefined;
     const inspectMarks = beforeOverwrite && captureOverwriteMarks(beforeOverwrite);
-    if (overwrite && beforeOverwrite) {
+    if (overwrite && beforeOverwrite && !(edit.type==='insert-event' && edit.insertion)) {
       const notation = beforeOverwrite;
       const measure = notation.measures.find(m => m.partId === edit.position.partId && m.measureIndex === edit.position.measureIndex);
       if (measure && notation.annotations.annotations.some(a => a.view.kind === 'paired-tremolo')) {
@@ -136,9 +137,9 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
         }
       }
     }
-    const noteSpans = edit.type === 'delete-note' || overwrite ? captureNoteSpans(next) : [];
+    const noteSpans = edit.type === 'delete-note' || isTimeEdit(edit) || overwrite ? captureNoteSpans(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-    effect = sourceTransaction.apply(next, edit);
+    effect = isTimeEdit(edit) ? applyTimeEdit(next,edit,sourceTransaction) : sourceTransaction.apply(next, edit);
     if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
     if (overwrite) for (const endpoint of noteSpans) {
       if (!next.documentElement!.contains(endpoint.element)) checkDiscardedContent(endpoint.element);
@@ -171,8 +172,9 @@ export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, t
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
 }
 
-export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string): ScoreEditResultWithFeedback {
+export function cutLeafScoreClipboard(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string, insertion?:import('./types.js').ScoreInsertion): ScoreEditResultWithFeedback {
   const { selection } = selectScoreClipboard(document, noteIds, anchorNoteId);
-  const edits: ScoreEdit[] = selection.events.filter(event => event[0]!.view.kind !== 'rest' || noteIds.includes(event[0]!.view.id)).map(event => ({ type: 'delete-note', noteId: event[0]!.view.id }));
+  const selected=selection.events.filter(event=>event[0]!.view.kind!=='rest'||noteIds.includes(event[0]!.view.id)).map(event=>event[0]!.view.id);
+  const edits:ScoreEdit[]=insertion?[{type:'delete-events',noteIds:selected,insertion}]:selected.map(noteId=>({type:'delete-note',noteId}));
   return { ...applyLeafScoreEdits(document, edits), selection: [] };
 }

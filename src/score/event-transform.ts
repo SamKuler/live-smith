@@ -28,8 +28,6 @@ export function transformInstrument(instruments: readonly string[], refs: readon
 
 export function writeTransformTarget(element: Element, change: Change, original: IndexedScoreNote, context: ReturnType<typeof contextAt>, index: ReturnType<typeof indexMusicXml>): number | undefined {
   const transform = change.transform!, root = transform.root, lane = transform.lanes.get(original.view.id)!;
-  (child(element, 'voice') ?? appendOrderedNoteChild(element, 'voice')).textContent = lane.voice;
-  (child(element, 'staff') ?? appendOrderedNoteChild(element, 'staff')).textContent = String(lane.staff);
   const part = childElements(child(index.measures[0]!.element.ownerDocument!.documentElement!, 'part-list')!, 'score-part').find(p => p.getAttribute('id') === lane.partId)!;
   const instruments = childElements(part, 'score-instrument').map(n => n.getAttribute('id')!);
   if (!transform.preserveInstruments && (lane.partId !== original.view.partId || lane.instrumentId) && new Set(childElements(element, 'instrument').map(e => e.getAttribute('id'))).size > 1) transformError('These notes use multiple instruments. Keep their part, or select notes assigned to one instrument.');

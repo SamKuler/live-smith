@@ -16,7 +16,7 @@ function carriesEngraving(node:Element):boolean {
     n.nodeType!==3 && n.nodeType!==4 || node.localName==='dot' && !!n.nodeValue?.trim());
 }
 
-function duration(note:Element,value:Fraction,divisions:Fraction) {
+export function setSplitDuration(note:Element,value:Fraction,divisions:Fraction) {
   replaceText(child(note,'duration')??appendOrderedNoteChild(note,'duration'),decimalText(value.mul(divisions)));
   const type=child(note,'type'), dots=childElements(note,'dot');
   const decoratedDots=dots.filter(carriesEngraving);
@@ -37,7 +37,7 @@ function duration(note:Element,value:Fraction,divisions:Fraction) {
   }
   child(note,'rest')?.removeAttribute('measure');
 }
-function connect(left:Element,right:Element) {
+export function connectSplitNote(left:Element,right:Element) {
   if(child(left,'rest'))return;
   for(const tie of childElements(left,'tie').filter(value=>value.getAttribute('type')==='start'))right.replaceChild(tie,appendOrderedNoteChild(right,'tie'));
   for(const container of childElements(left,'notations'))for(const tie of childElements(container,'tied').filter(value=>value.getAttribute('type')==='start'))(child(right,'notations')??appendOrderedNoteChild(right,'notations')).appendChild(tie);
@@ -99,7 +99,7 @@ export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Docu
       while(!note.view.grace&&side<cuts.length&&end.compare(cuts[side]!)>0) {
         const boundary=cuts[side]!,tail=continuation(current,()=>newId(current));
         for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato','print-object','print-spacing'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
-        migrateEnd(current,tail);connect(current,tail);duration(current,boundary.sub(cursor),divisions);duration(tail,end.sub(boundary),divisions);
+        migrateEnd(current,tail);connectSplitNote(current,tail);setSplitDuration(current,boundary.sub(cursor),divisions);setSplitDuration(tail,end.sub(boundary),divisions);
         emit(current,cursor,side,boundary.sub(cursor),note.view.chord);
         segments.push({noteId:tail.getAttribute('id')!,originalId:current.getAttribute('id')!});current=tail;cursor=boundary;side++;
       }

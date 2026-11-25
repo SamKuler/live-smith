@@ -10,7 +10,6 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 import { appendOrderedNoteChild } from './operations.js';
 import { encodeScoreClipboard } from './clipboard-codec.js';
-import { tupletAt } from './rhythm-tuplets.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 
 /** Expand logical events against the same source identities used for edits. */
@@ -116,8 +115,8 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     const root = notes[0]!, key = JSON.stringify([root.view.partId, root.chordLeaderId]);
     let chord = chords.get(key); if (!chord) { chord = `chord-${chords.size + 1}`; chords.set(key, chord); }
     const binding = bound.get(root.view.id);
-    const tuplet = tupletAt([...index.notes.values()], root.view.partId, root.view.voice, new Fraction(root.view.at));
-    const members = tuplet ? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
+    const tuplet = selection.tupletFor(root);
+    const members = tuplet ? tuplet.members ?? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
     const tupletFirst=tuplet?members.find(note=>new Fraction(note.view.at).equals(tuplet.start))!:undefined;
     const tupletLast=tuplet?members.find(note=>new Fraction(note.view.at).add(note.view.duration).equals(tuplet.end))!:undefined;
     const segments = notes.map(note => {

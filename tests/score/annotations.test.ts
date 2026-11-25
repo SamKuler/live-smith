@@ -204,7 +204,7 @@ test('canonical admission upgrades MusicXML declaration and retains processing i
 });
 
 test('rational direction movement preserves inherited following divisions and rejects sounding staff changes', async () => {
-  const initial=score('<attributes><staves>2</staves></attributes><direction id="d"><direction-type><words id="w">move</words></direction-type><staff>1</staff><sound dynamics="70"/><listening><sync type="tempo"/><offset>0.5</offset></listening></direction>'+note('a'));
+  const initial=score('<attributes><staves>2</staves></attributes><direction id="d"><direction-type><words id="w">move</words></direction-type><staff>1<v:label xmlns:v="urn:engraving">upper</v:label></staff><sound dynamics="70"/><listening><sync type="tempo"/><offset>0.5</offset></listening></direction>'+note('a'));
   const xml=initial.xml.replace('</measure></part>','</measure><measure number="2">'+note('b')+'</measure></part>');const editor=await createScoreEditor(importScoreDocument(xml));
   const before=inspectScoreDocument(editor.snapshot()),direction=before.directions[0]!;
   await apply(editor,[{type:'update-direction',directionId:'d',position:{...position('1/3'),staff:1}}]);

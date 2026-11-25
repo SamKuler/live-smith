@@ -10,7 +10,8 @@ import { notationPosition, performancePosition } from './annotation-time.js';
 import { globalControlsAt } from './global-controls.js';
 import { applyInsertGrace, captureInsertGrace } from './insert-measures-grace.js';
 import { decimalText, rational } from './rhythm-time.js';
-import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
+import { attributesAt } from './declaration-edit.js';
+import { rescaleTimedElement, measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild } from './operations.js';
 import { appendElement, child, childElements, childText } from './xml.js';
 import { ScoreError, type ScorePosition, type ScoreStructureEdit } from './types.js';
@@ -116,7 +117,7 @@ export function insertScoreMeasures(document: Document, edit: InsertMeasures, bo
       if(bar&&childText(bar,'bar-style')==='light-heavy'&&!child(bar,'repeat')&&!child(bar,'ending')) last.appendChild(bar);
     }
   }
-  restoreOffsets(document,changes,boundary,duration);
+  restoreOffsets(document,changes,at=>at.compare(boundary)>=0?at.add(duration):at);
   applyInsertGrace(document,graceGroups);
   const voice=edit.voice ?? '1';
   return {boundaryBeat:boundary.toFraction(),durationBeats:duration.toFraction(),endBeat:end.toFraction(),sourceSegments,cursor:{partId:edit.partId,measureIndex:aligned.positions.get(edit.partId)!,offset:'0',voice,staff:edit.staff}};
@@ -162,8 +163,8 @@ function labels(measures: IndexedScoreMeasure[],before: number,count: number): s
   return result;
 }
 
-interface OffsetChange { owner: Element; notation?: Fraction; sound?: Fraction; listening?: Fraction; standalone?: Fraction }
-function captureOffsets(measures: IndexedScoreMeasure[],timeline: MeasureTimeline): OffsetChange[] {
+interface OffsetChange { partId:string; owner: Element; notation?: Fraction; sound?: Fraction; listening?: Fraction; standalone?: Fraction }
+export function captureOffsets(measures: IndexedScoreMeasure[],timeline: MeasureTimeline): OffsetChange[] {
   const changes: OffsetChange[]=[];
   for(const measure of measures)for(const entry of measure.entries) {
     if(entry.node.nodeType!==1)continue;const owner=entry.node as Element;
@@ -171,15 +172,26 @@ function captureOffsets(measures: IndexedScoreMeasure[],timeline: MeasureTimelin
     const base=timeline.start(measure).add(entry.before);
     if(['direction','harmony'].includes(owner.localName!)) {
       const sound=child(owner,'sound'),listening=child(owner,'listening');
-      changes.push({owner,notation:notationPosition(owner,base,entry.divisions),...(sound?{sound:performancePosition(sound,base,entry.divisions,owner)}:{}),...(listening?{listening:performancePosition(listening,base,entry.divisions,owner)}:{})});
-    }else if(['sound','listening'].includes(owner.localName!))changes.push({owner,standalone:performancePosition(owner,base,entry.divisions)});
+      changes.push({partId:measure.partId,owner,notation:notationPosition(owner,base,entry.divisions),...(sound?{sound:performancePosition(sound,base,entry.divisions,owner)}:{}),...(listening?{listening:performancePosition(listening,base,entry.divisions,owner)}:{})});
+    }else if(['sound','listening'].includes(owner.localName!))changes.push({partId:measure.partId,owner,standalone:performancePosition(owner,base,entry.divisions)});
   }
   return changes;
 }
-function restoreOffsets(document: Document,changes: OffsetChange[],boundary: Fraction,duration: Fraction): void {
-  const map=(at:Fraction)=>at.compare(boundary)>=0?at.add(duration):at;
+export function restoreOffsets(document: Document,changes: OffsetChange[],map:(at:Fraction)=>Fraction, relocate=false): void {
+  if(!changes.length)return;
   let index=indexMusicXml(document),timeline=measureTimeline(index);
   let entries=new Map(index.measures.flatMap(measure=>measure.entries.map(entry=>[entry.node,{entry,measure}] as const)));
+  if(relocate)for(const change of changes) {
+    const at=map(change.notation??change.standalone!), old=entries.get(change.owner)!;
+    const destination=timeline.locate(change.partId,at);
+    if(destination.kind!=='measure' || destination.measure===old.measure)continue;
+    const m=destination.measure, next=timeline.measureMap.get(JSON.stringify([m.partId,m.measureIndex+1]));
+    const anchor=attributesAt(m,destination.offset,next);
+    anchor.parentNode!.insertBefore(change.owner,anchor.nextSibling);
+    index=indexMusicXml(document);timeline=measureTimeline(index);
+    entries=new Map(index.measures.flatMap(measure=>measure.entries.map(entry=>[entry.node,{entry,measure}] as const)));
+    rescaleTimedElement(change.owner,old.entry.divisions,entries.get(change.owner)!.entry.divisions);
+  }
   const extra=new Map<IndexedScoreMeasure,Fraction[]>();
   for(const change of changes) {
     const {entry,measure}=entries.get(change.owner)!,base=timeline.start(measure).add(entry.before);

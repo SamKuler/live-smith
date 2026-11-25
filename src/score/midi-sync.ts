@@ -81,11 +81,10 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
       source.startResidual = source.startResidual.add(new Fraction(before.start).sub(after.start).mul(ppq));
       source.endResidual = source.endResidual.add(new Fraction(before.end).sub(after.end).mul(ppq));
     },
-    shiftEndpoints(source,delta,before,after) {
+    shiftEndpoints(source,delta,before,after,controlsMove=true) {
       const ppq=backing.performance.ticksPerQuarterNote,start=roundTick(new Fraction(delta.start).mul(ppq)),end=roundTick(new Fraction(delta.end).mul(ppq));
       source.current={...source.current!,startTick:source.current!.startTick+start,endTick:source.current!.endTick+end};
-      source.structuralStartShift += start;
-      source.structuralEndShift += end;
+      if(controlsMove){source.structuralStartShift += start;source.structuralEndShift += end;}
       source.startResidual=source.startResidual.add(start).add(new Fraction(before.start).sub(after.start).mul(ppq));
       source.endResidual=source.endResidual.add(end).add(new Fraction(before.end).sub(after.end).mul(ppq));
     },

@@ -9,7 +9,7 @@ import { rational } from './rhythm-time.js';
 import { isDeepStrictEqual } from 'node:util';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
-import { parseScoreOwnerEdits } from './commands.js';
+import { parseScoreOwnerEdits, parseScoreInsertion } from './commands.js';
 import { projectNotation } from './project-notation.js';
 import { acceptProjectFeedback, routeProjectEdits, projectedFeedback } from './project-edits.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
@@ -48,7 +48,7 @@ interface Editor<D extends ScoreOwnerDocument> {
   undo(revision: number, work?: ScoreEditorWork): Promise<D>;
   redo(revision: number, work?: ScoreEditorWork): Promise<D>;
   prepareClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, sourceId?: string): ReturnType<typeof prepareScoreClipboard>;
-  cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work?: ScoreEditorWork): Promise<{ document: D } & ScoreEditFeedback>;
+  cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work?: ScoreEditorWork, insertion?:import('./types.js').ScoreInsertion): Promise<{ document: D } & ScoreEditFeedback>;
   pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work?: ScoreEditorWork): Promise<{ document: D } & ScoreEditFeedback>;
 }
 
@@ -223,10 +223,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       const document = leaf(work.sourceId);
       return edit(document, pasteLeafScoreClipboard(document, text, target, lanes), revision, work, true);
     },
-    async cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work: ScoreEditorWork = {}) {
+    async cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work: ScoreEditorWork = {}, insertion?:import('./types.js').ScoreInsertion) {
       assertWorkCurrent(work); current(revision);
       const document = leaf(work.sourceId);
-      return edit(document, cutLeafScoreClipboard(document, noteIds, anchorNoteId), revision, work);
+      return edit(document, cutLeafScoreClipboard(document, noteIds, anchorNoteId, insertion===undefined?undefined:parseScoreInsertion(insertion)), revision, work);
     },
     undo: (revision: number, work: ScoreEditorWork = {}) => restore(history, future, revision, work),
     redo: (revision: number, work: ScoreEditorWork = {}) => restore(future, history, revision, work),

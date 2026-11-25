@@ -37,6 +37,71 @@ export function continuation(source: Element, newId: () => string): Element {
   }
   return note;
 }
+/** Move the authored attack as XML so lyrics, notation IDs and attached engraving survive together. */
+export function migrateAttack(source: Element, destination: Element, ambiguous: () => never): void {
+  for (const name of ['attack', 'dynamics', 'time-only', 'pizzicato']) {
+    if (!source.hasAttribute(name)) continue;
+    const value = source.getAttribute(name)!;
+    if (destination.hasAttribute(name) && destination.getAttribute(name) !== value) ambiguous();
+    destination.setAttribute(name, value);
+  }
+  for (const mark of childElements(source)) {
+    if (mark.namespaceURI !== source.namespaceURI) continue;
+    const name = mark.localName!;
+    if (name === 'lyric') {
+      const verse = mark.getAttribute('number') ?? '1';
+      if (childElements(destination, 'lyric').some((el) => (el.getAttribute('number') ?? '1') === verse))
+        ambiguous();
+    } else if (name === 'notations') {
+      // Tie/tuplet repair owns rhythmic boundaries. A continuation keeps its own string and fret.
+      const structural = source.ownerDocument!.createElementNS(mark.namespaceURI, mark.tagName);
+      for (const member of childElements(mark)) {
+        if (member.namespaceURI !== mark.namespaceURI) continue;
+        if (member.localName === 'tuplet' || member.localName === 'tied') structural.appendChild(member);
+        if (member.localName === 'technical') {
+          const positions = childElements(member).filter(
+            (el) =>
+              el.namespaceURI === member.namespaceURI && (el.localName === 'string' || el.localName === 'fret')
+          );
+          if (positions.length) {
+            const technical = appendElement(structural, 'technical');
+            for (const el of positions) technical.appendChild(el);
+            if (
+              !member.attributes.length &&
+              !Array.from(member.childNodes).some((n) => n.nodeType !== 3 || n.nodeValue?.trim())
+            )
+              mark.removeChild(member);
+          }
+        }
+      }
+      if (structural.firstChild) source.insertBefore(structural, mark);
+      if (
+        !mark.attributes.length &&
+        !Array.from(mark.childNodes).some((n) => n.nodeType !== 3 || n.nodeValue?.trim())
+      )
+        continue;
+    } else {
+      if (
+        !['cue', 'accidental', 'stem', 'notehead', 'notehead-text', 'play', 'listen', 'footnote', 'level'].includes(
+          name
+        )
+      )
+        continue;
+      const prior = child(destination, name);
+      if (prior) {
+        if (
+          prior.attributes.length ||
+          prior.textContent !== mark.textContent ||
+          Array.from(prior.childNodes).some((n) => n.nodeType !== 3)
+        )
+          ambiguous();
+        destination.replaceChild(mark, prior);
+        continue;
+      }
+    }
+    destination.replaceChild(mark, appendOrderedNoteChild(destination, name));
+  }
+}
 export function migrateEnd(source: Element, destination: Element): void {
   if (source === destination) return;
   if (source.hasAttribute('release')) { destination.setAttribute('release', source.getAttribute('release')!); source.removeAttribute('release'); }

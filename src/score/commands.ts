@@ -20,6 +20,14 @@ const duration: Schema = { type: 'object', additionalProperties: false, required
 const position: Schema = { type: 'object', additionalProperties: false, required: ['partId', 'measureIndex', 'offset', 'voice', 'staff'], properties: {
   partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, voice: noteId, staff: { type: 'integer', minimum: 1 },
 } };
+const timeScope: Schema = { enum: ['voice','part','score'] };
+const insertion: Schema = { type:'object', additionalProperties:false, required:['scope'], properties:{scope:timeScope} };
+const validateInsertion = new Validator(insertion);
+export function parseScoreInsertion(value:unknown):import('./types.js').ScoreInsertion {
+  if(!validateInsertion.validate(value).valid)throw new ScoreError('invalid-edit','Choose a valid insertion scope.');
+  return {scope:(value as import('./types.js').ScoreInsertion).scope};
+}
+const noteIds: Schema = { type:'array', minItems:1, maxItems:MAX_SCORE_EDIT_COMMANDS, uniqueItems:true, items:noteId };
 const declarationPosition = { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, staff: { type: ['integer', 'null'], minimum: 1 } } satisfies Record<string, Schema>;
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
@@ -62,9 +70,12 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
     {type:'object',additionalProperties:false,required:['kind','actual','normal'],properties:{kind:{const:'ratio'},actual,normal}},
     {type:'object',additionalProperties:false,required:['kind'],properties:{kind:{const:'dissolve'}}},
   ]} },
-  'set-duration': { noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: noteId }, duration },
+  'insert-time': { position, durationBeats:rational, scope:timeScope },
+  'remove-time': { position, durationBeats:rational, scope:timeScope },
+  'delete-events': { noteIds, insertion },
+  'set-duration': { noteIds, duration, insertion },
   'split-event': { noteId, offset: rational },
-  'insert-event': { position, duration, placement: { enum: ['empty', 'overwrite'] }, content: { oneOf: [
+  'insert-event': { position, duration, insertion, placement: { enum: ['empty', 'overwrite'] }, content: { oneOf: [
     { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'rest' } } },
     { type: 'object', additionalProperties: false, required: ['kind', 'notes'], properties: { kind: { const: 'chord' }, notes: { type: 'array', minItems: 1, maxItems: 128, items: input } } },
   ] } },
@@ -80,7 +91,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
     ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),

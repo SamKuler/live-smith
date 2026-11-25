@@ -1,3 +1,5 @@
+import { parseScoreInsertion } from './commands.js';
+import { transformTargetTime } from './event-transform-plan.js';
 import Fraction from 'fraction.js';
 import { createSourceScoreTransaction } from './source-sync.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
@@ -11,7 +13,8 @@ import { clipboardSourceDocument } from './clipboard-source.js';
 import { applyRhythmEdit } from './rhythm-edit.js';
 import { indexMusicXml } from './index.js';
 import { clipFractionNumber } from './clip-time.js';
-import { roundTick } from './rhythm-time.js';
+import { ratioFor, tupletAt } from './rhythm-tuplets.js';
+import { roundTick, spellDuration } from './rhythm-time.js';
 import { applyMidiPerformanceEditsWithResult, type MidiPerformanceEdit, type MidiPerformanceState } from './midi-performance.js';
 import { ScoreError, type ScoreDocumentV2, type ScoreEventLane, type ScorePasteTarget } from './types.js';
 
@@ -35,7 +38,38 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
     return group.kind==='midi'?createMidiScoreTransaction(group.id,{...group,bindings},document,group.routing==='part'):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
   });
-  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map());
+  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections);
+  const insertion=target.insertion;
+  if(insertion!==undefined) {
+    const {scope}=parseScoreInsertion(insertion),index=indexMusicXml(document),clock=measureTimeline(index);
+    const anchor=transformTargetTime(index,target), segments=fragment.events.flatMap(e=>e.segments);
+    const starts=segments.map(s=>new Fraction(s.at)), ends=segments.map(s=>new Fraction(s.at).add(s.duration));
+    const left=starts.reduce((a,b)=>a.compare(b)<0?a:b), right=ends.reduce((a,b)=>a.compare(b)>0?a:b);
+    const at=anchor.add(left), delta=right.sub(left), mapped=new Set<string>();
+    for(const {to} of mappings){
+      const key=JSON.stringify(scope==='score'?[]:scope==='part'?[to.partId]:[to.partId,to.staff,to.voice]);
+      if(mapped.has(key))continue;
+      mapped.add(key);
+      const where=clock.locate(to.partId,at);
+      if(where.kind!=='measure' && !(where.before && where.start.equals(at)))return fail('Choose a clipboard interval inside the score.');
+      const position={partId:to.partId,staff:to.staff,voice:to.voice,measureIndex:where.kind==='measure'?where.measure.measureIndex:where.before!.measureIndex+1,offset:where.kind==='measure'?where.offset.toFraction():'0'};
+      transaction.mapTime(document,{position,scope,at,delta});
+    }
+    const destinations=new Map(mappings.map(({to})=>[JSON.stringify([to.partId,to.staff,to.voice]),to]));
+    for(const to of destinations.values()){
+      const current=indexMusicXml(document),timeline=measureTimeline(current);
+      const exact=[...current.notes.values()].filter(n=>n.view.partId===to.partId && n.view.staff===to.staff && n.view.voice===to.voice);
+      const intersects=exact.some(n=>n.view.kind!=='rest' && new Fraction(n.view.at).compare(at.add(delta))<0 && new Fraction(n.view.at).add(n.view.duration).compare(at)>0);
+      if(!intersects)continue;
+      const rhythm=tupletAt(exact,to.partId,to.voice,at);
+      for(const piece of spellDuration(new Fraction(0),delta,null,ratioFor(rhythm))){
+        const where=timeline.locate(to.partId,at.add(piece.at));
+        if(where.kind!=='measure')return fail('Choose a clipboard interval inside the score.');
+        transaction.apply(document,{type:'insert-event',placement:'overwrite',insertion:{scope},position:{...to,measureIndex:where.measure.measureIndex,offset:where.offset.toFraction()},duration:{value:piece.value,dots:piece.dots},content:{kind:'rest'}});
+      }
+    }
+    target={partId:target.partId,staff:target.staff,voice:target.voice,sharedAt:anchor.toFraction()};
+  }
   let effect!:ReturnType<typeof applyRhythmEdit>;
   transaction.structure(document,()=>{
     effect=applyRhythmEdit(document,{type:'transform-events',mode:'copy',noteIds:fragment.events.map(event=>event.segments[0]!.id),anchorNoteId:fragment.anchor,target,lanes:transformLanes},id=>eventPeers.get(id),source);
@@ -44,7 +78,10 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
   const reconciled=transaction.finish();
   for(const [i,group]of working.groups.entries()) {
     const backing=reconciled[i]!;group.endpointResiduals=backing.endpointResiduals as typeof group.endpointResiduals;
-    for(const binding of backing.bindings)if(!working.bindings.some(value=>value.noteId===binding.noteId))working.bindings.push({noteId:binding.noteId,source:{groupId:group.id,sourceId:binding.sourceIds[0]!}});
+    if(group.kind==='midi' && 'performance' in backing)group.performance=backing.performance;
+    if(group.kind==='clip' && 'sources' in backing)group.sources=backing.sources;
+    working.bindings=working.bindings.filter(binding=>binding.source.groupId!==group.id);
+    for(const binding of backing.bindings)working.bindings.push({noteId:binding.noteId,source:{groupId:group.id,sourceId:binding.sourceIds[0]!}});
   }
   const after = indexMusicXml(document),clock=measureTimeline(after);
   const eventBySegment = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event] as const)));
@@ -89,6 +126,6 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     const lane = mappings.find(value => value.lane === segment.lane)!;
     return { ...lane.to, start: anchorAt.add(segment.at), end: anchorAt.add(segment.at).add(segment.duration) };
   }));
-  const selection = effect.selection.filter(id => { const note = after.notes.get(id)!.view; return !structural.some(span => note.kind === 'rest' && note.partId === span.partId && note.voice === span.voice && new Fraction(note.at).compare(span.start) >= 0 && new Fraction(note.at).compare(span.end) < 0); });
+  const selection = effect.selection.filter(id => { const note = after.notes.get(id)!.view; return !structural.some(span => note.kind === 'rest' && note.partId === span.partId && note.voice === span.voice && note.staff === span.staff && new Fraction(note.at).compare(span.start) >= 0 && new Fraction(note.at).compare(span.end) < 0); });
   return { selection, ...(effect.cursor ? { cursor: effect.cursor } : {}) };
 }

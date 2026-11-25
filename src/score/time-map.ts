@@ -1,0 +1,421 @@
+import Fraction from 'fraction.js';
+import { randomUUID } from 'node:crypto';
+import type { Document, Element } from '@xmldom/xmldom';
+import { indexMusicXml, contextAt } from './index.js';
+import { markedTuplets } from './rhythm-tuplets.js';
+import { indexScoreTies } from './ties.js';
+import { measureTimeline, measureKey } from './measure-timeline.js';
+import {
+  materializePartTime,
+  connectSplitNote,
+  setSplitDuration,
+  type MeasureSegment,
+} from './measure-structure.js';
+import { extendScore, rewriteMeasure, type PlannedNote } from './rhythm-edit.js';
+import { setPitch, setTab } from './operations.js';
+import { resolveTransformPitch } from './event-transform-pitch.js';
+import {
+  continuation,
+  migrateAttack,
+  migrateEnd,
+  checkDiscardedContent,
+  cloneStructure,
+  appendOrderedNoteChild,
+} from './score-xml-structure.js';
+import { measureDivisions, normalizeMeasureDivisions } from './rhythm-xml.js';
+import { spellDuration } from './rhythm-time.js';
+import { appendElement, child, childElements, childText } from './xml.js';
+import { ScoreError, type ScoreInsertion, type ScorePosition } from './types.js';
+import { uiMessage } from '../i18n/ui-message.js';
+import { attributesAt, placeDeclaration } from './declaration-edit.js';
+import { captureOffsets, restoreOffsets } from './insert-measures.js';
+
+const newId = () => 'ls-note-' + randomUUID();
+export interface TimeChange {
+  at: Fraction;
+  delta: Fraction;
+  position: ScorePosition;
+  scope: ScoreInsertion['scope'];
+}
+export function mappedBeat(change: TimeChange, beat: Fraction, release = false) {
+  if (beat.compare(change.at) < 0 || (release && beat.equals(change.at))) return beat;
+  const moved = beat.add(change.delta);
+  return moved.compare(change.at) < 0 ? change.at : moved;
+}
+const located = (part: string, measure: number, reason: string) =>
+  new ScoreError(
+    'unsupported-musicxml',
+    uiMessage('Part {part}, measure {measure}: {reason}', { part, measure: measure + 1, reason })
+  );
+
+/** Project one physical interval through the existing measure clocks and keep written segment identities. */
+export function mapScoreTime(document: Document, change: TimeChange) {
+  let index = indexMusicXml(document),
+    clock = measureTimeline(index);
+  const end = clock.scoreEnd;
+  if (change.delta.s < 0n && change.at.sub(change.delta).compare(end) > 0)
+    throw new ScoreError('invalid-edit', 'Choose a time interval inside the score.');
+  const parts = index.view.parts.filter((p) => change.scope === 'score' || p.id === change.position.partId);
+  const lane = (part: string, staff: number, voice: string) =>
+    change.scope === 'score' ||
+    (part === change.position.partId &&
+      (change.scope === 'part' || (staff === change.position.staff && voice === change.position.voice)));
+  const measure =
+    clock.measureMap.get(measureKey(change.position.partId, change.position.measureIndex)) ??
+    index.measures.filter((m) => m.partId === change.position.partId).at(-1);
+  if (
+    !measure ||
+    change.position.staff >
+      contextAt(measure, new Fraction(change.position.offset), change.position.staff).staffCount
+  )
+    throw new ScoreError('invalid-edit', 'Choose an existing measure, voice and staff.');
+  const segments: MeasureSegment[] = [];
+  for (const part of parts) segments.push(...materializePartTime(newId, document, part.id, end));
+  index = indexMusicXml(document);
+  clock = measureTimeline(index);
+  const oldNotes = new Set(index.notes.keys());
+  for (const m of index.measures.filter((m) => parts.some((p) => p.id === m.partId)))
+    for (const entry of m.entries) {
+      const at = clock.start(m).add(entry.before);
+      if (
+        entry.node.nodeType === 1 &&
+        entry.node.namespaceURI !== m.element.namespaceURI &&
+        !mappedBeat(change, at).equals(at)
+      )
+        throw located(m.partId, m.measureIndex, 'An imported element has no time or voice ownership.');
+    }
+  const offsets = captureOffsets(index.measures, clock);
+  const moveMark = (owner: Element, partId: string) => {
+    if (change.scope === 'score') return true;
+    if (
+      partId !== change.position.partId ||
+      child(owner, 'sound')?.hasAttribute('tempo') ||
+      owner.hasAttribute('tempo') ||
+      childElements(owner, 'direction-type').some((t) => child(t, 'metronome'))
+    )
+      return false;
+    if (change.scope === 'part') return true;
+    return (
+      childText(owner, 'voice') === change.position.voice &&
+      Number(childText(owner, 'staff') ?? '1') === change.position.staff
+    );
+  };
+  const marks = offsets.filter((m) => moveMark(m.owner, m.partId));
+  const meters =
+    change.scope === 'score'
+      ? index.declarations
+          .filter((d) => d.view.kind === 'time-signature' && !d.view.generated)
+          .flatMap((d) => {
+            const m = clock.measureMap.get(measureKey(d.view.partId, d.view.measureIndex))!,
+              at = clock.start(m).add(d.view.offset);
+            return !at.equals(0) && !mappedBeat(change, at).equals(at)
+              ? [{ partId: m.partId, node: d.element, at: mappedBeat(change, at) }]
+              : [];
+          })
+      : [];
+  let through = change.delta.s > 0n ? change.at.add(change.delta) : change.at;
+  for (const n of index.notes.values())
+    if (lane(n.view.partId, n.view.staff, n.view.voice)) {
+      const e = mappedBeat(change, new Fraction(n.view.at).add(n.view.duration), !n.view.grace);
+      if (e.compare(through) > 0) through = e;
+    }
+  for (const mark of marks)
+    for (const beat of [mark.notation, mark.sound, mark.listening, mark.standalone])
+      if (beat && mappedBeat(change, beat).compare(through) > 0) through = mappedBeat(change, beat);
+  for (const m of meters) if (m.at.compare(through) > 0) through = m.at;
+  if (through.compare(end) > 0)
+    segments.push(
+      ...extendScore(document, change.position.partId, change.position.staff, through, through.sub(end))
+    );
+  index = indexMusicXml(document);
+  const affected = index.measures.filter(
+    (m) => parts.some((p) => p.id === m.partId) && m.start.add(m.span).compare(change.at) >= 0
+  );
+  const common = affected.reduce(
+    (units, m) => units.lcm(measureDivisions(m, [change.at, change.delta])),
+    new Fraction(1)
+  );
+  for (const m of affected) normalizeMeasureDivisions(m, common);
+  index = indexMusicXml(document);
+  const notes = [...index.notes.values()],
+    plans: PlannedNote[] = [],
+    removed = new Set<string>();
+  const touched = new Set<(typeof index.measures)[number]>();
+  const ties = indexScoreTies(notes),
+    interiorRelease = new Set<string>();
+  for (const group of new Set(ties.groups.values())) {
+    const ordered = [...group].sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
+    for (const [i, n] of ordered.slice(0, -1).entries())
+      if (lane(ordered[i + 1]!.view.partId, ordered[i + 1]!.view.staff, ordered[i + 1]!.view.voice))
+        interiorRelease.add(n.view.id);
+  }
+  const tuplets = change.delta.compare(0) < 0 ? markedTuplets(notes) : undefined;
+  const retired = new Set<string>();
+  for (const n of notes) {
+    if (!lane(n.view.partId, n.view.staff, n.view.voice)) continue;
+    const original = index.measures.find(
+      (m) => m.partId === n.view.partId && m.measureIndex === n.view.measureIndex
+    )!;
+    const at = new Fraction(n.view.at),
+      oldEnd = at.add(n.view.duration),
+      start = mappedBeat(change, at),
+      stop = mappedBeat(change, oldEnd, !n.view.grace && !interiorRelease.has(n.view.id));
+    if (!oldNotes.has(n.view.id) && n.view.kind === 'rest') {
+      removed.add(n.view.id);
+      touched.add(original);
+      continue;
+    }
+    if (at.equals(start) && oldEnd.equals(stop)) continue;
+    removed.add(n.view.id);
+    touched.add(original);
+    if (start.equals(stop) && !n.view.grace) {
+      retired.add(n.view.id);
+      continue;
+    }
+    const tm = child(n.element, 'time-modification'),
+      ratio = tm
+        ? new Fraction(childText(tm, 'normal-notes')!).div(childText(tm, 'actual-notes')!)
+        : new Fraction(1);
+    let element = n.element,
+      first = true;
+    for (const m of index.measures.filter(
+      (m) =>
+        m.partId === n.view.partId &&
+        m.start.compare(stop) <= (n.view.grace ? 0 : -1) &&
+        m.start.add(m.span).compare(start) > 0
+    )) {
+      const left = start.compare(m.start) < 0 ? m.start : start,
+        right = stop.compare(m.start.add(m.span)) < 0 ? stop : m.start.add(m.span);
+      const whole = left.equals(start) && right.equals(stop) && right.sub(left).equals(n.view.duration);
+      const beats = right.sub(left),
+        writtenLength = beats.div(ratio);
+      const explicit = (writtenLength.d & (writtenLength.d - 1n)) === 0n && writtenLength.mul(256).divisible(1);
+      const spelling =
+        whole || !explicit
+          ? [{ at: left.sub(m.start), beats }]
+          : spellDuration(new Fraction(0), beats, null, ratio).map((value) => ({
+              ...value,
+              at: left.sub(m.start).add(value.at),
+            }));
+      for (const value of spelling) {
+        if (!first) {
+          const tail = continuation(element, newId);
+          for (const attr of [
+            'time-only',
+            'dynamics',
+            'end-dynamics',
+            'pizzicato',
+            'print-object',
+            'print-spacing',
+          ])
+            if (element.hasAttribute(attr)) tail.setAttribute(attr, element.getAttribute(attr)!);
+          migrateEnd(element, tail);
+          connectSplitNote(element, tail);
+          segments.push({ originalId: n.view.id, noteId: tail.getAttribute('id')! });
+          element = tail;
+        }
+        if (!whole && !('value' in value)) setSplitDuration(element, value.beats, common);
+        const context = contextAt(m, value.at, n.view.staff);
+        if (context.staffCount < n.view.staff)
+          throw located(m.partId, m.measureIndex, 'The destination staff is missing.');
+        if (n.view.pitch && n.view.midiPitch !== undefined && n.transpose !== context.transpose)
+          setPitch(
+            element,
+            resolveTransformPitch({
+              root: {
+                pitch: n.view.pitch,
+                soundingPitch: n.view.midiPitch,
+                transpose: n.transpose,
+                transposeDiatonic: n.transposeDiatonic,
+              },
+              originalPitch: n.view.pitch,
+              rootTarget: context,
+              target: context,
+            }).pitch
+          );
+        if (n.view.tab && n.view.midiPitch !== undefined) {
+          const open = context.tuning?.[n.view.tab.string - 1],
+            fret = open === undefined ? -1 : n.view.midiPitch - open;
+          if (!Number.isSafeInteger(fret) || fret < 0)
+            throw located(m.partId, m.measureIndex, 'The destination tuning cannot play this note on its string.');
+          if (fret !== n.view.tab.fret) setTab(element, n.view.tab.string, fret);
+        }
+        plans.push({
+          element,
+          measure: m,
+          at: m.start.add(value.at),
+          duration: value.beats,
+          voice: n.view.voice,
+          staff: n.view.staff,
+          group: n.chordLeaderId,
+          leader: !n.view.chord,
+          ...('value' in value ? { written: { value: value.value, dots: value.dots } } : {}),
+          ...(first ? { anchor: n.element } : {}),
+        });
+        first = false;
+        touched.add(m);
+      }
+    }
+  }
+  if (change.delta.compare(0) > 0) {
+    // A new slot inside a tuplet inherits its written ratio, including when a boundary moves to the new slot.
+    for (const n of notes.filter(
+      (n) =>
+        lane(n.view.partId, n.view.staff, n.view.voice) &&
+        !n.view.chord &&
+        !n.view.grace &&
+        change.at.equals(n.view.at)
+    )) {
+      const template = child(n.element, 'time-modification');
+      if (!template || childElements(n.element, 'tie').some((t) => t.getAttribute('type') === 'stop')) continue;
+      const ratio = new Fraction(childText(template, 'normal-notes')!).div(childText(template, 'actual-notes')!);
+      let root: Element | undefined;
+      for (const m of index.measures.filter(
+        (m) =>
+          m.partId === n.view.partId &&
+          m.start.compare(change.at.add(change.delta)) < 0 &&
+          m.start.add(m.span).compare(change.at) > 0
+      )) {
+        const start = m.start.compare(change.at) > 0 ? m.start : change.at,
+          end =
+            m.start.add(m.span).compare(change.at.add(change.delta)) < 0
+              ? m.start.add(m.span)
+              : change.at.add(change.delta);
+        for (const value of spellDuration(new Fraction(0), end.sub(start), null, ratio)) {
+          const rest = document.createElementNS(n.element.namespaceURI, n.element.tagName);
+          rest.setAttribute('id', newId());
+          appendElement(rest, 'rest');
+          rest.appendChild(cloneStructure(template));
+          root ??= rest;
+          plans.push({
+            element: rest,
+            measure: m,
+            at: start.add(value.at),
+            duration: value.beats,
+            written: { value: value.value, dots: value.dots },
+            voice: n.view.voice,
+            staff: n.view.staff,
+            group: rest.getAttribute('id')!,
+            leader: true,
+          });
+          touched.add(m);
+        }
+      }
+      if (root)
+        for (const mark of childElements(n.element, 'notations')
+          .flatMap((el) => childElements(el, 'tuplet'))
+          .filter((t) => t.getAttribute('type') === 'start'))
+          (child(root, 'notations') ?? appendOrderedNoteChild(root, 'notations')).appendChild(mark);
+    }
+  }
+  for (const group of new Set(ties.groups.values())) {
+    if (!group.some((n) => retired.has(n.view.id))) continue;
+    const ordered = [...group].sort((a, b) => new Fraction(a.view.at).compare(b.view.at)),
+      kept = ordered.filter((n) => !retired.has(n.view.id));
+    if (!kept.length) continue;
+    for (const [edge, type] of [
+      [0, 'stop'],
+      [-1, 'start'],
+    ] as const) {
+      const old = ordered.at(edge)!,
+        surviving = kept.at(edge)!;
+      if (old === surviving) continue;
+      const lastPiece =
+        edge === -1
+          ? plans
+              .filter(
+                (p) =>
+                  p.anchor === surviving.element ||
+                  segments.some(
+                    (s) => s.originalId === surviving.view.id && s.noteId === p.element.getAttribute('id')
+                  )
+              )
+              .at(-1)?.element
+          : undefined;
+      const element = lastPiece ?? surviving.element;
+      if (edge === -1) migrateEnd(old.element, element);
+      else
+        migrateAttack(old.element, element, () => {
+          throw located(
+            old.view.partId,
+            old.view.measureIndex,
+            'The surviving attack already has a different marking at this position.'
+          );
+        });
+      const tieNodes = [
+        ...childElements(element, 'tie'),
+        ...childElements(element, 'notations').flatMap((e) => childElements(e, 'tied')),
+      ];
+      for (const mark of tieNodes.filter((t) => t.getAttribute('type') === type))
+        mark.parentNode!.removeChild(mark);
+    }
+  }
+  for (const group of tuplets?.values() ?? []) {
+    const members = group.notes.filter((n) => !retired.has(n.view.id));
+    if (!members.length || members.length === group.notes.length) continue;
+    for (const [edge, mark] of [
+      [0, group.start],
+      [-1, group.stop],
+    ] as const) {
+      const original = group.notes.at(edge)!,
+        remaining = members.at(edge)!;
+      if (!mark || !retired.has(original.view.id)) continue;
+      const last = edge === -1 ? segments.filter((s) => s.originalId === remaining.view.id).at(-1) : undefined;
+      const carrier = last
+        ? plans.find((p) => p.element.getAttribute('id') === last.noteId)!.element
+        : remaining.element;
+      (child(carrier, 'notations') ?? appendOrderedNoteChild(carrier, 'notations')).appendChild(mark);
+    }
+  }
+  for (const id of retired) {
+    const n = index.notes.get(id)!;
+    try {
+      checkDiscardedContent(n.element);
+    } catch {
+      throw located(n.view.partId, n.view.measureIndex, 'Imported note data would be removed.');
+    }
+  }
+  // Include the other heads if only some durations of an existing chord were clipped.
+  const groups = new Set(notes.filter((n) => removed.has(n.view.id)).map((n) => n.chordLeaderId));
+  for (const n of notes)
+    if (groups.has(n.chordLeaderId) && !removed.has(n.view.id)) {
+      const m = index.measures.find((m) => m.partId === n.view.partId && m.measureIndex === n.view.measureIndex)!;
+      plans.push({
+        element: n.element,
+        measure: m,
+        at: new Fraction(n.view.at),
+        duration: new Fraction(n.view.duration),
+        voice: n.view.voice,
+        staff: n.view.staff,
+        group: n.chordLeaderId,
+        leader: !n.view.chord,
+        anchor: n.element,
+      });
+      removed.add(n.view.id);
+      touched.add(m);
+    }
+  for (const m of [...touched].sort((a, b) => a.measureIndex - b.measureIndex))
+    rewriteMeasure(
+      m,
+      plans.filter((p) => p.measure === m),
+      removed,
+      common,
+      notes
+    );
+  restoreOffsets(document, marks, (beat) => mappedBeat(change, beat), true);
+  for (const meter of meters) {
+    const current = indexMusicXml(document),
+      dest = measureTimeline(current).locate(meter.partId, meter.at);
+    if (dest.kind !== 'measure')
+      throw located(meter.partId, measure.measureIndex, 'The meter needs a concrete measure.');
+    placeDeclaration(
+      attributesAt(
+        dest.measure,
+        dest.offset,
+        current.measures.find((m) => m.partId === meter.partId && m.measureIndex === dest.measure.measureIndex + 1)
+      ),
+      meter.node
+    );
+  }
+  return segments;
+}

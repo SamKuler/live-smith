@@ -1,3 +1,4 @@
+import { parseScoreInsertion } from '../../score/commands.js';
 import { capturedOccurrencePlayback } from '../../score/occurrence-playback.js';
 import { createHash } from 'node:crypto';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
@@ -52,7 +53,9 @@ function record(value: unknown, keys: string[]): Record<string, unknown> {
 }
 function clipboardTarget(value: unknown, laneValues: unknown) {
   const shared=!!value&&typeof value==='object'&&Object.hasOwn(value,'sharedAt');
-  const target = record(value, ['partId', ...(shared?['sharedAt']:['measureIndex','offset']), 'voice', 'staff']);
+  const hasInsertion=!!value&&typeof value==='object'&&Object.hasOwn(value,'insertion');
+  const target = record(value, [...(hasInsertion?['insertion']:[]),'partId', ...(shared?['sharedAt']:['measureIndex','offset']), 'voice', 'staff']);
+  if(hasInsertion)parseScoreInsertion(target.insertion);
   if (typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || (shared ? typeof target.sharedAt!=='string' : typeof target.offset !== 'string' || !Number.isSafeInteger(target.measureIndex) || (target.measureIndex as number) < 0) || !Number.isSafeInteger(target.staff) || (target.staff as number) < 1) throw invalid();
   if (laneValues !== undefined) {
     if (!Array.isArray(laneValues)) throw invalid();
@@ -295,10 +298,10 @@ export async function createScoreWindowState(options: {
             return;
           }
           case 'clipboard_prepare': case 'clipboard_cut': {
-            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...viewField]); selected(input);
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...(method==='clipboard_cut' && !!params && typeof params==='object' && Object.hasOwn(params,'insertion')?['insertion']:[]), ...viewField]); selected(input);
             if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
             if (method === 'clipboard_prepare') { clipboard = { text: editor.prepareClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work.sourceId).text }; return; }
-            const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work);
+            const result = await editor.cutClipboard(input.noteIds, input.anchorNoteId, input.expectedRevision as number, work, input.insertion===undefined?undefined:parseScoreInsertion(input.insertion));
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await saveEdits(); return;
           }

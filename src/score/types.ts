@@ -97,7 +97,9 @@ export interface ScorePosition { partId: string; measureIndex: number; offset: s
 export interface ScoreEventLane { partId: string; voice: string; staff: number }
 export interface ScoreEventLaneMapping { from: ScoreEventLane; to: ScoreEventLane & { instrumentId?: string } }
 export type ScoreTransformTarget = { partId: string } & ({ measureIndex: number; offset: string } | { sharedAt: string });
-export type ScorePasteTarget = ScoreTransformTarget & { voice: string; staff: number };
+export interface ScoreInsertion { scope: 'voice' | 'part' | 'score' }
+export type ScoreIntervalEdit = ({ type:'insert-time' } | { type:'remove-time' }) & { position:ScorePosition; durationBeats:string; scope:ScoreInsertion['scope'] };
+export type ScorePasteTarget = ScoreTransformTarget & { voice: string; staff: number; insertion?: ScoreInsertion };
 export interface ScoreEventTransform {
   type: 'transform-events'; mode: 'move' | 'copy'; noteIds: string[]; anchorNoteId: string;
   target: ScoreTransformTarget;
@@ -118,10 +120,11 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'ratio'; actual: number; normal: number }
   | { kind:'dissolve' } };
 export type ScoreEdit = ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
-  | ScoreEventTransform
+  | ScoreEventTransform | ScoreIntervalEdit
+  | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
-  | { type: 'set-duration'; noteIds: string[]; duration: WrittenDuration }
-  | { type: 'insert-event'; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
+  | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }
+  | { type: 'insert-event'; insertion?: ScoreInsertion; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }

@@ -14,7 +14,11 @@ export function childElements(parent: Node, name?: string): Element[] {
   return result;
 }
 export const child = (parent: Node, name: string): Element | undefined => childElements(parent, name)[0];
-export const childText = (parent: Node, name: string): string | undefined => child(parent, name)?.textContent ?? undefined;
+/** Read the simple content of a MusicXML field without absorbing nested extension payload. */
+export function childText(parent: Node, name: string): string | undefined {
+  const element = child(parent, name);
+  return element ? directText(element) : undefined;
+}
 
 export function appendElement(parent: Element, name: string, text?: string): Element {
   const element = parent.ownerDocument!.createElementNS(parent.namespaceURI, parent.prefix ? `${parent.prefix}:${name}` : name);

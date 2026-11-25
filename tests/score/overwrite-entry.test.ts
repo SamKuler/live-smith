@@ -53,6 +53,63 @@ const held = (id: string, pitch = 'C', marks = '', chord = false) =>
   marks +
   '</note>';
 
+test('overwriting a middle beam slot with a chord keeps the beam on its rhythmic carrier', async () => {
+  const eighth = (pitch: string, beam: string, staff: number) =>
+    `<note id="${pitch}"><pitch><step>${pitch}</step><octave>4</octave></pitch><duration>1</duration><voice>upper</voice><type>eighth</type><staff>${staff}</staff><beam number="1" color="#665544">${beam}</beam></note>`;
+  const original = score(
+    '<attributes><divisions>2</divisions><staves>2</staves></attributes>' +
+      eighth('C', 'begin', 1) +
+      eighth('D', 'continue', 1) +
+      eighth('E', 'end', 1) +
+      '<backup><duration>3</duration></backup>' +
+      eighth('G', 'begin', 2) +
+      eighth('A', 'continue', 2) +
+      eighth('B', 'end', 2)
+  );
+  const editor = await createScoreEditor(original);
+  const entry = insert(
+    { ...position, offset: '1/2' },
+    {
+      kind: 'chord',
+      notes: [
+        { kind: 'pitched', pitch: { step: 'F', octave: 4 } },
+        { kind: 'pitched', pitch: { step: 'A', octave: 4 } },
+      ],
+    }
+  );
+  const { document } = await editor.apply([{ ...entry, duration: { value: 'eighth', dots: 0 } }], 0);
+  const xml = parseMusicXml(document.xml);
+  assert.deepEqual(
+    inspectScoreDocument(document)
+      .notes.filter((n) => n.pitch && n.staff === 1)
+      .map((n) => [
+        n.pitch!.step,
+        n.at,
+        n.chord,
+        xml.getElementById(n.id)!.getElementsByTagName('beam')[0]?.textContent,
+      ]),
+    [
+      ['C', '0', false, 'begin'],
+      ['F', '1/2', false, 'continue'],
+      ['A', '1/2', true, undefined],
+      ['E', '1', false, 'end'],
+    ]
+  );
+  assert.deepEqual(
+    ['C', 'E'].map((id) => xml.getElementById(id)!.getElementsByTagName('beam')[0]!.getAttribute('color')),
+    ['#665544', '#665544']
+  );
+  assert.deepEqual(
+    inspectScoreDocument(document)
+      .notes.filter((n) => n.pitch && n.staff === 2)
+      .map((n) => [n.id, n.at, xml.getElementById(n.id)!.getElementsByTagName('beam').length]),
+    [
+      ['G', '0', 0],
+      ['B', '1', 0],
+    ]
+  );
+});
+
 test('entry overwrites one named voice, retaining held chord members, attack metadata and other voices in one undo step', async () => {
   const original = score(
     held('c', 'C', '<lyric><text>stay</text></lyric><x:detail>private</x:detail>') +

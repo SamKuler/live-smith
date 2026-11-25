@@ -1,3 +1,4 @@
+import { parseScoreInsertion } from './commands.js';
 import { transformTargetTime } from './event-transform-plan.js';
 import { parseScoreClipboard } from './clipboard-validation.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
@@ -13,6 +14,7 @@ export function inspectScoreClipboard(document: ScoreDocument, text: string, tar
   const fail = (): never => { throw new ScoreError('invalid-edit', 'Choose a valid clipboard destination.'); };
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment), xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
   if (!target || typeof target.partId !== 'string' || typeof target.voice !== 'string' || !target.voice.trim() || !Number.isSafeInteger(target.staff) || target.staff < 1 || !index.view.parts.some(part => part.id === target.partId)) return fail();
+  if(target.insertion!==undefined)parseScoreInsertion(target.insertion);
   try { transformTargetTime(index,target); } catch { return fail(); }
   if (lanes !== undefined && !Array.isArray(lanes)) return fail();
   const mappings = new Map<string, ClipboardLaneMapping['to']>();

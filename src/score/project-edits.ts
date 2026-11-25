@@ -43,7 +43,7 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
       offset: offset.add(origin.window?.offset ?? 0).toFraction() };
   }
   switch (edit.type) {
-    case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
+    case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-time-signature':
@@ -318,6 +318,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     if (command.type === 'set-pitch') pitchRequests.push({ operation, node: primary });
   }
   for (const [order, edit] of edits.entries()) {
+    if ('insertion' in edit && edit.insertion) throw new ScoreError('invalid-edit','Open the score source to edit its timeline.');
     if (edit.type === 'set-duration') duration(edit, order);
     else route(edit, order);
   }

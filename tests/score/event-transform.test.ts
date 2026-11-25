@@ -18,6 +18,51 @@ const score = (measures: string[]) => importScoreDocument(`<score-partwise versi
 const transform = (mode: 'move' | 'copy', noteIds: string[], anchorNoteId: string, measureIndex: number, offset = '0'): ScoreEventTransform => ({ type: 'transform-events', mode, noteIds, anchorNoteId, target: { partId: 'P1', measureIndex, offset } });
 const pitched = (s: ScoreDocument) => inspectScoreDocument(s).notes.filter(n => n.kind === 'pitched');
 
+for (const order of ['chronological', 'staff blocks', 'parallel beams'] as const)
+  test(`copying a cross-staff beam preserves its three members in ${order} order`, async () => {
+    const beamed = (pitch: string, staff: number, mark: string) =>
+      note(
+        pitch,
+        0.5,
+        `<type>eighth</type><staff>${staff}</staff><beam number="1" color="#445566">${mark}</beam>`,
+        pitch
+      );
+    const c = beamed('C', 1, 'begin'),
+      d = beamed('D', 2, 'continue'),
+      e = beamed('E', 1, 'end');
+    const back = '<backup><duration>6</duration></backup>';
+    const bars = {
+      chronological: c + d + e,
+      'staff blocks':
+        c + '<forward><duration>6</duration></forward>' + e + '<backup><duration>12</duration></backup>' + d,
+      'parallel beams': c + back + beamed('F', 3, 'begin') + d + back + beamed('A', 3, 'end') + e,
+    };
+    const initial = score([attributes + '<attributes><staves>3</staves></attributes>' + bars[order], rest('target')]);
+    const editor = await createScoreEditor(initial);
+    const { document, selection } = await editor.apply([transform('copy', ['C', 'D', 'E'], 'C', 1)], 0);
+    const xml = parseMusicXml(document.xml);
+    assert.deepEqual(
+      pitched(document)
+        .filter((n) => selection.includes(n.id))
+        .sort((a, b) => a.midiPitch! - b.midiPitch!)
+        .map((n) => {
+          const beam = child(xml.getElementById(n.id)!, 'beam');
+          return [n.pitch!.step, n.at, n.staff, beam?.textContent, beam?.getAttribute('color')];
+        }),
+      [
+        ['C', '3/2', 1, 'begin', '#445566'],
+        ['D', '2', 2, 'continue', '#445566'],
+        ['E', '5/2', 1, 'end', '#445566'],
+      ]
+    );
+    if (order === 'parallel beams') {
+      assert.deepEqual(
+        ['F', 'A'].map((id) => child(xml.getElementById(id)!, 'beam')?.textContent),
+        ['begin', 'end']
+      );
+    }
+  });
+
 test('moving a complete sustain from its clicked continuation retains original nodes and relative annotation anchors', async () => {
   const initial = score([
     attributes + rest('lead', 3) + note('root', 1, '<tie type="start"/><notations><tied type="start"/></notations><lyric id="ly"><text>La</text></lyric>'),

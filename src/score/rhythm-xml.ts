@@ -25,6 +25,10 @@ function timeFields(element: Element, units: Fraction): TimeField[] {
   }
   walk(element); return fields;
 }
+export function rescaleTimedElement(element:Element,from:Fraction,to:Fraction):void {
+  if(from.equals(to))return;
+  for(const field of timeFields(element,from))field.write(decimalText(field.value.mul(to)));
+}
 function gcd(a: bigint, b: bigint): bigint { while (b) { const next = a % b; a = b; b = next; } return a; }
 export function measureDivisions(measure: IndexedScoreMeasure, extra: readonly Fraction[]): Fraction {
   const fields = measure.entries.flatMap(entry => entry.node.nodeType === 1 && entry.node.namespaceURI === measure.element.namespaceURI ? timeFields(entry.node as Element, entry.divisions) : []);

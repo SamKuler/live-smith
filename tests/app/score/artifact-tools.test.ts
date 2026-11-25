@@ -461,3 +461,13 @@ test('model declaration pages return exact editable identities and preserve prio
   assert.deepEqual(current.declarations,[{id,kind:'key-signature',partId:'P',measureIndex:0,staff:null,offset:'2/3',value:{fifths:2,mode:'minor'}}]);
   assert.deepEqual(JSON.parse((await h.inspect(original,'declarations',{limit:1})).content).declarations,page.declarations);
 });
+
+test('model-authored insert mode shifts the saved score through the same revision command',async t=>{
+  const h=await setup(t);
+  const xml='<score-partwise><part-list><score-part id="P"><part-name>Lead</part-name></score-part></part-list><part id="P"><measure number="1"><note id="lead"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>';
+  const saved=await h.save({label:'Lead',xml});
+  const revised=await h.save({revisionOf:saved.artifacts![0]!.id,expectedRevision:0,edits:[{type:'insert-event',position:{partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1},insertion:{scope:'voice'},duration:{value:'quarter',dots:0},content:{kind:'rest'}}]});
+  assert.equal(revised.failed,undefined,revised.content);
+  const artifact=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,revised.artifacts![0]!.id);
+  assert.equal(inspectScoreDocument(artifact.document).notes.find(note=>note.id==='lead')!.at,'1');
+});
