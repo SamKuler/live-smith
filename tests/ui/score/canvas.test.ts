@@ -1645,3 +1645,35 @@ test('later explicit clefs and their repeated glyphs do not edit the initial dec
   assert.deepEqual(h.selections, [{ declarationIds: [clefs[0]!.id] }, { declarationIds: [clefs.at(-1)!.id] }]);
   assert.deepEqual(h.clefs, []);
 });
+
+test('nested bracket glyphs dispatch the selected canonical group independently',async t=>{
+  const h=harness(t);
+  const editor=await createScoreEditor(createScoreDocument({title:'Groups',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const position={partId:'P',measureIndex:0,offset:'0',voice:'1',staff:1};
+  const outer=(await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0)).tupletSelection!;
+  const inner=(await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1)).tupletSelection!;
+  await h.canvas.update(editor.snapshot(),[],{});
+  for(const id of [outer,inner]){
+    const bracket=h.canvas.element.querySelector<SVGElement>(`[data-tuplet-id="${id}"]`);
+    assert.ok(bracket, 'engraved bracket '+(id===inner?'inner':'outer'));
+    bracket.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+    assert.deepEqual(h.selections.at(-1),{tupletId:id});
+  }
+});
+
+test('pointer fallback previews and commits the nested subdivision between engraved onsets',async t=>{
+  const h=entryFixture(t),editor=await createScoreEditor(createScoreDocument({title:'Tuplet grid',parts:[{id:'P',name:'Part',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
+  const start={partId:'P',staff:1,voice:'1',measureIndex:0,offset:'0'},position={...start,offset:'2/5'};
+  await editor.apply([{type:'create-tuplet',position:start,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0);
+  await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1);
+  await editor.apply([{type:'insert-event',position,duration:{value:'eighth',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'D',octave:4}}]}}],2);
+  h.controls.snap='1/4';await h.update(editor.snapshot());
+  const bar=h.engine().GraphicSheet.MeasureList[0]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const xAt=(beat:number)=>bar.staffEntries.find(e=>Math.abs(e.relInMeasureTimestamp.RealValue*4-beat)<1e-6)!.PositionAndShape.AbsolutePosition.x*10;
+  const left=xAt(2/5),right=xAt(2/3),x=(left+right)/2,y=bar.getVFStave().getYForLine(4);
+  assert.ok(right-left>15);
+  h.fire('pointermove',bar.getSVGGElement(),x,y);
+  const ghost=h.preview()?.querySelector('ellipse');assert.ok(ghost);
+  assert.ok(Math.abs(Number(ghost.getAttribute('cx'))-x)<.1);
+  h.fire('click',bar.getSVGGElement(),x,y);assert.equal(h.hits.at(-1)?.offset,'8/15');
+});

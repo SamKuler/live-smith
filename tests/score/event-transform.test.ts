@@ -440,3 +440,151 @@ test('cross-document rhythm copy retains a complete tuplet and its structural re
   assert.equal(notes.filter(n => n.view.kind === 'rest').length, 1);
   assert.equal(notes.flatMap(n => Array.from(n.element.getElementsByTagName('tuplet'))).length, 2);
 });
+
+test('copying a complete triplet reuses target brackets while its tied release occupies ordinary time', async () => {
+  const attack = tupleNote('c', 'stop').replace('<voice>', '<tie type="start"/><voice>').replace('</notations>', '<tied type="start"/></notations>');
+  const release = note('tail', 1, '<type>quarter</type><notations><tied type="stop"/></notations>').replace('<voice>', '<tie type="stop"/><voice>');
+  const source = attributes + tupleNote('a', 'start') + tupleNote('b') + attack + release + rest('source-end', 2);
+  const targetTriplet = ['ta','tb','tc'].map((id, i) =>
+    rest(id, 1/3).replace('</note>', '<type>eighth</type>' + tm +
+      (i === 0 ? '<notations><tuplet type="start" id="target-bracket"/></notations>' :
+       i === 2 ? '<notations><tuplet type="stop" id="target-end"/></notations>' : '') + '</note>')
+  ).join('');
+  const command = transform('copy', ['a','b','c'], 'a', 1);
+  const initial = score([source, targetTriplet + rest('open-tail', 1) + rest('after', 2)]);
+  const editor = await createScoreEditor(initial);
+  const result = await editor.apply([command], 0);
+  const xml = parseMusicXml(result.document.xml);
+  const originals = pitched(initial), beforeXml = parseMusicXml(initial.xml);
+  for (const id of ['a','c']) {
+    const before = beforeXml.getElementById(id)!.getElementsByTagName('tuplet')[0]!;
+    const after = xml.getElementById(id)!.getElementsByTagName('tuplet')[0]!;
+    assert.equal(after.toString(), before.toString());
+  }
+  assert.deepEqual(pitched(result.document).filter(n => n.measureIndex === 0), originals);
+  const copied = pitched(result.document).filter(n => n.measureIndex === 1);
+  assert.deepEqual(copied.map(n => [n.at,n.duration]), [['4','1/3'],['13/3','1/3'],['14/3','1/3'],['5','1']]);
+  assert.ok(copied.every(n => !originals.some(original => original.id === n.id)));
+  assert.deepEqual(copied.map(n => {
+    const element = xml.getElementById(n.id)!;
+    return [element.getElementsByTagName('tuplet')[0]?.getAttribute('id'), child(element,'tie')?.getAttribute('type'),
+      element.getElementsByTagName('tied')[0]?.getAttribute('type'), !!child(element,'time-modification')];
+  }), [['target-bracket',undefined,undefined,true],[undefined,undefined,undefined,true],['target-end','start','start',true],[undefined,'stop','stop',false]]);
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+
+  const occupied = score([source, targetTriplet + note('already-sounding',1,'<type>quarter</type>','E') + rest('after',2)]);
+  const blocked = await createScoreEditor(occupied);
+  await assert.rejects(blocked.apply([command],0), /overlaps another event/);
+  assert.deepEqual(blocked.snapshot(),occupied);
+  assert.equal(blocked.canUndo,false);
+
+  const extraBracket = rest('extra',1).replace('</note>', '<type>quarter</type>' + tm + '<notations><tuplet type="start"/><tuplet type="stop"/></notations></note>');
+  const wrongRhythm = score([source, targetTriplet + extraBracket + rest('after',2)]);
+  const incompatible = await createScoreEditor(wrongRhythm);
+  await assert.rejects(incompatible.apply([command],0), /compatible destination group/);
+  assert.deepEqual(incompatible.snapshot(),wrongRhythm);
+});
+
+for (const operation of ['transform', 'clipboard'] as const) {
+  test(`${operation} preserves each bracket of a sustain crossing adjacent tuplets`, async () => {
+    const { indexMusicXml } = await import('../../src/score/index.js');
+    const { markedTuplets } = await import('../../src/score/rhythm-tuplets.js');
+    const duplet = '<time-modification><actual-notes>2</actual-notes><normal-notes>3</normal-notes><normal-type>quarter</normal-type></time-modification>';
+    const bracket = (type: string, id = '') => `<tuplet type="${type}"${id ? ` id="${id}"` : ''}/>`;
+    const sourceAttack = tupleNote('c', 'stop').replace('<voice>', '<tie type="start"/><voice>').replace('</notations>', '<tied type="start"/></notations>');
+    const sourceRelease = note('release', 1.5, '<type>quarter</type>' + duplet + '<notations>' + bracket('start') + '<tied type="stop"/></notations>')
+      .replace('<voice>', '<tie type="stop"/><voice>');
+    const source = attributes + tupleNote('a','start') + tupleNote('b') + sourceAttack + sourceRelease +
+      note('other', 1.5, '<type>quarter</type>' + duplet + '<notations>' + bracket('stop') + '</notations>', 'E');
+    const targetSlot = (id: string, beats: number, value: string, ratio: string, mark = '') =>
+      rest(id, beats).replace('</note>', `<type>${value}</type>${ratio}${mark && `<notations>${mark}</notations>`}</note>`);
+    const firstGroup = targetSlot('ta', 1/3, 'eighth', tm, bracket('start','triplet-start')) +
+      targetSlot('tb', 1/3, 'eighth', tm) + targetSlot('tc', 1/3, 'eighth', tm, bracket('stop','triplet-stop'));
+    const secondGroup = targetSlot('td', 1.5, 'quarter', duplet, bracket('start','duplet-start')) +
+      targetSlot('te', 1.5, 'quarter', duplet, bracket('stop','duplet-stop'));
+    const apply = (editor: Awaited<ReturnType<typeof createScoreEditor>>) => operation === 'transform'
+      ? editor.apply([transform('copy', ['a','b','c'], 'a', 1)], 0)
+      : editor.pasteClipboard(editor.prepareClipboard(['a','b','c'], 'a', 0).text,
+          { partId: 'P1', measureIndex: 1, offset: '0', staff: 1, voice: '1' }, undefined, 0);
+    const missing = score([source, firstGroup + rest('ordinary',3)]), blocked = await createScoreEditor(missing);
+    await assert.rejects(apply(blocked), /compatible destination/);
+    assert.deepEqual(blocked.snapshot(), missing);
+    assert.equal(blocked.canUndo, false);
+
+    const initial = score([source, firstGroup + secondGroup]), editor = await createScoreEditor(initial);
+    const { document, selection } = await apply(editor);
+    const index = indexMusicXml(parseMusicXml(document.xml));
+    const groups = markedTuplets(index.notes.values());
+    const sourceGroups = markedTuplets(indexMusicXml(parseMusicXml(initial.xml)).notes.values());
+    assert.deepEqual([...groups.keys()].sort(), [...sourceGroups.keys()].sort());
+    const written = [...index.notes.values()].filter(n => selection.includes(n.view.id));
+    const attack = written.find(n => n.view.at === '14/3')!, release = written.find(n => n.view.at === '5')!;
+    assert.deepEqual(written.map(n => [n.view.at,n.view.duration]), [['4','1/3'],['13/3','1/3'],['14/3','1/3'],['5','3/2']]);
+    for (const [n, id, stop, tie] of [[attack,'triplet-start','triplet-stop','start'],[release,'duplet-start','duplet-stop','stop']] as const) {
+      const group = groups.get(id)!;
+      assert.ok(group.view.noteIds.includes(n.view.id));
+      assert.equal(group.stop?.getAttribute('id'), stop);
+      assert.ok(group.view.canReshape);
+      assert.equal(child(n.element,'tie')?.getAttribute('type'),tie);
+      assert.equal(n.element.getElementsByTagName('tied')[0]?.getAttribute('type'),tie);
+    }
+    assert.deepEqual(pitched(document).filter(n => n.measureIndex === 0), pitched(initial));
+    assert.equal((await editor.undo(1)).xml, initial.xml);
+
+    const empty = score([source, rest('empty')]), blank = await createScoreEditor(empty);
+    const all = ['a','b','c','other'];
+    const complete = operation === 'transform'
+      ? await blank.apply([transform('copy', all, 'a', 1)], 0)
+      : await blank.pasteClipboard(blank.prepareClipboard(all, 'a', 0).text,
+          { partId: 'P1', measureIndex: 1, offset: '0', staff: 1, voice: '1' }, undefined, 0);
+    const completeIndex = indexMusicXml(parseMusicXml(complete.document.xml));
+    const placed = [...markedTuplets(completeIndex.notes.values()).values()].filter(g => g.notes[0]!.view.measureIndex === 1);
+    assert.deepEqual(placed.map(g => [g.view.actual,g.view.normal,g.view.canReshape,g.notes.map(n => n.view.at)]),
+      [[3,2,true,['4','13/3','14/3']],[2,3,true,['5','13/2']]]);
+    assert.equal((await blank.undo(1)).xml, empty.xml);
+  });
+}
+
+for (const identity of ['assigned start','my-authored-stop','ls-tuplet-77','legacy copied start'] as const) {
+  test(`clipboard tuplet boundary identity for ${identity}`, async () => {
+    const authoredStop = identity === 'my-authored-stop' || identity === 'ls-tuplet-77';
+    const ending = authoredStop ? tupleNote('c','stop').replace('<tuplet ', `<tuplet id="${identity}" `) : tupleNote('c','stop');
+    const source = attributes + tupleNote('a','start') + tupleNote('b') + ending + rest('source-rest',3);
+    const group = rest('target',1).replace('</note>', `<type>quarter</type><dot/>${tm}<notations><tuplet id="target-start" type="start"/><tuplet id="target-stop" type="stop"/></notations></note>`);
+    const initial = score([source, group + rest('after',3)]), editor = await createScoreEditor(initial);
+    const ids = ['a','b','c'], target = { partId:'P1', measureIndex:1, offset:'0', staff:1, voice:'1' };
+    let text = editor.prepareClipboard(ids,'a',0).text;
+    if (identity === 'legacy copied start') {
+      const { decodeScoreClipboard, encodeScoreClipboard } = await import('../../src/score/clipboard-codec.js');
+      const { DOMParser } = await import('@xmldom/xmldom');
+      const old = decodeScoreClipboard(text).value as import('../../src/score/clipboard-fragment.js').ScoreClipboardFragment;
+      const first = old.events[0]!.segments[0]!, xml = new DOMParser().parseFromString(first.xml,'application/xml');
+      xml.getElementsByTagName('tuplet')[0]!.setAttribute('id','ls-copy-1b8d3a78-8c2b-4297-80d9-8fd8233e33a3');
+      first.xml = xml.documentElement!.toString();
+      text = encodeScoreClipboard(old).text;
+      const blank = score([attributes + rest('blank')]), empty = await createScoreEditor(blank);
+      const pasting = await empty.pasteClipboard(text,{...target,measureIndex:0},undefined,0);
+      assert.deepEqual(pitched(pasting.document).map(n => [n.at,n.duration]), [['0','1/3'],['1/3','1/3'],['2/3','1/3']]);
+      const placed = parseMusicXml(pasting.document.xml);
+      assert.deepEqual(Array.from(placed.getElementsByTagName('tuplet'),mark => mark.getAttribute('type')),['start','stop']);
+      assert.equal((await empty.undo(1)).xml,blank.xml);
+    }
+    if (identity === 'assigned start') {
+      const result = await editor.pasteClipboard(text,target,undefined,0);
+      const copied = pitched(result.document).filter(n => result.selection.includes(n.id));
+      const xml = parseMusicXml(result.document.xml);
+      assert.deepEqual(copied.map(n => [n.at,n.duration,xml.getElementById(n.id)!.getElementsByTagName('tuplet')[0]?.getAttribute('id')]),
+        [['4','1/3','target-start'],['13/3','1/3',undefined],['14/3','1/3','target-stop']]);
+      assert.equal((await editor.undo(1)).xml,initial.xml);
+    } else {
+      await assert.rejects(editor.pasteClipboard(text,target,undefined,0), /boundary markings/u);
+      assert.deepEqual(editor.snapshot(),initial);
+      assert.equal(editor.canUndo,false);
+      if (authoredStop) {
+        await assert.rejects(editor.apply([transform('copy',ids,'a',1)],0), /boundary markings/u);
+        assert.deepEqual(editor.snapshot(),initial);
+        assert.equal(editor.canUndo,false);
+      }
+    }
+  });
+}

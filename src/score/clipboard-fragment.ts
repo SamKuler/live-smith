@@ -2,6 +2,7 @@ import Fraction from 'fraction.js';
 import { measureTimeline } from './measure-timeline.js';
 import { XMLSerializer, type Element } from '@xmldom/xmldom';
 import { prepareTransformXml } from './event-transform-xml.js';
+import { assignedTupletStartId } from './rhythm-tuplets.js';
 import { resolveTransformSelection } from './event-transform-plan.js';
 import { indexMusicXml } from './index.js';
 import { scorePerformanceView } from './performance-groups.js';
@@ -33,6 +34,11 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
   const clock=measureTimeline(index);
   const sharedAt=(note:typeof selection.anchor)=>clock.at(clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
   const prepared = prepareTransformXml(xml, index, selection.selected, 'copy');
+  // Keep admission-assigned starts recognizable while the fragment is a temporary source document.
+  for (const [original,copy] of prepared.elementCopies) {
+    const id = assignedTupletStartId(original);
+    if (id) copy.setAttribute('id',id);
+  }
   const serializer = new XMLSerializer();
   const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
   const parts: { id: string; name: string; instruments: string[]; players: string[] }[] = [];
@@ -115,15 +121,15 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     const root = notes[0]!, key = JSON.stringify([root.view.partId, root.chordLeaderId]);
     let chord = chords.get(key); if (!chord) { chord = `chord-${chords.size + 1}`; chords.set(key, chord); }
     const binding = bound.get(root.view.id);
-    const tuplet = selection.tupletFor(root);
-    const members = tuplet ? tuplet.members ?? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
+    const tuplet = selection.tuplets.get(root.view.id);
+    const members = tuplet ? tuplet.members ?? [...index.notes.values()].filter(note => note.view.partId === root.view.partId && note.view.voice === root.view.voice && note.view.staff===root.view.staff && !note.view.grace && new Fraction(note.view.at).compare(tuplet.start) >= 0 && new Fraction(note.view.at).add(note.view.duration).compare(tuplet.end) <= 0) : [];
     const tupletFirst=tuplet?members.find(note=>new Fraction(note.view.at).equals(tuplet.start))!:undefined;
     const tupletLast=tuplet?members.find(note=>new Fraction(note.view.at).add(note.view.duration).equals(tuplet.end))!:undefined;
     const segments = notes.map(note => {
       const clone = prepared.noteCopies.get(note.view.id)!;
       return { id: clone.getAttribute('id')!, lane: lane(note.view.partId, note.view.voice, note.view.staff), at: sharedAt(note).sub(anchor).toFraction(), duration: new Fraction(note.view.duration).toFraction(), divisions: note.divisions, xml: serializer.serializeToString(clone), context: { transpose: note.transpose, ...(note.transposeDiatonic !== undefined ? { transposeDiatonic: note.transposeDiatonic } : {}), ...(note.clef !== undefined ? { clef: note.clef } : {}), ...(note.tuning ? { tuning: note.tuning.map(value => value ?? null) } : {}) } };
     });
-    return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { start: sharedAt(tupletFirst!).sub(anchor).toFraction(), end: sharedAt(tupletLast!).add(tupletLast!.view.duration).sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
+    return { id: `event-${i + 1}`, kind: root.view.kind, chord, structural: root.view.kind === 'rest' && !noteIds.includes(root.view.id), segments, ...(tuplet ? { tuplet: { ...(tupletFirst ? {staff:tupletFirst.view.staff} : {}), start: sharedAt(tupletFirst!).sub(anchor).toFraction(), end: sharedAt(tupletLast!).add(tupletLast!.view.duration).sub(anchor).toFraction(), complete: members.every(note => selection.selected.has(note.view.id)), template: serializer.serializeToString(tuplet.template) } } : {}), ...(binding ? { source: sourceFor(binding.groupId, binding.sourceId) } : {}) };
   });
   // Replace source track identities with fragment-local route identities.
   for (const group of groups) if (group.kind === 'midi') group.routes.forEach((route, i) => {

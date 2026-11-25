@@ -1,5 +1,5 @@
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
-import { markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
+import { markedTuplets, tupletEntryGrid, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import { createTupletProperties } from './tuplet-properties.js';
 import { formatUiMessage, isUiMessage } from '../../../i18n/ui-message.js';
 import { measureTimeline } from '../../../score/measure-timeline.js';
@@ -300,6 +300,7 @@ export function createScoreWorkspace(options: {
   properties.append(symbolPicker);
   const notePropertyNodes = [selectedLabel, pitchGroup, durationGroup, apply, insertRest, position];
   let ties = indexScoreTies(indexed.notes.values()), tuplets = markedTuplets(indexed.notes.values());
+  let entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values());
   let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
   let propertiesKey: string | undefined;
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
@@ -378,11 +379,14 @@ export function createScoreWorkspace(options: {
     const note = selectedNotes()[0] ?? index.notes[0];
     return note ? notePosition(indexed, note) : firstWritablePosition(indexed);
   }
-  function selectedTuplet() {
-    if (selection.kind==='tuplet') return tuplets.get(selection.id)?.view;
-    if (selection.kind!=='notes' || !selection.ids.size) return undefined;
-    const ids=selection.ids, groups=[...tuplets.values()].filter(group=>[...ids].every(id=>group.view.noteIds.includes(id)));
-    return groups.length===1 ? groups[0]!.view : undefined;
+  function selectedTuplets():ScoreTupletGroup[] {
+    if(selection.kind==='tuplet') {
+      const group=tuplets.get(selection.id);
+      return group?[group.view]:[];
+    }
+    if(selection.kind!=='notes' || !selection.ids.size)return [];
+    const ids=[...selection.ids];
+    return [...tuplets.values()].map(group=>group.view).filter(group=>ids.every(id=>group.noteIds.includes(id))).sort((a,b)=>b.depth-a.depth);
   }
   function editingView(snapshot: ScoreWorkspaceState, sourceId = snapshot.sourceId) {
     if (!snapshot.sources) return 'leaf';
@@ -478,7 +482,7 @@ export function createScoreWorkspace(options: {
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
-    editTuplet.hidden = !selectedTuplet(); editTuplet.disabled = busy || readOnly || !!historyPending;
+    editTuplet.hidden = !selectedTuplets().length; editTuplet.disabled = busy || readOnly || !!historyPending;
     createTuplet.disabled = busy || readOnly || !!historyPending || !inputPosition();
     for (const control of tupletDraft?.element.querySelectorAll('input,select,button') ?? []) (control as HTMLInputElement).disabled = busy || readOnly;
     insertMeasuresButton.disabled = busy || readOnly || !!historyPending || !insertPosition();
@@ -1128,7 +1132,7 @@ export function createScoreWorkspace(options: {
       const awaitingResult = activeOperation && !replaced && next.document.revision === activeOperation.revision + 1;
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
     }
-    if (viewChanged || next.document.xml !== state.document.xml) { indexed = indexScoreView(next.document, editingView(next) === 'project'); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); }
+    if (viewChanged || next.document.xml !== state.document.xml) { indexed = indexScoreView(next.document, editingView(next) === 'project'); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values()); }
     if (advanced || replaced) { arrangement.hidden = true; closeTuplet(); closeClef(); }
     state = next;
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
@@ -1272,7 +1276,9 @@ export function createScoreWorkspace(options: {
     if (!first || !last || !current) return;
     const step = new Fraction(entryControls()?.snap ?? '1'), end = last.start.add(last.span);
     const at = cursor.measureIndex === current.measureIndex ? current.start.add(cursor.offset) : end;
-    let next = key === 'Home' ? first.start : key === 'End' ? end : at.add(step.mul(key === 'ArrowRight' ? 1 : -1));
+    const forward=key==='ArrowRight';
+    const grid=entryGrid(cursor.partId,cursor.staff,cursor.voice,at,step,forward?'right':'left');
+    let next = key === 'Home' ? first.start : key === 'End' ? end : forward ? grid?.later??at.add(step) : grid?.earlier??at.sub(step);
     if (next.compare(first.start) < 0) next = first.start;
     if (next.compare(end) > 0) next = end;
     const measure = measures.find(measure => next.compare(measure.start) >= 0 && next.compare(measure.start.add(measure.span)) < 0) ?? last;
@@ -1553,7 +1559,7 @@ export function createScoreWorkspace(options: {
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
   insertMeasuresButton.addEventListener('click', openInsert);
-  function openTuplet(group?: ScoreTupletGroup) {
+  function openTuplet(group?: ScoreTupletGroup, choices:ScoreTupletGroup[]=group?[group]:[]) {
     const target=inputPosition(); if ((!target && !group) || busy || readOnly) return;
     const unit=group?.unit ?? (entering ? chosenDuration() : undefined) ?? {value:'eighth',dots:0} as const;
     closeContextDrafts(); entering=false; entryIntent++; inputs.length=0;
@@ -1568,11 +1574,13 @@ export function createScoreWorkspace(options: {
         noteValue.value=value.unit.value; dots.value=String(value.unit.dots); toggleEntry(true); canvas.element.focus({preventScroll:true});
       }
     },() => { closeTuplet(); render(); canvas.element.focus({preventScroll:true}); },
-    group && {bracket:group.bracket,canReshape:group.canReshape,edit:changeTuplet});
+    group && {bracket:group.bracket,canReshape:group.canReshape,edit:changeTuplet,choices:choices.map(g=>({id:g.id,
+      label:t('Level {level} · {ratio}',{level:String(g.depth+1),ratio:`${g.actual}:${g.normal}`})})),selected:group.id,
+      choose:id=>openTuplet(tuplets.get(id)?.view,choices)});
     propertyRow.append(tupletDraft.element); render(); tupletDraft.focus();
   }
   createTuplet.addEventListener('click', () => openTuplet());
-  editTuplet.addEventListener('click', () => { const group=selectedTuplet(); if (group) openTuplet(group); });
+  editTuplet.addEventListener('click', () => { const groups=selectedTuplets(); if (groups.length) openTuplet(groups[0],groups); });
   function selectedOccurrence() { return owner.occurrences?.find(item => item.id === occurrence.value); }
   function updateWindowSummary() {
     const item = selectedOccurrence();

@@ -390,7 +390,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const source = inputs.get(sourceId)!, measure = source.clock.measureMap.get(JSON.stringify([position.partId, position.measureIndex]))!;
     const start = measure.start.add(rational(position.offset));
     const notes = [...source.notes.values()];
-    const { end } = overwrite ? overwriteRhythm(source.index,position,start,duration) : entryRhythm(notes, position.partId, position.voice, start, duration);
+    const { end } = overwrite ? overwriteRhythm(source.index,position,start,duration) : entryRhythm(notes, position.partId, position.voice, start, duration,position.staff);
     const sustains = new Set(notes.filter(({view}) => view.partId === position.partId && view.voice === position.voice && !view.grace &&
       new Fraction(view.at).compare(end) < 0 && new Fraction(view.at).add(view.duration).compare(start) > 0).map(n => source.sustains.get(n.view.id)!));
     return { start, end, sustains };

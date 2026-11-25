@@ -2232,3 +2232,24 @@ test('pointer entry captures only the visible input mode and refreshes once for 
   assert.equal(mode.value, 'pitched');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=fret]')!.closest('label')!.hidden, true);
 });
+
+test('nested note selection edits either bracket and keyboard and pointer input share its subdivisions',async t=>{
+  const editor=await createScoreEditor(blankScore()), position={partId:'P1',voice:'1',staff:1,measureIndex:0,offset:'0'};
+  const outer=(await editor.apply([{type:'create-tuplet',position,actual:5,normal:4,unit:{value:'eighth',dots:0}}],0)).tupletSelection!;
+  const inner=(await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:{value:'16th',dots:0}}],1)).tupletSelection!;
+  const h=await harness(t,editor.snapshot(),editor);
+  await h.view.whenIdle(); await h.clickNote(inspectScoreDocument(editor.snapshot()).notes[0]!.id);
+  h.control('Edit tuplet…').click();
+  const choose=h.view.element.querySelector<HTMLSelectElement>('[name=tuplet-group]')!;
+  assert.equal(choose.value,inner);
+  choose.value=outer; choose.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  h.control('Hide tuplet bracket').click();await h.view.whenIdle();
+  assert.equal(parseMusicXml(editor.snapshot().xml).getElementById(outer)?.getAttribute('bracket'),'no');
+  assert.equal(parseMusicXml(editor.snapshot().xml).getElementById(inner)?.getAttribute('bracket'),'yes');
+  await enter(h);change(h,'note-value','16th');
+  await h.key('ArrowRight'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value,'17/15');
+  await h.key('ArrowLeft'); await h.key('c'); await h.key('d');
+  h.interactions().entry!.commit({...position,offset:'4/15',kind:'pitched',pitch:{step:'E',octave:4}});
+  await h.view.whenIdle();
+  assert.deepEqual(inspectScoreDocument(editor.snapshot()).notes.filter(n=>n.kind==='pitched').map(n=>[n.at,n.duration]),[['0','2/15'],['2/15','2/15'],['4/15','2/15']]);
+});

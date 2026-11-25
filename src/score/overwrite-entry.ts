@@ -51,7 +51,7 @@ export function overwriteRhythm(
     for (const pair of atStart) deleteSpan(scratch, pair);
     timing = indexMusicXml(scratch);
   }
-  const { end } = entryRhythm([...timing.notes.values()], position.partId, position.voice, start, duration);
+  const { end } = entryRhythm([...timing.notes.values()], position.partId, position.voice, start, duration,position.staff);
   const tremolos = paired.filter((pair) =>
     pair.endpoints.some((endpoint) => {
       const note = index.notes.get(endpoint.noteId!)!;

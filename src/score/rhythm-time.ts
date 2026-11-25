@@ -10,6 +10,10 @@ export function durationBeats(duration: WrittenDuration): Fraction {
   if (index < 0 || !Number.isInteger(duration.dots) || duration.dots < 0 || duration.dots > 3) throw new ScoreError('invalid-edit', 'Choose a note value and zero to three dots.');
   return new Fraction(32).div(2 ** index).mul(new Fraction(2).sub(new Fraction(1).div(2 ** duration.dots)));
 }
+/** Smallest undotted written value is a 1024th, or 1/256 of a quarter-note beat. */
+export function onWrittenGrid(beats: Fraction): boolean {
+  return beats.mul(256).divisible(1);
+}
 export function decimalText(value: Fraction): string {
   let denominator = value.d, places = 0;
   for (const factor of [2n, 5n]) { let count = 0; while (denominator % factor === 0n) { denominator /= factor; count++; } places = Math.max(places, count); }

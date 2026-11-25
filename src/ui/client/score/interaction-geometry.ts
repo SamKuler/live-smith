@@ -87,16 +87,26 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
     const origin = place.kind === 'measure' ? source.timeline.start(place.measure) : place.before ? source.timeline.start(place.before) : place.start;
     return interval.start.sub(origin).div(snap).ceil().mul(snap).add(origin).sub(interval.start);
   }
-  function nearestGridOffset(row: Row, x: number, snap: Fraction, includeEnd: boolean, first = firstGridOffset(row, snap)) {
-    const points = anchors(row);
-    if (points.length < 2) return;
-    const duration = span(row), count = duration.sub(first).div(snap);
-    const last = includeEnd ? count.floor() : count.ceil().sub(1);
-    if (last.compare(0) < 0) return;
+  function timeAtX(row: Row,x:number) {
+    const points=anchors(row);if(points.length<2)return;
     const after = points.findIndex(point => point.x >= x);
     const next = after < 0 ? points.length - 1 : Math.max(1, after);
     const left = points[next - 1]!, right = points[next]!;
-    const time = left.time.add(right.time.sub(left.time).mul((x - left.x) / (right.x - left.x)));
+    return left.time.add(right.time.sub(left.time).mul((x - left.x) / (right.x - left.x)));
+  }
+  function nearestGridOffset(row: Row, x: number, snap: Fraction, includeEnd: boolean, first = firstGridOffset(row, snap), entry?: { voice: string; origin: Fraction }) {
+    const time=timeAtX(row,x);if(!time)return;
+    const duration=span(row);
+    if(entry){
+      const grid=source.entryGrid(row.partId,row.staff,entry.voice,time.add(entry.origin),snap,'nearest');
+      if(grid){
+        const choices=[grid.earlier,grid.later].map(at=>at.sub(entry.origin)).filter(offset=>offset.compare(0)>=0 && offset.compare(duration)<0)
+          .map(offset=>({offset,x:xAt(row,offset)!})).sort((a,b)=>Math.abs(a.x-x)-Math.abs(b.x-x));
+        if(choices.length)return choices[0];
+      }
+    }
+    const count=duration.sub(first).div(snap),last=includeEnd?count.floor():count.ceil().sub(1);
+    if(last.compare(0)<0)return;
     const before = time.sub(first).div(snap).floor();
     const constrain = (index: Fraction) => index.compare(0) < 0 ? new Fraction(0) : index.compare(last) > 0 ? last : index;
     const earlier = first.add(constrain(before).mul(snap)), later = first.add(constrain(before.add(1)).mul(snap));
@@ -236,7 +246,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const fromStart = interval.start.sub(source.timeline.start(owner.measure));
       const first = fromStart.div(snap).ceil().mul(snap).sub(fromStart);
       const voice = controls.voiceAt({ partId: row.partId, staff: row.staff, measureIndex: owner.measure.measureIndex });
-      const best = closestEntryAnchor(row, p.x, voice) ?? nearestGridOffset(row, p.x, snap, false, first);
+      const best = closestEntryAnchor(row, p.x, voice) ?? nearestGridOffset(row, p.x, snap, false, first,{voice,origin:owner.measure.start.add(fromStart)});
       if (!best) continue;
       const offset = fromStart.add(best.offset), context = contextAt(owner.measure, offset, row.staff);
       if (row.staff > context.staffCount) continue;

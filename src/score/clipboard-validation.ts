@@ -3,11 +3,13 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import Fraction from 'fraction.js';
 import { decodeScoreClipboard } from './clipboard-codec.js';
 import type { ScoreClipboardFragment } from './clipboard-fragment.js';
-import { decimalText, rational } from './rhythm-time.js';
+import { decimalText, durationBeats, rational } from './rhythm-time.js';
+import { clipboardSourceDocument } from './clipboard-source.js';
+import { memberTuplets, timeModificationRatio } from './rhythm-tuplets.js';
 import { indexMusicXml } from './index.js';
-import { parseMusicXml, child, childText } from './xml.js';
+import { parseMusicXml, child, childElements, childText } from './xml.js';
 import { assertCompleteSourceTies, tiePitchIdentity } from './ties.js';
-import { ScoreError } from './types.js';
+import { NOTE_VALUES, type NoteValue, ScoreError } from './types.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 128 } as const;
 const xml = { type: 'string', minLength: 1, maxLength: 32 * 1024 * 1024 } as const;
@@ -17,7 +19,7 @@ const object = (properties: Record<string, Schema>, required = Object.keys(prope
 const list = (items: Schema, minItems = 0): Schema => ({ type: 'array', minItems, maxItems: 4096, items });
 const context = object({ transpose: number, transposeDiatonic: number, clef: string, tuning: list({ anyOf: [{ type: 'number' }, { type: 'null' }] }) }, ['transpose']);
 const segment = object({ id: string, lane: string, at: fraction, duration: fraction, divisions: fraction, xml, context });
-const tuplet = object({ start: fraction, end: fraction, complete: { type: 'boolean' }, template: xml });
+const tuplet = object({ start: fraction, end: fraction, complete: { type: 'boolean' }, template: xml, staff:{type:'integer',minimum:1,maximum:128} },['start','end','complete','template']);
 const event = object({ id: string, kind: { enum: ['pitched', 'unpitched', 'rest'] }, chord: string, structural: { type: 'boolean' }, segments: list(segment, 1), tuplet, source: object({ group: string, note: string }) }, ['id', 'kind', 'chord', 'structural', 'segments']);
 const midiNote = object({ id: string, velocity: { type: 'integer', minimum: 1, maximum: 127 }, releaseVelocity: { type: 'integer', minimum: 0, maximum: 127 }, off: { enum: ['note-off', 'note-on-zero'] }, startResidualTicks: fraction, endResidualTicks: fraction, route: string });
 const clipNote = object({ id: string, velocity: number, releaseVelocity: number, muted: { type: 'boolean' }, probability: number, velocityDeviation: number, startResidualBeats: fraction, endResidualBeats: fraction }, ['id', 'startResidualBeats', 'endResidualBeats']);
@@ -64,7 +66,8 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       if (group.notes.some(note => !routes.has(note.route))) invalid();
     }
   }
-  const tuplets = new Map<string, { start: Fraction; end: Fraction; complete: boolean; ratio: string; intervals: { start: Fraction; end: Fraction }[] }>();
+  type FragmentTuplet = { start:Fraction; end:Fraction; complete:boolean; brackets:number; ratios:Set<string>; members:string[]; intervals:{start:Fraction;end:Fraction}[] };
+  const tuplets = new Map<string,FragmentTuplet>();
   const usedSources = new Set<string>(), segmentIds: string[] = [], xmlIds = new Set<string>(), serializer = new XMLSerializer();
   const walk = (node: Element): Element[] => [node, ...Array.from(node.childNodes).filter(value => value.nodeType === 1).flatMap(value => walk(value as Element))];
   for (const event of fragment.events) {
@@ -75,17 +78,19 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       if (usedSources.has(key)) invalid(); usedSources.add(key);
     }
     let previous: Fraction | undefined, identity: string | undefined;
-    let group: { start: Fraction; end: Fraction; complete: boolean; ratio: string; intervals: { start: Fraction; end: Fraction }[] } | undefined;
+    let group:FragmentTuplet|undefined;
+    let eventRatio:string|undefined;
     if (event.tuplet) {
       const start = rational(event.tuplet.start), end = rational(event.tuplet.end), template = element(event.tuplet.template, 'time-modification');
       const actual = Number(childText(template, 'actual-notes')), normal = Number(childText(template, 'normal-notes'));
       if (!Number.isSafeInteger(actual) || actual < 1 || !Number.isSafeInteger(normal) || normal < 1 || start.compare(end) >= 0 || start.abs().compare(100000) > 0 || end.abs().compare(100000) > 0) invalid();
       const first = event.segments[0]!, lane = lanes.get(first.lane)!;
       if (rational(first.at).compare(start) < 0 || rational(first.at).compare(end) >= 0) invalid();
-      const key = JSON.stringify([lane.part, lane.voice, start.toFraction(), end.toFraction()]), ratio = `${actual}/${normal}`;
+      const key = JSON.stringify([lane.part, event.tuplet.staff, lane.voice, start.toFraction(), end.toFraction()]), ratio = `${actual}/${normal}`;
       group = tuplets.get(key);
-      if (!group) { group = { start, end, complete: event.tuplet.complete, ratio, intervals: [] }; tuplets.set(key, group); }
-      else if (group.complete !== event.tuplet.complete || group.ratio !== ratio) invalid();
+      if (!group) { group = { start, end, complete: event.tuplet.complete, brackets:0, ratios:new Set(), members:[], intervals: [] }; tuplets.set(key, group); }
+      else if (group.complete !== event.tuplet.complete) invalid();
+      eventRatio=ratio;
     }
     if (event.structural && !event.tuplet?.complete) invalid();
     const tieNotes: ReturnType<typeof indexMusicXml>['notes'] extends Map<string, infer T> ? T[] : never = [];
@@ -120,7 +125,18 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       }
       if (group && at.compare(group.end) < 0) {
         const modification = child(node, 'time-modification');
-        if (!modification || `${Number(childText(modification, 'actual-notes'))}/${Number(childText(modification, 'normal-notes'))}` !== group.ratio) invalid();
+        if(!modification) return invalid();
+        const counts=`${Number(childText(modification,'actual-notes'))}/${Number(childText(modification,'normal-notes'))}`;
+        if(segment===event.segments[0] && eventRatio!==counts)invalid();
+        group.brackets+=childElements(node,'notations').flatMap(c=>childElements(c,'tuplet')).filter(m=>m.getAttribute('type')==='start').length;
+        const soundingRatio = timeModificationRatio(modification);
+        if (!group.complete && event.segments.length > 1) {
+          const written = childText(node, 'type') as NoteValue | undefined, dots = childElements(node, 'dot').length;
+          if (written && NOTE_VALUES.includes(written) && dots <= 3 &&
+              !durationBeats({ value: written, dots }).mul(soundingRatio).equals(duration)) invalid();
+        }
+        group.ratios.add(soundingRatio.toFraction());
+        group.members.push(segment.id);
         group.intervals.push({ start: at.compare(group.start) < 0 ? group.start : at, end: at.add(duration).compare(group.end) > 0 ? group.end : at.add(duration) });
       }
       tieNotes.push(indexed!);
@@ -129,15 +145,28 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
     if (event.kind !== 'rest') assertCompleteSourceTies(tieNotes);
     if (event.kind === 'rest' && event.segments.length !== 1) invalid();
   }
-  for (const group of tuplets.values()) if (group.complete) {
-    let cursor = group.start;
-    for (const interval of group.intervals.sort((a, b) => a.start.compare(b.start))) {
-      if (interval.start.compare(cursor) > 0) invalid();
-      if (interval.end.compare(cursor) > 0) cursor = interval.end;
-    }
-    if (!cursor.equals(group.end)) invalid();
-  }
   if (segmentIds.length > 4096) invalid();
+  const verifyMembers = [...tuplets.values()].filter(group => {
+    if (!group.complete) return false;
+    if (group.ratios.size > 1 || group.brackets > 1) return true;
+    let through = group.start;
+    for (const interval of group.intervals.sort((a,b) => a.start.compare(b.start))) {
+      if (interval.start.compare(through) > 0) break;
+      if (interval.end.compare(through) > 0) through = interval.end;
+    }
+    return !through.equals(group.end);
+  });
+  if (verifyMembers.length) {
+    const source = clipboardSourceDocument(fragment), ownerOf = memberTuplets([...source.index.notes.values()],undefined,'outer');
+    for (const expected of verifyMembers) {
+      // A complete bracket can start or end on a continuation of an event attacking in another bracket.
+      let owner;
+      try { owner = ownerOf(source.index.notes.get(expected.members[0]!)!); } catch { return invalid(); }
+      if (!owner || !owner.start.equals(expected.start.add(source.shift)) || !owner.end.equals(expected.end.add(source.shift)) ||
+          (owner.group ? !owner.group.view.canReshape : expected.ratios.size > 1 || expected.brackets > 1) ||
+          expected.members.some(id => !owner.members?.some(note => note.view.id === id))) invalid();
+    }
+  }
   unique(segmentIds);
   const all = new Set(segmentIds);
   if (!all.has(fragment.anchor) || !fragment.events.some(event => !event.structural && event.segments.some(segment => segment.id === fragment.anchor && rational(segment.at).equals(0)))) invalid();

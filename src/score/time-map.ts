@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, contextAt } from './index.js';
-import { markedTuplets } from './rhythm-tuplets.js';
+import { markedTuplets, timeModificationRatio, writeGroupCounts } from './rhythm-tuplets.js';
 import { indexScoreTies } from './ties.js';
 import { measureTimeline, measureKey } from './measure-timeline.js';
 import {
@@ -23,7 +23,7 @@ import {
   appendOrderedNoteChild,
 } from './score-xml-structure.js';
 import { measureDivisions, normalizeMeasureDivisions } from './rhythm-xml.js';
-import { spellDuration } from './rhythm-time.js';
+import { onWrittenGrid, spellDuration } from './rhythm-time.js';
 import { appendElement, child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreInsertion, type ScorePosition } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -149,7 +149,20 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       if (lane(ordered[i + 1]!.view.partId, ordered[i + 1]!.view.staff, ordered[i + 1]!.view.voice))
         interiorRelease.add(n.view.id);
   }
-  const tuplets = change.delta.compare(0) < 0 ? markedTuplets(notes) : undefined;
+  const tuplets = markedTuplets(notes);
+  const removing = change.delta.compare(0) < 0;
+  const cutEnd = change.at.sub(change.delta);
+  for (const group of tuplets.values()) {
+    const { canReshape, unit, actual, normal } = group.view;
+    if (!canReshape || !unit) continue;
+    // A moving bracket retains its original local notation when its observed span changes.
+    const changesSpan = group.notes.some(({ view }) => {
+      if (!lane(view.partId, view.staff, view.voice)) return false;
+      const start = new Fraction(view.at), end = start.add(view.duration);
+      return end.compare(change.at) > 0 && (removing ? start.compare(cutEnd) < 0 : start.compare(change.at) <= 0);
+    });
+    if (changesSpan) writeGroupCounts(group.start, actual, normal, unit);
+  }
   const retired = new Set<string>();
   for (const n of notes) {
     if (!lane(n.view.partId, n.view.staff, n.view.voice)) continue;
@@ -173,9 +186,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       continue;
     }
     const tm = child(n.element, 'time-modification'),
-      ratio = tm
-        ? new Fraction(childText(tm, 'normal-notes')!).div(childText(tm, 'actual-notes')!)
-        : new Fraction(1);
+      ratio = timeModificationRatio(tm);
     let element = n.element,
       first = true;
     for (const m of index.measures.filter(
@@ -189,7 +200,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       const whole = left.equals(start) && right.equals(stop) && right.sub(left).equals(n.view.duration);
       const beats = right.sub(left),
         writtenLength = beats.div(ratio);
-      const explicit = (writtenLength.d & (writtenLength.d - 1n)) === 0n && writtenLength.mul(256).divisible(1);
+      const explicit = onWrittenGrid(writtenLength);
       const spelling =
         whole || !explicit
           ? [{ at: left.sub(m.start), beats }]
@@ -268,7 +279,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
     )) {
       const template = child(n.element, 'time-modification');
       if (!template || childElements(n.element, 'tie').some((t) => t.getAttribute('type') === 'stop')) continue;
-      const ratio = new Fraction(childText(template, 'normal-notes')!).div(childText(template, 'actual-notes')!);
+      const ratio = timeModificationRatio(template);
       let root: Element | undefined;
       for (const m of index.measures.filter(
         (m) =>
@@ -350,7 +361,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
         mark.parentNode!.removeChild(mark);
     }
   }
-  for (const group of tuplets?.values() ?? []) {
+  for (const group of tuplets.values()) {
     const members = group.notes.filter((n) => !retired.has(n.view.id));
     if (!members.length || members.length === group.notes.length) continue;
     for (const [edge, mark] of [

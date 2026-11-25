@@ -2,7 +2,8 @@ import Fraction from 'fraction.js';
 import { contextAt, type indexMusicXml } from '../../../score/index.js';
 import { durationBeats } from '../../../score/rhythm-time.js';
 import { requireTiedNotes, type ScoreTieIndex } from '../../../score/ties.js';
-import { child, childText } from '../../../score/xml.js';
+import { timeModificationRatio } from '../../../score/rhythm-tuplets.js';
+import { child } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration } from '../../../score/types.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
@@ -71,7 +72,7 @@ export function selectionDuration(index: ScoreTieIndex, notes: readonly ScoreNot
       const chain = requireTiedNotes(index, note.id);
       const values = chain.map(entry => {
         const modification = child(entry.element, 'time-modification');
-        return { beats: new Fraction(entry.view.duration), ratio: modification ? new Fraction(childText(modification, 'normal-notes')!).div(childText(modification, 'actual-notes')!) : new Fraction(1) };
+        return { beats: new Fraction(entry.view.duration), ratio: timeModificationRatio(modification) };
       });
       if (values.some(value => !value.ratio.equals(values[0]!.ratio))) return undefined;
       const beats = values.reduce((sum, value) => sum.add(value.beats), new Fraction(0)).div(values[0]!.ratio);

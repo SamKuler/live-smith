@@ -122,12 +122,12 @@ test('TAB uses the same exact group cursor and keeps explicit string and fret', 
   ]);
 });
 
-test('ordinary entry fills an existing group, but creation refuses to duplicate or replace its brackets', async () => {
+test('ordinary entry fills an existing group while a coincident or crossing bracket rolls back', async () => {
   const editor=await createScoreEditor(blank());
   const group=await editor.apply([{type:'create-tuplet',position,actual:3,normal:2,unit:eighth}],0);
   const before=editor.snapshot();
-  for (const [actual,normal,unit] of [[3,2,eighth],[5,4,{value:'16th',dots:0}]] as const)
-    await assert.rejects(editor.apply([{type:'create-tuplet',position,actual,normal,unit}],1),/outside the existing tuplet/);
+  for (const [actual,normal,unit] of [[5,3,eighth],[5,4,eighth]] as const)
+    await assert.rejects(editor.apply([{type:'create-tuplet',position,actual,normal,unit}],1),/within its parent bracket/);
   assert.deepEqual(editor.snapshot(),before);
   assert.equal(Array.from(parseMusicXml(before.xml).getElementsByTagName('tuplet')).filter(mark=>mark.getAttribute('type')==='start').length,1);
   const filled=await editor.apply([{type:'insert-event',position:group.cursor!,duration:eighth,

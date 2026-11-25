@@ -79,8 +79,12 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
   }
   const index = indexMusicXml(document), tuplets = new Map<string, RhythmTuplet>();
   for (const event of fragment.events) if (event.tuplet) {
-    const value = { start: rational(event.tuplet.start).add(shift), end: rational(event.tuplet.end).add(shift), complete: event.tuplet.complete, template: importElement(event.tuplet.template) };
-    for (const segment of event.segments) tuplets.set(segment.id, value);
+    const span = { start: rational(event.tuplet.start).add(shift), end: rational(event.tuplet.end).add(shift), complete: event.tuplet.complete };
+    for (const segment of event.segments) {
+      const note = index.notes.get(segment.id)!, at = new Fraction(note.view.at);
+      const time = child(note.element,'time-modification');
+      if (time && at.compare(span.start) >= 0 && at.add(note.view.duration).compare(span.end) <= 0) tuplets.set(segment.id,{...span,template:time});
+    }
   }
   return { document, index, anchor: fragment.anchor, shift, tuplets };
 }

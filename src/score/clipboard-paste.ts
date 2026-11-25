@@ -61,7 +61,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
       const exact=[...current.notes.values()].filter(n=>n.view.partId===to.partId && n.view.staff===to.staff && n.view.voice===to.voice);
       const intersects=exact.some(n=>n.view.kind!=='rest' && new Fraction(n.view.at).compare(at.add(delta))<0 && new Fraction(n.view.at).add(n.view.duration).compare(at)>0);
       if(!intersects)continue;
-      const rhythm=tupletAt(exact,to.partId,to.voice,at);
+      const rhythm=tupletAt([...current.notes.values()],to.partId,to.voice,at,to.staff);
       for(const piece of spellDuration(new Fraction(0),delta,null,ratioFor(rhythm))){
         const where=timeline.locate(to.partId,at.add(piece.at));
         if(where.kind!=='measure')return fail('Choose a clipboard interval inside the score.');

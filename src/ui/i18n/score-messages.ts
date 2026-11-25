@@ -329,6 +329,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   "Bass clef": "低音谱号",
   "Alto clef": "中音谱号",
   "Tenor clef": "次中音谱号",
+  "Level {level} · {ratio}": "第 {level} 层 · {ratio}",
+  "Keep the new tuplet within its parent bracket.": "请将新连音组放在外层括线范围内。",
   "Tuplet": "连音组",
   "Create tuplet…": "新建连音组…",
   "Create tuplet": "新建连音组",

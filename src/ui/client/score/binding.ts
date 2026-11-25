@@ -1,4 +1,4 @@
-import { markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
+import { tupletEntryGrid, markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
@@ -15,6 +15,7 @@ export interface EngravingTimeSignature { numerator: number; denominator: number
 export interface ScoreEngravingSource {
   index: ScoreIndex;
   tuplets: ScoreTupletGroup[];
+  entryGrid:ReturnType<typeof tupletEntryGrid>;
   xml: string;
   voices: Map<string, Map<number, string>>;
   renderIndex: ScoreIndex;
@@ -37,6 +38,7 @@ export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentO
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
   const document = parseMusicXml(xml, 'project-body'), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
+  const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(canonical.measures.map(measure => measure.element)), originalByElement = new Map(canonical.measures.map(measure => [measure.element, measure]));
   const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];
   for (const measure of canonical.measures) for (const entry of measure.entries) {
@@ -247,7 +249,7 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
       }
     }
   }
-  return { index, tuplets:[...markedTuplets(canonical.notes.values()).values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { index, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();

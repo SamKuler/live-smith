@@ -18,7 +18,7 @@ export function transformError(message: string): never {
 /** Expand the selected logical events independently of their eventual destination. */
 export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml>, noteIds: readonly string[], anchorNoteId: string, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>) {
   const lookup = (id: string) => { const note = index.notes.get(id); if (!note) throw new ScoreError('missing-note', 'The selected note is no longer in this score.'); return note; };
-  const tupletFor=memberTuplets([...index.notes.values()],sourceTuplets);
+  const tupletFor=memberTuplets([...index.notes.values()],sourceTuplets,'outer');
   const selected = new Set<string>(), events: IndexedScoreNote[][] = [];
   for (const id of noteIds) {
     if (selected.has(id)) continue;
@@ -31,19 +31,21 @@ export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml
     peers.forEach(n => selected.add(n.view.id)); events.push(peers);
   }
   // A complete rhythmic group carries its plain rest members as part of its time structure.
-  for (const peers of [...events]) {
-    const root = peers[0]!, tuplet = tupletFor(root);
+  const tuplets = new Map<string,RhythmTuplet>();
+  for (const member of [...events].flat()) {
+    const tuplet = tupletFor(member);
+    if (tuplet) tuplets.set(member.view.id, tuplet);
     if (!tuplet || tuplet.complete === false) continue;
-    const members = tuplet.members ?? [...index.notes.values()].filter(n => n.view.partId === root.view.partId && n.view.voice === root.view.voice && new Fraction(n.view.at).compare(tuplet.start) >= 0 && endOf(n).compare(tuplet.end) <= 0);
+    const members = tuplet.members ?? [...index.notes.values()].filter(n => n.view.partId === member.view.partId && n.view.voice === member.view.voice && n.view.staff===member.view.staff && new Fraction(n.view.at).compare(tuplet.start) >= 0 && endOf(n).compare(tuplet.end) <= 0);
     if (!members.filter(n => n.view.kind !== 'rest').every(n => selected.has(n.view.id))) continue;
     for (const rest of members.filter(n => n.view.kind === 'rest' && !selected.has(n.view.id))) {
       const plain = (e: Element): boolean => !e.namespaceURI && Array.from(e.attributes).every(a => !a.namespaceURI && (e !== rest.element || a.name === 'id')) && Array.from(e.childNodes).every(n => n.nodeType === 3 || n.nodeType === 1 && plain(n as Element)) && (e === rest.element || ['rest', 'duration', 'voice', 'type', 'dot', 'time-modification', 'actual-notes', 'normal-notes', 'normal-type', 'normal-dot', 'staff', 'notations', 'tuplet', 'tuplet-actual', 'tuplet-normal', 'tuplet-number', 'tuplet-type', 'tuplet-dot'].includes(e.localName!));
-      if (plain(rest.element)) { selected.add(rest.view.id); events.push([rest]); }
+      if (plain(rest.element)) { selected.add(rest.view.id); events.push([rest]); tuplets.set(rest.view.id, tupletFor(rest)!); }
     }
   }
   const anchor = lookup(anchorNoteId);
   if (!selected.has(anchor.view.id)) transformError('Choose an anchor inside the selected events.');
-  return { selected, events, anchor, tupletFor };
+  return { selected, events, anchor, tuplets };
 }
 
 /** Resolve a command position without conflating a part endpoint and the following shared anchor. */
@@ -68,7 +70,7 @@ export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, e
 
 /** Plan source events against the destination score without mixing their identities. */
 export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>, index: ReturnType<typeof indexMusicXml>, edit: ScoreEventTransform, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, preserveInstruments = false): Change[] {
-  const { selected, events, anchor, tupletFor } = resolveTransformSelection(sourceIndex, edit.noteIds, edit.anchorNoteId, sourcePeers, sourceTuplets);
+  const { selected, events, anchor, tuplets } = resolveTransformSelection(sourceIndex, edit.noteIds, edit.anchorNoteId, sourcePeers, sourceTuplets);
   const lookup = (id: string) => sourceIndex.notes.get(id)!;
   const clock=measureTimeline(index),sourceClock=sourceIndex===index?clock:measureTimeline(sourceIndex);
   const sharedAt=(note:IndexedScoreNote)=>sourceClock.at(sourceClock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
@@ -93,7 +95,7 @@ export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>
     if (originals.some(note => { const lane = lanes.get(note.view.id)!; return lane.partId !== destination.partId || lane.voice !== destination.voice; })) transformError('Keep every segment of a sustained note in one destination part and voice.');
     if (!index.view.parts.some(p => p.id === destination.partId)) transformError('Choose a part that exists in this score.');
     if (root.view.kind !== 'pitched' && edit.pitch && (edit.pitch.chromatic !== 0 || edit.pitch.diatonic !== 0)) transformError('Select pitched notes before applying a pitch interval.');
-    const tuplet = tupletFor(root), ratio = ratioFor(tuplet);
-    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { shared, root, lanes, ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
+    const tuplet = tuplets.get(root.view.id), ratio = ratioFor(tuplet);
+    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { shared, root, lanes, tuplets, ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
   });
 }

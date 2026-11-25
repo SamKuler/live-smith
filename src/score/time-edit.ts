@@ -73,11 +73,12 @@ export function applyTimeEdit(
       bar = clock.measureMap.get(measureKey(edit.position.partId, edit.position.measureIndex));
     const local = bar ? bar.start.add(edit.position.offset) : at;
     const { end } = entryRhythm(
-      notes.filter((n) => n.view.staff === edit.position.staff),
+      notes,
       edit.position.partId,
       edit.position.voice,
       local,
-      edit.duration
+      edit.duration,
+      edit.position.staff
     );
     shift(at, end.sub(local), edit.position, edit.insertion.scope);
     return source.apply(document, {
@@ -197,11 +198,12 @@ export function applyTimeEdit(
     const root = index.notes.get(e.ids[0]!)!.view,
       local = new Fraction(root.at);
     const { end } = entryRhythm(
-      notes.filter((n) => n.view.staff === root.staff),
+      notes,
       root.partId,
       root.voice,
       local,
-      edit.duration
+      edit.duration,
+      root.staff
     );
     const delta = end.sub(local).sub(e.end.sub(e.start)),
       scope = edit.insertion.scope;
