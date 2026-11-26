@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { Element } from '@xmldom/xmldom';
 import { cloneJsonValue } from '../model/json-clone.js';
@@ -13,6 +14,30 @@ export function scorePageDimensions(page:ScorePageSettings) {
   const [short,long] = paperSizes[page.paper];
   return page.orientation === 'portrait' ? {width:short,height:long} : {width:long,height:short};
 }
+export interface ScorePageGeometry extends Pick<ScorePageSettings,'margins'|'staffSize'|'systemDistance'> {
+  width:number;
+  height:number;
+}
+
+/** MusicXML expresses a five-line staff as forty tenths. */
+export function scorePageTenths(mm:number,staffSize:number):number {
+  return new Decimal(mm).mul(40).div(staffSize).toNumber();
+}
+
+export function validateScorePageGeometry(page:ScorePageGeometry) {
+  const {width,height,staffSize,margins,systemDistance}=page;
+  const lengths=[width,height,...Object.values(margins),systemDistance];
+  if (!(Number.isFinite(staffSize) && staffSize>0 && width-margins.left-margins.right>0 && height-margins.top-margins.bottom>=staffSize)
+      || !Number.isFinite(width/height) || width/height===0
+      || !lengths.every(mm=>{
+        if (!Number.isFinite(mm) || mm<0) return false;
+        const tenths=scorePageTenths(mm,staffSize);
+        return Number.isFinite(tenths) && (mm===0 || tenths>0);
+      })) {
+    invalid('Choose margins and a staff size that fit the paper.');
+  }
+}
+
 const nonnegative:Schema = { type:'number', minimum:0 };
 const fields = (properties:Record<string,Schema>, required=Object.keys(properties)):Schema =>
   ({type:'object',additionalProperties:false,required,properties});
@@ -45,11 +70,7 @@ export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,numbe
       if (seen.has(key) || mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a distinct visible measure for each layout break.');
       seen.add(key);
     }
-    if (layout.page) {
-      const page=layout.page, size=scorePageDimensions(page), m=page.margins;
-      const width=size.width-m.left-m.right, height=size.height-m.top-m.bottom;
-      if (!(width>0 && height>=page.staffSize && Number.isFinite(40/page.staffSize*size.height) && Number.isFinite(40/page.staffSize*page.systemDistance))) invalid('Choose margins and a staff size that fit the paper.');
-    }
+    if (layout.page) validateScorePageGeometry({...layout.page,...scorePageDimensions(layout.page)});
   }
   return layouts;
 }

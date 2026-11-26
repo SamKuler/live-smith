@@ -7,6 +7,10 @@ import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
 import { throwIfAborted } from '../../../runtime/cancellation.js';
 import { prepareScoreEngraving } from '../score/binding.js';
 import { selectionEngraver } from '../score/engraving-ownership.js';
+import { layoutXml } from '../../../score/layout-xml.js';
+import type { ScoreLayout } from '../../../score/types.js';
+import { DEFAULT_SCORE_PAGE, scorePageDimensions } from '../../../score/layouts.js';
+import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from './layout-rendering.js';
 import { preparePdfText } from './pdf-text.js';
 import { preparePdfPaint } from './pdf-paint.js';
 import { scoreFileName, type ScoreFile } from '../../../score/export-contracts.js';
@@ -25,8 +29,8 @@ export async function createScoreFile(data: MidiPianoRollData, options: ScoreExp
 }
 
 /** Export the complete canonical document, including its authored metadata and annotations. */
-export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal): Promise<ScoreFile> {
-  return exportDocument(async () => xml, format, title, true, signal);
+export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions['format'], title: string, signal?: AbortSignal, layout?: ScoreLayout): Promise<ScoreFile> {
+  return exportDocument(async () => layout ? layoutXml(xml, layout) : xml, format, title, true, signal);
 }
 
 async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
@@ -46,19 +50,31 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       // Measurable offscreen layout keeps print dimensions independent of the visible preview.
       host.style.cssText = 'position:fixed;left:-100000px;top:0;width:794px;background:#fff;color:#111;pointer-events:none';
       host.setAttribute('aria-hidden', 'true'); host.inert = true; document.body.append(host);
+      const geometry = fullDocument ? resolveScorePageGeometry(xml) : undefined;
+      const paper = geometry ?? scorePageDimensions(DEFAULT_SCORE_PAGE);
+      // jsPDF caps both page dimensions at 14,400 PostScript points.
+      if (format === 'pdf' && Math.max(paper.width,paper.height) > 5080) {
+        throw new StaffScoreError('PDF export supports paper dimensions up to 5080 mm.');
+      }
       const engraving = fullDocument ? prepareScoreEngraving(xml) : undefined;
       const Engine = engraving ? selectionEngraver(library, { getSource: () => engraving, captureGlyphs: false }) : OpenSheetMusicDisplay;
       engine = new Engine(host, { backend: 'svg', autoResize: false, disableCursor: true, autoBeam: true,
         drawTitle: fullDocument, drawSubtitle: fullDocument, drawComposer: fullDocument, drawLyricist: fullDocument, drawPartNames: fullDocument,
         drawPartAbbreviations: fullDocument, drawMeasureNumbers: true, pageFormat: 'A4_P',
-        defaultColorMusic: '#111111', colorStemsLikeNoteheads: true, defaultFontFamily: 'helvetica' });
+        defaultColorMusic: '#111111', colorStemsLikeNoteheads: true, defaultFontFamily: 'helvetica', ...(geometry ? pageEngravingOptions : {}) });
       engine.setLogLevel('error');
       engine.EngravingRules.PageBackgroundColor = '#ffffff'; engine.EngravingRules.StaffLineColor = '#222222';
-      engine.EngravingRules.MinimumDistanceBetweenSystems = 5;
-      engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
       engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
-      if (!fullDocument) engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
+      if (geometry) {
+        engine.EngravingRules.RenderMultipleRestMeasures = false;
+        engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
+      } else {
+        engine.EngravingRules.MinimumDistanceBetweenSystems = 5;
+        engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
+        engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
+      }
       await engine.load(engraving?.xml ?? xml); throwIfAborted(signal);
+      if (geometry) configureScorePage(engine,host,geometry);
       engine.render();
       const pages = [...host.querySelectorAll<SVGSVGElement>('svg')];
       if (!pages.length) throw new StaffScoreError('The score could not be exported. Try again.');
@@ -72,11 +88,12 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         const ns = 'http://www.w3.org/2000/svg', documentSvg = document.createElementNS(ns, 'svg');
         const width = Math.max(...pages.map(page => page.width.baseVal.value));
         const height = pages.reduce((sum, page) => sum + page.height.baseVal.value, 0);
-        documentSvg.setAttribute('width', String(width)); documentSvg.setAttribute('height', String(height));
+        documentSvg.setAttribute('width', geometry ? paper.width+'mm' : String(width));
+        documentSvg.setAttribute('height', geometry ? paper.height*pages.length+'mm' : String(height));
         documentSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
         const description = document.createElementNS(ns, 'title'); description.textContent = title; documentSvg.append(description);
-        const paper = document.createElementNS(ns, 'rect'); paper.setAttribute('width', String(width)); paper.setAttribute('height', String(height));
-        paper.setAttribute('fill', '#ffffff'); documentSvg.append(paper);
+        const background = document.createElementNS(ns, 'rect'); background.setAttribute('width', String(width)); background.setAttribute('height', String(height));
+        background.setAttribute('fill', '#ffffff'); documentSvg.append(background);
         let y = 0;
         for (const page of pages) {
           const copy = page.cloneNode(true) as SVGSVGElement; copy.setAttribute('x', '0'); copy.setAttribute('y', String(y));
@@ -86,13 +103,15 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       } else {
         const [{ jsPDF }, { svg2pdf }] = await Promise.all([import('jspdf'), import('svg2pdf.js')]);
         throwIfAborted(signal);
-        const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4', compress: true });
+        const orientation = paper.width > paper.height ? 'landscape' : 'portrait';
+        const dimensions: [number, number] = [paper.width, paper.height];
+        const pdf = new jsPDF({ orientation, unit: 'mm', format: dimensions, compress: true });
         pdf.setProperties({ title, creator: 'Live Smith' });
         for (const [index, page] of pages.entries()) {
-          throwIfAborted(signal); if (index) pdf.addPage('a4', 'portrait');
+          throwIfAborted(signal); if (index) pdf.addPage(dimensions, orientation);
           preparePdfPaint(page);
           await preparePdfText(page, pdf, signal);
-          await svg2pdf(page, pdf, { x: 0, y: 0, width: 210, height: 297, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ });
+          await svg2pdf(page, pdf, { x: 0, y: 0, width: paper.width, height: paper.height, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ });
           await nextTask();
         }
         bytes = new Uint8Array(pdf.output('arraybuffer'));

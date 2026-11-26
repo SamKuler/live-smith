@@ -126,6 +126,58 @@ test('mixed layout transactions reject atomically before publishing notation, ow
   assert.equal(editor.canRedo,false);
 });
 
+test('page geometry rejects unrenderable scales atomically and exports legal decimal lengths',async()=>{
+  const local=leaf().xml.replace('<attributes>','<print><page-layout><page-margins type="odd"><left-margin>10</left-margin></page-margins></page-layout></print><attributes>');
+  const editor=await createScoreOwnerEditor(importScoreDocument(local));
+  const page={...full.page!,paper:'a4' as const,orientation:'landscape' as const,staffSize:7};
+  await assert.rejects(editor.apply([set({...full,page:{...page,staffSize:6e-305}})],0));
+  assert.equal(editor.snapshot().revision,0);
+  const valid={...full,page:{...page,margins:{...page.margins,left:5e-324},systemDistance:9e-9}};
+  await editor.apply([set(valid)],0);
+  const xml=exportScoreOwnerXml(editor.snapshot()), document=parseMusicXml(xml);
+  for (const name of ['millimeters','tenths','page-width','page-height','top-margin','right-margin','bottom-margin','left-margin','system-distance']) {
+    const value=document.getElementsByTagName(name)[0]!.textContent!;
+    assert.match(value,/^\d+(?:\.\d+)?$/u);
+  }
+  const restored=importPortableScore(importScoreDocument(xml));
+  assert.deepEqual(restored.layouts,[valid]);
+  const leftMargins=Array.from(document.getElementsByTagName('left-margin'));
+  assert.equal(leftMargins.length,2);
+  for (const margin of leftMargins) assert.equal(Number(margin.textContent)*page.staffSize/40,valid.page.margins.left);
+});
+
+test('coincident breaks share one visible measure and restore the original local page and print data',async()=>{
+  const original=leaf().xml.replace('<attributes>','<print><page-layout><page-width>1150</page-width></page-layout><system-layout><system-distance>75</system-distance></system-layout></print><attributes>');
+  const editor=await createScoreOwnerEditor(importScoreDocument(original));
+  const saved={...full,breaks:[{partId:'B',measureIndex:1,kind:'system' as const},{partId:'A',measureIndex:1,kind:'page' as const}]};
+  await editor.apply([set(saved)],0);
+  const xml=exportScoreOwnerXml(editor.snapshot()), document=parseMusicXml(xml);
+  const prints=Array.from(document.getElementsByTagName('print'));
+  assert.equal(prints.filter(p=>p.getAttribute('new-page')==='yes' || p.getAttribute('new-system')==='yes').length,1);
+  const secondBar=document.getElementsByTagName('part')[0]!.getElementsByTagName('measure')[1]!;
+  assert.equal(secondBar.getElementsByTagName('print')[0]!.getAttribute('new-page'),'yes');
+  assert.equal(prints[0]!.getElementsByTagName('page-width')[0]!.textContent,document.getElementsByTagName('page-width')[0]!.textContent);
+  const restored=importPortableScore(importScoreDocument(xml));
+  const baseline=parseMusicXml(scoreOwnerView(restored).xml);
+  assert.equal(baseline.getElementsByTagName('print').length,1);
+  assert.equal(baseline.getElementsByTagName('page-width')[0]!.textContent,'1150');
+  assert.equal(baseline.getElementsByTagName('system-distance')[0]!.textContent,'75');
+});
+
+test('standard breaks in a hidden conductor part follow the shared visible boundary and explicit breaks supersede them',async()=>{
+  const source=leaf().xml.replace('<measure number="2">','<measure number="2"><print new-page="yes" page-number="ii"/>');
+  const editor=await createScoreOwnerEditor(importScoreDocument(source));
+  const parts={id:'cello',name:'Cello',partIds:['B']};
+  await editor.apply([set(parts)],0);
+  const body=(xml:string)=>parseMusicXml(xml).getElementsByTagName('part')[0]!;
+  const subset=body(exportScoreOwnerXml(editor.snapshot(),'cello'));
+  assert.equal(subset.getAttribute('id'),'B');
+  assert.equal(subset.getElementsByTagName('measure')[1]!.getElementsByTagName('print')[0]!.getAttribute('new-page'),'yes');
+  await editor.apply([set({...parts,breaks:[]})],1);
+  assert.equal(body(exportScoreOwnerXml(editor.snapshot(),'cello')).getElementsByTagName('print').length,0);
+  assert.equal(body(scoreOwnerView(editor.snapshot()).xml).getElementsByTagName('print')[0]!.getAttribute('page-number'),'ii');
+});
+
 test('stand-alone lower part retains project tempo playback and rehearsal identities at the written beats', async()=>{
   const source=importScoreDocument(leaf().xml.replace('<attributes>','<direction><direction-type><words>Upper part only</words></direction-type></direction><attributes>'));
   const editor=await createScoreOwnerEditor(source);

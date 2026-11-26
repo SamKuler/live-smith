@@ -240,6 +240,10 @@
   min-width: 0;
 }
 
+.score-canvas.score-page-view { max-width: 100%; margin-inline: auto; }
+.score-page-view > div > svg { display: block; outline: 1px solid var(--color-divider); }
+.score-page-view > div + div { margin-top: var(--spacing-4); }
+
 .score-canvas [data-note-id][role='button'] {
   cursor: pointer;
 }

@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { JSDOM, VirtualConsole } from 'jsdom';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { exportScoreOwnerXml } from '../../../src/score/project.js';
+import { layoutXml } from '../../../src/score/layout-xml.js';
+import type { ScoreLayout } from '../../../src/score/types.js';
+import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
+import type { createScoreCanvas } from '../../../src/ui/client/score/canvas.js';
+import type { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
+import { installNotationDom } from '../tools/support/notation-dom.js';
+
+const bundle=(await build({stdin:{contents:"export { createScoreCanvas } from './src/ui/client/score/canvas.ts'; export { createMusicXmlScoreFile } from './src/ui/client/notation/export.ts';",resolveDir:process.cwd()},bundle:true,platform:'browser',format:'iife',globalName:'ScorePages',write:false})).outputFiles[0]!.text;
+
+const violin:ScoreLayout={
+  id:'violin',name:'Violin',partIds:['V'],
+  page:{paper:'letter',orientation:'landscape',margins:{top:14,right:18,bottom:11,left:20},staffSize:6,systemDistance:9},
+  breaks:[{partId:'V',measureIndex:2,kind:'system'},{partId:'V',measureIndex:4,kind:'page'}],
+};
+function score() {
+  const score=createScoreDocument({title:'Festival suite',parts:[{id:'V',name:'Violin',clef:'treble'},{id:'C',name:'Cello',clef:'bass'}],measures:7,meter:{beats:4,beatType:4}});
+  return importScoreDocument(score.xml.replace('<part-list>','<identification><creator type="composer">A. Composer</creator></identification><part-list>')
+    .replaceAll('<rest measure="yes"/>','<pitch><step>C</step><octave>4</octave></pitch>'));
+}
+function harness(t:test.TestContext) {
+  const errors:Error[]=[], console=new VirtualConsole();
+  console.on('jsdomError',error=>errors.push(error));
+  const dom=new JSDOM('<!doctype html><html><body></body></html>',{runScripts:'outside-only',virtualConsole:console});
+  const {window}=dom;
+  installNotationDom(window);
+  Object.assign(window,{TextEncoder,TextDecoder});
+  Object.defineProperty(window.HTMLElement.prototype,'offsetWidth',{get(this:HTMLElement){return parseFloat(this.style.width)||800;}});
+  for(const dimension of ['width','height']) Object.defineProperty(window.SVGSVGElement.prototype,dimension,{
+    get(this:SVGSVGElement){return {baseVal:{value:Number(this.getAttribute(dimension))}};},
+  });
+  window.eval(bundle);
+  t.after(()=>{dom.window.close();assert.deepEqual(errors,[]);});
+  return {window,api:(window as unknown as {ScorePages:{createScoreCanvas:typeof createScoreCanvas;createMusicXmlScoreFile:typeof createMusicXmlScoreFile}}).ScorePages};
+}
+
+test('selected part page view and standalone SVG share physical staves, headers and breaks across pages',async t=>{
+  const {window,api}=harness(t), source=score(), original=source.xml;
+  const projected=layoutXml(original,violin), selected:string[]=[];
+  const canvas=api.createScoreCanvas(choice=>{if ('noteId' in choice) selected.push(choice.noteId);});
+  window.document.body.append(canvas.element); t.after(()=>canvas.dispose());
+  const view={...source,xml:projected}, notes=inspectScoreDocument(view).notes;
+  await canvas.update(view,[],{pageView:true});
+  const pages=Array.from(canvas.element.querySelectorAll('svg'));
+  assert.equal(pages.length,2);
+  const pageCounts=(pages:SVGSVGElement[])=>pages.map(page=>page.querySelectorAll('.vf-measure').length);
+  assert.deepEqual(pageCounts(pages),[4,3]);
+  assert.equal(pages[0]!.querySelectorAll('.osmd-staffline').length,2);
+  assert.match(pages[0]!.textContent!,/Festival suite/u);
+  assert.match(pages[0]!.textContent!,/A\. Composer/u);
+  const [,,width,height]=pages[0]!.getAttribute('viewBox')!.split(' ').map(Number);
+  assert.ok(Math.abs(width!-279.4*40/6)<.001);
+  assert.ok(Math.abs(height!-215.9*40/6)<.001);
+  const origin=(line:Element)=>{
+    const coordinates=line.querySelector('.vf-stave path')!.getAttribute('d')!.match(/^M([\d.]+) ([\d.]+)/u)!;
+    return {x:Number(coordinates[1]),y:Number(coordinates[2])};
+  };
+  const systems=pages[0]!.querySelectorAll('.osmd-staffline');
+  const first=origin(systems[0]!), second=origin(systems[1]!);
+  const mmPerUnit=6/40;
+  assert.ok(first.x>second.x,'the initial instrument label occupies its own column');
+  assert.ok(Math.abs(second.x*mmPerUnit-20)<.2,'later systems start at the page margin');
+  assert.ok((second.y-first.y)*mmPerUnit>=6+9-.1,'the next staff clears the preceding staff and system distance');
+  const last=notes.at(-1)!;
+  const head=pages[1]!.querySelector(`[data-note-id="${last.id}"]`)!;
+  head.dispatchEvent(new window.MouseEvent('click',{bubbles:true}));
+  assert.deepEqual(selected,[last.id]);
+  await canvas.update(view,[last.id],{pageView:true});
+  assert.equal(head.getAttribute('aria-pressed'),'true');
+  const file=await api.createMusicXmlScoreFile(original,'svg','Festival',undefined,violin);
+  const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes),'image/svg+xml');
+  const exports=Array.from(svg.querySelectorAll<SVGSVGElement>('svg > svg'));
+  assert.deepEqual(pageCounts(exports),pageCounts(pages));
+  for(const [i,page] of pages.entries()) {
+    assert.equal(exports[i]!.getAttribute('viewBox'),page.getAttribute('viewBox'));
+    assert.deepEqual([...exports[i]!.querySelectorAll('.vf-stave path')].map(path=>path.getAttribute('d')),
+      [...page.querySelectorAll('.vf-stave path')].map(path=>path.getAttribute('d')));
+  }
+  assert.ok(Math.abs(parseFloat(svg.documentElement.getAttribute('width')!)-279.4)<.001);
+  assert.ok(Math.abs(parseFloat(svg.documentElement.getAttribute('height')!)-2*215.9)<.001);
+  const wider={...violin,page:{...violin.page!,margins:{...violin.page!.margins,left:31},systemDistance:20}};
+  await canvas.update({...view,xml:layoutXml(original,wider)},[],{pageView:true});
+  const spaced=canvas.element.querySelector('svg')!.querySelectorAll('.osmd-staffline');
+  assert.ok(Math.abs((origin(spaced[1]!).x-second.x)*mmPerUnit-11)<.2);
+  assert.ok((origin(spaced[1]!).y-origin(spaced[0]!).y)*mmPerUnit>=6+20-.1);
+  await canvas.update(view,[]);
+  assert.equal(canvas.element.querySelectorAll('svg').length,1);
+  assert.equal(source.xml,original);
+});
+
+test('unconfigured custom import keeps physical page dimensions and standalone part XML omits private full-score data',async t=>{
+  const {api}=harness(t), source=score();
+  const xml=source.xml.replace('<part-list>','<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling><page-layout><page-width>1110</page-width><page-height>1400</page-height><page-margins type="both"><left-margin>50</left-margin></page-margins></page-layout></defaults><part-list>')
+    .replace('<attributes>','<print><page-layout><page-width>1200</page-width></page-layout></print><attributes>');
+  const oversize=xml.replace('<page-width>1200</page-width>','<page-width>30000</page-width>');
+  assert.equal(resolveScorePageGeometry(oversize).width,6000);
+  await assert.rejects(api.createMusicXmlScoreFile(oversize,'pdf','Oversize'),/5080 mm/u);
+  const size=resolveScorePageGeometry(xml);
+  assert.deepEqual([size.width,size.height,size.margins.left,size.staffSize],[240,280,10,8]);
+  const whole=exportScoreOwnerXml({...importScoreDocument(xml),layouts:[violin]}).replace('</miscellaneous>','<miscellaneous-field name="Live Smith score project v3">original-private-sources</miscellaneous-field></miscellaneous>');
+  const subset=await api.createMusicXmlScoreFile(whole,'musicxml','Part',undefined,{id:'solo',name:'Solo',partIds:['V']});
+  const part=new TextDecoder().decode(subset.bytes), visible=inspectScoreDocument({xml:part});
+  assert.deepEqual(visible.parts.map(value=>value.id),['V']);
+  assert.deepEqual(visible.notes.map(n=>[n.id,n.at,n.duration]),inspectScoreDocument({xml}).notes.filter(n=>n.partId==='V').map(n=>[n.id,n.at,n.duration]));
+  assert.equal(resolveScorePageGeometry(part).width,240);
+  assert.doesNotMatch(part,/original-private-sources|Live Smith score layouts v1/u);
+});
+
+test('SVG preview and standalone export render tall custom paper beyond the canvas backend limit',async t=>{
+  const {window,api}=harness(t), source=score();
+  const xml=source.xml.replace('<part-list>','<defaults><scaling><millimeters>2</millimeters><tenths>40</tenths></scaling><page-layout><page-width>12000</page-width><page-height>40000</page-height></page-layout></defaults><part-list>');
+  const canvas=api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(()=>canvas.dispose());
+  await canvas.update({...source,xml},[],{pageView:true});
+  const page=canvas.element.querySelector('svg')!;
+  const dimensions=(svg:Element)=>svg.getAttribute('viewBox')!.split(' ').slice(2).map(value=>Math.round(Number(value)));
+  assert.deepEqual(dimensions(page),[12000,40000]);
+  assert.equal(page.querySelectorAll('.vf-measure').length,14);
+  const file=await api.createMusicXmlScoreFile(xml,'svg','Tall');
+  const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes),'image/svg+xml');
+  assert.deepEqual(dimensions(svg.querySelector('svg > svg')!),[12000,40000]);
+  assert.deepEqual(['width','height'].map(key=>svg.documentElement.getAttribute(key)),['600mm','2000mm']);
+});
+
+test('lower part preview and export inherit missing first-print fields and keep their own overrides',async t=>{
+  const {window,api}=harness(t), source=score();
+  const original=source.xml.replace('<part-list>','<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling><page-layout><page-width>1110</page-width><page-height>1400</page-height></page-layout></defaults><part-list>')
+    .replace('<attributes>','<print><page-layout><page-height>1380</page-height><page-width>1200</page-width><page-margins type="both"><left-margin>70</left-margin><right-margin>65</right-margin></page-margins></page-layout><system-layout><system-distance>45</system-distance></system-layout></print><attributes>');
+  const solo={id:'solo',name:'Cello',partIds:['C']}, owner=importScoreDocument(original), saved=owner.xml;
+  const canvas=api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(()=>canvas.dispose());
+  const projected=layoutXml(saved,solo);
+  await canvas.update({...owner,xml:projected},[],{pageView:true});
+  const [, ,width,height]=canvas.element.querySelector('svg')!.getAttribute('viewBox')!.split(' ').map(Number);
+  assert.ok(Math.abs(width!-1200)<.001 && Math.abs(height!-1380)<.001);
+  const portable=exportScoreOwnerXml({...owner,layouts:[solo]},solo.id);
+  const standalone=new TextDecoder().decode((await api.createMusicXmlScoreFile(saved,'musicxml','Cello',undefined,solo)).bytes);
+  for (const xml of [portable,standalone]) {
+    assert.deepEqual(resolveScorePageGeometry(xml),resolveScorePageGeometry(saved));
+    assert.deepEqual(inspectScoreDocument({xml}).parts.map(p=>p.id),['C']);
+  }
+  const lowerPrint='<print><page-layout><page-height>1315</page-height><page-margins type="odd"><right-margin>80</right-margin></page-margins></page-layout></print>';
+  const lower=saved.replace(/(<part id="C"><measure[^>]*>)/u,'$1'+lowerPrint);
+  const size=resolveScorePageGeometry(layoutXml(lower,solo));
+  assert.deepEqual([size.width,size.height,size.margins.left,size.margins.right,size.systemDistance],[240,263,14,16,9]);
+  const authored=resolveScorePageGeometry(layoutXml(lower,{...solo,page:violin.page!}));
+  assert.ok(Math.abs(authored.width-279.4)<.001 && Math.abs(authored.height-215.9)<.001);
+  assert.equal(owner.xml,saved);
+});

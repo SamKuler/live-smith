@@ -1,6 +1,7 @@
 import { XMLSerializer, type Element } from '@xmldom/xmldom';
+import { layoutBreakMeasures, printPageFields } from './layout-xml.js';
 import type { ScoreLayout } from './types.js';
-import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
+import { child, childElements, parseMusicXml, replaceText, directText, serializeMusicXml } from './xml.js';
 
 /** Only engraving fields overwritten by a full-score export need a portable baseline. */
 interface PrintBaseline {
@@ -9,7 +10,11 @@ interface PrintBaseline {
   inserted:boolean;
   flags: { index:number; page:string|null; system:string|null }[];
 }
-interface LayoutBaseline { defaults?:string|null; prints?:PrintBaseline[] }
+interface LayoutBaseline {
+  defaults?:string|null;
+  prints?:PrintBaseline[];
+  localPage?:{partId:string;measureIndex:number;printIndex:number;values:string[]}[];
+}
 
 export function captureLayoutBaseline(xml:string,layout:ScoreLayout):LayoutBaseline|undefined {
   if (!layout.page && !layout.breaks) return;
@@ -18,9 +23,15 @@ export function captureLayoutBaseline(xml:string,layout:ScoreLayout):LayoutBasel
   if (layout.page) {
     const defaults=child(root,'defaults');
     baseline.defaults=defaults ? new XMLSerializer().serializeToString(defaults) : null;
+    for (const part of childElements(root,'part')) for (const [measureIndex,measure] of childElements(part,'measure').entries()) {
+      for (const [printIndex,print] of childElements(measure,'print').entries()) {
+        const values=printPageFields(print,layout.page).map(([field])=>directText(field));
+        if (values.length) (baseline.localPage??=[]).push({partId:part.getAttribute('id')!,measureIndex,printIndex,values});
+      }
+    }
   }
   if (layout.breaks) {
-    const breaks=new Set(layout.breaks.map(mark=>JSON.stringify([mark.partId,mark.measureIndex])));
+    const breaks=layoutBreakMeasures(root,layout);
     baseline.prints=[];
     for (const part of childElements(root,'part')) for (const [measureIndex,measure] of childElements(part,'measure').entries()) {
       const partId=part.getAttribute('id')!;
@@ -78,6 +89,21 @@ export function restoreLayoutBaseline(xml:string,layout:ScoreLayout,value:unknow
           }
         }
       }
+    }
+  }
+  if (layout.page && baseline.localPage) {
+    const parts=new Map(childElements(root,'part').map(part=>[part.getAttribute('id'),part]));
+    for (const item of baseline.localPage) {
+      const part=parts.get(item.partId), measure=part && childElements(part,'measure')[item.measureIndex];
+      const print=measure && childElements(measure,'print')[item.printIndex];
+      if (!print || !Array.isArray(item.values)) throw Error('Missing local page settings.');
+      const fields=printPageFields(print,layout.page);
+      if (fields.length!==item.values.length) throw Error('Changed local page settings.');
+      fields.forEach(([field],i)=>{
+        const value=item.values[i];
+        if (typeof value!=='string') throw Error('Invalid local page settings.');
+        replaceText(field,value);
+      });
     }
   }
   return serializeMusicXml(document);

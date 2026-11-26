@@ -1,3 +1,4 @@
+import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { scorePartLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
@@ -30,6 +31,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const canvas = document.createElement('div'); canvas.className = 'score-canvas'; element.append(canvas);
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
   let current: ScoreDocument | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
+  let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [], drawnDeclarations: DrawnDeclaration[] = [];
@@ -327,8 +329,9 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (disposed || ticket !== generation || !current) return;
       const theme = getComputedStyle(element), root = getComputedStyle(document.documentElement);
       const color = (name: string) => theme.getPropertyValue(name).trim() || root.getPropertyValue(name).trim();
-      const key = JSON.stringify([element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
-      const reload = current.xml !== loadedXml;
+      const pageView = !!decoration.pageView;
+      const key = JSON.stringify([pageView, element.clientWidth, color('--color-text'), color('--color-canvas'), color('--color-border-hover'), theme.fontFamily]);
+      const reload = current.xml !== loadedXml || paginated !== pageView;
       if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); refreshEntry(); return; }
       cancelInteraction(); layoutGeneration++; layoutReady = false;
       const savedFocus = matching(document.activeElement)?.key, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
@@ -336,11 +339,19 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       try {
         const library = await (engraving ??= importEngraver());
         if (disposed || ticket !== generation) return;
+        if (renderer && paginated !== pageView) {
+          renderer.clear(); renderer.dispose(); renderer = undefined; loadedXml = undefined; canvas.replaceChildren();
+        }
+        paginated = pageView;
+        canvas.classList.toggle('score-page-view',pageView);
         const settings = { backend: 'svg', autoResize: false, autoBeam: true, disableCursor: true, drawingParameters: 'compacttight',
           drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: true,
           drawPartAbbreviations: true, drawMeasureNumbers: true, pageFormat: 'Endless', defaultColorMusic: color('--color-text'),
-          colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily } as const;
-        if (!renderer) { renderer = new (selectionEngraver(library, { glyphs, expressions: drawnExpressions, declarations: drawnDeclarations, getSource: () => source, captureGlyphs: !!onSelect }))(canvas, settings); renderer.setLogLevel('error'); } else renderer.setOptions(settings);
+          colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily, ...(pageView ? pageEngravingOptions : {}) } as const;
+        if (!renderer) { renderer = new (selectionEngraver(library, { glyphs, expressions: drawnExpressions, declarations: drawnDeclarations, getSource: () => source, captureGlyphs: !!onSelect }))(canvas, settings); renderer.setLogLevel('error'); } else {
+          const { drawingParameters, ...options } = settings;
+          renderer.setOptions(options);
+        }
         const engine = renderer;
         engine.EngravingRules.PageBackgroundColor = color('--color-canvas'); engine.EngravingRules.StaffLineColor = color('--color-border-hover');
         engine.EngravingRules.RenderMultipleRestMeasures = false; engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
@@ -353,6 +364,10 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           if (ticket !== generation) return;
           loadedXml = current.xml;
         }
+        if (pageView) {
+          if (reload || !page) page = resolveScorePageGeometry(current.xml);
+          configureScorePage(engine,canvas,page);
+        } else canvas.style.width = '';
         engine.EngravingRules.RenderMeasureNumbers = true;
         restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         if (savedFocus && document.hasFocus() && (document.activeElement === document.body || element.contains(document.activeElement))) {
@@ -380,7 +395,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     element,
     update(document, ids, nextDecoration = {}) {
       if (disposed) return Promise.resolve();
-      if (current?.xml !== document.xml || current.revision !== document.revision) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      if (current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition(position) {
