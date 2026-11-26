@@ -142,7 +142,7 @@ async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybac
   const xml = parseMusicXml(document.xml), index = indexMusicXml(xml);
   const partList = child(xml.documentElement!, 'part-list')!;
   const instruments = new Map<string,Instrument[]>();
-  const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]));
+  const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]),!projection);
   for(const part of childElements(partList,'score-part')) instruments.set(part.getAttribute('id')!,partInstruments(part,channels));
   const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,!options.omitTempo);
   if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
@@ -252,7 +252,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   const expressionTiming = new Map<PlayedNote, { expression: typeof expressions[number]; start: Fraction; end: Fraction }>();
   for (const event of events) if (event.instrumentPatch) {
     const channel = childText(event.instrumentPatch, 'midi-channel');
-    if (channel !== undefined) { occupied.add(Number(channel) - 1); }
+    if (channel !== undefined) { occupied.add(`${instruments.get(event.part)![0]!.port}:${Number(channel) - 1}`); }
   }
   for (const [part, values] of instruments) {
     timed.push({ at: new Fraction(0), event: { type: 'portPrefix', deltaTime: 0, port: values[0]!.port }, part, order: 0, initial: true });
@@ -303,7 +303,6 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
     }
     cursor=cursor.add(run.end.sub(run.start));
   }
-  if (projection && mixed && played.some(note => note.source.view.grace) && played.some(note => mixed.excluded.has(note.source.view.id))) fail('Grace timing with bound notes cannot be projected to the linked Clip.');
   for (const event of timed) {
     const run = runs[event.traversal ?? 0];
     const physical = run ? run.start.add(event.at.sub(run.cursor)) : event.at;
@@ -324,22 +323,33 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   cursor = mapTime(fine?.terminal ?? itinerary.terminal.cursor, true);
   if (cursor.compare(100000) > 0) fail('Expanded MIDI playback exceeds 100000 quarter notes.');
   const notes = mergeTies(played);
+  for (const note of notes) if (!mixed?.excluded.has(note.source.view.id) && (note.start.compare(0)<0 || note.end.compare(note.start)<=0)) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
   if (notes.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
-  return { notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps };
+  const boundGraceTiming=!!mixed && played.some(note=>note.source.view.grace) && played.some(note=>mixed.excluded.has(note.source.view.id));
+  return { notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
 }
 
-/** Shared rational playback before MIDI channel allocation and tick quantization. */
+/** Generated XML voices for captured Clip writeback; bound grace donors require the complete forward projection. */
 export async function projectXmlPlayback(document: ScoreDocument, partId: string, excluded: ReadonlySet<string>, signal?: AbortSignal) {
-  const result = await projectScorePerformance(document, signal ? { signal } : {}, true);
+  const result = await projectScorePerformance(document, signal ? { signal } : {}, 'notes');
+  if(result.boundGraceTiming) fail('Grace timing with bound notes cannot be projected to the linked Clip.');
   return result.xmlNotes.filter(note => note.part === partId && !excluded.has(note.source.view.id));
 }
 
 async function exportXmlScoreMidi(document: ScoreDocument, options: { signal?: AbortSignal } = {}, mixed?: MixedXmlContext): Promise<Uint8Array> {
   const { signal } = options;
   const { notes, timed, cursor, occupied } = await deriveXmlPlayback(document, options, mixed);
-  allocatePlaybackLanes(notes, timed, new Set([...occupied].map(channel => `0:${channel}`)), signal);
+  for (const value of timed) if ('channel' in value.event) occupied.add(`${value.port ?? 0}:${value.event.channel}`);
+  const entries = notes.map(note=>({note,start:note.start,end:note.end,pitch:note.pitch!,port:note.port,channel:note.channel,fixed:false,percussion:note.source.view.kind==='unpitched'}));
+  const lanes = allocatePlaybackLanes(entries, occupied, signal), controls = [...timed];
+  for (const entry of entries) entry.note.channel=entry.channel;
+  for (const lane of lanes) {
+    const part=entries.find(entry=>entry.port===lane.port && entry.channel===lane.channel)!.note.part;
+    for (const value of controls) if ((value.port ?? 0)===lane.port && 'channel' in value.event && value.event.channel===lane.sourceChannel) {
+      timed.push({...value,part,port:lane.port,event:{...value.event,channel:lane.channel}});
+    }
+  }
   for (const note of notes) {
-    if (note.start.compare(0) < 0 || note.end.compare(note.start) <= 0) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
     timed.push({ traversal:note.traversal??0,intervalIndex:note.intervalIndex??0,at: note.start, part: note.part, order: 2, event: { type: 'noteOn', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.velocity } },
       { traversal:note.traversal??0,intervalIndex:note.endIntervalIndex??0,at: note.end, part: note.part, order: 1, event: { type: 'noteOff', deltaTime: 0, channel: note.channel, noteNumber: note.pitch!, velocity: note.release } });
   }

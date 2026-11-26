@@ -91,7 +91,9 @@ test('percussion channel conflicts are scoped by MIDI port and actual notes', as
   assert.deepEqual(performanceNotes(separate).map(note => [note.channel, note.pitch]), [[10, 38], [10, 38]]);
   const compatible = parseMidiPerformance(await exportScoreMidi(await make(0, 41)));
   assert.deepEqual(performanceNotes(compatible).map(note => [note.channel, note.pitch]), [[10, 41], [10, 38]]);
-  await assert.rejects(exportScoreMidi(await make(0)), /ambiguous|conflict/u);
+  const conflicting=await make(0), before=JSON.stringify(conflicting);
+  await assert.rejects(exportScoreMidi(conflicting), /percussion.*independent MIDI device routes/u);
+  assert.equal(JSON.stringify(conflicting),before);
 });
 
 test('declared drum controls reach bound routes even without unbound XML drum notes', async () => {
@@ -139,7 +141,12 @@ test('grouped independent unison voices share the existing rational lane allocat
     assert.deepEqual(played.map(note => [note.startTick / state.ticksPerQuarterNote, note.endTick / state.ticksPerQuarterNote]).sort((a,b)=>a[1]!-b[1]!), [[0, 1], [0, 2]]);
   }
   const fixed = importScoreDocument(score.xml.replace('<midi-program>1</midi-program>', '<midi-channel>1</midi-channel><midi-program>1</midi-program>'));
-  for (const document of [fixed, emptyGrouped(fixed)]) await assert.rejects(exportScoreMidi(document), /explicit MIDI channel.*independent note lifetimes/u);
+  for (const document of [fixed, emptyGrouped(fixed)]) {
+    const state=parseMidiPerformance(await exportScoreMidi(document)),notes=performanceNotes(state);
+    assert.equal(new Set(notes.map(note=>note.channel)).size,2);
+    assert.deepEqual(notes.map(note=>[note.startTick/state.ticksPerQuarterNote,note.endTick/state.ticksPerQuarterNote]).sort((a,b)=>a[1]!-b[1]!),[[0,1],[0,2]]);
+    for(const note of notes) assert.ok(state.tracks.flatMap(track=>track.events).some(event=>event.kind==='channel'&&event.status===(0xc0|note.channel-1)&&event.data[0]===0&&event.tick===0));
+  }
 });
 test('explicit initial programs on a shared route conflict in both pure and grouped playback', async () => {
   const part = (id: string, program: number) => `<score-part id="${id}"><part-name>${id}</part-name><midi-instrument id="I${id}"><midi-channel>1</midi-channel><midi-program>${program}</midi-program></midi-instrument></score-part>`;

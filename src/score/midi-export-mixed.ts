@@ -17,7 +17,7 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { clipPlaybackNotes } from './clip-midi-export.js';
-import { allocatePlaybackLanes } from './playback-routing.js';
+import { allocateTrackLanes } from './playback-routing.js';
 import { validateSharedChannels } from './midi-export-state.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { deriveXmlPlayback, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
@@ -38,7 +38,8 @@ type Route = { port: number; channel: number; track: string; owner: string };
 type MapValue = { source: string; stream: string; kind: 'tempo' | 'meter'; at: Fraction; value: string };
 
 /** All source backends enter this rational projection before MIDI encoding. */
-export async function projectScorePerformance(document: ScoreDocument, options: ScorePlaybackOptions = {}, projection = false) {
+export async function projectScorePerformance(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' = 'midi') {
+  const projection=output==='notes';
   const score = scorePerformanceView(snapshotScoreDocument(document)), excluded = new Set(score.bindings.map(value => value.noteId));
   const xml = await deriveXmlPlayback(score, options, { excluded }, projection);
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
@@ -60,7 +61,9 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const rawRoutes = new Set(used), fixedRoutes = new Set(used);
   for (const instruments of xml.instruments.values()) for (const item of instruments) if (item.explicit) fixedRoutes.add(`${item.port}:${item.channel}`);
   for (const note of xml.notes) if (note.instrument.explicit) fixedRoutes.add(`${note.port}:${note.channel}`);
+  for (const route of fixedRoutes) used.add(route);
   const allocate = (port: number, preferred?: number, explicit = false) => {
+    if (projection) return 0;
     const channel = explicit ? preferred : Array.from({ length: 16 }, (_, value) => value).find(value => value !== 9 && !used.has(`${port}:${value}`));
     if (channel === undefined) return fail('Mixed MIDI export has exhausted available channels.');
     used.add(`${port}:${channel}`); if (explicit) fixedRoutes.add(`${port}:${channel}`); return channel;
@@ -113,12 +116,12 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
         const event = (at: Fraction, on: boolean): PlaybackEvent => ({ at, exact: false, port: route.port, order: order + (on ? 0 : 1), traversal: 0, intervalIndex: 0, source: group.id,
           event: { id: `${group.id}:${note.source.id}:${on ? 'on' : 'off'}`, tick: 0, kind: 'channel', status: (on ? 0x90 : 0x80) | route.channel, data: [note.source.pitch, on ? note.velocity : note.release] } });
         const on = event(note.start, true), off = event(note.end, false);
-        track.events.push(on, off); track.notes.push({ on, off, groupId: group.id, sourceId: note.source.id, partId });
+        track.events.push(on, off); track.notes.push({ on, off, groupId: group.id, sourceId: note.source.id, partId, releaseVelocity:note.release });
       }
     }
   }
   // Preserve each raw stream's equal-tick sequence. Other sources are merged as independent streams.
-  for (const [id, track] of tracks) tracks.set(id, await projectSourceTrack(track, score, xml, options.signal));
+  for (const [id, track] of tracks) tracks.set(id, await projectSourceTrack(track, score, xml, options.signal, projection));
   const emitAuthor = (value: TimedEvent, route: Route) => {
     const patch = value.sourceControl?.instrumentPatch;
     if (patch && !child(patch, 'midi-channel')) {
@@ -173,6 +176,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     if (value.event.type === 'setTempo' || value.event.type === 'timeSignature') {
       addAuthor(value, { port: 0, channel: 0, track: 'conductor', owner: 'xml' }); continue;
     }
+    if (projection) continue;
     if (value.event.type === 'portPrefix') continue;
     for (const route of sourceRoutes(value)) {
       if (value.initial && (!route.owner.startsWith('xml:') || rawRoutes.has(`${route.port}:${route.channel}`))) {
@@ -198,11 +202,10 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     if (!values.some(instrument => instrument.id === value.instrumentId && instrument.port === value.port && instrument.channel === channel)) values.push({ ...initial, port: value.port!, channel });
     declarations.set(value.part, values);
   }
-  await validateSharedChannels(mappedAuthors, declarations, options.signal, part => xml.index.view.parts.find(value => value.id === part)?.name ?? part);
-  allocatePlaybackLanes(resolvedNotes, mappedAuthors, used, options.signal);
+  if (!projection) await validateSharedChannels(mappedAuthors, declarations, options.signal, part => xml.index.view.parts.find(value => value.id === part)?.name ?? part);
   for (const value of mappedAuthors) emitAuthor(value, { ...value.route, channel: 'channel' in value.event ? value.event.channel : value.route.channel });
   const authorHistories = new Map<string, Map<string, TimedEvent[]>>();
-  for (const value of xml.timed) if (value.sourceControl && 'channel' in value.event && ['controller', 'programChange'].includes(value.event.type)) {
+  for (const value of xml.timed) if (!projection && value.sourceControl && 'channel' in value.event && ['controller', 'programChange'].includes(value.event.type)) {
     const histories = authorHistories.get(value.part) ?? new Map<string, TimedEvent[]>();
     const key = JSON.stringify([value.instrumentId, value.sourceControl.staff, value.event.type, value.event.type === 'controller' ? value.event.controllerType : null]);
     const values = histories.get(key) ?? []; values.push(value); histories.set(key, values); authorHistories.set(value.part, histories);
@@ -240,7 +243,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     const event = (at: Fraction, on: boolean): PlaybackEvent => ({ at, exact: false, port: route.port, order: on ? 2 : 1, traversal: note.traversal ?? 0, intervalIndex: (on ? note.intervalIndex : note.endIntervalIndex) ?? 0, source: `xml:${note.part}`,
       event: { id: `xml:${note.source.view.id}:${note.traversal}:${on}`, tick: 0, kind: 'channel', status: (on ? 0x90 : 0x80) | route.channel, data: [note.pitch!, on ? note.velocity : note.release] } });
     const on = event(note.start, true), off = event(note.end, false);
-    track.events.push(on, off); track.notes.push({ on, off, groupId: `xml:${note.part}`, sourceId: note.logicalId, partId: note.part });
+    track.events.push(on, off); track.notes.push({ on, off, groupId: `xml:${note.part}`, sourceId: note.logicalId, partId: note.part, xml: note, releaseVelocity:note.release });
   }
   const expanded = xml.runs.length !== 1 || !xml.runs[0]!.start.equals(0) || !xml.runs[0]!.end.equals(xml.clock.scoreEnd) || xml.itinerary.terminal.reason !== 'end';
   const clipGroups = new Map(score.groups.flatMap(group => group.kind === 'clip' ? [[group.id, group] as const] : []));
@@ -268,14 +271,20 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     track.events = track.events.filter(event=>endpoints.has(event) || event.at.compare(xml.cursor)<=0);
   }
   const result = [...tracks.values()].filter(track => track.events.length);
+  if (output==='midi') allocateTrackLanes(result, used, options.signal);
   for (const track of result) track.events.sort(comparePlaybackEvents);
+  const occurrences = new Map<string,number>();
+  for (const note of result.flatMap(track=>track.notes).sort((a,b)=>comparePlaybackEvents(a.on,b.on))) {
+    const key=JSON.stringify([note.groupId,note.sourceId]), occurrence=occurrences.get(key)??0;
+    note.occurrence=occurrence;occurrences.set(key,occurrence+1);
+  }
   const end = result.flatMap(track => track.events).reduce((end, value) => value.at.compare(end) > 0 ? value.at : end, new Fraction(0));
   validateTrackMaps(result, end.compare(xml.cursor) > 0 ? end : xml.cursor);
   if (result.reduce((count, track) => count + track.notes.length, 0) > 4096) fail('MIDI performance may contain at most 4096 notes.');
-  validateRoutes(result);
+  if (output==='midi') validateRoutes(result);
   const declaredPorts = new Set(Array.from(xml.index.measures[0]!.element.ownerDocument!.getElementsByTagName('midi-device'))
     .filter(item => item.hasAttribute('port')).map(item => Number(item.getAttribute('port')) - 1));
-  return { tracks: result, xmlNotes: resolvedNotes, end, score, itinerary: xml.itinerary, fixedRoutes, declaredPorts };
+  return { tracks: result, xmlNotes: resolvedNotes, end, score, itinerary: xml.itinerary, fixedRoutes, declaredPorts, boundGraceTiming:xml.boundGraceTiming };
 }
 function validateTrackMaps(result: PlaybackTrack[], end: Fraction) {
   const maps: MapValue[] = [];
@@ -349,7 +358,7 @@ function compareOccurrenceTempo(source: PlaybackEvent[], conductor: PlaybackEven
   }
 }
 
-function projectConductor(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
+function projectConductor(project: ScoreProjectV3, options: { signal?: AbortSignal }, projection = false) {
   const sources = new Map(project.sources.map((source) => [source.id, source]));
   const cache = new Map<string, ReturnType<typeof projectScorePerformance>>();
   const reference = project.sources[0]!;
@@ -365,7 +374,8 @@ function projectConductor(project: ScoreProjectV3, options: { signal?: AbortSign
           authoredRestTail: notation.authoredRestTail,
           projectMeter: !project.timing?.meter && id === reference.id ? 'primary' : 'omit',
           omitTempo: !!project.timing?.tempo,
-        }
+        },
+        projection ? 'notes' : 'project'
       );
       cache.set(id, result);
     }
@@ -389,6 +399,15 @@ function projectConductor(project: ScoreProjectV3, options: { signal?: AbortSign
   return { mapFor, reference, fallbackTempo, activeSources, performanceFor };
 }
 
+export function performanceTempoBpm(period: number): number {
+  const exact=60000000/period;
+  for(let digits=0;digits<7;digits++) {
+    const candidate=Number(exact.toFixed(digits));
+    if(midiTempoPeriod(candidate)===period)return candidate;
+  }
+  return exact;
+}
+
 export async function adoptProjectTiming(
   project: ScoreProjectV3,
   kind: 'meter' | 'tempo',
@@ -402,18 +421,10 @@ export async function adoptProjectTiming(
     if (point.at.compare(end) < 0 && point.at.compare(0) >= 0 && point.event.kind === 'meta')
       values.set(point.at.toFraction(), Buffer.from(point.event.dataBase64, 'base64'));
   if (kind === 'tempo') {
-    function bpm(period: number) {
-      const exact = 60000000 / period;
-      for (let digits = 0; digits < 7; digits++) {
-        const candidate = Number(exact.toFixed(digits));
-        if (midiTempoPeriod(candidate) === period) return candidate;
-      }
-      return exact;
-    }
     const tempo = [...values].map(([at, data]) => ({
       id: createStorageId('timing'),
       at,
-      bpm: bpm(data.readUIntBE(0, 3)),
+      bpm: performanceTempoBpm(data.readUIntBE(0, 3)),
     }));
     if (tempo[0]?.at !== '0') tempo.unshift({ id: createStorageId('timing'), at: '0', bpm: 120 });
     return { tempo };
@@ -455,8 +466,8 @@ export async function adoptProjectTiming(
     meter.unshift({ id: createStorageId('timing'), at: '0', groups: [{ beats: 4, beatType: 4 }] });
   return { meter };
 }
-export async function exportProjectMidi(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
-  const { mapFor, reference, fallbackTempo, activeSources, performanceFor } = projectConductor(project, options);
+export async function projectProjectPerformance(project: ScoreProjectV3, options: { signal?: AbortSignal } = {}, projection = false) {
+  const { mapFor, reference, fallbackTempo, activeSources, performanceFor } = projectConductor(project, options, projection);
   function point(id: string, at: Fraction, event: Parameters<typeof authorMidiEvent>[0], order: number): PlaybackEvent {
     return {
       at,
@@ -469,7 +480,7 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
       source: 'project:timing',
     };
   }
-  const meter = project.timing?.meter
+  const meter = projection ? [] : project.timing?.meter
     ? effectiveMeters(project.timing.meter).map((e, i) =>
         point(
           e.id,
@@ -502,7 +513,7 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
   const tracks: PlaybackTrack[] = [], destinations = new Map<string, PlaybackTrack>();
   const projected = new Map<string, Awaited<ReturnType<typeof projectScorePerformance>>>();
   for (const id of activeSources) projected.set(id, await performanceFor(id));
-  const assign = projectChannelAssignments(projected.values());
+  const assign = projection ? undefined : projectChannelAssignments(projected.values());
   const regions = new Map<string, RouteRegion[]>();
   const ends = new Map<string, Fraction>(), traversals = new Map<string, number>();
   let end = new Fraction(0), noteCount = 0, eventCount = events.length;
@@ -528,13 +539,13 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
       if (noteCount > 4096) fail('MIDI performance may contain at most 4096 notes.');
       if (eventCount > MAX_STANDARD_MIDI_EVENTS) fail('Mixed MIDI export exceeds track or event limits.');
       const shifted = new Map(points.map(point => {
-        const route = point.event.kind === 'channel' ? assign(lane, performance, point.port, point.event.status & 15) : undefined;
+        const route = point.event.kind === 'channel' ? assign?.(lane, performance, point.port, point.event.status & 15) : undefined;
         const event = route && point.event.kind === 'channel' ? { ...point.event, status: (point.event.status & 0xf0) | route.channel } : point.event;
         return [point, { ...point, event, port: route?.port ?? point.port, at: point.at.add(at), traversal: traversal + point.traversal,
           source: point.source + '@' + occurrence.id, ...(point.controlOwner ? { controlOwner: occurrence.id + ':' + point.controlOwner } : {}) }];
       }));
       const placed: PlaybackTrack = { id: lane + ':' + track.id, events: [...shifted.values()],
-        notes: track.notes.map(note => ({ ...note, groupId: occurrence.id + ':' + note.groupId, on: shifted.get(note.on)!, off: shifted.get(note.off)! })) };
+        notes: track.notes.map(note => ({ ...note, groupId: occurrence.id + ':' + note.groupId, placement: occurrence.id, on: shifted.get(note.on)!, off: shifted.get(note.off)! })) };
       for (const point of placed.events) nextTraversal = Math.max(nextTraversal, point.traversal + 1);
       const prior = destinations.get(placed.id);
       if (!prior) { destinations.set(placed.id, placed); tracks.push(placed); }
@@ -556,7 +567,10 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
     }
     traversals.set(lane, nextTraversal);
   }
-  restoreProjectRouteEntries(regions);
+  if (!projection) {
+    restoreProjectRouteEntries(regions);
+    allocateTrackLanes(tracks, undefined, options.signal);
+  }
   for (const track of tracks) track.events.sort(comparePlaybackEvents);
   const sections = project.sections ?? [];
   if (sections.some(section=>rational(section.at).compare(end)>=0)) fail('Choose a section beat within the project.');
@@ -566,11 +580,16 @@ export async function exportProjectMidi(project: ScoreProjectV3, options: { sign
       event: { kind: 'meta', id: 'end', tick: 0, metaType: 0x2f, dataBase64: '' } });
     tracks.unshift({ id: 'conductor', events: global, notes: [] });
   }
-  validateRoutes(tracks);
+  if (!projection) validateRoutes(tracks);
   const divisions = [...projected.values()].flatMap(source => source.score.groups.flatMap(group => group.kind === 'midi' ? [group.performance.ticksPerQuarterNote] : []));
   const preferred = divisions.reduce((grid, division) => grid.compare(32767)>0 ? grid : grid.lcm(division), new Fraction(1));
   const useSourceGrid = project.occurrences.some(occurrence => occurrence.sourceStart !== undefined) && preferred.compare(32767) <= 0;
-  return encodeTracks(tracks, end, options, undefined, useSourceGrid ? preferred.valueOf() : 1, sections,samples);
+  return { tracks, end, preferredDivision:useSourceGrid ? preferred.valueOf() : 1, sections, samples };
+}
+
+export async function exportProjectMidi(project: ScoreProjectV3, options: { signal?: AbortSignal }) {
+  const { tracks, end, preferredDivision, sections, samples } = await projectProjectPerformance(project,options);
+  return encodeTracks(tracks,end,options,undefined,preferredDivision,sections,samples);
 }
 
 async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { signal?: AbortSignal }, original?: MidiPerformanceState, preferredDivision = 1, sections: readonly ScoreSection[] = [], samples:ReadonlySet<PlaybackEvent>=new Set()) {
@@ -639,7 +658,14 @@ async function encodeTracks(tracks: PlaybackTrack[], end: Fraction, options: { s
     const streams = new Map<string, PlaybackEvent[]>();
     for (const value of track.events) { const stream = streams.get(value.source) ?? []; stream.push(value); streams.set(value.source, stream); }
     const pending = [...streams.values()], cursors = pending.map(() => 0);
-    const priority = (value: PlaybackEvent) => value.event.kind === 'channel' && ((value.event.status & 0xf0) === 0x80 || (value.event.status & 0xf0) === 0x90 && value.event.data[1] === 0) ? 0 : value.source.startsWith('xml:') ? 1 : 2;
+    const priority = (value: PlaybackEvent) => {
+      if (value.event.kind==='channel') {
+        const kind=value.event.status&0xf0;
+        if(kind===0x80 || kind===0x90 && value.event.data[1]===0)return 0;
+        return kind===0x90 ? 2 : 1;
+      }
+      return value.source.startsWith('xml:') ? 1 : 2;
+    };
     const before = (a: number, b: number) => {
       const left = pending[a]![cursors[a]!]!, right = pending[b]![cursors[b]!]!;
       return grid.tick(left.at) - grid.tick(right.at) || left.traversal - right.traversal || left.intervalIndex - right.intervalIndex || priority(left) - priority(right) || a - b;

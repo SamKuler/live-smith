@@ -52,14 +52,16 @@ export function boundPartChannels(groups: readonly ScorePerformanceGroup[]) {
     }
   return bound;
 }
-export function partInstruments(declaration: Element, channels: ReadonlyMap<Element, number>): Instrument[] {
-  const id = declaration.getAttribute('id')!,
-    definitions = childElements(declaration, 'midi-instrument');
+export function instrumentPort(declaration: Element): number {
   const ports = childElements(declaration, 'midi-device').flatMap((device) =>
     device.hasAttribute('port') ? [playbackInteger(Number(device.getAttribute('port')), 1, 16, 'MIDI device port') - 1] : []
   );
   if (new Set(ports).size > 1) fail('MIDI export requires one explicit MIDI device port per part.');
-  const port = ports[0] ?? 0;
+  return ports[0] ?? 0;
+}
+export function partInstruments(declaration: Element, channels: ReadonlyMap<Element, number>): Instrument[] {
+  const id = declaration.getAttribute('id')!,
+    definitions = childElements(declaration, 'midi-instrument'), port = instrumentPort(declaration);
   const values: Instrument[] = [];
   for (const definition of definitions.length ? definitions : [declaration]) {
     const channel = channels.get(definition);

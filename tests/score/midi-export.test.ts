@@ -109,12 +109,14 @@ test('expands three passes and first/second endings with bounded common measure 
   const result=decode(await exportScoreMidi(score(measure(attributes+forward+note())+measure(first+note('E')+firstEnd)+measure(second+note('G')+'<barline><ending type="stop" number="2"/></barline>'))));
   assert.deepEqual(result.notes.map(note=>[note.pitch,note.start,note.end]),[[60,0,1],[64,1,2],[60,2,3],[67,3,4]]);
 });
-test('keeps independent default unison channels with copied controls; rejects ambiguous explicit lanes and sound ties', async () => {
+test('keeps independent default and explicit unisons with copied controls and rejects ambiguous sound ties', async () => {
   const body=measure(attributes+'<direction><direction-type><pedal type="start"/></direction-type></direction>'+note('C',24)+note('C',12,'<chord/>'));
-  const result=decode(await exportScoreMidi(score(body)));
-  assert.equal(result.notes.length,2); assert.equal(new Set(result.notes.map(note=>note.channel)).size,2);
-  assert.equal(result.events.filter(event=>event.type==='controller'&&event.controllerType===64&&event.value===127).length,2);
-  await assert.rejects(exportScoreMidi(score(body,'<midi-instrument id="I"><midi-channel>1</midi-channel></midi-instrument>')),/unison/u);
+  for(const declaration of ['', '<midi-instrument id="I"><midi-channel>1</midi-channel></midi-instrument>']) {
+    const result=decode(await exportScoreMidi(score(body,declaration)));
+    assert.deepEqual(result.notes.map(note=>[note.start,note.end]),[[0,1],[0,2]]);
+    assert.equal(new Set(result.notes.map(note=>note.channel)).size,2);
+    for(const note of result.notes) assert.ok(result.events.some(event=>event.type==='controller'&&event.channel===note.channel&&event.controllerType===64&&event.value===127&&event.q===0));
+  }
   await assert.rejects(exportScoreMidi(score(measure(attributes+note('C',12,'<tie type="stop"/>')))),/sound tie/u);
 });
 test('chooses exact PPQN where possible, bounds quantization and refuses collapsed durations', async () => {

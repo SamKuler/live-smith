@@ -6,6 +6,7 @@ import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { deriveXmlPlayback } from './midi-export.js';
+import type { PlayedNote } from './midi-export-grace.js';
 import { playbackContext, playbackHasTail } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, playbackPasses } from './global-controls.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
@@ -28,6 +29,13 @@ export interface PlaybackNote {
   groupId: string;
   sourceId: string;
   partId: string;
+  /** Effective release expression, independent of the retained MIDI endpoint encoding. */
+  releaseVelocity: number;
+  /** XML notes can use an independent channel; recorded endpoints retain their physical route. */
+  xml?: PlayedNote;
+  /** Visit number within this logical source, independent of other notes and timing edits. */
+  occurrence?: number;
+  placement?: string;
 }
 export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[] }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -63,11 +71,11 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
 }
 
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocumentV2, xml: Pick<XmlPlayback, 'index' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal): Promise<PlaybackTrack> {
+export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocumentV2, xml: Pick<XmlPlayback, 'index' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal, notesOnly = false): Promise<PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
-  const controls = track.events.filter(value => !paired.has(value));
+  const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
   const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
   const bindingNotes = new Map<string, typeof xml.expressions[number]['note'][]>();
   for (const binding of score.bindings) {
@@ -138,7 +146,7 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
       if (on.event.kind === 'channel' && expression?.velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, expression.velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
-      result.events.push(on, off); result.notes.push({ ...note, on, off });
+      result.events.push(on, off); result.notes.push({ ...note, on, off, releaseVelocity:release ?? note.releaseVelocity });
     }
     for (const value of controls) {
       await checkpoint();
@@ -161,6 +169,6 @@ export function rawPlaybackTracks(groupId: string, state: MidiPerformanceState):
     const ports = eventPorts(track.events);
     const events = track.events.map((event, order): PlaybackEvent => ({ event, at: new Fraction(event.tick, state.ticksPerQuarterNote), exact: true, port: ports.get(event.id)!, order, traversal: 0, intervalIndex: 0, source: groupId }));
     const byId = new Map(events.map(value => [value.event.id, value]));
-    return { id: `${groupId}:${track.id}`, events, notes: notes.filter(note => note.trackId === track.id).map(note => ({ on: byId.get(note.onEventId)!, off: byId.get(note.offEventId)!, groupId, sourceId: note.id, partId: '' })) };
+    return { id: `${groupId}:${track.id}`, events, notes: notes.filter(note => note.trackId === track.id).map(note => ({ on: byId.get(note.onEventId)!, off: byId.get(note.offEventId)!, groupId, sourceId: note.id, partId: '', releaseVelocity:note.releaseVelocity })) };
   });
 }
