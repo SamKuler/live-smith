@@ -482,3 +482,19 @@ test('cross-staff rhythm edits reject a generated fragment on an expired templat
     assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false); assert.equal(editor.canRedo, false);
   }
 });
+
+test('splitting a sustain follows the appearance of the written segment containing the split', async () => {
+  const first = note('head', '1').replace('id="head"', 'id="head" print-object="no" color="#224488"')
+    .replace('<voice>', '<tie type="start"/><voice>');
+  const last = note('last', '3').replace('id="last"', 'id="last" color="#884422"').replace('<voice>', '<tie type="stop"/><voice>');
+  const editor = await createScoreEditor(score([attributes() + first + last]));
+  const { document } = await editor.apply([{ type: 'split-event', noteId: 'last', offset: '2' }], 0);
+  const pieces = [...indexMusicXml(parseMusicXml(document.xml)).notes.values()].filter(n => n.view.pitch);
+  assert.deepEqual(pieces.map(n => [n.view.at, n.element.getAttribute('color'), n.element.getAttribute('print-object')]), [
+    ['0', '#224488', 'no'], ['1', '#884422', null], ['2', '#884422', null],
+  ]);
+  const shortened = await editor.apply([{ type: 'set-duration', noteIds: ['head'], duration: duration('half') }], 1);
+  assert.deepEqual(timeline(shortened.document).notes.filter(n => !n.rest).map(n => [n.at, n.duration]), [[0, 1], [1, 1]]);
+  await assert.rejects(editor.apply([{ type: 'set-duration', noteIds: ['head'], duration: duration('quarter') }], 2), /attributes.*destination/);
+  assert.deepEqual(editor.snapshot(), shortened.document);
+});

@@ -1,4 +1,4 @@
-import type { Document, Element } from '@xmldom/xmldom';
+import type { Attr, Document, Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import { measureKey, measureTimeline } from './measure-timeline.js';
@@ -6,12 +6,12 @@ import { materializePartTime } from './measure-structure.js';
 import { durationBeats, rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import type { PlannedNote, SustainEffect } from './rhythm-edit.js';
-import { deleteSpan } from './annotation-spans.js';
+import { captureNoteSpans, deleteSpan, reconcileRemovedNoteSpans, spanEndpoints } from './annotation-spans.js';
 import type { SpanAnnotation } from './annotation-types.js';
 import { entryRhythm } from './rhythm-tuplets.js';
 import type { ScoreEventLane, ScorePosition, WrittenDuration } from './types.js';
 import { removeGrace } from './note-symbols.js';
-import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd } from './score-xml-structure.js';
+import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd, notePrintAttributes } from './score-xml-structure.js';
 import { assertCompleteSourceTies, indexScoreTies, requireTiedNotes } from './ties.js';
 import { SCORE_ARTICULATIONS, ScoreError } from './types.js';
 import { child, childElements } from './xml.js';
@@ -111,12 +111,7 @@ function discardTies(note: IndexedScoreNote, type: 'start' | 'stop') {
   }
 }
 
-export function overwriteIntervals(
-  index: ReturnType<typeof indexMusicXml>,
-  cuts: readonly OverwriteInterval[],
-  peersFor: ((id: string) => readonly string[] | undefined) | undefined,
-  render: RenderFragment
-) {
+export function inspectOverwriteIntervals(index: ReturnType<typeof indexMusicXml>, cuts: readonly OverwriteInterval[]) {
   const laneKey = ({ partId, staff, voice }: ScoreEventLane) => JSON.stringify([partId, staff, voice]);
   const lanes = new Map<string, Span[]>();
   for (const cut of cuts) {
@@ -136,6 +131,15 @@ export function overwriteIntervals(
       clipped.set(note, kept);
   }
 
+  return clipped;
+}
+
+export function overwriteIntervals(
+  index: ReturnType<typeof indexMusicXml>,
+  clipped: ReturnType<typeof inspectOverwriteIntervals>,
+  peersFor: ((id: string) => readonly string[] | undefined) | undefined,
+  render: RenderFragment
+) {
   const plans: PlannedNote[] = [], effects: SustainEffect[] = [], retired: Element[] = [];
   const seen = new Set<IndexedScoreNote>();
   let ties: ReturnType<typeof indexScoreTies> | undefined;
@@ -206,7 +210,7 @@ export function overwriteIntervals(
 /** Remove the indexed attack-owned marks before checking the remaining unassigned XML. */
 export function discardOverwrittenAttack(note: Element, owned: ReadonlySet<Element>) {
   checkDiscardedContent(note);
-  for (const attribute of ['time-only', 'dynamics', 'end-dynamics', 'pizzicato']) note.removeAttribute(attribute);
+  for (const attribute of ['time-only', 'dynamics', 'end-dynamics', 'pizzicato', ...notePrintAttributes]) note.removeAttribute(attribute);
   function detach(parent: Element) {
     for (const el of childElements(parent)) {
       if (
@@ -249,24 +253,53 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
   return graces.length > 0;
 }
 
+export function localReferenceId(attribute: Attr): string | undefined {
+  if (attribute.name === 'startid' || attribute.name === 'endid') return attribute.value;
+  if (attribute.localName !== 'href' || !attribute.value.startsWith('#')) return;
+  try { return decodeURIComponent(attribute.value.slice(1)); }
+  catch { return; }
+}
+
+function bookmarkTarget(bookmark: Element) {
+  for (let next = bookmark.nextSibling; next; next = next.nextSibling) {
+    if (next.nodeType !== 1) continue;
+    const owner = next as Element;
+    if (owner.namespaceURI === bookmark.namespaceURI && ['link','bookmark'].includes(owner.localName!)) continue;
+    const name = bookmark.getAttribute('element');
+    if (!name) return owner;
+    const position = Number(bookmark.getAttribute('position') ?? 1);
+    return owner.getElementsByTagNameNS(bookmark.namespaceURI, name)[position - 1];
+  }
+}
+
 export function preserveOverwriteReferences(doc: Document) {
-  const references = Array.from(doc.documentElement!.getElementsByTagName('*')).flatMap((el) =>
-    Array.from(el.attributes).flatMap((a) => {
-      const id =
-        a.localName === 'href' && a.value.startsWith('#')
-          ? a.value.slice(1)
-          : ['startid', 'endid'].includes(a.name)
-            ? a.value
-            : '';
-      return id && doc.getElementById(id) ? [{ el, id }] : [];
-    })
-  );
+  const root = doc.documentElement!, elements = Array.from(root.getElementsByTagName('*'));
+  const references = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute => {
+    const id = localReferenceId(attribute);
+    return id && doc.getElementById(id) ? [{ el, id }] : [];
+  }));
+  const bookmarks = elements.filter(el => el.namespaceURI === root.namespaceURI && el.localName === 'bookmark' && bookmarkTarget(el));
   return () => {
-    for (const { el, id } of references)
-      if (doc.documentElement!.contains(el) && !doc.getElementById(id))
-        throw new ScoreError(
-          'unsupported-musicxml',
-          'Move the MusicXML reference to a surviving note or marking before overwriting this interval.'
-        );
+    if (references.some(({el,id}) => root.contains(el) && !doc.getElementById(id)) ||
+        bookmarks.some(el => root.contains(el) && !bookmarkTarget(el)))
+      throw new ScoreError(
+        'unsupported-musicxml',
+        'Move the MusicXML reference to a surviving note or marking before overwriting this interval.'
+      );
   };
+}
+
+export function retireOverwriteTremolos(document: Document, pairs: readonly SpanAnnotation[]) {
+  for (const pair of pairs) {
+    for (const endpoint of spanEndpoints(document, pair)) checkDiscardedContent(endpoint.element);
+    deleteSpan(document, pair);
+  }
+}
+
+export function reconcileOverwriteSpans(document: Document, spans: ReturnType<typeof captureNoteSpans>) {
+  if (!spans.length) return;
+  reconcileRemovedNoteSpans(document, spans);
+  for (const endpoint of spans) {
+    if (!document.documentElement!.contains(endpoint.element)) checkDiscardedContent(endpoint.element);
+  }
 }

@@ -276,6 +276,15 @@ test('a scoped direction crossing the bar retains its ID and new measure; public
     tempo = bar.entries.find((e) => e.node.localName === 'sound')!;
   assert.equal(tempo.before.toFraction(), '3');
 });
+test('an explicit time insertion re-spells a styled sustain across the bar with its original playback dynamics', async () => {
+  const long = note('c', 'C', 4).replace('id="c"', 'id="c" print-object="no" print-spacing="no" color="#287068" dynamics="90"');
+  const editor = await createScoreEditor(fixture(long));
+  const { document } = await editor.apply([{ type: 'insert-time', scope: 'voice', position: pos('1'), durationBeats: '1' }], 0);
+  const pieces = [...indexMusicXml(parseMusicXml(document.xml)).notes.values()].filter(n => n.view.pitch);
+  assert.deepEqual(pieces.map(n => [n.view.at, n.view.duration]), [['0', '4'], ['4', '1']]);
+  for (const { element } of pieces)
+    assert.deepEqual(['print-object', 'print-spacing', 'color', 'dynamics'].map(a => element.getAttribute(a)), ['no', 'no', '#287068', '90']);
+});
 test('a failed contraction identifies its opaque measure and rolls back the whole batch', async () => {
   const data = note('c', 'C') + note('d', 'D').replace('</note>', '<x:extra xmlns:x="urn:vendor"/></note>');
   const editor = await createScoreEditor(fixture(data)),

@@ -765,10 +765,11 @@ test('staff switching uses imported voice identities and retains explicit choice
   assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.staff, note.voice, note.at]).sort(), [
     [1, 'melody', '0'], [2, 'bass', '0'], [2, 'countermelody', '0'], [2, 'countermelody', '1'],
   ]);
-  const before = inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.voice !== 'melody');
+  const before = inspectScoreDocument(h.editor.snapshot()).notes;
   change(h, 'cursor-voice', 'melody'); change(h, 'note-value', 'eighth'); await commit(2, '1/2');
-  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.voice !== 'melody'), before);
-  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.voice === 'melody' && note.kind === 'pitched').map(note => [note.staff, note.at, note.duration]), [[1, '0', '1/2'], [2, '1/2', '1/2']]);
+  const after = inspectScoreDocument(h.editor.snapshot()).notes;
+  assert.deepEqual(after.filter(note => note.staff !== 2 || note.voice !== 'melody'), before.filter(note => note.staff !== 2 || note.voice !== 'melody'));
+  assert.deepEqual(after.filter(note => note.voice === 'melody' && note.kind === 'pitched').map(note => [note.staff, note.at, note.duration]), [[1, '0', '1'], [2, '1/2', '1/2']]);
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=cursor-voice]')!.value, 'melody');
 });
 

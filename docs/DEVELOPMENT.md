@@ -211,7 +211,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `transform-events.target` 使用 `{partId, measureIndex, offset}` 或 `{partId, sharedAt}`，两种时间地址互斥。粘贴目标复用该地址并携带 `voice` 与 `staff`；普通输入游标仍为原小节位置。
 提交 `pitchView` 时，`transform-events.pitch.basis: "written"` 按该表示的记谱音程解释；`sounding` 与保持实音的移动继续按发声处理。各持续音根据自身和目标谱表的有效上下文换算，预览与提交使用同一规则。
 `add-part` 接受唯一的 `partId`、`name`、`clef` 和 `referencePartId`，按参考分部的小节和拍号建立可编辑分部；多谱表有效拍号不一致时拒绝。新增分部不自动绑定来源，回执提供首个输入位置。名称和顺序操作不产生反馈，混合批次返回最后一个有意义的选择或游标。
-`insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标声部的输入时段，延续片段与未覆盖来源保持可追踪。
+`insert-event.placement` 可取 `empty` 或 `overwrite`；缺省 `empty`，界面输入使用 `overwrite`。覆盖限于目标谱表和声部的输入时段，延续片段与未覆盖来源保持可追踪。
 `set-clef` 可携带小节、精确 offset、八度标记及声明 ID；`set-key-signature` 指定升降号数、调式和谱表作用域；`set-time-signature` 指定分组拍号与分部或来源全谱范围。`move-declaration`、`delete-declaration` 使用 `inspect_score_artifact` 的 `declarations` 段返回的稳定 ID。
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
@@ -228,7 +228,7 @@ MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导�
 
 `element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，
 组件内部 DOM 与剪贴板权限由宿主维护。剪切、复制、粘贴由组件中的用户操作发起，
-公开 SDK 保持文档编辑接口。
+公开 SDK 保持文档编辑接口。组件的普通粘贴覆盖映射后的音符和休止实际占用区间；插入粘贴按已有 scope 推进，再清开目标映射的完整新窗口。两者在同一文档候选中更新记谱与演奏来源，并共享撤销。
 
 同一草稿的多个组件共享修订，各自保留选择和游标。移除组件释放其视图和订阅；
 工具窗口负责草稿保存与关闭。组件的本地编辑通过普通乐谱操作入口接纳，Live 联动由

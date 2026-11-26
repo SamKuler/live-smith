@@ -4,6 +4,12 @@ import { appendElement, child, childElements } from './xml.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
 
+/** MusicXML note appearance shared by all pieces of the same written segment. */
+export const notePrintAttributes: ReadonlySet<string> = new Set([
+  'color', 'font-family', 'font-size', 'font-style', 'font-weight',
+  'print-object', 'print-dot', 'print-spacing', 'print-lyric', 'print-leger',
+]);
+
 export function appendOrderedNoteChild(note: Element, name: string): Element {
   const before = childElements(note).find(entry => entry.namespaceURI === note.namespaceURI && noteOrder.indexOf(entry.localName!) > noteOrder.indexOf(name));
   const added = appendElement(note, name); if (before) note.insertBefore(added, before); return added;
@@ -28,8 +34,13 @@ export function cloneStructure(source: Element): Element {
   return copy;
 }
 
-export function continuation(source: Element, newId: () => string): Element {
-  const note = source.ownerDocument!.createElementNS(source.namespaceURI,source.tagName); note.setAttribute('id', newId());
+export function continuation(source: Element, newId: () => string, printSource = source): Element {
+  const note = source.ownerDocument!.createElementNS(source.namespaceURI,source.tagName);
+  note.setAttribute('id', newId());
+  for (const name of notePrintAttributes) {
+    const value = printSource.getAttribute(name);
+    if (value !== null) note.setAttribute(name, value);
+  }
   for (const name of ['cue', 'pitch', 'unpitched', 'rest', 'instrument', 'voice', 'time-modification', 'staff']) for (const value of childElements(source, name)) note.appendChild(cloneStructure(value));
   for (const container of childElements(source, 'notations')) for (const technical of childElements(container, 'technical')) {
     const positions = childElements(technical).filter(node => ['string', 'fret'].includes(node.localName!));

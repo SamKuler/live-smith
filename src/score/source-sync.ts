@@ -108,7 +108,72 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     const surviving = new Set(bindings.values());
     for (const source of active) if (!surviving.has(source)) { byGroup.get(source.groupId)!.remove(source); active.delete(source); }
   }
+  function rhythm(document: Document, mutate: (targetPeers: (id: string) => readonly string[] | undefined) => RhythmEffect): RhythmEffect {
+    sustainIdentity = undefined;
+    const index = indexMusicXml(document);
+    const ties = indexScoreTies([...index.notes.values()].filter(note => !bindings.has(note.view.id)));
+    const allPeers = (id: string) => {
+      const sourcePeers = peersFor(id); if (sourcePeers) return sourcePeers;
+      assertUnambiguousTie(ties, id); return ties.groups.get(id)?.map(note => note.view.id);
+    };
+    const beforeClock=measureTimeline(index);
+    const beforeBindings=new Map([...active].map(source=>[source,[...bindings].filter(([,value])=>value===source).map(([id])=>id)]));
+    const beforeSpans=new Map([...beforeBindings].map(([source,ids])=>[source,{local:sourceSpans(ids.map(noteId=>({noteId,sourceIds:['source']})),index).get('source')!,shared:sharedSpan(index,ids,beforeClock)}]));
+    const effect = mutate(allPeers), after = indexMusicXml(document),afterClock=measureTimeline(after);
+    for(const segment of effect.sourceSegments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
+    const reshaped=new Set<SourceHandle>();
+    const resolved = effect.sustains.map(sustain => {
+      if (sustain.source.kind === 'create') return { sustain, inherited: undefined };
+      const identities = new Set(sustain.source.segmentIds.flatMap(id => bindings.has(id) ? [bindings.get(id)!] : []));
+      if (identities.size > 1 || identities.size === 1 && sustain.source.segmentIds.some(id => !bindings.has(id))) throw new ScoreError('invalid-edit', 'The sustained event needs one exact source identity.');
+      return { sustain, inherited: [...identities][0] };
+    });
+    const endpoints = new Map<SourceHandle, ArticulationEndpoints>();
+    for (const { sustain, inherited } of resolved) if (inherited && sustain.source.kind === 'fragment' && !endpoints.has(inherited)) {
+      endpoints.set(inherited, byGroup.get(inherited.groupId)!.endpoints(inherited));
+      for (const id of sustain.source.segmentIds) bindings.delete(id);
+    }
+    for (const { sustain, inherited } of resolved) {
+      const first = after.notes.get(sustain.segmentIds[0]!)!.view;
+      const shared=sharedSpan(after,sustain.segmentIds,afterClock);
+      const note = { ...first, at: shared.start, duration: new Fraction(shared.end).sub(shared.start).toFraction() };
+      if (sustain.source.kind === 'fragment') {
+        if (!inherited) continue;
+        const source = sustain.source.retain ? inherited : create(note, inherited)!;
+        const backend = byGroup.get(source.groupId)!, original = endpoints.get(inherited)!, before = beforeSpans.get(inherited)!.local;
+        const attack = sustain.source.edge === 'attack' ? new Fraction(before.start).add(original.startResidual) : new Fraction(shared.start);
+        const release = sustain.source.edge === 'release' ? new Fraction(before.end).add(original.endResidual) : new Fraction(shared.end);
+        backend.rearticulate(source, sustain.after, {
+          ...original, startResidual: attack.sub(sustain.after.start), endResidual: release.sub(sustain.after.end),
+        });
+        for (const id of sustain.segmentIds) bindings.set(id,source);
+        reshaped.add(source);
+        continue;
+      }
+      const source = sustain.source.kind === 'retain' ? inherited : sustain.source.kind === 'copy' && !inherited ? undefined : create(note, inherited);
+      if (source) {
+        const backend = byGroup.get(source.groupId)!; backend.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });
+        const before=inherited?beforeSpans.get(inherited):undefined;
+        if(before) {
+          backend.rebase(source,{start:new Fraction(before.local.start).add(new Fraction(shared.start).sub(before.shared.start)).toFraction(),end:new Fraction(before.local.end).add(new Fraction(shared.end).sub(before.shared.end)).toFraction()},sustain.after);
+          backend.reshape(source,undefined,sustain.after);
+        }
+        else backend.rebase(source,shared,sustain.after);
+        reshaped.add(source);
+      }
+      if (sustain.source.kind === 'retain') for (const id of sustain.source.segmentIds) bindings.delete(id);
+      if (source) for (const id of sustain.segmentIds) bindings.set(id, source);
+    }
+    reconcile(document); prune();
+    for(const source of active)if(!reshaped.has(source)) {
+      const old=beforeSpans.get(source);if(!old)continue;
+      const ids=[...bindings].filter(([,value])=>value===source).map(([noteId])=>({noteId,sourceIds:['source']}));
+      const current=sourceSpans(ids,after).get('source');if(current)byGroup.get(source.groupId)!.rebase(source,old.local,current);
+    }
+    return effect;
+  }
   return {
+    rhythm,
     ties<T>(document:Document, touched:readonly string[], mutate:()=>T):T {
       sustainIdentity=undefined;
       if (!bindings.size) return mutate();
@@ -206,68 +271,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     },
     apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>): RhythmEffect {
       if (edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
-        sustainIdentity = undefined;
-        const index = indexMusicXml(document);
-        const ties = indexScoreTies([...index.notes.values()].filter(note => !bindings.has(note.view.id)));
-        const allPeers = (id: string) => {
-          const sourcePeers = peersFor(id); if (sourcePeers) return sourcePeers;
-          assertUnambiguousTie(ties, id); return ties.groups.get(id)?.map(note => note.view.id);
-        };
-        const beforeClock=measureTimeline(index);
-        const beforeBindings=new Map([...active].map(source=>[source,[...bindings].filter(([,value])=>value===source).map(([id])=>id)]));
-        const beforeSpans=new Map([...beforeBindings].map(([source,ids])=>[source,{local:sourceSpans(ids.map(noteId=>({noteId,sourceIds:['source']})),index).get('source')!,shared:sharedSpan(index,ids,beforeClock)}]));
-        const effect = applyRhythmEdit(document, edit, allPeers,undefined,pitchView), after = indexMusicXml(document),afterClock=measureTimeline(after);
-        for(const segment of effect.sourceSegments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
-        const reshaped=new Set<SourceHandle>();
-        const resolved = effect.sustains.map(sustain => {
-          if (sustain.source.kind === 'create') return { sustain, inherited: undefined };
-          const identities = new Set(sustain.source.segmentIds.flatMap(id => bindings.has(id) ? [bindings.get(id)!] : []));
-          if (identities.size > 1 || identities.size === 1 && sustain.source.segmentIds.some(id => !bindings.has(id))) throw new ScoreError('invalid-edit', 'The sustained event needs one exact source identity.');
-          return { sustain, inherited: [...identities][0] };
-        });
-        const endpoints = new Map<SourceHandle, ArticulationEndpoints>();
-        for (const { sustain, inherited } of resolved) if (inherited && sustain.source.kind === 'fragment' && !endpoints.has(inherited)) {
-          endpoints.set(inherited, byGroup.get(inherited.groupId)!.endpoints(inherited));
-          for (const id of sustain.source.segmentIds) bindings.delete(id);
-        }
-        for (const { sustain, inherited } of resolved) {
-          const first = after.notes.get(sustain.segmentIds[0]!)!.view;
-          const shared=sharedSpan(after,sustain.segmentIds,afterClock);
-          const note = { ...first, at: shared.start, duration: new Fraction(shared.end).sub(shared.start).toFraction() };
-          if (sustain.source.kind === 'fragment') {
-            if (!inherited) continue;
-            const source = sustain.source.retain ? inherited : create(note, inherited)!;
-            const backend = byGroup.get(source.groupId)!, original = endpoints.get(inherited)!, before = beforeSpans.get(inherited)!.local;
-            const attack = sustain.source.edge === 'attack' ? new Fraction(before.start).add(original.startResidual) : new Fraction(shared.start);
-            const release = sustain.source.edge === 'release' ? new Fraction(before.end).add(original.endResidual) : new Fraction(shared.end);
-            backend.rearticulate(source, sustain.after, {
-              ...original, startResidual: attack.sub(sustain.after.start), endResidual: release.sub(sustain.after.end),
-            });
-            for (const id of sustain.segmentIds) bindings.set(id,source);
-            reshaped.add(source);
-            continue;
-          }
-          const source = sustain.source.kind === 'retain' ? inherited : sustain.source.kind === 'copy' && !inherited ? undefined : create(note, inherited);
-          if (source) {
-            const backend = byGroup.get(source.groupId)!; backend.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });
-            const before=inherited?beforeSpans.get(inherited):undefined;
-            if(before) {
-              backend.rebase(source,{start:new Fraction(before.local.start).add(new Fraction(shared.start).sub(before.shared.start)).toFraction(),end:new Fraction(before.local.end).add(new Fraction(shared.end).sub(before.shared.end)).toFraction()},sustain.after);
-              backend.reshape(source,undefined,sustain.after);
-            }
-            else backend.rebase(source,shared,sustain.after);
-            reshaped.add(source);
-          }
-          if (sustain.source.kind === 'retain') for (const id of sustain.source.segmentIds) bindings.delete(id);
-          if (source) for (const id of sustain.segmentIds) bindings.set(id, source);
-        }
-        reconcile(document); prune();
-        for(const source of active)if(!reshaped.has(source)) {
-          const old=beforeSpans.get(source);if(!old)continue;
-          const ids=[...bindings].filter(([,value])=>value===source).map(([noteId])=>({noteId,sourceIds:['source']}));
-          const current=sourceSpans(ids,after).get('source');if(current)byGroup.get(source.groupId)!.rebase(source,old.local,current);
-        }
-        return effect;
+        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView));
       }
       const before = indexMusicXml(document), selected = before.notes.get(edit.noteId);
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');

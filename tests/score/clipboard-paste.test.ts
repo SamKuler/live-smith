@@ -49,9 +49,15 @@ test('MIDI and Clip fragments paste atomically, survive undo and redo and can be
   assert.equal(next.version, 2); if (next.version !== 2) return;
   const pastedClip = next.groups.find(value => value.kind === 'clip')!; assert.equal(pastedClip.kind, 'clip'); if (pastedClip.kind !== 'clip') return;
   assert.deepEqual(pastedClip.sources.map(note => [note.startTime, note.velocity, note.probability, note.selected]), [[2, 72.5, 0.2, undefined]]);
-  const before = editor.snapshot();
-  await assert.rejects(async () => await editor.pasteClipboard(text, { ...target, offset: '2' }, undefined, 4));
-  assert.deepEqual(editor.snapshot(), before);
+  const replaced = await editor.pasteClipboard(text, { ...target, offset: '2' }, undefined, 4);
+  assert.equal(inspectScoreDocument(replaced.document).notes.find(note => note.id === replaced.selection[0])!.midiPitch, 60);
+  assert.equal(replaced.document.version, 2);
+  if (replaced.document.version === 2) {
+    const retired = replaced.document.groups.find(group => group.id === pastedClip.id)!;
+    assert.ok(retired.kind === 'clip' && retired.sources.length === 0);
+    assert.equal(replaced.document.bindings.filter(binding => binding.noteId === replaced.selection[0]).length, 1);
+  }
+  assert.equal((await editor.undo(5)).xml, next.xml);
 });
 
 test('repeated part-routed pastes share the destination MIDI control channel', async () => {

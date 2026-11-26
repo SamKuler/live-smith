@@ -10,11 +10,10 @@ import type { Document } from '@xmldom/xmldom';
 import { prepareClipboardDeclarations } from './clipboard-declarations.js';
 import { parseScoreClipboard } from './clipboard-validation.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
-import { applyRhythmEdit } from './rhythm-edit.js';
+import { applyRhythmEdit, type ClipboardClearEnvelope } from './rhythm-edit.js';
 import { indexMusicXml } from './index.js';
 import { clipFractionNumber } from './clip-time.js';
-import { ratioFor, tupletAt } from './rhythm-tuplets.js';
-import { roundTick, spellDuration } from './rhythm-time.js';
+import { roundTick } from './rhythm-time.js';
 import { applyMidiPerformanceEditsWithResult, type MidiPerformanceEdit, type MidiPerformanceState } from './midi-performance.js';
 import { ScoreError, type ScoreDocumentV2, type ScoreEventLane, type ScorePasteTarget } from './types.js';
 
@@ -39,6 +38,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     return group.kind==='midi'?createMidiScoreTransaction(group.id,{...group,bindings},document,group.routing==='part'):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
   });
   const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections);
+  let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {
     const {scope}=parseScoreInsertion(insertion),index=indexMusicXml(document),clock=measureTimeline(index);
@@ -51,29 +51,22 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
       if(mapped.has(key))continue;
       mapped.add(key);
       const where=clock.locate(to.partId,at);
-      if(where.kind!=='measure' && !(where.before && where.start.equals(at)))return fail('Choose a clipboard interval inside the score.');
-      const position={partId:to.partId,staff:to.staff,voice:to.voice,measureIndex:where.kind==='measure'?where.measure.measureIndex:where.before!.measureIndex+1,offset:where.kind==='measure'?where.offset.toFraction():'0'};
+      const measure = where.kind === 'measure' ? where.measure : where.before;
+      if (!measure) return fail('Choose a clipboard interval inside the score.');
+      const offset = where.kind === 'measure' ? where.offset : measure.span;
+      const position = { ...to, measureIndex: measure.measureIndex, offset: offset.toFraction() };
       transaction.mapTime(document,{position,scope,at,delta});
     }
-    const destinations=new Map(mappings.map(({to})=>[JSON.stringify([to.partId,to.staff,to.voice]),to]));
-    for(const to of destinations.values()){
-      const current=indexMusicXml(document),timeline=measureTimeline(current);
-      const exact=[...current.notes.values()].filter(n=>n.view.partId===to.partId && n.view.staff===to.staff && n.view.voice===to.voice);
-      const intersects=exact.some(n=>n.view.kind!=='rest' && new Fraction(n.view.at).compare(at.add(delta))<0 && new Fraction(n.view.at).add(n.view.duration).compare(at)>0);
-      if(!intersects)continue;
-      const rhythm=tupletAt([...current.notes.values()],to.partId,to.voice,at,to.staff);
-      for(const piece of spellDuration(new Fraction(0),delta,null,ratioFor(rhythm))){
-        const where=timeline.locate(to.partId,at.add(piece.at));
-        if(where.kind!=='measure')return fail('Choose a clipboard interval inside the score.');
-        transaction.apply(document,{type:'insert-event',placement:'overwrite',insertion:{scope},position:{...to,measureIndex:where.measure.measureIndex,offset:where.offset.toFraction()},duration:{value:piece.value,dots:piece.dots},content:{kind:'rest'}});
-      }
-    }
+    clearEnvelope = { start: at, end: at.add(delta), lanes: mappings.map(mapping => mapping.to) };
     target={partId:target.partId,staff:target.staff,voice:target.voice,sharedAt:anchor.toFraction()};
   }
   let effect!:ReturnType<typeof applyRhythmEdit>;
-  transaction.structure(document,()=>{
-    effect=applyRhythmEdit(document,{type:'transform-events',mode:'copy',noteIds:fragment.events.map(event=>event.segments[0]!.id),anchorNoteId:fragment.anchor,target,lanes:transformLanes},id=>eventPeers.get(id),source);
-    return effect.sourceSegments;
+  transaction.rhythm(document, targetPeers => {
+    effect = applyRhythmEdit(document, {
+      type: 'transform-events', mode: 'copy', noteIds: fragment.events.map(event => event.segments[0]!.id),
+      anchorNoteId: fragment.anchor, target, lanes: transformLanes,
+    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) });
+    return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
   });
   const reconciled=transaction.finish();
   for(const [i,group]of working.groups.entries()) {
@@ -121,11 +114,12 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     }
   }
   const anchor = after.notes.get(effect.selection[0]!)!.view;
-  const anchorAt = new Fraction(anchor.at);
+  const sharedAt = (note: typeof anchor) => clock.at(clock.measureMap.get(JSON.stringify([note.partId, note.measureIndex]))!, new Fraction(note.at));
+  const anchorAt = sharedAt(anchor);
   const structural = fragment.events.filter(event => event.structural).flatMap(event => event.segments.map(segment => {
     const lane = mappings.find(value => value.lane === segment.lane)!;
     return { ...lane.to, start: anchorAt.add(segment.at), end: anchorAt.add(segment.at).add(segment.duration) };
   }));
-  const selection = effect.selection.filter(id => { const note = after.notes.get(id)!.view; return !structural.some(span => note.kind === 'rest' && note.partId === span.partId && note.voice === span.voice && note.staff === span.staff && new Fraction(note.at).compare(span.start) >= 0 && new Fraction(note.at).compare(span.end) < 0); });
+  const selection = effect.selection.filter(id => { const note = after.notes.get(id)!.view; return !structural.some(span => note.kind === 'rest' && note.partId === span.partId && note.voice === span.voice && note.staff === span.staff && sharedAt(note).compare(span.start) >= 0 && sharedAt(note).compare(span.end) < 0); });
   return { selection, ...(effect.cursor ? { cursor: effect.cursor } : {}) };
 }

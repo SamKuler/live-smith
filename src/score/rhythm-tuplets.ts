@@ -48,38 +48,43 @@ export function tupletAt(notes: IndexedScoreNote[], partId: string, voice: strin
     new Fraction(n.view.at).compare(at)<=0 && endOf(n).compare(at)>0);
   if (note && child(note.element,'time-modification')) return (resolve??memberTuplets(notes))(note);
 }
-function inferredTuplet(notes: IndexedScoreNote[], partId: string, voice: string, at: Fraction, staff:number, supplied?: ReadonlyMap<string,RhythmTuplet>): RhythmTuplet | undefined {
-  const events = notes.filter(note => note.view.partId === partId && note.view.staff === staff && note.view.voice === voice && !note.view.chord && !note.view.grace).sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
-  const selected = events.findIndex(note => new Fraction(note.view.at).compare(at) <= 0 && endOf(note).compare(at) > 0);
-  if (selected < 0 || !child(events[selected]!.element, 'time-modification')) return;
-  const template = child(events[selected]!.element, 'time-modification')!;
-  const ratioKey = (note: IndexedScoreNote) => { const tm = child(note.element, 'time-modification'); return tm ? `${childText(tm, 'actual-notes')}/${childText(tm, 'normal-notes')}` : ''; };
-  const key = ratioKey(events[selected]!);
-  let first = selected, last = selected;
-  const is = (note: IndexedScoreNote, type: string) => tupletMarks(note).some(mark => mark.getAttribute('type') === type);
-  while (first > 0 && !is(events[first]!, 'start') && !is(events[first - 1]!, 'stop') && ratioKey(events[first - 1]!) === key && endOf(events[first - 1]!).equals(events[first]!.view.at)) first--;
-  while (last + 1 < events.length && !is(events[last]!, 'stop') && !is(events[last + 1]!, 'start') && ratioKey(events[last + 1]!) === key && endOf(events[last]!).equals(events[last + 1]!.view.at)) last++;
-  const group = events.slice(first, last + 1);
-  const numbers = new Set(group.flatMap(note => tupletMarks(note).map(mark => mark.getAttribute('number') ?? '1')));
-  if (numbers.size > 1 || group.some(note => tupletMarks(note).filter(mark => mark.getAttribute('type') === 'start').length > 1)) throw new ScoreError('unsupported-musicxml', 'This tuplet needs complete, unambiguous group boundaries before changing its rhythm.');
-  const start = new Fraction(events[first]!.view.at), end = endOf(events[last]!);
-  if (!(is(events[first]!, 'start') && is(events[last]!, 'stop'))) {
-    const normal = Number(childText(template, 'normal-notes')), actual = Number(childText(template, 'actual-notes'));
-    const unit = childText(template, 'normal-type') ?? childText(events[first]!.element, 'type');
-    if (!unit || !Number.isSafeInteger(normal) || !Number.isSafeInteger(actual) || normal <= 0 || actual <= 0 || !end.sub(start).equals(durationBeats({ value: unit as WrittenDuration['value'], dots: childElements(template, 'normal-dot').length }).mul(normal))) {
-      if (!supplied) throw new ScoreError('unsupported-musicxml', 'This tuplet needs complete, unambiguous group boundaries before changing its rhythm.');
-    }
+function inferredTupletRuns(notes: Iterable<IndexedScoreNote>) {
+  const lanes = new Map<string, IndexedScoreNote[]>();
+  for (const note of notes) {
+    if (note.view.chord || note.view.grace) continue;
+    const key = JSON.stringify([note.view.partId, note.view.staff, note.view.voice]);
+    const events = lanes.get(key) ?? [];
+    events.push(note); lanes.set(key, events);
   }
-  const leaders=new Set(group.map(n=>n.chordLeaderId));
-  const members = notes.filter(n => leaders.has(n.chordLeaderId));
-  if (!supplied) return { start, end, template, members };
-  // A fragment can establish an unmarked run's full extent through another selected attack.
-  const complete = members.some(note => {
-    const claim = supplied.get(note.view.id);
-    return claim?.complete && claim.start.equals(start) && claim.end.equals(end);
-  });
-  return { start, end, template, members, complete };
+  const locations = new Map<string, { events: IndexedScoreNote[]; selected: number }>();
+  for (const events of lanes.values()) {
+    events.sort((a,b) => new Fraction(a.view.at).compare(b.view.at));
+    events.forEach((note,selected) => locations.set(note.view.id, {events, selected}));
+  }
+  const ratioKey = (note: IndexedScoreNote) => {
+    const tm = child(note.element, 'time-modification');
+    return tm ? `${childText(tm, 'actual-notes')}/${childText(tm, 'normal-notes')}` : '';
+  };
+  return (leader: IndexedScoreNote, available: (note: IndexedScoreNote) => boolean) => {
+    const slot = locations.get(leader.view.id), template = child(leader.element,'time-modification');
+    if (!slot || !template || !available(leader)) return;
+    const {events, selected} = slot;
+    const key = ratioKey(leader), is = (note: IndexedScoreNote, type: string) => tupletMarks(note).some(mark => mark.getAttribute('type') === type);
+    let first = selected, last = selected;
+    while (first > 0 && available(events[first - 1]!) && !is(events[first]!, 'start') && !is(events[first - 1]!, 'stop') && ratioKey(events[first - 1]!) === key && endOf(events[first - 1]!).equals(events[first]!.view.at)) first--;
+    while (last + 1 < events.length && available(events[last + 1]!) && !is(events[last]!, 'stop') && !is(events[last + 1]!, 'start') && ratioKey(events[last + 1]!) === key && endOf(events[last]!).equals(events[last + 1]!.view.at)) last++;
+    const group = events.slice(first, last + 1), initial = group[0]!, final = group.at(-1)!;
+    const numbers = new Set(group.flatMap(note => tupletMarks(note).map(mark => mark.getAttribute('number') ?? '1')));
+    const ambiguous = numbers.size > 1 || group.some(note => tupletMarks(note).filter(mark => mark.getAttribute('type') === 'start').length > 1);
+    const start = new Fraction(initial.view.at), end = endOf(final), time = child(initial.element, 'time-modification')!;
+    const normal = Number(childText(time, 'normal-notes')), actual = Number(childText(time, 'actual-notes'));
+    const unit = childText(time, 'normal-type') ?? childText(initial.element, 'type');
+    const complete = is(initial,'start') && is(final,'stop') || !!unit && Number.isSafeInteger(normal) && Number.isSafeInteger(actual) && normal > 0 && actual > 0 &&
+      end.sub(start).equals(durationBeats({value:unit as WrittenDuration['value'], dots:childElements(time,'normal-dot').length}).mul(normal));
+    return {start, end, template, group, ambiguous, complete};
+  };
 }
+
 /** Resolve the bracket of a particular written note even when other staves sound at the same beat. */
 export function memberTuplets(notes: IndexedScoreNote[], supplied?: ReadonlyMap<string,RhythmTuplet>, ownership:'inner'|'outer'='inner') {
   const owned = new Map<string,MarkedTuplet>(), byId=new Map(notes.map(n=>[n.view.id,n]));
@@ -87,6 +92,7 @@ export function memberTuplets(notes: IndexedScoreNote[], supplied?: ReadonlyMap<
     const current=owned.get(member.view.id);
     if (!current || (ownership==='outer' ? group.view.depth<current.view.depth : group.view.depth>current.view.depth)) owned.set(member.view.id,group);
   }
+  let infer: ReturnType<typeof inferredTupletRuns> | undefined;
   return (note:IndexedScoreNote):RhythmTuplet|undefined=>{
     const group=owned.get(note.view.id), foreign=supplied?.get(note.view.id);
     if (foreign) return group ? {...foreign,members:group.notes} : foreign;
@@ -98,7 +104,20 @@ export function memberTuplets(notes: IndexedScoreNote[], supplied?: ReadonlyMap<
     }
     // An open bracket in a clipboard selection needs an existing destination.
     if (supplied && group) return { ...groupBounds(group), members:group.notes, template, complete:false };
-    return inferredTuplet(notes,leader.view.partId,leader.view.voice,new Fraction(leader.view.at),leader.view.staff,supplied);
+    infer ??= inferredTupletRuns(notes);
+    const run = infer(leader, n => !owned.get(n.view.id)?.stop);
+    if (!run) return;
+    if (run.ambiguous || !run.complete && !supplied)
+      throw new ScoreError('unsupported-musicxml','This tuplet needs complete, unambiguous group boundaries before changing its rhythm.');
+    const leaders = new Set(run.group.map(n => n.chordLeaderId));
+    const members = notes.filter(n => leaders.has(n.chordLeaderId));
+    const {start, end, template: time} = run;
+    if (!supplied) return {start, end, template:time, members};
+    const complete = members.some(member => {
+      const claim = supplied.get(member.view.id);
+      return claim?.complete && claim.start.equals(start) && claim.end.equals(end);
+    });
+    return {start, end, template:time, members, complete};
   };
 }
 export function groupBounds(group:MarkedTuplet) {
@@ -131,6 +150,35 @@ interface ProjectedTuplet {
   written: PlannedNote[];
 }
 
+/**
+ * A fully covered destination group keeps its brackets when the written copy uses
+ * its subdivision. Otherwise the entire independent group yields to the replacement.
+ */
+export function retiredOverwriteTupletMembers(written: PlannedNote[], clipped: ReturnType<typeof import('./overwrite-entry.js').inspectOverwriteIntervals>,
+  destinationTuplet: (note: IndexedScoreNote) => RhythmTuplet | undefined) {
+  const groups = new Map<string, { members: readonly IndexedScoreNote[]; matches: boolean; hasWritten: boolean }>();
+  const covered = new Set([...clipped].filter(([, kept]) => !kept.length).map(([note]) => note.view.id));
+  for (const note of clipped.keys()) {
+    if (!covered.has(note.view.id) || !note.view.chord && !child(note.element, 'time-modification')) continue;
+    const existing = destinationTuplet(note);
+    if (!existing?.members?.length) continue;
+    const {members} = existing;
+    if (!members.every(member => covered.has(member.view.id))) continue;
+    if (!existing.group && members.some(member => tupletMarks(member).length)) continue;
+    const key = members[0]!.view.id;
+    const candidate = groups.get(key) ?? { members, matches: true, hasWritten: false };
+    groups.set(key, candidate);
+    for (const plan of written) {
+      if (note.view.partId !== plan.measure.partId || note.view.staff !== plan.staff || note.view.voice !== plan.voice ||
+          endOf(note).compare(plan.at) <= 0 || new Fraction(note.view.at).compare(plan.at.add(plan.duration)) >= 0) continue;
+      candidate.hasWritten = true;
+      const copiedTime = child(plan.element, 'time-modification');
+      if (!copiedTime || !timeModificationRatio(copiedTime).equals(ratioFor(existing))) candidate.matches = false;
+    }
+  }
+  return new Set([...groups.values()].filter(group => !group.matches || !group.hasWritten).flatMap(group => group.members.map(note => note.view.id)));
+}
+
 export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], written: PlannedNote[],
   destinationTuplet: (note:IndexedScoreNote) => RhythmTuplet | undefined) {
   const selected = new Set<string>(), byElement = new Map<Element,ProjectedTuplet>();
@@ -150,7 +198,7 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
     byElement.set(note.element,group);
   }
 
-  const targets = notes.filter(n => !n.view.grace && !n.view.chord && child(n.element,'time-modification'))
+  const targets = notes.filter(n => !n.view.grace && (n.view.chord || child(n.element,'time-modification')))
     .map(note => ({ note, start:new Fraction(note.view.at), end:endOf(note) })).sort((a,b) => a.start.compare(b.start));
   const coverage = new Map<PlannedNote,Fraction>();
   const owners = new Map<ProjectedTuplet,Map<string,RhythmTuplet>>();
@@ -193,7 +241,7 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
       if (!existing || !compatible) throw new ScoreError('invalid-edit',uiMessage('Select the complete tuplet, or choose an existing compatible destination tuplet.'));
       target = existing;
     }
-    return { ...group, partId:root.view.partId, voice:root.view.voice, complete, target, targetPartId:first.partId, targetVoice:first.voice, reuseTarget:complete && !!existing };
+    return { ...group, partId:root.view.partId, voice:root.view.voice, complete, target, existing, targetPartId:first.partId, targetVoice:first.voice, reuseTarget:complete && !!existing };
   });
 }
 
@@ -227,6 +275,59 @@ export function isTupletMark(element:Element):boolean {
 const tupletMarks = (note: IndexedScoreNote) => childElements(note.element,'notations').flatMap(container=>childElements(container).filter(isTupletMark));
 const number = (mark: Element) => mark.getAttribute('number') ?? '1';
 
+/** Follow a short chord head's written subdivisions while the longer carrier still sounds. */
+function includeChordSubdivisions(groups: ReadonlyMap<string, MarkedTuplet>, cohorts: ReadonlyMap<string, IndexedScoreNote[]>,
+  owners: Map<string, MarkedTuplet[]>) {
+  const slotKey = (note: IndexedScoreNote, at: string) => JSON.stringify([note.view.partId, note.view.voice, note.view.staff, at]);
+  let starts: Map<string, IndexedScoreNote[] | null> | undefined;
+  function onsets() {
+    if (starts) return starts;
+    starts = new Map();
+    for (const members of cohorts.values()) for (const note of members) {
+      if (note.view.grace) continue;
+      const key = slotKey(note, note.view.at);
+      if (!starts.has(key)) starts.set(key, members);
+      else if (starts.get(key) !== members) starts.set(key, null);
+    }
+    return starts;
+  }
+
+  let infer: ReturnType<typeof inferredTupletRuns> | undefined;
+  for (const group of groups.values()) {
+    if (!group.stop) continue;
+    const added = new Set<IndexedScoreNote>();
+    for (const head of group.notes) {
+      if (!head.view.chord) continue;
+      const carrier = cohorts.get(head.chordLeaderId)![0]!, limit = endOf(carrier);
+      const time = child(head.element, 'time-modification') ?? child(carrier.element, 'time-modification');
+      const ratio = time && readTimeRatio(time);
+      let next = endOf(head);
+      while (ratio && next.compare(limit) < 0) {
+        const members = onsets().get(slotKey(head, next.toFraction()));
+        if (!members) break;
+        const lead = members[0]!, written = child(lead.element, 'time-modification');
+        if (!written || !readTimeRatio(written)?.equals(ratio) || endOf(lead).compare(limit) > 0 ||
+            members.some(n => owners.get(n.view.id)?.some(other => !other.view.noteIds.includes(head.view.id)))) break;
+        if (!owners.has(lead.view.id)) {
+          infer ??= inferredTupletRuns([...cohorts.values()].map(chord => chord[0]!));
+          const run = infer(lead, n => !added.has(n) && !owners.get(n.view.id)?.some(owner => owner.stop));
+          if (run?.complete || run?.ambiguous) break;
+        }
+        for (const member of members) if (!group.view.noteIds.includes(member.view.id)) added.add(member);
+        next = endOf(lead);
+      }
+    }
+    if (!added.size) continue;
+    group.notes.push(...added);
+    group.notes.sort((a,b) => new Fraction(a.view.at).compare(b.view.at));
+    group.view.noteIds = group.notes.map(n => n.view.id);
+    for (const note of added) {
+      const list = owners.get(note.view.id) ?? [];
+      list.push(group); owners.set(note.view.id, list);
+    }
+  }
+}
+
 /** A written bracket has its own MusicXML identity and covers whole rhythmic events, including chord heads. */
 export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, MarkedTuplet> {
   const cohorts = new Map<string,IndexedScoreNote[]>();
@@ -234,7 +335,7 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
     const members=cohorts.get(note.chordLeaderId) ?? [];
     members.push(note); cohorts.set(note.chordLeaderId,members);
   }
-  const ends=new Map<MarkedTuplet,Fraction>();
+  const carriers=new Map<MarkedTuplet,IndexedScoreNote>();
   const groups=new Map<string,MarkedTuplet>(), duplicates=new Set<string>(), active=new Map<string,MarkedTuplet[]>();
   const events=[...cohorts.values()].map(members=>({ members, note:members[0]!, at:new Fraction(members[0]!.view.at) }))
     .sort((a,b)=>a.at.compare(b.at));
@@ -269,20 +370,20 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
     const slots=new Map<string,MarkedTuplet[]>();
     const at=new Fraction(note.view.at);
     for(const group of open){
-      const end=ends.get(group);
+      const carrier=carriers.get(group), end=carrier && endOf(carrier);
       const closing=marks.some(mark=>mark.getAttribute('type')==='stop' && number(mark)===number(group.start));
-      const previousStaff=group.notes.at(-1)?.view.staff;
+      const previousStaff=carrier?.view.staff;
       if(previousStaff!==undefined && previousStaff!==staff && !closing && activeStaves.get(JSON.stringify([partId,voice,note.view.at]))?.has(previousStaff))continue;
       if(end && (end.compare(at)>0 || !closing && (!end.equals(at)||!child(note.element,'time-modification'))))continue;
       const key=number(group.start),matches=slots.get(key)??[];
       matches.push(group);slots.set(key,matches);
     }
     const owners=[...slots.values()].map(matches=>matches.find(g=>!g.notes.length) ??
-      matches.find(g=>g.notes.at(-1)!.view.staff===staff) ?? matches.at(-1)!);
+      matches.find(g=>carriers.get(g)?.view.staff===staff) ?? matches.at(-1)!);
 
     for(const group of owners){
       for(const member of members){group.notes.push(member);group.view.noteIds.push(member.view.id);}
-      ends.set(group,endOf(note));
+      carriers.set(group,note);
     }
     for(const mark of marks.filter(value=>value.getAttribute('type')==='stop')){
       const owner=owners.findLast(group=>number(group.start)===number(mark));
@@ -294,6 +395,7 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
   for(const group of groups.values()) for(const id of group.view.noteIds) {
     const list=owners.get(id)??[]; list.push(group); owners.set(id,list);
   }
+  includeChordSubdivisions(groups, cohorts, owners);
   const ordered=[...groups.values()].sort((a,b)=>b.notes.length-a.notes.length);
   for(const group of ordered) {
     const leaders=group.notes.filter(n=>!n.view.chord);
@@ -331,8 +433,14 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
   for(const group of ordered) {
     if(!group.effectiveRatio || !group.view.unit)continue;
     const leaders=group.notes.filter(n=>!n.view.chord);
+    let through = new Fraction(leaders[0]!.view.at);
     group.view.canReshape=
-      leaders.every((n,i)=>!i || endOf(leaders[i-1]!).equals(n.view.at)) &&
+      leaders.every(n => {
+        if (through.compare(n.view.at) < 0) return false;
+        const end = endOf(n);
+        if (end.compare(through) > 0) through = end;
+        return true;
+      }) &&
       group.notes.every(n=>{
         const time=child(n.element,'time-modification'), chain=owners.get(n.view.id)!;
         return !!time && chain.every(g=>g.effectiveRatio) &&

@@ -6,6 +6,8 @@ import { TextEncoder } from 'node:util';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { inspectScoreClipboard } from '../../../src/score/clipboard-inspect.js';
+import { exportScoreMidi } from '../../../src/score/midi-export.js';
+import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -51,22 +53,29 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
       if (next.revision && gate) { renderStarted?.(); await gate; }
       painted = next;
       const hadFocus = element.contains(win.document.activeElement);
-      element.replaceChildren(...inspectScoreDocument(next).notes.map(note => { const node = win.document.createElement('button'); node.dataset.noteId = note.id; node.textContent = note.id; node.setAttribute('aria-pressed', String(selected.includes(note.id))); node.addEventListener('click', () => select({ noteId: note.id, additive: false, range: false })); return node; }));
+      element.replaceChildren(...inspectScoreDocument(next).notes.map(note => { const node = win.document.createElement('button'); node.dataset.noteId = note.id; node.textContent = note.id; node.setAttribute('aria-pressed', String(selected.includes(note.id))); node.addEventListener('click', event => select({ noteId: note.id, additive: event.ctrlKey || event.metaKey, range: false })); return node; }));
       if (hadFocus && win.document.hasFocus() && (win.document.activeElement === win.document.body || element.contains(win.document.activeElement))) element.querySelector('button')?.focus({ preventScroll: true });
     }, unresolvedNotes() { return []; }, focusNote(id) { const target = [...element.querySelectorAll<HTMLButtonElement>('button')].find(node => node.dataset.noteId === id); (target ?? element).focus({ preventScroll: true }); }, dispose() { element.remove(); } };
   } });
   win.document.body.append(view.element); t.after(() => { view.dispose(); win.close(); });
-  async function keyboardClipboard(key: 'c' | 'x' | 'v', id?: string) {
+  async function selectNote(id?: string, additive = false) {
     await view.whenIdle(); const selector = id ? `[data-note-id="${id}"]` : '[data-note-id]';
-    const note = view.element.querySelector<HTMLButtonElement>(selector)!; note.focus(); note.click(); await view.whenIdle();
-    const active = view.element.querySelector<HTMLButtonElement>(selector)!; active.focus(); active.dispatchEvent(new win.KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }));
+    const note = view.element.querySelector<HTMLButtonElement>(selector)!; note.focus();
+    note.dispatchEvent(new win.MouseEvent('click', { bubbles: true, metaKey: additive }));
+    await view.whenIdle(); view.element.querySelector<HTMLButtonElement>(selector)!.focus();
   }
-  return { win, view, editor, snapshot, painted: () => painted, outside: win.document.getElementById('outside') as HTMLInputElement,
+  function press(key: string, metaKey = false) {
+    win.document.activeElement!.dispatchEvent(new win.KeyboardEvent('keydown', { key, metaKey, bubbles: true, cancelable: true }));
+  }
+  async function keyboardClipboard(key: 'c' | 'x' | 'v', id?: string, additive = false) {
+    await selectNote(id, additive); press(key, true);
+  }
+  return { win, view, editor, snapshot, selectNote, press, painted: () => painted, outside: win.document.getElementById('outside') as HTMLInputElement,
     start: (id?: string) => keyboardClipboard('v', id),
     leaveWindow() { documentFocused = false; win.dispatchEvent(new win.Event('blur')); }, pasteCalls: () => pasteCalls, inspections: () => inspections, cutCalls: () => cutCalls,
     holdWrite() { const wait = Promise.withResolvers<void>(); writeGate = wait.promise; return wait; },
     startCut: (id?: string) => keyboardClipboard('x', id),
-    startCopy: (id?: string) => keyboardClipboard('c', id),
+    startCopy: (id?: string, additive = false) => keyboardClipboard('c', id, additive),
     holdRead() { const wait = Promise.withResolvers<void>(); readGate = wait.promise; return wait; },
     holdInspect() { const wait = Promise.withResolvers<void>(); inspectGate = wait.promise; return wait; },
     holdRender() { const wait = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(); gate = wait.promise; renderStarted = started.resolve; return { wait, started }; },
@@ -213,4 +222,64 @@ test('retiring a system clipboard read releases its canvas and busy ownership be
   assert.equal(h.view.element.getAttribute('aria-busy'), 'true');
   write.resolve(); await h.view.whenIdle();
   assert.equal(h.pasteCalls(),0); assert.equal(h.cutCalls(),1);
+});
+
+const sustainDestination = importScoreDocument(`<score-partwise version="4.0">
+  <part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+      <note id="source-first"><pitch><step>A</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note id="source-gap"><pitch><step>D</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note id="source-last"><pitch><step>E</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+      <note id="target-head"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><tie type="start"/><voice>1</voice><type>quarter</type><notations><tied type="start"/></notations></note>
+    </measure>
+    <measure number="2">
+      <note id="target-tail"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><tie type="stop"/><voice>1</voice><type>whole</type><notations><tied type="stop"/></notations></note>
+    </measure>
+    <measure number="3">
+      <note id="later"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>
+    </measure>
+  </part>
+</score-partwise>`);
+
+for (const insertion of [false, true]) test(insertion
+  ? 'I enables sparse insert paste and clears the gap across a sustain'
+  : 'default sparse paste overwrites two occupied intervals and keeps the gap', async t => {
+  const h = await harness(t, false, false, sustainDestination);
+  const before = h.editor.snapshot();
+  await h.selectNote('source-last');
+  await h.startCopy('source-first', true);
+  await h.view.whenIdle();
+  assert.deepEqual(new Set(h.view.selection()), new Set(['source-first', 'source-last']));
+  await h.selectNote('target-tail');
+  if (insertion) h.press('i');
+  await h.start('target-tail');
+  await h.view.whenIdle();
+
+  const after = h.editor.snapshot();
+  const alert = h.view.element.querySelector('[role="alert"]:not([hidden])');
+  assert.equal(after.revision, before.revision + 1, alert?.textContent ?? undefined);
+  const notes = inspectScoreDocument(after).notes.filter(note => note.kind === 'pitched');
+  const performance = parseMidiPerformance(await exportScoreMidi(after));
+  const ppq = performance.ticksPerQuarterNote;
+  const sounds = performanceNotes(performance).map(note => [note.startTick / ppq, note.endTick / ppq, note.pitch]);
+  assert.deepEqual(sounds, [
+    [0, 1, 69], [1, 2, 62], [2, 3, 64], [3, 4, 60], [4, 5, 69],
+    ...(insertion ? [] : [[5, 6, 60]]),
+    [6, 7, 64],
+    ...(insertion ? [[7, 11, 60], [11, 12, 67]] : [[7, 8, 60], [8, 9, 67]]),
+  ]);
+  const anchor = notes.find(note => note.at === '4')!;
+  const other = notes.find(note => note.at === '6')!;
+  assert.deepEqual(new Set(h.view.selection()), new Set([anchor.id, other.id]));
+  await until(() => h.win.document.activeElement?.getAttribute('data-note-id') === anchor.id);
+  const fieldValue = (name: string) => h.view.element.querySelector<HTMLInputElement>(`[name="${name}"]`)!.value;
+  assert.deepEqual([fieldValue('cursor-measure'), fieldValue('cursor-beat')], ['2', '1']);
+
+  h.press('z', true);
+  await h.view.whenIdle();
+  assert.deepEqual(h.editor.snapshot(), { ...before, revision: before.revision + 2 });
+  assert.equal(h.editor.canUndo, false);
+  assert.deepEqual(new Set(h.view.selection()), new Set(['target-head', 'target-tail']));
 });

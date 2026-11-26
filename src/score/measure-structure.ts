@@ -106,7 +106,7 @@ export function splitMeasureAtCuts(newId:(source?:Element)=>string,document:Docu
       let current=element!,cursor=at,side=first;
       while(!note.view.grace&&side<cuts.length&&end.compare(cuts[side]!)>0) {
         const boundary=cuts[side]!,tail=continuation(current,()=>newId(current));
-        for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato','print-object','print-spacing'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
+        for(const attribute of ['time-only','dynamics','end-dynamics','pizzicato'])if(current.hasAttribute(attribute))tail.setAttribute(attribute,current.getAttribute(attribute)!);
         migrateEnd(current,tail);connectSplitNote(current,tail);setSplitDuration(current,boundary.sub(cursor),divisions);setSplitDuration(tail,end.sub(boundary),divisions);
         emit(current,cursor,side,boundary.sub(cursor),note.view.chord);
         segments.push({noteId:tail.getAttribute('id')!,originalId:current.getAttribute('id')!});current=tail;cursor=boundary;side++;

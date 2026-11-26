@@ -3,9 +3,7 @@ import type { ScorePitchView } from './types.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
-import { checkDiscardedContent } from './score-xml-structure.js';
-import { deleteSpan, spanEndpoints } from './annotation-spans.js';
-import { preserveOverwriteReferences, inspectEntryWindow } from './overwrite-entry.js';
+import { preserveOverwriteReferences, inspectEntryWindow, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
 import { validateRestoredSoundTies, validateTiePlaybackRoute } from './tie-playback-routes.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { reanchorProjectEdit } from './project-edits.js';
@@ -141,20 +139,15 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       const measure = notation.measures.find(m => m.partId === edit.position.partId && m.measureIndex === edit.position.measureIndex);
       if (measure && notation.annotations.annotations.some(a => a.view.kind === 'paired-tremolo')) {
         const { tremolos } = inspectEntryWindow(notation, edit.position, edit.duration, true);
-        for (const pair of tremolos) {
-          for (const endpoint of spanEndpoints(next,pair)) checkDiscardedContent(endpoint.element);
-          deleteSpan(next,pair);
-        }
+        retireOverwriteTremolos(next, tremolos);
       }
     }
     const noteSpans = edit.type === 'delete-note' || isTimeEdit(edit) || overwrite ? captureNoteSpans(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
     effect = isTimeEdit(edit) ? applyTimeEdit(next,edit,sourceTransaction) : sourceTransaction.apply(next, edit);
     if (effect.restoredSoundTies) validateRestoredSoundTies(next, effect.restoredSoundTies, working.groups);
-    if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
-    if (overwrite) for (const endpoint of noteSpans) {
-      if (!next.documentElement!.contains(endpoint.element)) checkDiscardedContent(endpoint.element);
-    }
+    if (overwrite) reconcileOverwriteSpans(next, noteSpans);
+    else if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
     verifyReferences?.();
     const overwriteMarkPositions = inspectMarks?.(indexMusicXml(next));
     feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}),
@@ -185,7 +178,10 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
 
 export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined): ScoreEditResultWithFeedback {
   const next = parseMusicXml(document.xml), working = scorePerformanceView(document);
+  const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
   const feedback = pasteScoreFragment(next, working, text, target, lanes);
+  verifyReferences();
+  inspectMarks?.(indexMusicXml(next));
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
 }
 

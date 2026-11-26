@@ -105,8 +105,16 @@ export function projectBeams(
   const result: WrittenBeamGroup[] = [];
   const affected = 'copies' in target ? target.copies : target.removed;
   const replacementSlots = 'replacements' in target ? target.replacements.map(plannedMember) : [];
-  for (const group of groups) {
-    if (!group.members.some((n) => affected.has(n.view.id))) continue;
+  // Reconsider higher beams on unchanged notes when their supporting group is projected.
+  const touched = new Map<number, Set<string>>();
+  for (const group of [...groups].sort((a,b) => Number(a.number) - Number(b.number))) {
+    const level = Number(group.number), below = touched.get(level - 1);
+    if (!group.members.some(n => affected.has(n.view.id) || below?.has(n.view.id))) continue;
+    if ('removed' in target) {
+      const ids = touched.get(level) ?? new Set<string>();
+      for (const member of group.members) ids.add(member.view.id);
+      touched.set(level, ids);
+    }
     const members = group.members.flatMap((n): WrittenBeamMember[] => {
       const owner = 'copies' in target ? target.copies.get(n.view.id) : n.element;
       if (!owner) return [];
@@ -131,9 +139,15 @@ export function projectBeams(
   return result;
 }
 
-export function repairBeams(groups: WrittenBeamGroup[]): void {
-  for (const group of [...groups].sort((a, b) => Number(a.number) - Number(b.number))) {
-    const events = group.members.sort(
+/** Assign copied connections before filling the available destination slots at each beam level. */
+export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGroup[]): WrittenBeamGroup[] {
+  const repaired: WrittenBeamGroup[] = [];
+  const owners = new Map<number, Map<Element, WrittenBeamMember[]>>();
+  for (const group of [...copies, ...targets].sort((a, b) => Number(a.number) - Number(b.number))) {
+    const level = Number(group.number), parent = owners.get(level - 1);
+    const owned = owners.get(level) ?? new Map<Element, WrittenBeamMember[]>();
+    owners.set(level, owned);
+    const events = group.members.filter(note => !owned.has(note.element)).sort(
       (a, b) => a.partId.localeCompare(b.partId) || a.voice.localeCompare(b.voice) || a.at.compare(b.at)
     );
     const prior = new Map<string, Element>();
@@ -145,24 +159,24 @@ export function repairBeams(groups: WrittenBeamGroup[]): void {
         }
     let run: typeof events = [];
     const emit = () => {
-      if (run.length > 1)
+      if (run.length > 1) {
+        repaired.push({ number: group.number, members: run });
         for (const [i, note] of run.entries()) {
+          owned.set(note.element, run);
           const beam = prior.get(note.element.getAttribute('id')!) ?? note.element.ownerDocument!.createElement('beam');
           beam.setAttribute('number', group.number);
           const type = i === 0 ? 'begin' : i === run.length - 1 ? 'end' : 'continue';
           replaceText(beam, type);
           note.element.replaceChild(beam, appendOrderedNoteChild(note.element, 'beam'));
         }
-      else if (run.length === 1) {
+      } else if (run.length === 1) {
         const note = run[0]!,
           hook = prior.get(note.element.getAttribute('id')!);
-        const attached =
-          Number(group.number) === 1 ||
-          childElements(note.element, 'beam').some(
-            (beam) => Number(beam.getAttribute('number') ?? '1') === Number(group.number) - 1
-          );
-        if (attached && hook && ['forward hook', 'backward hook'].includes(directText(hook).trim()))
+        if ((level === 1 || parent?.has(note.element)) && hook && ['forward hook', 'backward hook'].includes(directText(hook).trim())) {
           note.element.replaceChild(hook, appendOrderedNoteChild(note.element, 'beam'));
+          owned.set(note.element, run);
+          repaired.push({ number: group.number, members: run });
+        }
       }
       run = [];
     };
@@ -170,14 +184,16 @@ export function repairBeams(groups: WrittenBeamGroup[]): void {
       const supported = NOTE_VALUES.indexOf(note.value as WrittenDuration['value']) - NOTE_VALUES.indexOf('eighth') + 1;
       if (
         run.length &&
-        (run.at(-1)!.partId !== note.partId || run.at(-1)!.voice !== note.voice || !run.at(-1)!.end.equals(note.at))
+        (run.at(-1)!.partId !== note.partId || run.at(-1)!.voice !== note.voice || !run.at(-1)!.end.equals(note.at) ||
+         parent?.get(run.at(-1)!.element) !== parent?.get(note.element))
       )
         emit();
-      if (supported >= Number(group.number) && (child(note.element, 'pitch') || child(note.element, 'unpitched')))
+      if (supported >= level && (level === 1 || parent?.has(note.element)) && (child(note.element, 'pitch') || child(note.element, 'unpitched')))
         run.push(note);
       else emit();
     }
     emit();
     for (const beam of prior.values()) if (!beam.parentNode) checkDiscardedContent(beam);
   }
+  return repaired;
 }

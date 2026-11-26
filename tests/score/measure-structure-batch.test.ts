@@ -36,6 +36,20 @@ for (const name of ['async12', 'rejoin', 'aligned', 'zero-repeat', 'midbar-meter
   assert.deepEqual(align(true), align(false));
 });
 
+test('aligning a measure boundary preserves the sustained note appearance and moves its release', () => {
+  const document = parseMusicXml(readFileSync('tests/score/support/async-measures/many-cuts.musicxml', 'utf8'));
+  const source = document.getElementById('long')!;
+  source.setAttribute('color', '#814422');
+  source.setAttribute('print-object', 'no');
+  source.setAttribute('print-spacing', 'no');
+  source.setAttribute('dynamics', '85');
+  alignScoreBoundary(() => 'split', document, new Fraction(3));
+  const tail = document.getElementById('split')!;
+  for (const element of [source, tail])
+    assert.deepEqual(['color', 'print-object', 'print-spacing', 'dynamics'].map(a => element.getAttribute(a)), ['#814422', 'no', 'no', '85']);
+  assert.deepEqual([source, tail].map(el => [el.getAttribute('release'), childElements(el, 'lyric').length]), [[null, 1], ['1', 0]]);
+});
+
 for (const kind of ['clip', 'midi'] as const) test(`batch engraving preparation preserves ${kind} source data and canonical XML`, async () => {
   const xml = readFileSync('tests/score/support/async-measures/async12.musicxml', 'utf8'), editor = await createScoreEditor(backedScore(xml, kind));
   const before = JSON.stringify(editor.snapshot()), view = editor.documentView(), prepared = prepareScoreEngraving(view.xml);

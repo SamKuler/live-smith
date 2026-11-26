@@ -129,7 +129,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   for (const fragment of indexMusicXml(document).notes.values()) {
     const originalId = owners.get(fragment.view.id), original = originalId && canonical.notes.get(originalId)?.element;
     if (!original || originalId === fragment.view.id) continue;
-    for (const name of ['print-object', 'print-dot', 'print-spacing', 'print-lyric', 'print-leger', 'font-family', 'font-style', 'font-size', 'font-weight', 'color', 'default-y', 'relative-y'])
+    for (const name of ['default-y', 'relative-y'])
       if (original.hasAttribute(name)) fragment.element.setAttribute(name, original.getAttribute(name)!);
     for (const name of ['stem', 'notehead', 'notehead-text']) for (const value of childElements(original, name)) {
       const slot = appendOrderedNoteChild(fragment.element, name); fragment.element.replaceChild(cloneStructure(value), slot);

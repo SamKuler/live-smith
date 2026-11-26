@@ -229,8 +229,6 @@ export function mapScoreTime(document: Document, change: TimeChange) {
             'dynamics',
             'end-dynamics',
             'pizzicato',
-            'print-object',
-            'print-spacing',
           ])
             if (element.hasAttribute(attr)) tail.setAttribute(attr, element.getAttribute(attr)!);
           migrateEnd(element, tail);

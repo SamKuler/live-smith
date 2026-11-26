@@ -6,7 +6,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { child, childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { createSourceScoreTransaction } from '../../src/score/source-sync.js';
-import { overwriteIntervals } from '../../src/score/overwrite-entry.js';
+import { overwriteIntervals, inspectOverwriteIntervals } from '../../src/score/overwrite-entry.js';
 import { continuation } from '../../src/score/rhythm-edit.js';
 import Fraction from 'fraction.js';
 import { importMidiScore } from '../../src/score/midi.js';
@@ -155,15 +155,16 @@ test('entry overwrites one named voice, retaining held chord members, attack met
 test('rest entry across a bar separates the retained outer portions of a tied note', async () => {
   const original = score(
     held('a')
+      .replace('id="a"', 'id="a" color="#113355" attack="0.25"')
       .replace('<voice>', '<tie type="start"/><voice>')
       .replace('</note>', '<notations><tied type="start"/></notations></note>'),
     held('b')
+      .replace('id="b"', 'id="b" color="#446688" print-object="no" release="-0.25"')
       .replace('<voice>', '<tie type="stop"/><voice>')
       .replace('</note>', '<notations><tied type="stop"/></notations></note>')
   );
-  const result = await (
-    await createScoreEditor(original)
-  ).apply([{ ...insert({ ...position, offset: '3' }, { kind: 'rest' }), duration: { value: 'half', dots: 0 } }], 0);
+  const editor = await createScoreEditor(original);
+  const result = await editor.apply([{ ...insert({ ...position, offset: '3' }, { kind: 'rest' }), duration: { value: 'half', dots: 0 } }], 0);
   const view = inspectScoreDocument(result.document);
   assert.deepEqual(
     view.notes.map((n) => [n.at, n.duration, n.kind]),
@@ -178,6 +179,15 @@ test('rest entry across a bar separates the retained outer portions of a tied no
   assert.deepEqual(result.cursor, { ...position, measureIndex: 1, offset: '1' });
   assert.equal(result.selection.length, 2);
   assert.equal(view.annotations.filter((a) => a.kind === 'tie').length, 1);
+  const survivors = [...indexMusicXml(parseMusicXml(result.document.xml)).notes.values()].filter(n => n.view.pitch);
+  assert.deepEqual(survivors.map(({element, divisions}) => [
+    element.getAttribute('color'), element.getAttribute('print-object'),
+    ...['attack', 'release'].map(name => element.hasAttribute(name) ? new Fraction(element.getAttribute(name)!).div(divisions).toFraction() : null),
+  ]), [
+    ['#113355', null, '1/4', null], ['#446688', 'no', null, null], ['#446688', 'no', null, '-1/4'],
+  ]);
+  assert.deepEqual(await editor.undo(1), { ...original, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...result.document, revision: 3 });
 });
 
 test('overwriting an attack removes its lyric and complete attached span and rejects loss of foreign payload atomically', async () => {
@@ -745,7 +755,7 @@ test('disjoint and adjoining overwrite intervals split one written segment into 
   const index = indexMusicXml(xml);
   const cut = (start: string, end: string) => ({ ...position, start: new Fraction(start), end: new Fraction(end) });
   const cuts = [cut('5/2','3'), cut('1','3/2'), cut('2','5/2'), cut('2','9/4')];
-  const { effects, plans, rewritten } = overwriteIntervals(index, cuts, undefined, (note, at, end, keepAttack) => [{
+  const { effects, plans, rewritten } = overwriteIntervals(index, inspectOverwriteIntervals(index, cuts), undefined, (note, at, end, keepAttack) => [{
     element: keepAttack ? note.element : continuation(note.element), measure: index.measures[0]!,
     at, duration: end.sub(at), group: note.chordLeaderId, staff: note.view.staff, voice: note.view.voice, leader: true,
   }]);

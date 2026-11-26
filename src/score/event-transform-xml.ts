@@ -194,7 +194,10 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
         const first = Math.min(...endpoints.map(e => xmlOrder.get(e)!)), last = Math.max(...endpoints.map(e => xmlOrder.get(e)!));
         const key = `${owning.get(endpoints[0]!)!.view.partId}:${kind}`, values = occupied.get(key) ?? []; values.push({ first, last, number }); occupied.set(key, values);
       };
-      for (const span of mode === 'copy' ? destinationRelations.spans : originalSpans) register(span.kind, span.endpoints.map(e => e.element), Number(span.endpoints[0]!.element.getAttribute('number') ?? 1));
+      for (const span of mode === 'copy' ? destinationRelations.spans : originalSpans) {
+        const elements = span.endpoints.map(endpoint => endpoint.element).filter(element => owning.has(element));
+        if (elements.length) register(span.kind, elements, Number(elements[0]!.getAttribute('number') ?? 1));
+      }
       for (const span of complete) {
         const elements = span.endpoints.map(e => mode === 'copy' ? copies.get(e.element)! : e.element);
         const owners = elements.map(e => owning.get(e));
