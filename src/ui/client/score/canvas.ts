@@ -1,3 +1,4 @@
+import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { scorePartLabel, writtenPitchLabel } from './labels.js';
@@ -7,7 +8,7 @@ import { declarationLabel } from './declaration-properties.js';
 import { bindScoreDeclarations, type DeclarationGlyph, type DeclarationBindings } from './declaration-binding.js';
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import type { ScoreDocument, ScoreNote } from '../../../score/types.js';
+import type { ScoreDocument, ScoreNote, ScorePosition } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
 import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
@@ -32,12 +33,13 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
   let current: ScoreDocument | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
   let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
+  let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [], drawnDeclarations: DrawnDeclaration[] = [];
   let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
   let declarationBindings: DeclarationBindings = { glyphs: [], unrendered: [] };
-  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph; declaration?: DeclarationGlyph; tuplet?: {id:string;label:string}; clef?: {partId:string;staff:number} };
+  type FocusTarget = { key: string; element: SVGElement; note?: ScoreHeadBinding; annotation?: AnnotationGlyph; declaration?: DeclarationGlyph; tuplet?: {id:string;label:string}; rest?:{first:string;last:string;count:number;start:number;partId:string;staff:number}; clef?: {partId:string;staff:number} };
   let focusTargets: FocusTarget[] = [];
   const focusByElement = new Map<Element, FocusTarget>();
   const paintOwners = new Map<Element, { ids: Set<string>; all: boolean }>(), painted = new Map<Element, string | null>();
@@ -71,6 +73,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (accent && target.tuplet.id===decoration.tupletId) paintElement(target.element,accent);
     }
     for (const { element: glyph, clef } of focusTargets) if (clef) glyph.setAttribute('aria-label', `${t('Edit clef')} · ${scorePartLabel(source!.index.parts, clef.partId)} · ${t('Staff')} ${clef.staff}`);
+    for (const {element,rest} of focusTargets) if (rest) element.setAttribute('aria-label',restLabel(rest));
     if (!accent) return;
     const paintIds = new Set([...selected, ...(decoration.endpointNoteIds ?? [])]);
     for (const [part, { ids, all }] of paintOwners) {
@@ -92,14 +95,20 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     if (!part || !ids.length) return;
     const owners = paintOwners.get(part) ?? { ids: new Set<string>(), all }; for (const id of ids) owners.ids.add(id); paintOwners.set(part, owners);
   }
+  function restLabel(range:NonNullable<FocusTarget['rest']>) {
+    const label='Expand measures {first}–{last} ({count} measures)';
+    const values={first:range.first,last:range.last,count:String(range.count)};
+    const name=window.LiveSmithI18n?.t(label,values)??formatUiMessage(uiMessage(label,values));
+    return scorePartLabel(source!.index.parts,range.partId)+' · '+t('Staff')+' '+range.staff+' · '+name;
+  }
   function describe(note: ScoreNote) {
     const pitch = note.pitch ? writtenPitchLabel(note.pitch) : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
     const part = source!.index.parts.find(part => part.id === note.partId)!;
     const measure = part.measures[note.measureIndex]!, beat = new Fraction(note.at).sub(measure.at).add(1).toFraction();
-    return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}`;
+    return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}${note.cue ? ' · '+t('Cue note') : ''}`;
   }
   function setRoving(id?: string) {
-    if (!onSelect && !options.clef) return;
+    if (!onSelect && !options.clef && !options.entry) return;
     const annotationPrefix = id?.startsWith('annotation:') ? id.slice(0, id.lastIndexOf(':') + 1) : undefined;
     focusId = focusTargets.some(target => target.key === id) ? id : focusTargets.find(target => annotationPrefix && target.key.startsWith(annotationPrefix))?.key ?? focusTargets[0]?.key;
     element.tabIndex = focusTargets.length ? -1 : 0;
@@ -137,6 +146,18 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, drawnExpressions, canvas, library, glyphs) : { glyphs: [], unrendered: [], unresolved: [] };
     declarationBindings = onSelect ? bindScoreDeclarations(source!, drawnDeclarations) : { glyphs: [], unrendered: [] };
     focusTargets = onSelect ? bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding })) : [];
+    if (onSelect || options.entry) for (const range of source!.restRanges) {
+      for (const measure of renderer!.GraphicSheet.MeasureList[range.start]??[]) {
+        if (!measure?.isMultiRestMeasure()) continue;
+        const glyph=measure.getSVGGElement()?.querySelector<SVGElement>('.vf-multirest');
+        if (!glyph) continue;
+        const staff=measure.ParentStaff,part=staff.ParentInstrument.IdString;
+        const number=(column:number)=>source!.measureNumbers.get(JSON.stringify([part,column]))!;
+        glyph.setAttribute('role','button'); glyph.dataset.restRange=JSON.stringify([range.start,range.end]);
+        addGlyphHitArea(glyph as SVGGraphicsElement,[]);
+        focusTargets.push({key:JSON.stringify(['rest',part,staff.Id,range.start]),element:glyph,rest:{start:range.start,partId:part,staff:staff.Id,first:number(range.start),last:number(range.end),count:range.end-range.start+1}});
+      }
+    }
     const segments = new Map<string, number>();
     for (const glyph of annotationBindings.glyphs) {
       glyph.element.dataset.annotationIds = JSON.stringify(glyph.ids);
@@ -195,7 +216,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   }
   function select(target: FocusTarget, event: MouseEvent | KeyboardEvent) {
     setRoving(target.key);
-    if (target.clef) {
+    if (target.rest && hasCurrentGeometry()) void setRestExpansion(true).catch(()=>{});
+    else if (target.clef) {
       if (hasCurrentGeometry()) options.clef?.(target.clef);
     } else if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
     else if (target.declaration) onSelect?.({ declarationIds: target.declaration.ids });
@@ -205,7 +227,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
     const target = matching(event.target);
-    if (target?.clef || target?.declaration) { select(target, event); return; }
+    if (target?.rest || target?.clef || target?.declaration) { select(target, event); return; }
     if (options.entry?.active()) {
       if (event.button !== 0 || !(event.target instanceof Element) || !canvas.contains(event.target) || !hasCurrentGeometry()) return;
       const controls = options.entry.current();
@@ -219,8 +241,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const keydown = (event: KeyboardEvent) => {
     const target = matching(event.target); if (!target || event.isComposing) return;
     if (event.key === 'Enter' || event.key === ' ') {
-      if (!target.clef && !target.declaration && options.entry?.active() && !(target.note && options.entry.current()?.symbol?.noteOwned)) return;
-      event.preventDefault(); select(target, event);
+      if (!target.rest && !target.clef && !target.declaration && options.entry?.active() && !(target.note && options.entry.current()?.symbol?.noteOwned)) return;
+      event.preventDefault(); event.stopPropagation(); select(target, event);
     }
     else if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); const index = focusTargets.indexOf(target);
@@ -323,7 +345,26 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     element.dataset.draggableNotes = 'true';
     element.addEventListener('pointerdown', pointerdown); element.addEventListener('pointerup', pointerup); element.addEventListener('lostpointercapture', pointercancel); element.addEventListener('keydown', escapeDrag, true);
   }
-  function enqueue(): Promise<void> {
+  function ownsCanvasFocus() {
+    return document.hasFocus() && (document.activeElement===document.body || element.contains(document.activeElement));
+  }
+  function restoreRenderFocus(previous:FocusTarget, unfolding:boolean) {
+    if (previous.rest && unfolding) {
+      const {partId,staff,start}=previous.rest;
+      const first=focusTargets.find(target=>target.note?.note.partId===partId && target.note.note.staff===staff &&
+        source?.measureColumns.get(JSON.stringify([partId,target.note.note.measureIndex]))?.left===start);
+      if (first) {
+        setRoving(first.key); first.element.focus({preventScroll:true}); first.element.scrollIntoView?.({block:'nearest'});
+      } else {
+        const group=renderer?.GraphicSheet.MeasureList[start]?.find(bar=>bar?.ParentStaff.ParentInstrument.IdString===partId && bar.ParentStaff.Id===staff)?.getSVGGElement();
+        element.focus({preventScroll:true}); group?.scrollIntoView?.({block:'nearest'});
+      }
+      return;
+    }
+    setRoving(previous.key);
+    (focusTargets.find(target=>target.key===focusId)?.element??element).focus({preventScroll:true});
+  }
+  function enqueue(unfolding=false): Promise<void> {
     const ticket = generation;
     const job = work.then(async () => {
       if (disposed || ticket !== generation || !current) return;
@@ -334,7 +375,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const reload = current.xml !== loadedXml || paginated !== pageView;
       if (!reload && key === layoutKey) { layoutReady = true; paint(); reveal(); refreshEntry(); return; }
       cancelInteraction(); layoutGeneration++; layoutReady = false;
-      const savedFocus = matching(document.activeElement)?.key, savedScroll = { top: element.scrollTop, left: element.scrollLeft };
+      const savedFocus = matching(document.activeElement), savedScroll = { top: element.scrollTop, left: element.scrollLeft };
       canvas.style.minHeight = `${canvas.getBoundingClientRect().height}px`; element.setAttribute('aria-busy', 'true');
       try {
         const library = await (engraving ??= importEngraver());
@@ -354,11 +395,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         }
         const engine = renderer;
         engine.EngravingRules.PageBackgroundColor = color('--color-canvas'); engine.EngravingRules.StaffLineColor = color('--color-border-hover');
-        engine.EngravingRules.RenderMultipleRestMeasures = false; engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
+        engine.EngravingRules.RenderMultipleRestMeasures = true; engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
         engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.TabBeamsRendered = true;
         engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TupletNumbersInTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
         if (reload) {
-          source = prepareScoreEngraving(current.xml);
+          source = prepareScoreEngraving(current.xml,expandedRests);
           await engine.load(source.xml);
           if (disposed) { engine.clear(); engine.dispose(); return; }
           if (ticket !== generation) return;
@@ -369,11 +410,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           configureScorePage(engine,canvas,page);
         } else canvas.style.width = '';
         engine.EngravingRules.RenderMeasureNumbers = true;
+        const focusToRestore=matching(document.activeElement) ??
+          (document.activeElement===document.body && savedFocus && !savedFocus.element.isConnected ? savedFocus : undefined);
         restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
-        if (savedFocus && document.hasFocus() && (document.activeElement === document.body || element.contains(document.activeElement))) {
-          setRoving(savedFocus); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
-        }
-        element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left; reveal();
+        element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left;
+        if (focusToRestore && ticket===generation && ownsCanvasFocus()) restoreRenderFocus(focusToRestore,unfolding);
+        reveal();
       } catch (error) {
         loadedXml = undefined; layoutKey = ''; geometry = undefined; bindings = []; glyphs.length = 0; drawnExpressions.length = 0; drawnDeclarations.length = 0; focusByElement.clear(); focusTargets = []; annotationBindings = { glyphs: [], unrendered: source?.index.annotations.map(value => value.id) ?? [], unresolved: [] }; declarationBindings = { glyphs: [], unrendered: source?.index.declarations.map(value => value.id) ?? [] }; restorePaint(); paintOwners.clear();
         if (!disposed && ticket === generation) { renderer?.clear(); canvas.replaceChildren(); unresolved = source?.index.notes ?? []; options.onFallback?.(unresolved); element.tabIndex = 0; }
@@ -390,28 +432,60 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     cancelInteraction(); layoutGeneration++; layoutReady = false;
     resizeFrame = window.requestAnimationFrame(() => { resizeFrame = undefined; void enqueue().catch(() => {}); });
   }) : undefined;
+  function setRestExpansion(expanded:boolean) {
+    if (expanded===expandedRests) return work;
+    expandedRests=expanded;
+    cancelInteraction(); generation++; layoutGeneration++; layoutReady=false; loadedXml=undefined;
+    options.restDisplayChanged?.();
+    return enqueue(expanded);
+  }
+  function unfoldPosition(position:Pick<ScorePosition,'partId'|'measureIndex'>) {
+    const column=source?.measureColumns.get(JSON.stringify([position.partId,position.measureIndex]))?.left;
+    if (column!==undefined && source!.restRanges.some(range=>column>=range.start && column<=range.end)) {
+      if (!expandedRests) return setRestExpansion(true);
+      if (!layoutReady) return work;
+    }
+  }
+  function revealPosition(position:ScorePosition):void {
+    const pending=unfoldPosition(position);
+    if (pending) {void pending.then(()=>{if (!disposed && layoutReady) revealPosition(position);}).catch(()=>{}); return;}
+    if (!layoutReady || loadedXml !== current?.xml || !renderer) return;
+    const owner = source!.timeline.measureMap.get(JSON.stringify([position.partId, position.measureIndex])); if (!owner) return;
+    const shared = source!.timeline.start(owner).add(position.offset), groupIndex = source!.timeline.groupIndex(owner);
+    const bounds = source!.measureColumns.get(JSON.stringify([position.partId, position.measureIndex]))!;
+    let column = owner.span.equals(0) ? bounds.left : source!.intervals.findIndex((value, i) => i >= bounds.left && i <= bounds.right && value.groupIndex === groupIndex && shared.compare(value.start) >= 0 && shared.compare(value.end) < 0);
+    if (column < 0) column = bounds.right;
+    const measure = renderer.GraphicSheet.MeasureList[column]?.find(value => value?.ParentStaff.ParentInstrument.IdString === position.partId && value.ParentStaff.Id === position.staff);
+    const group = measure?.getSVGGElement();
+    if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
   observer?.observe(element);
   return {
     element,
     update(document, ids, nextDecoration = {}) {
       if (disposed) return Promise.resolve();
-      if (current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      const viewChanged=nextDecoration.viewId!==decoration.viewId;
+      if (viewChanged) {expandedRests=false;loadedXml=undefined;}
+      if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
-    revealPosition(position) {
-      if (!layoutReady || loadedXml !== current?.xml || !renderer) return;
-      const owner = source!.timeline.measureMap.get(JSON.stringify([position.partId, position.measureIndex])); if (!owner) return;
-      const shared = source!.timeline.start(owner).add(position.offset), groupIndex = source!.timeline.groupIndex(owner);
-      const bounds = source!.measureColumns.get(JSON.stringify([position.partId, position.measureIndex]))!;
-      let column = owner.span.equals(0) ? bounds.left : source!.intervals.findIndex((value, i) => i >= bounds.left && i <= bounds.right && value.groupIndex === groupIndex && shared.compare(value.start) >= 0 && shared.compare(value.end) < 0);
-      if (column < 0) column = bounds.right;
-      const measure = renderer.GraphicSheet.MeasureList[column]?.find(value => value.ParentStaff.ParentInstrument.IdString === position.partId && value.ParentStaff.Id === position.staff);
-      const group = measure?.getSVGGElement();
-      if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    },
+    revealPosition, unfoldPosition, setRestExpansion,
+    restDisplay:()=>({available:!!source?.restRanges.length,expanded:expandedRests}),
     refreshEntry,
     cancelInteraction,
     focusNote(id, sharedAt) {
+      const owner=id && source?.index.notes.find(note=>note.id===id);
+      const pending=owner && unfoldPosition(owner);
+      if (pending) {
+        const ticket=generation, origin=document.activeElement;
+        void pending.then(()=>{
+          if (disposed || generation!==ticket || !document.hasFocus()) return;
+          if (document.activeElement!==origin && (origin?.isConnected || !ownsCanvasFocus())) return;
+          const head=focusTargets.find(target=>target.note?.note.id===id);
+          if (head) {setRoving(head.key);head.element.focus({preventScroll:true});}
+        }).catch(()=>{});
+        return;
+      }
       const candidates = focusTargets.filter(target => target.note?.note.id === id);
       const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
       const preferred = at ? candidates.filter(target => new Fraction(target.note!.sharedAt).compare(at) <= 0).at(-1) : undefined;

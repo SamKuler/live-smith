@@ -42,13 +42,15 @@ const nonnegative:Schema = { type:'number', minimum:0 };
 const fields = (properties:Record<string,Schema>, required=Object.keys(properties)):Schema =>
   ({type:'object',additionalProperties:false,required,properties});
 const partId:Schema = {type:'string',minLength:1};
+const measureRef = {partId,measureIndex:{type:'integer',minimum:0} as Schema};
 export const SCORE_LAYOUT_SCHEMA:Schema = { ...fields({
   id:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$'}, name:{type:'string',minLength:1,maxLength:256,pattern:'\\S'},
   partIds:{type:'array',minItems:1,uniqueItems:true,items:partId},
   page:fields({paper:{enum:Object.keys(paperSizes)},orientation:{enum:['portrait','landscape']},
     margins:fields({top:nonnegative,right:nonnegative,bottom:nonnegative,left:nonnegative}),
     staffSize:{type:'number',exclusiveMinimum:0},systemDistance:nonnegative}),
-  breaks:{type:'array',items:fields({partId,measureIndex:{type:'integer',minimum:0},kind:{enum:['system','page']}})},
+  breaks:{type:'array',items:fields({...measureRef,kind:{enum:['system','page']}})},
+  multiMeasureRests:fields({splitBefore:{type:'array',items:fields(measureRef),uniqueItems:true}}),
 },['id','name']), not:{required:['id','partIds'],properties:{id:{const:FULL_SCORE_LAYOUT_ID}}} };
 const validator = new Validator({type:'array',items:SCORE_LAYOUT_SCHEMA});
 function invalid(message:string):never { throw new ScoreError('invalid-edit',message); }
@@ -69,6 +71,9 @@ export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,numbe
       const key = JSON.stringify([mark.partId,mark.measureIndex]);
       if (seen.has(key) || mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a distinct visible measure for each layout break.');
       seen.add(key);
+    }
+    for (const mark of layout.multiMeasureRests?.splitBefore ?? []) {
+      if (mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a visible measure for each rest split.');
     }
     if (layout.page) validateScorePageGeometry({...layout.page,...scorePageDimensions(layout.page)});
   }
@@ -98,6 +103,6 @@ export function pruneLayouts(layouts:readonly ScoreLayout[], measures:ReadonlyMa
     const partIds=layout.partIds?.filter(id=>measures.has(id));
     if (partIds && !partIds.length) return [];
     const breaks=layout.breaks?.filter(mark=>mark.measureIndex<(measures.get(mark.partId)??0));
-    return [{...layout,...(partIds?{partIds}:{}),...(breaks?{breaks}:{})}];
+    return [{...layout,...(partIds?{partIds}:{}),...(breaks?{breaks}:{}),...(layout.multiMeasureRests?{multiMeasureRests:{splitBefore:layout.multiMeasureRests.splitBefore.filter(mark=>mark.measureIndex<(measures.get(mark.partId)??0))}}:{})}];
   });
 }

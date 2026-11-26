@@ -4,13 +4,13 @@ import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { childElements, definesStandardXmlId, directText } from './xml.js';
+import { isNoteSpanMark } from './symbol-span-index.js';
 import { assignSpanNumber } from './annotation-spans.js';
 import { transformError } from './event-transform.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 
 interface Endpoint { element: Element; note: IndexedScoreNote; type: string; order: number }
 interface Span { kind: string; endpoints: Endpoint[]; fixed?: { element: Element; at: Fraction; partId: string; measureIndex: number; rightBoundary: boolean }[] }
-const names = new Set(['slide', 'glissando', 'wavy-line', 'hammer-on', 'pull-off', 'tremolo', 'other-notation', 'extend']);
 const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
 const uid = () => `ls-copy-${randomUUID()}`;
 function spanKey(endpoint: Endpoint) {
@@ -20,7 +20,7 @@ function spanKey(endpoint: Endpoint) {
 }
 function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unresolved: Endpoint[] } {
   const endpoints: Endpoint[] = [];
-  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && names.has(element.localName!)) {
+  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && isNoteSpanMark(element)) {
     const type = element.getAttribute('type') ?? '';
     if (['start', 'stop', 'continue'].includes(type)) endpoints.push({ element, note, type, order: endpoints.length });
   }

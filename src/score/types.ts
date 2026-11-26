@@ -39,8 +39,9 @@ export interface ScorePageSettings {
   staffSize: number;
   systemDistance: number;
 }
-export interface ScoreLayoutBreak { partId:string; measureIndex:number; kind:'system'|'page' }
-export interface ScoreLayout { id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[] }
+export interface ScoreLayoutMeasureRef { partId:string; measureIndex:number }
+export interface ScoreLayoutBreak extends ScoreLayoutMeasureRef { kind:'system'|'page' }
+export interface ScoreLayout { id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[]; multiMeasureRests?:{splitBefore:ScoreLayoutMeasureRef[]} }
 /** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
 export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};
 export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }

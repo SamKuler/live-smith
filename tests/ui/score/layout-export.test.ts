@@ -176,3 +176,32 @@ test('the published full score produces two landscape Letter pages in SVG and PD
     assert.ok(Math.abs(Number(height)-612)<.01);
   }
 });
+
+test('saved rest ranges draw native bars on both staves in continuous, paginated, SVG and PDF output',async t=>{
+  const {window,api}=harness(t);
+  const original=createScoreDocument({title:'Quiet',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:5,meter:{beats:3,beatType:4}});
+  const layout:ScoreLayout={id:'full-score',name:'Piano',multiMeasureRests:{splitBefore:[{partId:'P',measureIndex:2}]}};
+  const view={...original,xml:layoutXml(original.xml,layout)}, canvas=api.createScoreCanvas(()=>{});
+  window.document.body.append(canvas.element);t.after(()=>canvas.dispose());
+  const bars=(root:ParentNode)=>root.querySelectorAll('.osmd-multi .vf-multirest').length;
+  for (const pageView of [false,true]) {
+    await canvas.update(view,[],{pageView});assert.equal(bars(canvas.element),4);
+    assert.deepEqual(Array.from(canvas.element.querySelectorAll('[data-rest-range]'),el=>el.getAttribute('aria-label')).sort(),[
+      'Piano · Staff 1 · Expand measures 1–2 (2 measures)','Piano · Staff 1 · Expand measures 3–5 (3 measures)',
+      'Piano · Staff 2 · Expand measures 1–2 (2 measures)','Piano · Staff 2 · Expand measures 3–5 (3 measures)',
+    ]);
+  }
+  await canvas.setRestExpansion!(true);assert.equal(bars(canvas.element),0);
+  const svgFile=await api.createMusicXmlScoreFile(original.xml,'svg','Quiet',undefined,layout);
+  const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(svgFile.bytes),'image/svg+xml');
+  assert.equal(bars(svg),4);
+  let pdfBars=0;
+  Object.defineProperty(window.SVGElement.prototype,'getBBox',{value(this:SVGElement){
+    return {x:0,y:0,width:(this.textContent??'').length*8,height:12};
+  }});
+  Object.defineProperty(window.document,'fonts',{value:{get ready(){
+    pdfBars=bars(window.document);return Promise.resolve();
+  }}});
+  const pdf=await api.createMusicXmlScoreFile(original.xml,'pdf','Quiet',undefined,layout);
+  assert.equal(new TextDecoder().decode(pdf.bytes.slice(0,5)),'%PDF-');assert.equal(pdfBars,4);
+});

@@ -8,6 +8,11 @@ import { editableTieSound } from './note-ties.js';
 import { directText } from './xml.js';
 import { tiePitchIdentity } from './ties.js';
 
+const noteSpanNames = new Set(['slide', 'glissando', 'wavy-line', 'hammer-on', 'pull-off', 'tremolo', 'other-notation', 'extend']);
+export function isNoteSpanMark(element:Element):boolean {
+  return noteSpanNames.has(element.localName!);
+}
+
 export function spanKind(element: Element): SpanKind | undefined {
   switch (element.localName) {
     case 'slur':

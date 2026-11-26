@@ -29,6 +29,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   const snapshot = (): ScoreWorkspaceState => wireState(scoreWorkspaceState(editor));
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
+  let unfoldGate: Promise<void> | undefined;
   const reveals: ScorePosition[] = [];
   let previewRefreshes = 0;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
@@ -66,7 +67,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
         }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
-    }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
+    }, unfoldPosition() {return unfoldGate;}, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);
   t.after(() => { view.dispose(); dom.window.close(); });
@@ -78,7 +79,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, reveals, snapshot, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, reveals, snapshot, setUnfoldGate(value:Promise<void>) {unfoldGate=value;}, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }
 
 test('score workspace converts a selected rest, adds a chord and undoes the same edit', async t => {
@@ -2329,11 +2330,17 @@ test('part layout form shares notes with the full score and commits its page and
   assert.equal(h.editor.snapshot().revision, 1); assert.equal(h.editor.snapshot().layouts![0]!.name, 'Cello');
   layout(saved.id).click(); h.control('Layout settings…').click(); change(h, 'layout-name', 'Solo cello');
   change(h, 'layout-paper', 'letter'); change(h, 'layout-orientation', 'landscape'); change(h, 'layout-left', '21');
+  field('layout-multi-rests').click(); action('Add rest split').click();
+  const removeSplit=form().querySelector<HTMLButtonElement>('[aria-label="移除休止分界"]')!;
+  removeSplit.click(); assert.equal(form().querySelector('[name=rest-split-measure]'),null);
+  assert.equal(h.dom.window.document.activeElement,action('Add rest split'));
+  action('Add rest split').click(); change(h,'rest-split-measure','1');
   field('layout-custom-breaks').click(); action('Add break').click(); change(h, 'break-measure', '2'); change(h, 'break-kind', 'page');
   action('Apply').click(); await h.view.whenIdle();
   const edited = h.editor.snapshot().layouts![0]!;
   assert.equal(h.editor.snapshot().revision, 2); assert.equal(edited.name, 'Solo cello');
   assert.equal(edited.page?.orientation, 'landscape'); assert.equal(edited.page?.margins.left, 21);
+  assert.deepEqual(edited.multiMeasureRests,{splitBefore:[{partId:'lower',measureIndex:1}]});
   assert.deepEqual(edited.breaks, [{ partId: 'lower', measureIndex: 1, kind: 'page' }]);
   h.control('Page view').click(); await h.view.whenIdle(); assert.equal(h.decoration().pageView, true);
   h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.editor.snapshot().layouts, [saved]);
@@ -2466,4 +2473,21 @@ test('the Edit cue checkbox reflects mixed notes, mutates the selection once, re
   assert.equal(cue.disabled, true);
   cue.click();
   assert.equal(h.calls.length, 2);
+});
+
+test('a concurrent edit cancels every queued gesture awaiting rest expansion before submission',async t=>{
+  const doc=createScoreDocument({title:'Solo',parts:[{id:'P1',name:'Flute',clef:'treble'}],measures:4,meter:{beats:4,beatType:4}});
+  const h=await harness(t,doc); await enter(h);
+  change(h,'cursor-measure','2');
+  const gate=Promise.withResolvers<void>();
+  h.setUnfoldGate(gate.promise);
+  sendKey(h,'c');sendKey(h,'d');
+  assert.equal(h.calls.length,0);
+  const position={partId:'P1',staff:1,voice:'1',measureIndex:1,offset:'0'};
+  await h.editor.apply([{type:'insert-event',placement:'overwrite',position,duration:{value:'whole',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'G',octave:4}}]}}],0);
+  h.view.update(h.snapshot());
+  gate.resolve(); await h.view.whenIdle();
+  assert.deepEqual(h.calls,[]);
+  assert.equal(h.editor.snapshot().revision,1);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(n=>n.measureIndex===1).map(n=>[n.pitch?.step,n.duration]),[['G','4']]);
 });

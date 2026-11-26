@@ -1,5 +1,5 @@
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
-import type { ScoreLayout, ScoreLayoutBreak, ScorePageSettings, ScorePart } from '../../../score/types.js';
+import type { ScoreLayout, ScoreLayoutBreak, ScoreLayoutMeasureRef, ScorePageSettings, ScorePart } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { scorePartLabel } from './labels.js';
@@ -80,20 +80,44 @@ export function createLayoutProperties(options: {
   label(breaks.fields, 'Set layout breaks', customBreaks);
   const rows = document.createElement('div'); rows.className = 'score-layout-breaks'; breaks.fields.append(rows);
   const visible = () => parts.filter((_, i) => full || all.checked || checks[i]!.checked);
-  function addBreak(mark?: ScoreLayoutBreak) {
+  const rests=group('Multi-measure rests');
+  const autoRests=document.createElement('input'); autoRests.type='checkbox'; autoRests.name='layout-multi-rests'; autoRests.checked=!!layout.multiMeasureRests;
+  label(rests.fields,'Combine silent measures',autoRests);
+  const splitRows=document.createElement('div'); splitRows.className=rows.className; rests.fields.append(splitRows);
+  function addBoundary(parent:HTMLElement,mark?:ScoreLayoutMeasureRef|ScoreLayoutBreak) {
+    const split=parent===splitRows, prefix=split?'rest-split':'break';
     const row = document.createElement('div'); row.className = 'score-layout-fields';
-    const part = document.createElement('select'); part.name = 'break-part';
+    const part = document.createElement('select'); part.name = prefix+'-part'; part.dataset.boundaryPart='';
     for (const item of visible()) part.append(option(item.id, scorePartLabel(parts, item.id), false));
     if (mark) part.value = mark.partId;
-    const measure = document.createElement('input'); measure.type = 'number'; measure.name = 'break-measure'; measure.min = '1'; measure.step = '1'; measure.required = true; measure.value = String((mark?.measureIndex ?? 0) + 1);
-    const kind = document.createElement('select'); kind.name = 'break-kind'; kind.append(option('system', 'System break'), option('page', 'Page break')); kind.value = mark?.kind ?? 'system';
-    label(row, 'Part', part); label(row, 'Measure', measure); label(row, 'Break', kind);
-    action(row, 'Remove break', () => { row.remove(); refresh(); }); rows.append(row); return part;
+    label(row,'Part',part);
+    if (split) {
+      const measure=document.createElement('select'); measure.name=prefix+'-measure';
+      const loadMeasures=()=>{
+        const bars=parts.find(p=>p.id===part.value)?.measures??[];
+        measure.replaceChildren(...bars.map((bar,i)=>option(String(i),bar.number===String(i+1)?bar.number:bar.number+' ('+(i+1)+')',false)));
+      };
+      loadMeasures(); measure.value=String(mark?.measureIndex??0); part.addEventListener('change',loadMeasures);
+      label(row,'Split before measure',measure);
+    } else {
+      const measure=document.createElement('input'); measure.type='number'; measure.name='break-measure'; measure.min='1'; measure.step='1'; measure.required=true; measure.value=String((mark?.measureIndex??0)+1);
+      const kind=document.createElement('select'); kind.name='break-kind'; kind.append(option('system','System break'),option('page','Page break')); kind.value=mark && 'kind' in mark?mark.kind:'system';
+      label(row,'Measure',measure); label(row,'Break',kind);
+    }
+    const removeLabel=split?'Remove rest split':'Remove break';
+    const remove=document.createElement('button');
+    remove.type='button'; remove.className='icon-button action-tooltip';
+    remove.dataset.iconLabel=removeLabel; remove.dataset.tooltip=t(removeLabel);
+    remove.setAttribute('aria-label',t(removeLabel)); remove.textContent='×';
+    remove.addEventListener('click',()=>{row.remove();refresh();(split?addSplit:add).focus();});
+    row.append(remove); parent.append(row); return part;
   }
-  for (const mark of layout.breaks ?? []) addBreak(mark);
-  const add = action(breaks.fields, 'Add break', () => { const part = addBreak(); refresh(); part.focus(); });
+  for (const mark of layout.breaks??[]) addBoundary(rows,mark);
+  for (const mark of layout.multiMeasureRests?.splitBefore??[]) addBoundary(splitRows,mark);
+  const add=action(breaks.fields,'Add break',()=>{const part=addBoundary(rows);refresh();part.focus();});
+  const addSplit=action(rests.fields,'Add rest split',()=>{const part=addBoundary(splitRows);refresh();part.focus();});
   function syncParts() {
-    for (const node of rows.querySelectorAll<HTMLSelectElement>('[name=break-part]')) {
+    for (const node of element.querySelectorAll<HTMLSelectElement>('[data-boundary-part]')) {
       const old = node.value;
       if (!visible().some(part => part.id === old)) { node.parentElement!.parentElement!.remove(); continue; }
       node.replaceChildren(...visible().map(part => option(part.id, scorePartLabel(parts, part.id), false))); node.value = old;
@@ -124,6 +148,10 @@ export function createLayoutProperties(options: {
       measureIndex: row.querySelector<HTMLInputElement>('[name=break-measure]')!.valueAsNumber - 1,
       kind: row.querySelector<HTMLSelectElement>('[name=break-kind]')!.value as ScoreLayoutBreak['kind'],
     }));
+    if (autoRests.checked) result.multiMeasureRests={splitBefore:[...splitRows.children].map(row=>({
+      partId:row.querySelector<HTMLSelectElement>('[name=rest-split-part]')!.value,
+      measureIndex:Number(row.querySelector<HTMLSelectElement>('[name=rest-split-measure]')!.value),
+    }))};
     return result;
   }
   function refresh() {
@@ -136,6 +164,9 @@ export function createLayoutProperties(options: {
       row.querySelector<HTMLInputElement>('input')!.max = String(parts.find(part => part.id === id)?.measures.length ?? 0);
       for (const node of row.querySelectorAll<HTMLInputElement>('input,select,button')) node.disabled ||= !customBreaks.checked;
     }
+    splitRows.hidden=addSplit.hidden=!autoRests.checked;
+    for (const control of splitRows.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('select,button')) control.disabled ||= !autoRests.checked;
+    addSplit.disabled ||= !visible().length;
     add.disabled ||= !visible().length;
     apply.disabled ||= !visible().length || !full && !name.value.trim() || !options.creating && JSON.stringify(layout) === JSON.stringify(value());
   }

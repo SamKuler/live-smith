@@ -56,13 +56,12 @@ function inferredTuplet(notes: IndexedScoreNote[], partId: string, voice: string
   const ratioKey = (note: IndexedScoreNote) => { const tm = child(note.element, 'time-modification'); return tm ? `${childText(tm, 'actual-notes')}/${childText(tm, 'normal-notes')}` : ''; };
   const key = ratioKey(events[selected]!);
   let first = selected, last = selected;
-  const marks = (note: IndexedScoreNote) => childElements(note.element, 'notations').flatMap(value => childElements(value, 'tuplet'));
-  const is = (note: IndexedScoreNote, type: string) => marks(note).some(mark => mark.getAttribute('type') === type);
+  const is = (note: IndexedScoreNote, type: string) => tupletMarks(note).some(mark => mark.getAttribute('type') === type);
   while (first > 0 && !is(events[first]!, 'start') && !is(events[first - 1]!, 'stop') && ratioKey(events[first - 1]!) === key && endOf(events[first - 1]!).equals(events[first]!.view.at)) first--;
   while (last + 1 < events.length && !is(events[last]!, 'stop') && !is(events[last + 1]!, 'start') && ratioKey(events[last + 1]!) === key && endOf(events[last]!).equals(events[last + 1]!.view.at)) last++;
   const group = events.slice(first, last + 1);
-  const numbers = new Set(group.flatMap(note => marks(note).map(mark => mark.getAttribute('number') ?? '1')));
-  if (numbers.size > 1 || group.some(note => marks(note).filter(mark => mark.getAttribute('type') === 'start').length > 1)) throw new ScoreError('unsupported-musicxml', 'This tuplet needs complete, unambiguous group boundaries before changing its rhythm.');
+  const numbers = new Set(group.flatMap(note => tupletMarks(note).map(mark => mark.getAttribute('number') ?? '1')));
+  if (numbers.size > 1 || group.some(note => tupletMarks(note).filter(mark => mark.getAttribute('type') === 'start').length > 1)) throw new ScoreError('unsupported-musicxml', 'This tuplet needs complete, unambiguous group boundaries before changing its rhythm.');
   const start = new Fraction(events[first]!.view.at), end = endOf(events[last]!);
   if (!(is(events[first]!, 'start') && is(events[last]!, 'stop'))) {
     const normal = Number(childText(template, 'normal-notes')), actual = Number(childText(template, 'actual-notes'));
@@ -222,7 +221,10 @@ export interface MarkedTuplet {
   notes: IndexedScoreNote[];
 }
 
-const tupletMarks = (note: IndexedScoreNote) => childElements(note.element,'notations').flatMap(container=>childElements(container,'tuplet'));
+export function isTupletMark(element:Element):boolean {
+  return element.localName==='tuplet' && element.namespaceURI===element.parentNode?.namespaceURI && element.parentNode?.localName==='notations';
+}
+const tupletMarks = (note: IndexedScoreNote) => childElements(note.element,'notations').flatMap(container=>childElements(container).filter(isTupletMark));
 const number = (mark: Element) => mark.getAttribute('number') ?? '1';
 
 /** A written bracket has its own MusicXML identity and covers whole rhythmic events, including chord heads. */

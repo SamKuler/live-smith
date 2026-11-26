@@ -29,7 +29,7 @@ const bundle = (await build({ stdin: { contents: `export * from './src/ui/client
         render(...args) { globalThis.scoreRenders++; return super.render(...args); }
         createOrRefreshRenderBackend(...args) {
           super.createOrRefreshRenderBackend(...args);
-          const drawables = [...new Set(this.GraphicSheet.MeasureList.flatMap(staves => staves.flatMap(measure => [
+          const drawables = [...new Set(this.GraphicSheet.MeasureList.flatMap(staves => staves.filter(Boolean).flatMap(measure => [
             ...measure.staffEntries.flatMap(entry => entry.graphicalVoiceEntries.flatMap(voice => voice.notes.flatMap(note => note.vfnote?.[0].getModifiers() ?? []))),
             ...measure.vfTies,
           ])))];
@@ -1676,4 +1676,139 @@ test('pointer fallback previews and commits the nested subdivision between engra
   const ghost=h.preview()?.querySelector('ellipse');assert.ok(ghost);
   assert.ok(Math.abs(Number(ghost.getAttribute('cx'))-x)<.1);
   h.fire('click',bar.getSVGGElement(),x,y);assert.equal(h.hits.at(-1)?.offset,'8/15');
+});
+
+function restingPart() {
+  const meter=attributes.replace('<staves>2</staves>','').replace('<clef number="2"><sign>F</sign><line>4</line></clef>','');
+  const bars=Array.from({length:4},(_,i)=>`<measure number="${11+i}">${i===0?meter.replace('</attributes>','<measure-style><multiple-rest>3</multiple-rest></measure-style></attributes>'):''}${i===3?note('next','D',{duration:16,type:'whole'}):`<note id="r${i}"><rest measure="yes"/><duration>16</duration><voice>1</voice></note>`}</measure>`).join('');
+  return importScoreDocument('<score-partwise><part-list><score-part id="P1"><part-name>Flute</part-name></score-part></part-list><part id="P1">'+bars+'</part></score-partwise>');
+}
+test('OSMD folded rests have a named range, leave later heads editable, and unfold before pointer entry',async t=>{
+  const h=entryFixture(t), doc=restingPart();
+  await h.update(doc);
+  assert.deepEqual(Array.from(h.canvas.unresolvedNotes(),n=>n.id),[]);
+  assert.ok(h.head('next'));
+  const target=()=>h.canvas.element.querySelector<SVGElement>('.vf-multirest[role="button"]')!;
+  assert.match(target().getAttribute('aria-label')!,/11–13/);
+  for (const activation of ['click','Enter',' ']) {
+    const glyph=target();
+    glyph.dispatchEvent(activation==='click'?new h.dom.window.MouseEvent('click',{bubbles:true}):new h.dom.window.KeyboardEvent('keydown',{key:activation,bubbles:true,cancelable:true}));
+    await h.canvas.update(doc,[]);
+    assert.equal(target(),null); assert.equal(h.hits.length,0);assert.ok(h.head('r1'));assert.ok(h.head('r2'));
+    await h.canvas.setRestExpansion!(false);
+  }
+  const pos={partId:'P1',staff:1,voice:'1',measureIndex:2,offset:'0'};
+  h.canvas.revealPosition?.(pos); await h.canvas.update(doc,[]); h.connectCoordinates();
+  for (const measureIndex of [1,2]) {
+    const bar=h.engine().GraphicSheet.MeasureList[measureIndex]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+    const stave=bar.getVFStave();
+    h.fire('click',bar.getSVGGElement(),stave.getNoteStartX()+.1,stave.getYForLine(4));
+    assert.deepEqual(h.hits.at(-1),{partId:'P1',staff:1,measureIndex,offset:'0',kind:'pitched',pitch:{step:'E',octave:4}});
+  }
+});
+test('rest expansion from the Score menu and exact position fields edits the requested canonical bar',async t=>{
+  const h=await interactiveWorkspace(t,restingPart()), root=h.workspace.element;
+  const expand=h.button('[data-label="Expand multi-measure rests"]');
+  assert.equal(expand.disabled,false); assert.equal(expand.getAttribute('aria-checked'),'false');
+  expand.click(); await h.workspace.whenIdle();
+  assert.equal(expand.getAttribute('aria-checked'),'true'); assert.ok(root.querySelector('[data-note-id="r1"]'));
+  expand.click(); await h.workspace.whenIdle();
+  assert.equal(expand.getAttribute('aria-checked'),'false'); assert.ok(root.querySelector('.vf-multirest'));
+  root.querySelector('[data-note-id="next"]')!.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+  await h.workspace.whenIdle();
+  h.button('[data-label="Note input"]').click(); await h.workspace.whenIdle();
+  const folded=root.querySelector<SVGElement>('[data-rest-range]')!;
+  folded.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  await h.workspace.whenIdle();assert.equal(h.calls.length,0);assert.ok(root.querySelector('[data-note-id="r0"]'));
+  expand.click(); await h.workspace.whenIdle();
+  const measure=root.querySelector<HTMLInputElement>('[name=cursor-measure]')!;
+  for (const target of [1,2]) {
+    measure.value=String(target+1); measure.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+    await h.workspace.whenIdle();
+    assert.ok(root.querySelector('[data-note-id="r'+target+'"]'));assert.equal(h.calls.length,target-1);
+    const score=root.querySelector<HTMLElement>('.score-canvas-scroll')!;
+    score.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    await h.workspace.whenIdle();
+    assert.ok(inspectScoreDocument(h.editor.snapshot()).notes.some(n=>n.kind==='pitched' && n.measureIndex===target && n.partId==='P1'));
+  }
+});
+
+test('localized cue names follow note-state edits on real SVG heads',async t=>{
+  const h=harness(t),editor=await createScoreEditor(restingPart());
+  Object.assign(h.dom.window,{LiveSmithI18n:{t:(label:string)=>label==='Cue note'?'提示音符':label}});
+  await h.canvas.update(editor.snapshot(),[]);
+  const ordinary=h.head('next').getAttribute('aria-label')!;
+  const enabled=await editor.apply([{type:'set-cue',enabled:true,noteId:'next'}],0);
+  await h.canvas.update(enabled.document,[]);
+  assert.equal(h.head('next').getAttribute('aria-label'),ordinary+' · 提示音符');
+  await editor.undo(1);await h.canvas.update(editor.snapshot(),[]);
+  assert.equal(h.head('next').getAttribute('aria-label'),ordinary);
+});
+
+test('engraving empty and forward-only 3/4 measures keeps the OSMD clock, numbering and later note identity',async t=>{
+  const h=harness(t), source=restingPart();
+  const xml=source.xml.replace('<beats>4</beats>','<beats>3</beats>').replace(/<note id="r0"[\s\S]*?<\/note>/u,'')
+    .replace(/<note id="r1"[\s\S]*?<\/note>/u,'<forward><duration>12</duration></forward>').replaceAll('<duration>16</duration>','<duration>12</duration>');
+  const doc=importScoreDocument(xml);await h.canvas.update(doc,[]);
+  assert.ok(h.canvas.element.querySelector('.vf-multirest'));assert.ok(h.head('next'));
+  const measures=h.globals.scoreEngines.at(-1)!.Sheet.SourceMeasures;
+  assert.deepEqual(Array.from(measures,m=>m.Duration.RealValue),[.75,.75,.75,.75]);
+  assert.deepEqual(Array.from(measures,m=>m.MeasureNumber),[1,2,3,4]);
+  assert.deepEqual(inspectScoreDocument(doc).notes.map(n=>n.id),['r2','next']);
+  await h.canvas.setRestExpansion!(true);assert.ok(h.head('r2'));assert.ok(h.head('next'));
+  assert.deepEqual(Array.from(h.canvas.element.querySelectorAll('[data-note-id]'),n=>n.getAttribute('data-note-id')),['r2','next']);
+});
+
+test('silent multi-voice movement retains OSMD duration and numbering folded and expanded',async t=>{
+  const h=harness(t), movement='<forward><duration>12</duration></forward><backup><duration>12</duration></backup><forward><duration>12</duration></forward>';
+  const doc=importScoreDocument(restingPart().xml.replace('<beats>4</beats>','<beats>3</beats>').replace(/<note id="r[01]"[\s\S]*?<\/note>/gu,movement).replaceAll('<duration>16</duration>','<duration>12</duration>'));
+  await h.canvas.update(doc,[]);
+  for (const expanded of [false,true]) {
+    await h.canvas.setRestExpansion!(expanded);
+    const measures=h.globals.scoreEngines.at(-1)!.Sheet.SourceMeasures;
+    assert.deepEqual(Array.from(measures,m=>[m.MeasureNumber,m.Duration.RealValue]),[[1,.75],[2,.75],[3,.75],[4,.75]]);
+    assert.equal(!!h.canvas.element.querySelector('.vf-multirest'),!expanded);
+    assert.ok(h.head('next')); assert.deepEqual(Array.from(h.canvas.unresolvedNotes(),n=>n.id),[]);
+  }
+});
+
+test('a direction-only first bar preserves printed words, OSMD timing, numbering and later note identity in both rest views',async t=>{
+  const h=harness(t);
+  const text='<direction><direction-type><words>Dolce</words></direction-type></direction>';
+  const xml=restingPart().xml.replace('<beats>4</beats>','<beats>3</beats>').replace('<measure-style><multiple-rest>3</multiple-rest></measure-style>','')
+    .replace(/<note id="r0"[\s\S]*?<\/note>/u,text).replaceAll('<duration>16</duration>','<duration>12</duration>')
+    .replace('<measure number="12">','<measure number="12"><attributes><measure-style><multiple-rest>2</multiple-rest></measure-style></attributes>');
+  const doc=importScoreDocument(xml); await h.canvas.update(doc,[]);
+  for (const expanded of [false,true]) {
+    await h.canvas.setRestExpansion!(expanded);
+    const measures=h.globals.scoreEngines.at(-1)!.Sheet.SourceMeasures;
+    assert.deepEqual(Array.from(measures,m=>[m.MeasureNumber,m.Duration.RealValue]),[[1,.75],[2,.75],[3,.75],[4,.75]]);
+    assert.equal(!!h.canvas.element.querySelector('.vf-multirest'),!expanded);
+    assert.ok(h.head('next')); assert.ok(h.canvas.element.querySelector('svg')!.textContent!.includes('Dolce'));
+    const words=inspectScoreDocument({xml:prepareScoreEngraving(doc.xml,expanded).xml}).annotations.find(a=>a.kind==='words');
+    assert.equal(words?.position.measureIndex,0);assert.equal(words?.position.offset,'0');
+  }
+});
+
+test('expanding a focused rest follows its measure while respecting focus moved to another control',async t=>{
+  const h=harness(t), window=h.dom.window, document=window.document;
+  const xml=restingPart().xml.replace('<measure-style><multiple-rest>3</multiple-rest></measure-style>','')
+    .replace('<measure number="12">','<measure number="12"><attributes><measure-style><multiple-rest>2</multiple-rest></measure-style></attributes>');
+  const score=importScoreDocument(xml), outside=document.createElement('button');
+  outside.textContent='Export';document.body.append(outside);
+  Object.defineProperty(document,'hasFocus',{value:()=>true});
+  await h.canvas.update(score,[]);
+  for (const requestNote of [false,true]) for (const leave of [true,false]) {
+    await h.canvas.setRestExpansion!(false);
+    const range=h.canvas.element.querySelector<SVGElement>('[data-rest-range]')!;
+    range.focus();assert.equal(document.activeElement,range);
+    const gate=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+    h.globals.scoreLoadGate=gate.promise;h.globals.scoreLoadStarted=()=>started.resolve();
+    if (requestNote) h.canvas.focusNote?.('r2');
+    else range.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    await started.promise;
+    if (leave) outside.focus();
+    gate.resolve();await h.canvas.update(score,[]);
+    assert.equal(document.activeElement,leave?outside:h.head(requestNote?'r2':'r1'));
+  }
 });

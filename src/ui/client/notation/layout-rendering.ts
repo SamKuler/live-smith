@@ -61,8 +61,6 @@ export function configureScorePage(engine:OpenSheetMusicDisplay,host:HTMLElement
   rules.PageTopMargin=spaces(page.margins.top);
   rules.PageBottomMargin=spaces(page.margins.bottom);
   rules.MinimumDistanceBetweenSystems=spaces(page.systemDistance);
-  rules.RenderMultipleRestMeasures=false;
-  rules.AutoGenerateMultipleRestMeasuresFromRestMeasures=false;
   rules.TabRhythmRendered=true;
   rules.TabBeamsRendered=true;
   rules.AutoBeamTabs=true;

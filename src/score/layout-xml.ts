@@ -1,3 +1,4 @@
+import { planRestRanges, writeRestRanges, type RestStyleBaseline } from './layout-rests.js';
 import { materializePartTime } from './measure-structure.js';
 import { Decimal } from 'decimal.js';
 import { indexMusicXml } from './index.js';
@@ -161,8 +162,8 @@ export function layoutBreakMeasures(root:Element,layout:ScoreLayout) {
   return result;
 }
 
-export function layoutXml(xml:string, layout:ScoreLayout) {
-  if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds) return xml;
+export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[]) {
+  if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds && !layout.multiMeasureRests) return xml;
   const document=parseMusicXml(xml,true), root=document.documentElement!, list=child(root,'part-list')!;
 
   if (layout.id!==FULL_SCORE_LAYOUT_ID || layout.partIds) {
@@ -213,6 +214,10 @@ export function layoutXml(xml:string, layout:ScoreLayout) {
         print.setAttribute(flag,'yes');
       }
     }
+  }
+  if (layout.multiMeasureRests) {
+    const index=indexMusicXml(document);
+    writeRestRanges(index,planRestRanges(index,layout.multiMeasureRests),restBaseline);
   }
   return serializeMusicXml(document);
 }

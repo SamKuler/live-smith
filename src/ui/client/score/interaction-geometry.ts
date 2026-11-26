@@ -45,7 +45,7 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const top = Math.max(Math.min(y, ...heads.map(head => head.top)) - .5, upperLimit);
       const bottom = Math.min(Math.max(coreBottom, ...heads.map(head => head.bottom)) + .5, lowerLimit);
       for (const measure of line.Measures) {
-        if (!(measure instanceof library.VexFlowMeasure) || measure.IsExtraGraphicalMeasure || !measure.parentSourceMeasure) continue;
+        if (!(measure instanceof library.VexFlowMeasure) || measure.IsExtraGraphicalMeasure || measure.isMultiRestMeasure() || !measure.parentSourceMeasure) continue;
         const measureIndex = measure.parentSourceMeasure.measureListIndex;
         if (!source.intervals[measureIndex]) continue;
         const box = measure.PositionAndShape, x = box.AbsolutePosition.x;

@@ -1,4 +1,5 @@
-import { XMLSerializer, type Element } from '@xmldom/xmldom';
+import type { RestStyleBaseline } from './layout-rests.js';
+import { XMLSerializer, type Element, type Text } from '@xmldom/xmldom';
 import { layoutBreakMeasures, printPageFields } from './layout-xml.js';
 import type { ScoreLayout } from './types.js';
 import { child, childElements, parseMusicXml, replaceText, directText, serializeMusicXml } from './xml.js';
@@ -104,6 +105,60 @@ export function restoreLayoutBaseline(xml:string,layout:ScoreLayout,value:unknow
         if (typeof value!=='string') throw Error('Invalid local page settings.');
         replaceText(field,value);
       });
+    }
+  }
+  return serializeMusicXml(document);
+}
+
+/** Removing an element joins adjacent indentation when XML is serialized and parsed again. */
+function restStylePosition(parent:Element,style:RestStyleBaseline['styles'][number]) {
+  const siblings=Array.from(parent.childNodes).filter(node=>node.nodeType!==3);
+  if (!Number.isSafeInteger(style.siblings) || style.siblings<0 || style.siblings>siblings.length ||
+      !Number.isSafeInteger(style.textOffset) || style.textOffset<0) throw Error('Changed rest instructions.');
+  let next=style.siblings===0 ? parent.firstChild : siblings[style.siblings-1]!.nextSibling;
+  let offset=style.textOffset;
+  while (offset>0 && next?.nodeType===3) {
+    const text=next as Text;
+    if (offset<text.length) return text.splitText(offset);
+    offset-=text.length;
+    next=text.nextSibling;
+  }
+  // A formatter can shorten the indentation between the same structural siblings.
+  return next;
+}
+
+/** Undo generated rest styles in a projected part or a full score. Reprojection verifies the saved baseline. */
+export function restoreRestStyles(xml:string, value:unknown) {
+  if (!Array.isArray(value)) throw Error('Invalid rest settings.');
+  const document=parseMusicXml(xml,true), parts=new Map(childElements(document.documentElement!,'part').map(part=>[part.getAttribute('id'),childElements(part,'measure')]));
+  for (const item of value as RestStyleBaseline[]) {
+    const measure=parts.get(item.partId)?.[item.measureIndex];
+    if (!measure || !Array.isArray(item.styles)) throw Error('Missing rest measure.');
+    let attrs=childElements(measure,'attributes');
+    if (item.count!==null) {
+      const first=attrs[0], style=first && childElements(first).at(-1), token=style && child(style,'multiple-rest');
+      if (!first || style?.localName!=='measure-style' || style.attributes.length || childElements(style).length!==1 ||
+        !token || token.attributes.length || childElements(token).length || token.textContent!==String(item.count)) throw Error('Changed rest count.');
+      first.removeChild(style);
+      if (item.addedAttributes) {
+        if (first.attributes.length || childElements(first).length) throw Error('Changed rest instructions.');
+        measure.removeChild(first); attrs=attrs.slice(1);
+      }
+    }
+    for (const saved of item.styles) {
+      const attr=attrs[saved.attr];
+      if (!attr) throw Error('Changed rest instructions.');
+      const wrapper=parseMusicXml('<score-partwise>'+saved.xml+'</score-partwise>',true).documentElement!;
+      const style=child(wrapper,'measure-style');
+      if (!style || childElements(wrapper).length!==1 || !child(style,'multiple-rest')) throw Error('Invalid rest style.');
+      const retained=style.cloneNode(true) as Element;
+      for (const token of childElements(retained,'multiple-rest')) retained.removeChild(token);
+      retained.normalize();
+      const before=restStylePosition(attr,saved), original=document.importNode(style,true);
+      if (childElements(retained).length) {
+        if (!before || !retained.isEqualNode(before)) throw Error('Changed measure style.');
+        attr.replaceChild(original,before);
+      } else attr.insertBefore(original,before??null);
     }
   }
   return serializeMusicXml(document);

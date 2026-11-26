@@ -71,7 +71,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       engine.EngravingRules.PageBackgroundColor = '#ffffff'; engine.EngravingRules.StaffLineColor = '#222222';
       engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
       if (geometry) {
-        engine.EngravingRules.RenderMultipleRestMeasures = false;
+        engine.EngravingRules.RenderMultipleRestMeasures = true;
         engine.EngravingRules.AutoGenerateMultipleRestMeasuresFromRestMeasures = false;
       } else {
         engine.EngravingRules.MinimumDistanceBetweenSystems = 5;

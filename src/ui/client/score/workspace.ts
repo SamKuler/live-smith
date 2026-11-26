@@ -42,11 +42,12 @@ import { durationBeats, rational } from '../../../score/rhythm-time.js';
 import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
-export interface ScoreCanvasDecoration { pageView?: boolean; tupletId?: string; annotationId?: string; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export interface ScoreCanvasDecoration { viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 export interface ScoreTransformTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string; mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
 export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
 export interface ScoreTransformPreview { target: ProjectedTransformNote['position']; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
 export interface ScoreCanvasInteractions {
+  restDisplayChanged?():void;
   entry?: {
     active(): boolean;
     current(): ScoreEntryControls | undefined;
@@ -76,6 +77,9 @@ export interface ScoreCanvas {
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
   declarationBindings?(): import('./declaration-binding.js').DeclarationBindings;
   revealPosition?(position: ScorePosition): void;
+  unfoldPosition?(position:ScorePosition):Promise<void>|undefined;
+  setRestExpansion?(expanded:boolean):Promise<void>;
+  restDisplay?():{available:boolean;expanded:boolean};
   cancelInteraction?(): void;
   refreshEntry?(): void;
   focusNote?(noteId?: string, sharedAt?: string): void;
@@ -165,7 +169,7 @@ export function createScoreWorkspace(options: {
       symbol: { label: t(pendingSymbol.label), noteOwned: isNoteOwnedSymbol(pendingSymbol.kind), artwork: pendingSymbolPreview?.querySelector('svg') ?? undefined },
       voiceAt: target => inputVoice(index, target, cursor),
     } : entryControls(), commit: target => pendingSymbol ? placeSymbol(target) : enterAt(target) },
-    clef: openClef,
+    clef: openClef, restDisplayChanged:render,
   });
   const sourcePicker = document.createElement('select'); sourcePicker.name = 'score-source'; sourcePicker.setAttribute('aria-label', t('Score source'));
   documentBar.append(heading, sourcePicker);
@@ -182,15 +186,8 @@ export function createScoreWorkspace(options: {
     control.dataset.scoreCommand = id; decorateScoreCommand(control, id);
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
-  const cueNote = button('Cue note'), cueState = document.createElement('span');
-  cueNote.setAttribute('role', 'menuitemcheckbox');
-  cueNote.classList.add('score-cue-toggle');
-  cueState.setAttribute('aria-hidden', 'true');
-  const cueLabel = document.createElement('span');
-  cueLabel.dataset.label = cueNote.dataset.label;
-  cueLabel.textContent = cueNote.textContent;
-  delete cueNote.dataset.label;
-  cueNote.replaceChildren(cueLabel, cueState);
+  const cueNote = button('Cue note');
+  cueNote.setAttribute('role','menuitemcheckbox');
   cueNote.addEventListener('click', () => {
     if (cueNote.disabled) return;
     const enabled = cueNote.getAttribute('aria-checked') !== 'true';
@@ -202,7 +199,18 @@ export function createScoreWorkspace(options: {
   newLayout.addEventListener('click', () => openLayout(true)); layoutSettings.addEventListener('click', () => openLayout(false));
   pageViewButton.setAttribute('role', 'menuitemcheckbox');
   pageViewButton.addEventListener('click', () => { pageView = !pageView; cancelInteractions(); render(); });
-  const scoreMenu = createScoreActionMenu('Score', [newLayout, layoutSettings, pageViewButton, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const expandRests=button('Expand multi-measure rests');
+  expandRests.setAttribute('role','menuitemcheckbox');
+  function refreshRestMenu() {
+    const display=canvas.restDisplay?.();
+    expandRests.disabled=!display?.available || busy || !!pendingView;
+    expandRests.setAttribute('aria-checked',String(!!display?.expanded));
+  }
+  expandRests.addEventListener('click',()=>{
+    if (expandRests.disabled) return;
+    void canvas.setRestExpansion?.(!canvas.restDisplay?.().expanded).catch(showError);
+  });
+  const scoreMenu = createScoreActionMenu('Score', [newLayout, layoutSettings, pageViewButton, expandRests, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -455,7 +463,6 @@ export function createScoreWorkspace(options: {
     const cueFlags = [...selectedIds()].map(id => indexed.notes.get(id)!.view.cue);
     const cueChecked = cueFlags.some(Boolean) ? cueFlags.every(Boolean) ? 'true' : 'mixed' : 'false';
     cueNote.setAttribute('aria-checked', cueChecked);
-    cueState.textContent = cueChecked === 'true' ? '✓' : cueChecked === 'mixed' ? '−' : '';
     properties.hidden = !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -518,6 +525,7 @@ export function createScoreWorkspace(options: {
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     newLayout.hidden = layoutSettings.hidden = !!selectedSource;
     newLayout.disabled = layoutSettings.disabled = busy || readOnly || !!historyPending;
+    refreshRestMenu();
     pageViewButton.disabled = busy || !!pendingView; pageViewButton.setAttribute('aria-checked', String(pageView));
     layoutForm?.setBusy(busy || readOnly || !!historyPending);
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
@@ -606,7 +614,7 @@ export function createScoreWorkspace(options: {
       projectTimingTargets(state.timing, state.timingGlyphs, index).map(target => ({ id: target.id, label: pickerLabel(target) })), selection.kind === 'symbol' ? selection.id : undefined, !!selectedSource);
     for (const [menu, items] of [
       [editMenu, [menuUndo, menuRedo, cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, cueNote, move, copy, split]],
-      [scoreMenu, [newLayout, layoutSettings, pageViewButton, arrange, projectMeter, projectTempo, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addAnnotation, chooseAnnotation]],
+      [scoreMenu, [newLayout, layoutSettings, pageViewButton, expandRests, arrange, projectMeter, projectTempo, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addAnnotation, chooseAnnotation]],
       [inputMenu, [menuInput, endInput, menuEnter, menuRest, addChord, menuInsert, ...menuVoices]],
     ] as const) {
       menu.button.disabled = !busy && !items.some(item => !item.hidden && !item.disabled);
@@ -658,9 +666,10 @@ export function createScoreWorkspace(options: {
       if (disposed) return;
       try {
         const target = selectedTarget();
-        await canvas.update(state.document, [...selectedIds()], { ...(pageView ? { pageView } : {}), ...(selection.kind === 'symbol' ? target && isProjectTiming(target) ? { projectSymbolIds: target.glyphIds } : target && isDeclaration(target) ? { declarationId: selection.id } : { annotationId: selection.id } : selection.kind === 'tuplet' ? { tupletId:selection.id } : {}), ...(symbolForm && !symbolStale ? { endpointNoteIds: 'preview' in symbolForm ? symbolForm.preview() : [] } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
+        await canvas.update(state.document, [...selectedIds()], { viewId:JSON.stringify([layoutId,selectedSource]), ...(pageView ? { pageView } : {}), ...(selection.kind === 'symbol' ? target && isProjectTiming(target) ? { projectSymbolIds: target.glyphIds } : target && isDeclaration(target) ? { declarationId: selection.id } : { annotationId: selection.id } : selection.kind === 'tuplet' ? { tupletId:selection.id } : {}), ...(symbolForm && !symbolStale ? { endpointNoteIds: 'preview' in symbolForm ? symbolForm.preview() : [] } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
         revealAnnotation = undefined;
         if (disposed) return;
+        refreshRestMenu();
         const unresolved = canvas.unresolvedNotes();
         noteList.hidden = unresolved.length === 0; noteList.replaceChildren(); noteList.setAttribute('aria-label', t('Select note'));
         const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = t('Select note'); noteList.append(placeholder);
@@ -668,7 +677,7 @@ export function createScoreWorkspace(options: {
           const option = document.createElement('option'); option.value = note.id;
           const part = index.parts.find(part => part.id === note.partId)!;
           const pitch = note.pitch ? `${note.pitch.step}${note.pitch.alter ? `(${note.pitch.alter})` : ''}${note.pitch.octave}` : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
-          option.textContent = `${position + 1}. ${part.name} · ${t('Measure')} ${part.measures[note.measureIndex]!.number} · ${pitch}`;
+          option.textContent = `${position + 1}. ${part.name} · ${t('Measure')} ${part.measures[note.measureIndex]!.number} · ${pitch}${note.cue?' · '+t('Cue note'):''}`;
           noteList.append(option);
         }
         noteList.value = selectedNotes().length === 1 ? unresolved.find(note => selectedIds().has(note.id))?.id ?? '' : '';
@@ -1315,6 +1324,7 @@ export function createScoreWorkspace(options: {
     if (entering) {
       if (selection.kind!=='notes') selection={kind:'notes',ids:new Set()};
       cursor ??= inputPosition();
+      if (cursor) canvas.revealPosition?.(cursor);
       if (!noteValue.value) { noteValue.value = 'quarter'; dots.value = '0'; }
       if (!octave.value) octave.value = '4';
       if (!fret.value) fret.value = '0';
@@ -1469,9 +1479,19 @@ export function createScoreWorkspace(options: {
     draining = (async () => {
       while (inputs.length && entering && !readOnly && !disposed && intent === entryIntent) {
         const entry = inputs.shift()!;
+        const position = entry.position ?? cursor;
+        const revision = state.document.revision, view = viewGeneration;
+        const sourceIndex = indexed, ownerDocument = owner.document;
+        const unfolding = position && canvas.unfoldPosition?.(position);
+        if (unfolding) {
+          try { await unfolding; }
+          catch (reason) { if (!disposed && view === viewGeneration) showError(reason); break; }
+          if (disposed || !entering || readOnly || intent !== entryIntent || view !== viewGeneration ||
+            revision !== state.document.revision || sourceIndex !== indexed ||
+            ownerDocument.revision !== owner.document.revision || ownerDocument.xml !== owner.document.xml) break;
+        }
         inserting = true;
         const accepted = await run(async () => {
-          const position = entry.position ?? cursor;
           const measure = position && positionMeasure(indexed, position);
           const offset = position && new Fraction(position.offset);
           const context = position && positionContext(indexed, position);
@@ -1482,7 +1502,7 @@ export function createScoreWorkspace(options: {
           const input = entry.input && inputAt(entry.input, position);
           const command = planEntry(position, entry, input ? { kind: 'chord', notes: [input] } : { kind: 'rest' });
           const next = 'type' in command
-            ? retainChordCursor(await options.actions.edit([command], state.document.revision), position, entry.chord)
+            ? retainChordCursor(await options.actions.edit([command], revision), position, entry.chord)
             : { ...state, edit: { selection: [command.id], cursor: position } };
           if (!next.edit?.cursor) throw new Error('The score input position is unavailable. Select a note to continue.');
           if (entry.position && intent === entryIntent && next.document.revision >= state.document.revision && input) {
@@ -1759,7 +1779,7 @@ export function createScoreWorkspace(options: {
     if ([part, measure, beat, voice, staff].includes(event.target as HTMLInputElement)) {
       positionDirty = true;
       if (event.target === part) { measure.value = '1'; beat.value = '1'; measure.max = String(index.parts.find(value => value.id === part.value)!.measures.length + 1); }
-      const position = readPosition(); if (position) cursor = position; refreshControls();
+      const position = readPosition(); if (position) {cursor = position; if (name==='change') canvas.revealPosition?.(position);} refreshControls();
     }
   });
   properties.addEventListener('change', event => {
@@ -1850,7 +1870,7 @@ export function createScoreWorkspace(options: {
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const onCanvas = event.target instanceof Node && canvas.element.contains(event.target);
     if (onCanvas && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); toggleEntry(false); return; }
-    if (event.target instanceof Element && event.target.closest('[data-clef-part-id],[data-declaration-ids]')) return;
+    if (event.target instanceof Element && event.target.closest('[data-clef-part-id],[data-declaration-ids],[data-rest-range]')) return;
     if (onCanvas && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
       event.preventDefault(); event.stopPropagation();
       try { navigateEntry(event.key, event.shiftKey); } catch (reason) { showError(reason); }

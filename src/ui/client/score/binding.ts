@@ -1,3 +1,4 @@
+import { materializeSilentBars, planRestRanges, writeRestRanges } from '../../../score/layout-rests.js';
 import { tupletEntryGrid, markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
@@ -13,6 +14,7 @@ import { appendElement, child, childElements, childText, parseMusicXml, serializ
 
 export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
+  restRanges: {start:number;end:number}[];
   index: ScoreIndex;
   tuplets: ScoreTupletGroup[];
   entryGrid:ReturnType<typeof tupletEntryGrid>;
@@ -36,7 +38,7 @@ export interface ScoreEngravingSource {
 export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentOffset: string; sharedAt: string; graphical: VexFlowGraphicalNote; element: SVGElement }
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
-export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
+export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngravingSource {
   const document = parseMusicXml(xml, 'project-body'), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
   const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(canonical.measures.map(measure => measure.element)), originalByElement = new Map(canonical.measures.map(measure => [measure.element, measure]));
@@ -103,6 +105,19 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
     const style = bar && childText(bar, 'bar-style'), repeat = bar && child(bar, 'repeat')?.getAttribute('direction');
     barlines.set(JSON.stringify([measure.partId, boundary]), { style: style ?? 'regular', repeat: repeat === 'backward' });
   }
+  const hasRestStyles=document.getElementsByTagName('multiple-rest').length>0;
+  const groupsOfRests=(hasRestStyles?planRestRanges(canonical,undefined,timeline):[]).filter(range=>{
+    const start=measureColumns.get(measureKey(range[0]![0]!.partId,range[0]![0]!.measureIndex))!.left;
+    return range.every((column,i)=>column.every(bar=>{
+      const bounds=measureColumns.get(measureKey(bar.partId,bar.measureIndex))!;
+      return bounds.left===start+i && bounds.right===bounds.left;
+    }));
+  });
+  const restRanges=groupsOfRests.map(range=>{
+    const bar=range[0]![0]!, start=measureColumns.get(measureKey(bar.partId,bar.measureIndex))!.left;
+    return {start,end:start+range.length-1};
+  });
+  if (hasRestStyles) writeRestRanges(canonical,expandRests?[]:groupsOfRests);
   const originals = new Map(index.notes.map(note => [note.id, note]));
   const boundaries = index.parts.map(part => intervals.map((_, i) => barlines.has(JSON.stringify([part.id, i]))));
   const separateNumbers = boundaries.some(value => value.some((present, i) => present !== boundaries[0]?.[i]));
@@ -249,7 +264,8 @@ export function prepareScoreEngraving(xml: string): ScoreEngravingSource {
       }
     }
   }
-  return { index, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  materializeSilentBars(rendered);
+  return { restRanges, index, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
@@ -264,7 +280,12 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
 } {
   const canonical = new Map<string, ScoreNote[]>(), rendered = new Map<string, Note[]>(), unpitched = new Set<string>();
   const starts = new Map(source.renderIndex.parts.map(part => [part.id, part.measures.map(measure => measure.at)]));
+  const folded=new Set<number>();
+  for (const range of source.restRanges) if (renderer.GraphicSheet.MeasureList[range.start]?.some(measure=>measure?.isMultiRestMeasure())) {
+    for (let i=range.start;i<=range.end;i++) folded.add(i);
+  }
   for (const note of source.renderIndex.notes) {
+    if (note.kind==='rest' && folded.has(note.measureIndex)) continue;
     const signature: Signature = { part: note.partId, measure: note.measureIndex, staff: note.staff, voice: note.voice,
       at: new Fraction(note.at).sub(starts.get(note.partId)![note.measureIndex]!).toFraction(), grace: note.grace, duration: note.grace ? null : note.duration };
     if (note.kind === 'unpitched') unpitched.add(bucket(signature));

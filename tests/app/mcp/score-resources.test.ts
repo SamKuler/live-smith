@@ -9,6 +9,8 @@ import { listMcpResources, readMcpResource, readMcpResourceBytes, mcpResourceUri
 import { createSession } from '../../../src/storage/sessions.js';
 import { createMcpServerClient, revokeMcpServerClient } from '../../../src/storage/mcp-server-auth.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
@@ -22,7 +24,7 @@ async function fixture(t: test.TestContext) {
   return { directory, session, client: grant.client, signal: new AbortController().signal };
 }
 
-test('MCP lists and reads portable score XML and exact original bytes while backing stays in storage', async t => {
+test('MCP transfers portable score performance and exact retained original bytes', async t => {
   const h = await fixture(t);
   const bytes = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 90 }] }] });
   const { document } = await importMidiScore(bytes, { title: 'Input' });
@@ -32,12 +34,14 @@ test('MCP lists and reads portable score XML and exact original bytes while back
   assert.equal(listed.resources.find(value => value.uri === uri)!.mimeType, 'application/vnd.recordare.musicxml+xml');
   assert.equal(listed.resources.find(value => value.uri === originalUri)!.mimeType, 'audio/midi');
   const portable = await readMcpResourceBytes(h.directory, h.client, uri, h.signal);
-  assert.equal(portable.bytes.toString('utf8'), document.xml); assert.equal(portable.name, '主题.musicxml');
+  const recovered = importPortableScore(importScoreDocument(portable.bytes.toString('utf8')));
+  assert.equal(scoreOwnerView(recovered).xml, document.xml); assert.equal(portable.name, '主题.musicxml');
+  assert.deepEqual(Buffer.from(await exportScoreMidi(recovered)), Buffer.from(bytes));
   const original = await readMcpResourceBytes(h.directory, h.client, originalUri, h.signal);
   assert.deepEqual(original.bytes, Buffer.from(bytes)); assert.equal(original.name, 'Input.mid');
   const inline = await readMcpResource(h.directory, h.client, uri, 'http://127.0.0.1:1', h.signal);
   assert.ok('blob' in inline.contents[0]!);
-  assert.equal(Buffer.from(inline.contents[0]!.blob as string, 'base64').toString('utf8'), document.xml);
+  assert.deepEqual(Buffer.from(inline.contents[0]!.blob as string, 'base64'), portable.bytes);
 });
 
 test('large score resources use authenticated download metadata and the HTTP path returns the complete file', async t => {
