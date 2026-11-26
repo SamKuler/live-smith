@@ -1,6 +1,11 @@
+import { indexMusicXml } from './index.js';
+import { captureLayoutBaseline, restoreLayoutBaseline } from './layout-interchange.js';
 import {adoptProjectTiming} from './midi-export-mixed.js';
 import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
-import type {ScoreProjectTiming} from './types.js';
+import { cloneJsonValue } from '../model/json-clone.js';
+import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
+import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField } from './layout-xml.js';
+import type {ScoreLayout,ScoreProjectTiming} from './types.js';
 import {navigationMarker} from './symbol-read.js';
 import { isScoreSymbolElement } from './symbol-identity.js';
 import { Buffer } from 'node:buffer';
@@ -21,7 +26,7 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from './
 import { scorePerformanceView } from './performance-groups.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2, type ScoreDocumentView, type ScoreEdit } from './types.js';
-import { appendElement, child, childElements, isDeclarationElement, parseMusicXml, scoreProjectFields, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
+import { child, childElements, isDeclarationElement, parseMusicXml, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
 
 export interface ScoreProjectSource {
   id: string;
@@ -35,6 +40,9 @@ export interface ScoreProjectOccurrence extends OccurrencePlayback {
   laneId?: string;
 }
 export interface ScoreProjectV3 {
+  /** Standard MusicXML defaults inherited from the document that established the project. */
+  layoutDefaultsSourceId?: string;
+  layouts?: ScoreLayout[];
   format: 'score-project';
   version: 3;
   revision: number;
@@ -60,6 +68,8 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
     return { id: source.id, document, ...(source.originalId ? { originalId: source.originalId } : {}) };
   });
   const ids = new Set(sources.map(source => source.id));
+  const layoutDefaultsSourceId = value.layoutDefaultsSourceId;
+  if (layoutDefaultsSourceId !== undefined && (typeof layoutDefaultsSourceId !== 'string' || !ids.has(layoutDefaultsSourceId))) invalid();
   const occurrences = value.occurrences.map((item: unknown) => {
     if (!isPlainJsonObject(item) || !isSafeStorageId(item.id) || !isSafeStorageId(item.sourceId) || !ids.has(item.sourceId)) invalid();
     if (item.laneId !== undefined && !isSafeStorageId(item.laneId)) invalid();
@@ -78,7 +88,12 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   const sections = value.sections?.map(scoreSection);
   if (sections && !hasUniqueStorageIds(sections)) invalid();
   const timing=snapshotProjectTiming(value.timing);
-  return { ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  const project:ScoreProjectV3 = { ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  if (value.layouts !== undefined) {
+    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projectNotation(project).view.xml,true).documentElement!));
+    if (layouts.length) project.layouts=layouts;
+  }
+  return project;
 }
 
 function occurrenceBeat(value: unknown): string {
@@ -148,8 +163,22 @@ function makeOccurrence(item: ScoreProjectSource, beat = 0, window?: OccurrenceP
 export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
   const key = options.currentSourceId ?? (options.originals?.addition ? 'source_' + options.originals.addition + '_base' : undefined);
   const source = makeProjectSource(document,key,options.originals?.current);
-  return { format:'score-project',version:3,revision:document.revision,title:inspectScoreDocument(document).title,
+  const parsed = parseMusicXml(document.xml);
+  const project:ScoreProjectV3 = { format:'score-project',version:3,revision:document.revision,title:indexMusicXml(parsed).view.title,
+    ...(child(parsed.documentElement!,'defaults') ? {layoutDefaultsSourceId:source.id} : {}),
     sources:[source],occurrences:[makeOccurrence(source,options.placement?.shift,options.playback?.current)] };
+  if (document.layouts?.length) {
+    const projection=projectNotation(project);
+    const lanePart=(id:string)=>projection.displayId(project.occurrences[0]!.id,id)!;
+    project.layouts=document.layouts.map(layout=>({...cloneJsonValue(layout),
+      ...(layout.partIds?{partIds:layout.partIds.map(lanePart)}:{}),
+      ...(layout.breaks?{breaks:layout.breaks.flatMap(mark=>{
+        const partId=lanePart(mark.partId);
+        const position=projection.measures.display(project.occurrences[0]!.id,partId,mark.measureIndex,'0');
+        return position ? [{...mark,partId,measureIndex:position.measureIndex}] : [];
+      })}:{})}));
+  }
+  return project;
 }
 export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
   const {originals:originalIds,placement,playback} = options;
@@ -184,20 +213,28 @@ export function scoreOwnerView(owner: ScoreOwnerDocument, sourceId?: string): Sc
   return projectNotation(owner).view;
 }
 
+/** The page supplies form defaults. An absent layout.page preserves the geometry of the standard XML. */
+export function scoreLayoutView(owner:ScoreOwnerDocument, layoutId?:string) {
+  return projectScoreLayout(scoreOwnerView(owner),owner.layouts,layoutId);
+}
+
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
-/** The standard body is readable by notation software. The portable payload contains source documents only. */
-export function exportScoreOwnerXml(owner: ScoreOwnerDocument): string {
-  if (owner.version !== 3) return owner.xml;
-  const document = parseMusicXml(scoreOwnerView(owner).xml,true), root = document.documentElement!;
-  const identification = appendElement(root, 'identification');
-  root.insertBefore(identification, child(root, 'part-list')!);
-  const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
-  const json = Buffer.from(JSON.stringify(portable));
-  if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
-  const data = 'gzip-base64:' + gzipSync(json).toString('base64');
-  const field = appendElement(appendElement(identification, 'miscellaneous'), 'miscellaneous-field', data);
-  field.setAttribute('name', SCORE_PROJECT_FIELD);
+/** Part exports are stand-alone notation. The full project carries its sources once. */
+export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string): string {
+  const view=scoreLayoutView(owner,layoutId), full=view.layout.id===FULL_SCORE_LAYOUT_ID;
+  if (owner.version!==3 && !owner.layouts?.length) return view.xml;
+  const document = parseMusicXml(view.xml,true), root = document.documentElement!;
+  if (owner.version===3 && full) {
+    const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
+    const json = Buffer.from(JSON.stringify(portable));
+    if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
+    writeScoreField(root,SCORE_PROJECT_FIELD,'gzip-base64:' + gzipSync(json).toString('base64'));
+  } else {
+    const layouts=full ? owner.layouts : [view.layout];
+    const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
+    writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {})}));
+  }
   const xml = serializeMusicXml(document);
   if (Buffer.byteLength(xml) > MAX_SCORE_FILE_BYTES) throw new ScoreError('unsupported-musicxml', 'The portable MusicXML file exceeds the 32 MiB import limit.');
   return xml;
@@ -205,16 +242,34 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument): string {
 
 export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
   const root = parseMusicXml(leaf.xml,true).documentElement!;
-  const identification = child(root, 'identification');
-  const miscellaneous = identification && child(identification, 'miscellaneous');
-  const fields = scoreProjectFields(root);
-  if (!fields.length) return leaf;
-  const raw = fields[0]!.textContent ?? '';
-  for (const field of fields) miscellaneous!.removeChild(field);
-  if (!childElements(miscellaneous!).length) identification!.removeChild(miscellaneous!);
-  if (!childElements(identification!).length) root.removeChild(identification!);
+  const layoutFields=takeScoreFields(root,LAYOUT_FIELD), fields=takeScoreFields(root,SCORE_PROJECT_FIELD);
+  if (!layoutFields.length && !fields.length) return leaf;
   const standard = serializeMusicXml(root.ownerDocument!), visible = importScoreDocument(standard);
+  if (layoutFields.length===1) {
+    try {
+      const metadata:unknown=JSON.parse(layoutFields[0]!);
+      if (!isPlainJsonObject(metadata)) throw Error('Invalid layout metadata.');
+      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root));
+      if (metadata.baseline!==undefined) {
+        const full=layouts.find(layout=>layout.id===FULL_SCORE_LAYOUT_ID);
+        if (!full) throw Error('Missing full-score layout.');
+        let restored:string|undefined;
+        try {
+          const candidate=restoreLayoutBaseline(standard,full,metadata.baseline);
+          if (notationTree(standard).isEqualNode(notationTree(layoutXml(candidate,full)))) restored=candidate;
+        } catch { /* A standard editor may remove generated layout elements. */ }
+        if (restored!==undefined) visible.xml=restored;
+        else {
+          // An external notation editor changed the published page or print settings.
+          delete full.page;
+          delete full.breaks;
+        }
+      }
+      if (layouts.length) visible.layouts=layouts;
+    } catch { /* External notation stays readable when application metadata is damaged. */ }
+  }
   if (fields.length !== 1) return visible;
+  const raw=fields[0]!;
   let project: ScoreProjectV3;
   const missingMarkerIds = new Map<string,Set<string>>();
   try {
@@ -242,7 +297,8 @@ function editableMarkers(root: Element): Element[] {
 
 function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingMarkerIds: ReadonlyMap<string,ReadonlySet<string>>): ScoreOwnerDocument {
   const body = notationTree(standard);
-  function matches(projection: ReturnType<typeof projectNotation>, expected = notationTree(projection.view.xml)) {
+  const rendered=(projection:ReturnType<typeof projectNotation>)=>notationTree(layoutXml(projection.view.xml,namedScoreLayout(project.layouts)));
+  function matches(projection: ReturnType<typeof projectNotation>, expected = rendered(projection)) {
     if (body.isEqualNode(expected)) return true;
     // Older renderers left unfolded visual directions without source navigation metadata.
     for(const id of projection.writtenNavigationIds) {
@@ -259,12 +315,12 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   }
   let idStyle: 'stable' | 'legacy' = 'stable';
   let projected = projectNotation(project);
-  let expected = notationTree(projected.view.xml);
+  let expected = rendered(projected);
   const partIds = (root: Element) => childElements(root, 'part').map(part => part.getAttribute('id'));
   if (JSON.stringify(partIds(body)) !== JSON.stringify(partIds(expected)) && project.occurrences.some(item => item.id.includes('-'))) {
     idStyle = 'legacy';
     projected = projectNotation(project, idStyle);
-    expected = notationTree(projected.view.xml);
+    expected = rendered(projected);
   }
   if (matches(projected, expected)) return project;
   const matchesLegacyBody = () => project.occurrences.every(item => !item.at && !item.laneId && item.sourceStart === undefined) && matches(projectNotation(project,idStyle,true));

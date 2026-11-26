@@ -1,11 +1,12 @@
 import type { ScoreSection } from './section-mark.js';
 import type { ScoreProjectOccurrence } from './project.js';
-import type { ScoreDocumentView, ScoreProjectTiming } from './types.js';
+import type { ScoreDocumentView, ScoreLayout, ScoreProjectTiming } from './types.js';
 import type { ScoreEditor } from './editor.js';
 
 /** The editable view of one document; file ownership and Live bindings stay in the host. */
 export interface ScoreWorkspaceState {
   document: ScoreDocumentView;
+  layouts?: ScoreLayout[];
   canUndo: boolean;
   canRedo: boolean;
   sourceId?: string;
@@ -19,6 +20,7 @@ export interface ScoreWorkspaceState {
 
 export function scoreWorkspaceState(
   editor: Pick<ScoreEditor, 'documentView' | 'canUndo' | 'canRedo'> & {
+    readonly layouts?: ScoreWorkspaceState['layouts'];
     readonly projectSources?: ScoreWorkspaceState['sources'];
     readonly occurrences?: ScoreWorkspaceState['occurrences'];
     readonly timingGlyphs?: ScoreWorkspaceState['timingGlyphs'];
@@ -29,10 +31,12 @@ export function scoreWorkspaceState(
   sourceId?: string
 ): ScoreWorkspaceState {
   const sources = editor.projectSources;
+  const layouts = editor.layouts;
   const anchors = sourceId === undefined ? editor.sectionAnchorBeats : undefined;
   const timing = sourceId === undefined ? editor.timing : undefined;
   const timingGlyphs = timing ? editor.timingGlyphs : undefined;
   return {
+    ...(layouts ? {layouts} : {}),
     ...(anchors && Object.keys(anchors).length ? { sectionAnchorBeats: { ...anchors } } : {}),
     ...(sources
       ? {

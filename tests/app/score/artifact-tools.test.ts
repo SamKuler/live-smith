@@ -471,3 +471,13 @@ test('model-authored insert mode shifts the saved score through the same revisio
   const artifact=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,revised.artifacts![0]!.id);
   assert.equal(inspectScoreDocument(artifact.document).notes.find(note=>note.id==='lead')!.at,'1');
 });
+
+test('layout edits publish an immutable version and model inspection reads its complete layout', async t=>{
+  const h=await setup(t), saved=await h.save(), first=saved.artifacts![0]!.id;
+  const layout={id:'solo',name:'Solo',partIds:['P1']};
+  const revised=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'set-layout',layout}]});
+  assert.equal(revised.failed,undefined,revised.content);
+  const second=revised.artifacts![0]!.id;
+  assert.deepEqual(JSON.parse((await h.inspect(second,'layouts')).content).layouts,[layout]);
+  assert.deepEqual(JSON.parse((await h.inspect(first,'layouts')).content).layouts,[]);
+});

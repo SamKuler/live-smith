@@ -9,7 +9,7 @@ import { assertRetainedGraceTime } from './delete-part-grace.js';
 import { globalControlsAt } from './global-controls.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
-import { groups } from './structure.js';
+import { groups } from './part-groups.js';
 import { child, childElements, definesXmlId } from './xml.js';
 import { ScoreError } from './types.js';
 

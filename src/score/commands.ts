@@ -1,9 +1,10 @@
+import { SCORE_LAYOUT_SCHEMA } from './layouts.js';
 import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { SCORE_CLEFS } from './clefs.js';
-import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -33,6 +34,8 @@ const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+  'set-layout': {layout:SCORE_LAYOUT_SCHEMA},
+  'remove-layout': {layoutId:noteId},
   'set-project-meter': {eventId:noteId,at:rational,groups:meterGroups,symbol:{enum:['normal','common','cut']},pickup:{anyOf:[rational,{type:'null'}]},firstBarLength:{anyOf:[rational,{type:'null'}]}},
   'set-project-tempo': {eventId:noteId,at:rational,bpm,ramp:{type:'object',additionalProperties:false,required:['endAt','endBpm'],properties:{endAt:rational,endBpm:bpm}}},
   'remove-project-timing': {eventId:noteId},
@@ -90,6 +93,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
 /** One schema is consumed by trusted-window admission and model tool declarations. */
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
+  description: 'Submit layout edits together in their own owner-level batch. Use a separate batch for musical notation or project arrangement.',
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, ...Object.entries(fields).map(([type, properties]) => ({
     type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
@@ -110,6 +114,7 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
 
 export function parseScoreEdits(value: unknown): ScoreEdit[] {
   return parseScoreOwnerEdits(value).map(edit => {
+    if (isLayoutEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit layouts.');
     if (isArrangementEdit(edit)) throw new ScoreError('invalid-edit', 'Choose a score project to arrange occurrences.');
     return edit;
   });

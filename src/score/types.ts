@@ -32,7 +32,21 @@ export interface ClipScoreBacking {
   endpointResiduals: { sourceId: string; startBeats: string; endBeats: string }[];
 }
 
+export interface ScorePageSettings {
+  paper: 'a4' | 'a3' | 'letter' | 'legal';
+  orientation: 'portrait' | 'landscape';
+  margins: { top:number; right:number; bottom:number; left:number };
+  staffSize: number;
+  systemDistance: number;
+}
+export interface ScoreLayoutBreak { partId:string; measureIndex:number; kind:'system'|'page' }
+export interface ScoreLayout { id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[] }
+/** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
+export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};
+export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }
+
 export interface ScoreDocumentV1 {
+  layouts?: ScoreLayout[];
   format: 'musicxml';
   version: 1;
   revision: number;
@@ -44,6 +58,7 @@ export type ScorePerformanceGroup =
   | { id: string; kind: 'midi'; routing?: 'part'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
   | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; sourceEnd?: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
 export interface ScoreDocumentV2 {
+  layouts?: ScoreLayout[];
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];
   bindings: { noteId: string; source: { groupId: string; sourceId: string } }[];
@@ -170,7 +185,7 @@ export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
   | { type: 'remove-occurrence'; occurrenceId: string };
-export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit;
+export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit | ScoreLayoutEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
   return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';

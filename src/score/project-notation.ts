@@ -74,6 +74,11 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
   const root = xml.documentElement!, list = child(root, 'part-list')!;
   appendElement(child(root, 'work')!, 'work-title', owner.title);
+  if (owner.layoutDefaultsSourceId) {
+    const source = inputs.get(owner.layoutDefaultsSourceId)!;
+    const defaults = child(source.root,'defaults');
+    if (defaults) root.insertBefore(xml.importNode(defaults,true),list);
+  }
   const parts: PlacedPart[] = [], writtenLanes = new Set<string>();
   const laneIds = new Map<string, Set<string>>();
   const times = new Map<ReturnType<typeof indexMusicXml>,ReturnType<typeof writtenPlaybackClock>>();

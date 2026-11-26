@@ -1,3 +1,4 @@
+import { layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
 import { checkDiscardedContent } from './score-xml-structure.js';
@@ -162,6 +163,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     return { ...group, ...clip };
   });
   const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
+  if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!));
   const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
   return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
 }

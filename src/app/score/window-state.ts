@@ -598,7 +598,11 @@ export async function createScoreWindowState(options: {
     },
     async exportFile(value: unknown, format: 'midi' | 'musicxml', callerSignal?: AbortSignal): Promise<Uint8Array> {
       let input: Record<string, unknown>;
-      try { input = record(cloneJsonValue(value), ['draftId', 'expectedRevision']); }
+      try {
+        const scoped=format==='musicxml' && !!value && typeof value==='object' && Object.hasOwn(value,'layoutId');
+        input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(scoped?['layoutId']:[])]);
+        if (scoped && !isSafeStorageId(input.layoutId)) throw invalid();
+      }
       catch { throw invalid(); }
       const signal = callerSignal ? combineHostAbortSignals([preparation.signal, callerSignal]) : preparation.signal;
       await waitForPromiseWithSignal(tail, signal);
@@ -607,7 +611,7 @@ export async function createScoreWindowState(options: {
       selected(input);
       // The admitted in-memory document remains exportable when its storage needs recovery.
       const document = editor.snapshot();
-      return format === 'midi' ? exportScoreMidi(document, { signal }) : Buffer.from(exportScoreOwnerXml(document));
+      return format === 'midi' ? exportScoreMidi(document, { signal }) : Buffer.from(exportScoreOwnerXml(document,input.layoutId as string|undefined));
     },
     exportMidi(value: unknown, signal?: AbortSignal): Promise<Uint8Array> { return this.exportFile(value, 'midi', signal); },
     operate(method: string, value: unknown, assertConnection?: () => void) { return operate(method, value, undefined, assertConnection); },

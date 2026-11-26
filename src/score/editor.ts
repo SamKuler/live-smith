@@ -1,3 +1,4 @@
+import { editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml } from './xml.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -17,7 +18,7 @@ import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
-import { isArrangementEdit, ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
+import { isLayoutEdit, isArrangementEdit, ScoreError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 export type ScoreEditorWork = {
   signal?: AbortSignal;
@@ -104,11 +105,23 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const previous = score;
     score = candidate;
     prepared = view;
-    work.revisionAccepted?.(score.revision, previous.version !== 3 || score.version !== 3 || !isDeepStrictEqual(previous.sources, score.sources));
+    if (work.revisionAccepted) {
+      const sourceContent=(owner:ScoreOwnerDocument)=>{
+        if (owner.version===3) return owner.sources;
+        const {layouts:_layouts,revision:_revision,...source}=owner;
+        return source;
+      };
+      work.revisionAccepted(score.revision,!isDeepStrictEqual(sourceContent(previous),sourceContent(score)));
+    }
   }
   async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>, inspect?: (view: ReturnType<typeof prepare>)=>void) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate));
+    if (candidate.version===3 && candidate.layouts) {
+      const layouts=pruneLayouts(candidate.layouts,layoutPartMeasures(parseMusicXml(candidateView.view.xml,true).documentElement!));
+      if (layouts.length) candidate.layouts=layouts;
+      else delete candidate.layouts;
+    }
     inspect?.(candidateView);
     assertWorkCurrent(work); current(expectedRevision);
     if (save) {
@@ -141,6 +154,16 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   async function apply(edits: readonly ScoreOwnerEdit[], revision: number, work: ScoreEditorWork = {}) {
     assertWorkCurrent(work); current(revision);
     const commands = Array.isArray(edits) && edits.length === 0 ? [] : parseScoreOwnerEdits(edits);
+    const layoutEdits=commands.filter(isLayoutEdit);
+    if (layoutEdits.length) {
+      if (work.sourceId!==undefined || commands.length!==layoutEdits.length) throw new ScoreError('invalid-edit','Edit layouts together in a separate score transaction.');
+      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(parseMusicXml(prepared.view.xml,true).documentElement!));
+      if (!isDeepStrictEqual(layouts,score.layouts??[])) {
+        const {layouts:_old,...owner}=score;
+        await commit({...owner,...(layouts.length?{layouts}:{})},revision,work);
+      }
+      return {document:snapshot()};
+    }
     const arrangement = commands.filter(isArrangementEdit);
     if (arrangement.length) {
       const promotes = score.version !== 3 && arrangement.some(e => e.type === 'add-section' || e.type === 'set-project-tempo' || e.type === 'set-project-meter');
@@ -154,7 +177,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
         ? candidate.timing?.[last.type==='set-project-meter'?'meter':'tempo']?.find(e=>e.at===rational(last.at).toFraction()) : undefined;
       return { document: snapshot(), selection: [], ...(timingEvent ? {projectTimingSelection:timingEvent.id}:{}), ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
-    const notation = commands.filter(edit => !isArrangementEdit(edit));
+    const notation = commands.filter(edit => !isArrangementEdit(edit) && !isLayoutEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
       const projection = prepared, routed = routeProjectEdits(projection, notation);
@@ -183,6 +206,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   return {
     snapshot, apply, leaf,
+    get layouts() { return score.layouts ? cloneJsonValue(score.layouts) : undefined; },
     get projectSources() {
       return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;
     },

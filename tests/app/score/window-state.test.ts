@@ -422,3 +422,16 @@ test('relisting and reopening a project reads its bounded header and the complet
   assert.deepEqual(reopened.snapshot().draft.originals, current.draft.originals);
   for (const file of current.draft.originals!) assert.deepEqual((await reopened.exportOriginal(draftId, undefined, file.id)).bytes, xml);
 });
+
+test('MusicXML export projects a saved layout at its exact draft revision',async t=>{
+  const h=await harness(t);
+  const referencePartId=inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
+  await h.state.operate('edit',{...h.input(),edits:[{type:'add-part',partId:'cello',name:'Cello',clef:'bass',referencePartId}]});
+  const old=h.input(), layout={id:'cello-score',name:'Cello',partIds:['cello']};
+  await h.state.operate('edit',{...old,edits:[{type:'set-layout',layout}]});
+  const file=await h.state.exportFile({...h.input(),layoutId:layout.id},'musicxml');
+  assert.deepEqual(inspectScoreDocument({xml:Buffer.from(file).toString()}).parts.map(p=>p.id),['cello']);
+  await assert.rejects(h.state.exportFile({...old,layoutId:layout.id},'musicxml'));
+  await assert.rejects(h.state.exportFile({...h.input(),layoutId:'missing'},'musicxml'));
+  await assert.rejects(h.state.exportMidi({...h.input(),layoutId:layout.id}));
+});

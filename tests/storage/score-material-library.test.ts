@@ -174,3 +174,26 @@ test('an incomplete favorite cannot report successful reuse or publish a Session
   await assert.rejects(cloneLibraryMaterial(h.directory, { id: favorite.id, sessionId: h.target.id, signal: h.signal, assertCurrent }));
   assert.deepEqual(await listStoredEntries(h.directory, `${SCORE_ARTIFACT_ROOT}/${h.target.id}`), []);
 });
+
+test('draft, publication and retained material carry layout metadata and the exact original MIDI',async t=>{
+  const h=await setup(t), bytes=midiBytes({tracks:[noteTrack({pitch:65})]});
+  const {document}=await importMidiScore(bytes,{title:'Layout source'});
+  await createScoreDraft(h.directory,h.session.id,{id:'layout-draft',document,original:{bytes,name:'phrasing.mid',mediaType:'audio/midi'}});
+  const first=await publishScoreDraftVersion(h.directory,h.session.id,'layout-draft',{expectedRevision:0,label:'Part'});
+  const editor=await createScoreEditor(document);
+  const sourceChanges:boolean[]=[];
+  const layout={id:'part',name:'Solo',partIds:[document.midi!.parts[0]!.partId]};
+  const work={revisionAccepted:(_revision:number,sourceChanged:boolean)=>{sourceChanges.push(sourceChanged);}};
+  const edit=await editor.apply([{type:'set-layout',layout}],0,work);
+  await editor.undo(1,work); await editor.redo(2,work);
+  assert.deepEqual(sourceChanges,[false,false,false]);
+  assert.deepEqual(edit.document,{...document,revision:1,layouts:[layout]});
+  await saveScoreDraft(h.directory,h.session.id,'layout-draft',{expectedRevision:0,document:edit.document});
+  const published=await publishScoreDraftVersion(h.directory,h.session.id,'layout-draft',{expectedRevision:1,label:'Solo'});
+  const favorite=await saveLibraryMaterial(h.directory,{sessionId:h.session.id,artifact:{kind:'score',id:published.id},signal:h.signal,assertCurrent});
+  assert.deepEqual((await readScoreArtifact(h.directory,h.session.id,first.id)).document,document);
+  await h.lifecycle.remove(h.session.id,h.signal,assertCurrent);
+  const copy=await cloneLibraryMaterial(h.directory,{id:favorite.id,sessionId:h.target.id,signal:h.signal,assertCurrent});
+  assert.deepEqual((await readScoreArtifact(h.directory,h.target.id,copy.id)).document,edit.document);
+  assert.deepEqual((await libraryScoreOriginal(h.directory,favorite.id,h.signal))!.bytes,Buffer.from(bytes));
+});

@@ -869,3 +869,18 @@ test('opening the original Live clip after a project append admits only a compat
   assert.ok(reopened.live?.source);
   assert.equal(h.writes(), 0);
 });
+
+test('layout edits and history save revisions without staging linked Clip writes',async t=>{
+  const h=await fixture(t);
+  await h.enable();
+  const input=h.input(), before=await h.liveRecord(), original=await readScoreDraft(h.directory,h.session.id,input.draftId);
+  const layout={id:'part',name:'Part',partIds:[h.options.initialClip.targetPartId]};
+  const changed=await h.state.trustedOperate('edit',{...input,edits:[{type:'set-layout',layout}]});
+  assert.deepEqual(changed.workspace.layouts,[layout]);
+  const saved=await readScoreDraft(h.directory,h.session.id,input.draftId);
+  assert.deepEqual(saved.document,{...original.document,revision:input.expectedRevision+1,layouts:[layout]});
+  for (const direction of ['undo','redo']) await h.state.trustedOperate('history',{...h.input(),direction});
+  assert.equal(h.writes(),0);
+  assert.deepEqual(await h.liveRecord(),before);
+  assert.deepEqual(h.state.snapshot().workspace.layouts,[layout]);
+});

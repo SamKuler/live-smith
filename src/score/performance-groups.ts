@@ -26,5 +26,5 @@ export function scorePerformanceView(document: ScoreDocument): ScoreDocumentV2 {
   const meters = projectedMeterMaps(document.xml);
   const meterProjections = meters ? defaults.flatMap(route => { const changes = meters.get(route.partId); return changes ? [{ ...route, changes }] : []; }) : [];
   bindings.sort((a, b) => a.noteId < b.noteId ? -1 : a.noteId > b.noteId ? 1 : 0);
-  return cloneJsonValue({ format: 'musicxml', version: 2, revision: document.revision, xml: document.xml, groups, bindings, defaults, ...(meterProjections.length ? { meterProjections } : {}) });
+  return cloneJsonValue({ format: 'musicxml', version: 2, revision: document.revision, xml: document.xml, ...(document.layouts ? {layouts:document.layouts} : {}), groups, bindings, defaults, ...(meterProjections.length ? { meterProjections } : {}) });
 }

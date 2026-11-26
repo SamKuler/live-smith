@@ -1,0 +1,82 @@
+import { Validator, type Schema } from '@cfworker/json-schema';
+import type { Element } from '@xmldom/xmldom';
+import { cloneJsonValue } from '../model/json-clone.js';
+import { ScoreError, type ScoreLayout, type ScoreLayoutEdit, type ScorePageSettings } from './types.js';
+import { childElements } from './xml.js';
+
+export const FULL_SCORE_LAYOUT_ID = 'full-score';
+export const DEFAULT_SCORE_PAGE: ScorePageSettings = {
+  paper: 'a4', orientation: 'portrait', margins: {top:15,right:15,bottom:15,left:15}, staffSize:7, systemDistance:12,
+};
+const paperSizes = { a4:[210,297], a3:[297,420], letter:[215.9,279.4], legal:[215.9,355.6] } as const;
+export function scorePageDimensions(page:ScorePageSettings) {
+  const [short,long] = paperSizes[page.paper];
+  return page.orientation === 'portrait' ? {width:short,height:long} : {width:long,height:short};
+}
+const nonnegative:Schema = { type:'number', minimum:0 };
+const fields = (properties:Record<string,Schema>, required=Object.keys(properties)):Schema =>
+  ({type:'object',additionalProperties:false,required,properties});
+const partId:Schema = {type:'string',minLength:1};
+export const SCORE_LAYOUT_SCHEMA:Schema = { ...fields({
+  id:{type:'string',pattern:'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$'}, name:{type:'string',minLength:1,maxLength:256,pattern:'\\S'},
+  partIds:{type:'array',minItems:1,uniqueItems:true,items:partId},
+  page:fields({paper:{enum:Object.keys(paperSizes)},orientation:{enum:['portrait','landscape']},
+    margins:fields({top:nonnegative,right:nonnegative,bottom:nonnegative,left:nonnegative}),
+    staffSize:{type:'number',exclusiveMinimum:0},systemDistance:nonnegative}),
+  breaks:{type:'array',items:fields({partId,measureIndex:{type:'integer',minimum:0},kind:{enum:['system','page']}})},
+},['id','name']), not:{required:['id','partIds'],properties:{id:{const:FULL_SCORE_LAYOUT_ID}}} };
+const validator = new Validator({type:'array',items:SCORE_LAYOUT_SCHEMA});
+function invalid(message:string):never { throw new ScoreError('invalid-edit',message); }
+
+export function layoutPartMeasures(root:Element) {
+  return new Map(childElements(root,'part').map(part=>[part.getAttribute('id')!,childElements(part,'measure').length]));
+}
+
+export function snapshotLayouts(value:unknown, measures:ReadonlyMap<string,number>):ScoreLayout[] {
+  if (!validator.validate(value).valid) invalid('Choose valid layout settings.');
+  const layouts = cloneJsonValue(value as ScoreLayout[]), ids = new Set<string>();
+  for (const layout of layouts) {
+    if (ids.has(layout.id)) invalid('Give each layout a unique ID.');
+    ids.add(layout.id);
+    if (layout.partIds?.some(id=>!measures.has(id))) invalid('Choose existing parts for the layout.');
+    const seen = new Set<string>();
+    for (const mark of layout.breaks ?? []) {
+      const key = JSON.stringify([mark.partId,mark.measureIndex]);
+      if (seen.has(key) || mark.measureIndex >= (measures.get(mark.partId) ?? 0) || layout.partIds && !layout.partIds.includes(mark.partId)) invalid('Choose a distinct visible measure for each layout break.');
+      seen.add(key);
+    }
+    if (layout.page) {
+      const page=layout.page, size=scorePageDimensions(page), m=page.margins;
+      const width=size.width-m.left-m.right, height=size.height-m.top-m.bottom;
+      if (!(width>0 && height>=page.staffSize && Number.isFinite(40/page.staffSize*size.height) && Number.isFinite(40/page.staffSize*page.systemDistance))) invalid('Choose margins and a staff size that fit the paper.');
+    }
+  }
+  return layouts;
+}
+
+export function namedScoreLayout(layouts:readonly ScoreLayout[]|undefined,id=FULL_SCORE_LAYOUT_ID):ScoreLayout {
+  const saved=layouts?.find(layout=>layout.id===id);
+  if (saved) return cloneJsonValue(saved);
+  if (id===FULL_SCORE_LAYOUT_ID) return {id,name:'Full score'};
+  return invalid('Choose an existing score layout.');
+}
+
+export function editLayouts(layouts:readonly ScoreLayout[]|undefined, edits:readonly ScoreLayoutEdit[], measures:ReadonlyMap<string,number>) {
+  const result=new Map((layouts??[]).map(layout=>[layout.id,layout]));
+  for (const edit of edits) {
+    if (edit.type==='set-layout') {
+      const [layout]=snapshotLayouts([edit.layout],measures);
+      result.set(layout!.id,layout!);
+    } else if (!result.delete(edit.layoutId) && edit.layoutId!==FULL_SCORE_LAYOUT_ID) invalid('Choose an existing score layout.');
+  }
+  return [...result.values()];
+}
+
+export function pruneLayouts(layouts:readonly ScoreLayout[], measures:ReadonlyMap<string,number>):ScoreLayout[] {
+  return layouts.flatMap(layout=>{
+    const partIds=layout.partIds?.filter(id=>measures.has(id));
+    if (partIds && !partIds.length) return [];
+    const breaks=layout.breaks?.filter(mark=>mark.measureIndex<(measures.get(mark.partId)??0));
+    return [{...layout,...(partIds?{partIds}:{}),...(breaks?{breaks}:{})}];
+  });
+}
