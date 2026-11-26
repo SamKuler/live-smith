@@ -266,10 +266,16 @@
 
 .score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 
-.score-workspace-toolbar .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button, .score-find-actions .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
+.score-note-find { border-bottom: 1px solid var(--color-divider); }
+.score-note-find .score-property-group { max-width: 100%; margin-inline-start: 0; }
+.score-note-find label { min-width: 0; max-width: 100%; }
+.score-note-find select { width: auto; max-width: min(13em, 100%); text-overflow: ellipsis; }
+.score-find-actions { align-items: center; }
+.score-find-actions output { color: var(--color-muted); font-size: var(--text-label); }
 .score-selection-count { align-self: center; color: var(--color-muted); font-size: var(--text-label); }
 .score-position { flex-basis: 100%; min-width: 0; color: var(--color-muted); font-size: var(--text-label); }
 .score-position > summary { cursor: pointer; width: fit-content; min-height: var(--spacing-control); align-content: center; }

@@ -7,6 +7,7 @@ export const SCORE_COMMANDS = {
   copy: { label: 'Copy', shortcuts: [{ key: 'C', primary: true }] },
   paste: { label: 'Paste', shortcuts: [{ key: 'V', primary: true }] },
   selectAll: { label: 'Select all', shortcuts: [{ key: 'A', primary: true }] },
+  findNotes: { label: 'Find notes…', shortcuts: [{ key: 'F', primary: true }] },
   delete: { label: 'Delete', shortcuts: [{ key: 'Delete' }, { key: 'Backspace' }] },
   noteInput: { label: 'Note input', shortcuts: [{ key: 'N' }] },
   insertMode: { label: 'Insert mode', shortcuts: [{ key: 'I' }] },
@@ -74,7 +75,7 @@ export function decorateScoreCommand(button: HTMLButtonElement, id: ScoreCommand
 
 const shortcutGroups: readonly { label: string; commands: readonly ScoreCommandId[] }[] = [
   { label: 'Input', commands: ['noteInput', 'insertMode', 'endInput', 'enterNote'] },
-  { label: 'Edit', commands: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll', 'delete', 'transposeUp', 'transposeDown', 'octaveUp', 'octaveDown'] },
+  { label: 'Edit', commands: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll', 'findNotes', 'delete', 'transposeUp', 'transposeDown', 'octaveUp', 'octaveDown'] },
 ];
 
 export function createScoreShortcutHelp(platform = shortcutPlatform()) {

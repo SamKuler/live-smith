@@ -12,6 +12,7 @@ import type { ScoreDocument, ScoreNote, ScorePosition } from '../../../score/typ
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
 import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
+import { watchScoreFocus } from './focus-ownership.js';
 
 export interface ScoreCanvasOptions extends ScoreCanvasInteractions {
   onFallback?(notes: readonly ScoreNote[]): void;
@@ -36,6 +37,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
+  let restoringFocus = false, focusRequest: ReturnType<typeof watchScoreFocus> | undefined;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [], drawnDeclarations: DrawnDeclaration[] = [];
   let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
   let declarationBindings: DeclarationBindings = { glyphs: [], unrendered: [] };
@@ -414,7 +416,11 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           (document.activeElement===document.body && savedFocus && !savedFocus.element.isConnected ? savedFocus : undefined);
         restorePaint(); glyphs.length = 0; engine.render(); layoutKey = key; previousWidth = element.clientWidth; installBindings(library); layoutReady = true;
         element.scrollTop = savedScroll.top; element.scrollLeft = savedScroll.left;
-        if (focusToRestore && ticket===generation && ownsCanvasFocus()) restoreRenderFocus(focusToRestore,unfolding);
+        if (focusToRestore && ticket===generation && ownsCanvasFocus()) {
+          restoringFocus = true;
+          try { restoreRenderFocus(focusToRestore, unfolding); }
+          finally { restoringFocus = false; }
+        }
         reveal();
       } catch (error) {
         loadedXml = undefined; layoutKey = ''; geometry = undefined; bindings = []; glyphs.length = 0; drawnExpressions.length = 0; drawnDeclarations.length = 0; focusByElement.clear(); focusTargets = []; annotationBindings = { glyphs: [], unrendered: source?.index.annotations.map(value => value.id) ?? [], unresolved: [] }; declarationBindings = { glyphs: [], unrendered: source?.index.declarations.map(value => value.id) ?? [] }; restorePaint(); paintOwners.clear();
@@ -459,6 +465,18 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const group = measure?.getSVGGElement();
     if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
+  function focusEngravedNote(id?: string, sharedAt?: string) {
+    const candidates = focusTargets.filter(target => target.note?.note.id === id);
+    const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
+    const preferred = at ? candidates.filter(target => new Fraction(target.note!.sharedAt).compare(at) <= 0).at(-1) : undefined;
+    const key = (preferred ?? candidates[0])?.key;
+    if (id && !key) { element.focus({ preventScroll: true }); return; }
+    setRoving(key); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
+  }
+  function cancelFocusRequest() {
+    focusRequest?.dispose();
+    focusRequest = undefined;
+  }
   observer?.observe(element);
   return {
     element,
@@ -466,7 +484,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (disposed) return Promise.resolve();
       const viewChanged=nextDecoration.viewId!==decoration.viewId;
       if (viewChanged) {expandedRests=false;loadedXml=undefined;}
-      if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition, unfoldPosition, setRestExpansion,
@@ -474,30 +492,25 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     refreshEntry,
     cancelInteraction,
     focusNote(id, sharedAt) {
+      cancelFocusRequest();
       const owner=id && source?.index.notes.find(note=>note.id===id);
       const pending=owner && unfoldPosition(owner);
       if (pending) {
-        const ticket=generation, origin=document.activeElement;
-        void pending.then(()=>{
-          if (disposed || generation!==ticket || !document.hasFocus()) return;
-          if (document.activeElement!==origin && (origin?.isConnected || !ownsCanvasFocus())) return;
-          const head=focusTargets.find(target=>target.note?.note.id===id);
-          if (head) {setRoving(head.key);head.element.focus({preventScroll:true});}
-        }).catch(()=>{});
-        return;
+        const ticket = generation, focus = watchScoreFocus(() => restoringFocus);
+        focusRequest = focus;
+        void pending.then(() => {
+          if (focusRequest === focus && generation === ticket && !disposed && focus.isHeld()) focusEngravedNote(id, sharedAt);
+        }).catch(() => {}).finally(() => { if (focusRequest === focus) cancelFocusRequest(); });
+      } else {
+        focusEngravedNote(id, sharedAt);
       }
-      const candidates = focusTargets.filter(target => target.note?.note.id === id);
-      const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
-      const preferred = at ? candidates.filter(target => new Fraction(target.note!.sharedAt).compare(at) <= 0).at(-1) : undefined;
-      const key = (preferred ?? candidates[0])?.key;
-      if (id && !key) { element.focus({ preventScroll: true }); return; }
-      setRoving(key); (focusTargets.find(target => target.key === focusId)?.element ?? element).focus({ preventScroll: true });
     },
     unresolvedNotes: () => unresolved,
     annotationBindings: () => annotationBindings,
     declarationBindings: () => declarationBindings,
     dispose() {
       disposed = true; generation++; observer?.disconnect();
+      cancelFocusRequest();
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
       cancelInteraction(); geometry = undefined;
       restorePaint(); renderer?.dispose(); renderer?.clear(); renderer = undefined;

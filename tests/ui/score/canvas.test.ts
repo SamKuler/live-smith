@@ -26,7 +26,7 @@ const bundle = (await build({ stdin: { contents: `export * from './src/ui/client
       export class OpenSheetMusicDisplay extends Engine {
         constructor(...args) { super(...args); globalThis.scoreEngines.push(this); }
         async load(...args) { globalThis.scoreLoads++; globalThis.scoreLoadStarted?.(); await globalThis.scoreLoadGate; return super.load(...args); }
-        render(...args) { globalThis.scoreRenders++; return super.render(...args); }
+        render(...args) { globalThis.scoreRenders++; globalThis.scoreRenderStarting?.(); return super.render(...args); }
         createOrRefreshRenderBackend(...args) {
           super.createOrRefreshRenderBackend(...args);
           const drawables = [...new Set(this.GraphicSheet.MeasureList.flatMap(staves => staves.filter(Boolean).flatMap(measure => [
@@ -62,7 +62,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -1733,6 +1733,72 @@ test('rest expansion from the Score menu and exact position fields edits the req
   }
 });
 
+test('note find unfolds the actual OSMD rest and focuses the requested measure without an edit', async t => {
+  const h = await interactiveWorkspace(t, restingPart()), root = h.workspace.element;
+  const canvas = root.querySelector<HTMLElement>('.score-canvas-scroll')!;
+  assert.ok(root.querySelector('.vf-multirest'));
+  canvas.focus();
+  canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+  const value = root.querySelector<HTMLSelectElement>('[name=score-find-value]')!;
+  value.value = 'bar-rest'; value.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  h.button('[data-score-find-action=previous]').click();
+  await h.workspace.whenIdle();
+  assert.equal(root.querySelector('.vf-multirest'), null);
+  const rest = root.querySelector('[data-note-id="r2"]');
+  assert.ok(rest);
+  assert.equal(h.dom.window.document.activeElement, rest);
+  assert.equal(rest.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(Array.from(h.workspace.selection()), ['r2']);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.editor.snapshot().revision, 0);
+});
+
+test('ordinary and find selections survive consecutive arrow edits and history on the real canvas', async t => {
+  const tied = (type: 'start' | 'stop') => `<tie type="${type}"/><notations><tied type="${type}"/></notations>`;
+  const doc = score(note('head', 'C', { duration: 8, type: 'half', extra: tied('start') })
+    + note('tail', 'C', { duration: 2, type: 'eighth', extra: tied('stop') })
+    + note('other', 'A', { duration: 8, type: 'half' }) + note('outside', 'E', { duration: 2, type: 'eighth' }),
+  '', attributes.replace('<beats>4</beats>', '<beats>5</beats>'));
+
+  for (const origin of ['canvas', 'find']) {
+    const h = await interactiveWorkspace(t, doc), root = h.workspace.element, window = h.dom.window;
+    Object.defineProperty(window.document, 'hasFocus', { value: () => true });
+    const head = (id: string) => root.querySelector<SVGElement>(`[data-note-id="${id}"]`)!;
+    const key = (target: Element, key: string, args: KeyboardEventInit = {}) => target.dispatchEvent(
+      new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...args }));
+    if (origin === 'canvas') {
+      head('head').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+      head('other').dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }));
+      head('head').focus();
+    } else {
+      const canvas = root.querySelector<HTMLElement>('.score-canvas-scroll')!;
+      canvas.focus(); key(canvas, 'f', { ctrlKey: true });
+      const value = root.querySelector<HTMLSelectElement>('[name=score-find-value]')!;
+      value.value = 'half'; value.dispatchEvent(new window.Event('change', { bubbles: true }));
+      h.button('[data-score-find-action=select]').click();
+    }
+    await h.workspace.whenIdle();
+    function verify(semitones: number) {
+      assert.deepEqual([...h.workspace.selection()], ['head', 'tail', 'other'], origin);
+      assert.deepEqual(Array.from(root.querySelectorAll('[data-note-id][aria-pressed=true]'), node => node.getAttribute('data-note-id')), ['head', 'tail', 'other'], origin);
+      assert.equal(window.document.activeElement, head('head'), origin);
+      const pitches = inspectScoreDocument(h.editor.snapshot()).notes.map(note => note.midiPitch);
+      assert.deepEqual(pitches, [60 + semitones, 60 + semitones, 69 + semitones, 64], origin);
+    }
+    verify(0);
+    for (const semitones of [1, 2]) {
+      key(window.document.activeElement!, 'ArrowUp'); await h.workspace.whenIdle();
+      verify(semitones);
+    }
+    assert.deepEqual(h.calls.map(call => call.edits.map(edit => 'noteId' in edit ? edit.noteId : null)),
+      [['head', 'other'], ['head', 'other']]);
+    for (const [action, semitones] of [['Undo', 1], ['Undo', 0], ['Redo', 1], ['Redo', 2]] as const) {
+      h.button(`[data-icon-label=${action}]`).click(); await h.workspace.whenIdle();
+      verify(semitones);
+    }
+  }
+});
+
 test('localized cue names follow note-state edits on real SVG heads',async t=>{
   const h=harness(t),editor=await createScoreEditor(restingPart());
   Object.assign(h.dom.window,{LiveSmithI18n:{t:(label:string)=>label==='Cue note'?'提示音符':label}});
@@ -1798,7 +1864,7 @@ test('expanding a focused rest follows its measure while respecting focus moved 
   outside.textContent='Export';document.body.append(outside);
   Object.defineProperty(document,'hasFocus',{value:()=>true});
   await h.canvas.update(score,[]);
-  for (const requestNote of [false,true]) for (const leave of [true,false]) {
+  for (const requestNote of [false,true]) for (const destination of ['outside','head','body','stay','render-detach']) {
     await h.canvas.setRestExpansion!(false);
     const range=h.canvas.element.querySelector<SVGElement>('[data-rest-range]')!;
     range.focus();assert.equal(document.activeElement,range);
@@ -1807,8 +1873,14 @@ test('expanding a focused rest follows its measure while respecting focus moved 
     if (requestNote) h.canvas.focusNote?.('r2');
     else range.dispatchEvent(new window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
     await started.promise;
-    if (leave) outside.focus();
+    if (destination==='outside') outside.focus();
+    if (destination==='head') h.head('next').focus();
+    if (destination==='body') { range.blur(); assert.equal(document.activeElement,document.body); }
+    if (destination==='render-detach') h.globals.scoreRenderStarting=()=>range.dispatchEvent(new window.FocusEvent('focusout',{bubbles:true}));
     gate.resolve();await h.canvas.update(score,[]);
-    assert.equal(document.activeElement,leave?outside:h.head(requestNote?'r2':'r1'));
+    delete h.globals.scoreRenderStarting;
+    const expected=destination==='outside'?outside:destination==='body'?document.body:h.head(destination==='head'?'next':requestNote?'r2':'r1');
+    assert.equal(range.isConnected,false);
+    assert.equal(document.activeElement,expected, `focus destination ${destination}, programmatic request ${requestNote}`);
   }
 });

@@ -33,8 +33,18 @@ export type SustainEffect = { segmentIds: string[]; after: { start: string; end:
 export type LeafEditFeedback = ScoreEditFeedback & {
   byOriginalNote?: ReadonlyMap<string, ScoreEditFeedback>;
   overwriteMarkPositions?: OverwriteMarkPosition[];
+  /** Consecutive property edits select their surviving input targets together. */
+  retainsNoteTarget?: true;
 };
-export interface RhythmEffect { restoredSoundTies?: SoundTiePair[]; byOriginalNote?: ReadonlyMap<string, ScoreEditFeedback>; sourceSegments?: import('./measure-structure.js').MeasureSegment[]; removedNoteIds: string[]; sustains: SustainEffect[]; selection: string[]; cursor?: ScorePosition; tupletSelection?: string }
+export interface RhythmEffect extends Pick<LeafEditFeedback, 'byOriginalNote' | 'retainsNoteTarget'> {
+  restoredSoundTies?: SoundTiePair[];
+  sourceSegments?: import('./measure-structure.js').MeasureSegment[];
+  removedNoteIds: string[];
+  sustains: SustainEffect[];
+  selection: string[];
+  cursor?: ScorePosition;
+  tupletSelection?: string;
+}
 export interface PlannedNote {
   element: Element; measure: IndexedScoreMeasure; at: Fraction; duration: Fraction; written?: WrittenDuration;
   group: string; voice: string; staff: number; leader: boolean; writtenFrom?: Element; transform?: Change; anchor?: Node;

@@ -49,14 +49,14 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
-  const cueSelection = new Set<string>();
+  const retainedSelection = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
   // Project commands in one revision were all routed against the same rendered score.
   let projectClock:MeasureTimeline|undefined;
   for (const [index, routed] of edits.entries()) {
     const edit = projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
-    if (edit.type !== 'set-cue') cueSelection.clear();
     if (isStructureEdit(edit)) {
+      retainedSelection.clear();
       if (isDeclarationEdit(edit)) {
         let result: import('./types.js').ScoreEditFeedback | undefined;
         if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') &&
@@ -118,6 +118,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
     if (isAnnotationEdit(edit)) {
+      retainedSelection.clear();
       const touched = tieEditNotes(next,edit);
       const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit)) : applyAnnotationEdit(next,edit); annotationSelection = marking.annotationSelection;
       if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
@@ -151,11 +152,12 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     verifyReferences?.();
     const overwriteMarkPositions = inspectMarks?.(indexMusicXml(next));
     feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}),
+      ...(effect.retainsNoteTarget ? { retainsNoteTarget: true } : {}),
       ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}), ...(overwriteMarkPositions?.length ? {overwriteMarkPositions} : {}) });
-    if (edit.type === 'set-cue') {
-      for (const id of effect.selection) cueSelection.add(id);
-      effect.selection = [...cueSelection];
-    }
+    if (effect.retainsNoteTarget) {
+      for (const id of effect.selection) retainedSelection.add(id);
+      effect.selection = [...retainedSelection];
+    } else retainedSelection.clear();
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
   indexMusicXml(next);

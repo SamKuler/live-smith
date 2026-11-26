@@ -288,10 +288,11 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         }
       }
       const result = applyScoreEdit(document, edit, peers), after = reconcile(document);
-      const effect: RhythmEffect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : after.notes.has(edit.noteId) ? [edit.noteId] : [] };
-      if (result?.restoredSoundTies?.length) effect.restoredSoundTies = result.restoredSoundTies;
+      const effect: RhythmEffect = { removedNoteIds: result.removedNoteIds, sustains: [], selection: result.insertedNoteIds.length ? result.insertedNoteIds : after.notes.has(edit.noteId) ? [edit.noteId] : [],
+        ...(result.retainsNoteTarget ? { retainsNoteTarget: true } : {}) };
+      if (result.restoredSoundTies?.length) effect.restoredSoundTies = result.restoredSoundTies;
       if (edit.type === 'add-chord-note') {
-        const inserted = result!.insertedNoteIds;
+        const inserted = result.insertedNoteIds;
         const created = createFromNotation(after,inserted,source);
         if (created) for (const id of inserted) bindings.set(id, created);
       } else if (edit.type === 'set-pitch' || edit.type === 'set-tab') {

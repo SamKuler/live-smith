@@ -68,8 +68,8 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
   return { string, fret };
 }
 
-export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[]; restoredSoundTies?: SoundTiePair[] }
-export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
+export interface NoteEditEffect { removedNoteIds: string[]; insertedNoteIds: string[]; retainsNoteTarget?: true; restoredSoundTies?: SoundTiePair[] }
+export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteEditEffect {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -79,8 +79,9 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       if (!peer) throw new ScoreError('missing-note', 'A bound score note is no longer in this score.');
       return peer;
     }) : tiedNotes(entry, index.notes.values());
+  const retained: NoteEditEffect = { removedNoteIds: [], insertedNoteIds: [], retainsNoteTarget: true };
   switch (edit.type) {
-    case 'set-cue': return { removedNoteIds: [], insertedNoteIds: [], restoredSoundTies: setCue(peers(), edit.enabled) };
+    case 'set-cue': return { ...retained, restoredSoundTies: setCue(peers(), edit.enabled) };
     case 'add-chord-note': {
       const input = edit.input, insertedNoteIds: string[] = [];
       const midi = noteInputSoundingPitch(entry, input);
@@ -130,10 +131,10 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
           : peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(midi - peer.transpose);
         setPitch(peer.element, spelling);
       }
-      return;
+      return retained;
     }
     case 'set-tab': {
-      if (entry.view.tab?.string === edit.string && entry.view.tab.fret === edit.fret) return;
+      if (entry.view.tab?.string === edit.string && entry.view.tab.fret === edit.fret) return retained;
       const midi = editSoundingPitch(entry, edit);
       for (const peer of peers()) {
         const fret = midi - tabInputSoundingPitch(peer, edit.string, 0);
@@ -141,7 +142,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
         setPitch(peer.element, peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(midi - peer.transpose));
         setTab(peer.element, edit.string, fret);
       }
-      return;
+      return retained;
     }
     default: throw new ScoreError('invalid-edit', 'Choose a supported score edit.');
   }

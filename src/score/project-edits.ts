@@ -350,13 +350,20 @@ export function acceptProjectFeedback(projection: ProjectNotation, sourceId: str
 
 export function projectedFeedback(projection: ProjectNotation, edits: Map<string, RoutedEdit[]>): Partial<ScoreEditFeedback> {
   const feedback = [...edits.values()].flatMap(operations => operations.flatMap(operation => operation.views.flatMap(view => {
-    const result = view.durationNote ? operation.feedback?.byOriginalNote?.get(view.durationNote) : operation.feedback;
+    const result: LeafEditFeedback | undefined = view.durationNote ? operation.feedback?.byOriginalNote?.get(view.durationNote) : operation.feedback;
     return result ? [{ ...view, feedback: result, command: operation.edit }] : [];
   }))).sort((a, b) => a.order - b.order || (a.member ?? 0) - (b.member ?? 0));
   if (!feedback.length) return {};
   const selection = new Set<string>();
   let cursor: ScoreEditFeedback['cursor'], annotationSelection: string | undefined, declarationSelection: string | undefined, tupletSelection: string | undefined;
+  let previousRetainedTarget: boolean | undefined;
   for (const entry of feedback) {
+    const retained = entry.feedback.retainsNoteTarget === true;
+    if (previousRetainedTarget !== undefined && previousRetainedTarget !== retained) {
+      selection.clear();
+      cursor = undefined;
+    }
+    previousRetainedTarget = retained;
     const display = (id: string) => projection.displayId(entry.occurrence, id, entry.traversal);
     for (const id of entry.feedback.selection) {
       const localId = entry.selectedId && 'noteId' in entry.command && id === entry.command.noteId ? entry.selectedId : id;

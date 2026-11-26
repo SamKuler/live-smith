@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
-import { createScoreEditor } from '../../src/score/editor.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
+import { projectFromLeaf } from '../../src/score/project.js';
+import type { ScoreEdit } from '../../src/score/types.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from '../../src/score/leaf-transaction.js';
 import { annotatedScore } from './support/musicxml.js';
 
@@ -137,4 +139,46 @@ test('leaf candidates retain input revision and isolate complete notation while 
   assert.equal(inspectScoreDocument(pasted.document).notes.filter(note => pasted.selection.includes(note.id)).length, 1);
   assert.equal(inspectScoreDocument(cut.document).notes.some(note => note.id === 'bass' && note.kind === 'pitched'), false);
   assert.deepEqual((await editor.apply([lyric('candidate')], 0)).document, { ...changed.document, revision: 1 });
+});
+
+test('in-place note feedback accumulates until an edit explicitly changes the target selection', async () => {
+  const note = (id: string, step: string, chord = false) =>
+    `<note id="${id}">${chord ? '<chord/>' : ''}<pitch><step>${step}</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>`;
+  const leaf = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Line</part-name></score-part></part-list>
+    <part id="P"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+    ${note('a', 'C')}${note('chord', 'E', true)}<forward><duration>1</duration></forward>${note('b', 'G')}${note('last', 'A')}
+    </measure></part></score-partwise>`);
+  for (const [scope, owner] of [['leaf', leaf], ['project', projectFromLeaf(leaf)]] as const) {
+    const editor = await createScoreOwnerEditor(owner);
+    const initial = inspectScoreDocument(editor.documentView());
+    const id = (local: string) => initial.notes.find(note => note.id === local || note.id.endsWith(`-${local}`))!.id;
+    const head = id('a'), second = id('b'), last = id('last'), chord = id('chord');
+    const edits: ScoreEdit[] = [
+      { type: 'set-pitch', noteId: head, pitch: { step: 'C', alter: 1, octave: 4 } },
+      { type: 'set-pitch', noteId: second, pitch: { step: 'G', alter: 1, octave: 4 } },
+    ];
+    const inPlace = await editor.apply(edits, 0);
+    assert.deepEqual(inPlace.selection, [head, second], scope);
+    await editor.undo(1);
+    const deleted = await editor.apply([...edits, { type: 'delete-note', noteId: chord }], 2);
+    assert.deepEqual(deleted.selection, [], scope);
+    assert.equal(inspectScoreDocument(editor.documentView()).notes.some(note => note.id === chord), false);
+    await editor.undo(3);
+    const added = await editor.apply([...edits, { type: 'add-chord-note', noteId: last, input: { kind: 'pitched', pitch: { step: 'E', octave: 4 } } }], 4);
+    const newHead = inspectScoreDocument(editor.documentView()).notes.find(note => !initial.notes.some(before => before.id === note.id));
+    assert.ok(newHead?.chord, scope);
+    assert.deepEqual(added.selection, [newHead.id], scope);
+    await editor.undo(5);
+    const duration = await editor.apply([...edits, { type: 'set-duration', noteIds: [last], duration: { value: 'eighth', dots: 0 } }], 6);
+    assert.deepEqual(duration.selection, [last], scope);
+    assert.equal(duration.cursor?.offset, '7/2', scope);
+    await editor.undo(7);
+    const symbol = await editor.apply([...edits, { type: 'insert-annotation', annotation: { kind: 'words',
+      position: { partId: initial.parts[0]!.id, measureIndex: 0, offset: '1', voice: '1', staff: 1 }, placement: 'above', text: 'Dolce' } }], 8);
+    assert.deepEqual(symbol.selection, [], scope);
+    assert.ok(symbol.annotationSelection, scope);
+    await editor.undo(9);
+    const resumed = await editor.apply([edits[0]!, { type: 'delete-note', noteId: chord }, edits[1]!], 10);
+    assert.deepEqual(resumed.selection, [second], scope);
+  }
 });
