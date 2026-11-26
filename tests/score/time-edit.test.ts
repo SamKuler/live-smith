@@ -744,3 +744,56 @@ test('pasting a complete tuplet alongside an unrelated destination bracket prese
     ]
   );
 });
+
+test('voice time edits preserve a cross-staff sustain or reject the collapsed boundary atomically', async () => {
+  const tied = (id: string, duration: number, staff: number, type: string) =>
+    note(id, 'C', duration, '', staff).replace('<voice>', '<tie type="'+type+'"/><voice>');
+  const original = fixture('<forward><duration>1</duration></forward>' + tied('attack', 2, 1, 'start') + tied('release', 1, 2, 'stop'));
+  const editor = await createScoreEditor(original);
+  const { exportScoreMidi } = await import('../../src/score/midi-export.js');
+  const { parseMidiPerformance } = await import('../../src/score/midi-performance.js');
+  async function beats(document: ScoreDocument) {
+    const midi = parseMidiPerformance(await exportScoreMidi(importScoreDocument(document.xml)));
+    return performanceNotes(midi).map(n => [n.startTick / midi.ticksPerQuarterNote, n.endTick / midi.ticksPerQuarterNote]);
+  }
+  const command = { type: 'insert-time', position: pos('1'), scope: 'voice', durationBeats: '1' } as const;
+  assert.deepEqual(await beats(original), [[1, 4]]);
+  const changed = (await editor.apply([command], 0)).document;
+  assert.deepEqual(await beats(changed), [[2, 4]]);
+  assert.deepEqual(notes(changed).map(n => [n.id, n.at, n.duration]), [['attack','2','1'], ['release','3','1']]);
+  await assert.rejects(editor.apply([command], 1), /P1.*measure 1.*tie/iu);
+  assert.deepEqual(editor.snapshot(), changed);
+  assert.deepEqual((await editor.undo(1)).xml, original.xml);
+  assert.equal(editor.canUndo, false);
+  assert.equal(editor.canRedo, true);
+  const lower = (await editor.apply([{...command, position: {...pos('1'), staff: 2}}], 2)).document;
+  assert.deepEqual(await beats(lower), [[1, 5]]);
+  assert.equal(notes(lower).find(n => n.id === 'attack')!.duration, '2');
+});
+
+test('a voice shift rejects a new unison tie ambiguity with a stationary staff',async()=>{
+  const pair=(staff:number)=>['start','stop'].map(type=>note('n'+staff+type,'C',1,'',staff).replace('<voice>','<tie type="'+type+'"/><voice>')).join('');
+  const original=fixture(pair(1)+pair(2)), editor=await createScoreEditor(original);
+  const { exportScoreMidi }=await import('../../src/score/midi-export.js');
+  const { parseMidiPerformance }=await import('../../src/score/midi-performance.js');
+  assert.equal(performanceNotes(parseMidiPerformance(await exportScoreMidi(original))).length,2);
+  await assert.rejects(editor.apply([{type:'insert-time',scope:'voice',position:pos('0'),durationBeats:'2'}],0),/P1.*measure 1.*tie/iu);
+  assert.deepEqual(editor.snapshot(),original);
+  assert.equal(editor.canUndo,false);
+});
+
+test('voice shifts preserve the owner when a routed cross-staff unison has ambiguous written tie endpoints',async()=>{
+  const segment=(id:string,instrument:string,staff:number,type:string)=>note(id,'C',1,'',staff)
+    .replace('<voice>','<tie type="'+type+'"/><instrument id="'+instrument+'"/><voice>');
+  const body=segment('a','I1',1,'start')+segment('b','I1',2,'stop')+'<backup><duration>2</duration></backup>'+
+    segment('c','I2',2,'start')+segment('d','I2',1,'stop');
+  const voices=[1,2].map(i=>'<score-instrument id="I'+i+'"><instrument-name>Voice</instrument-name></score-instrument>').join('')+
+    [1,2].map(i=>'<midi-instrument id="I'+i+'"><midi-channel>'+i+'</midi-channel></midi-instrument>').join('');
+  const original=importScoreDocument(fixture(body).xml.replace('</score-part>',voices+'</score-part>')),editor=await createScoreEditor(original);
+  const {exportScoreMidi}=await import('../../src/score/midi-export.js');
+  const {parseMidiPerformance}=await import('../../src/score/midi-performance.js');
+  assert.equal(performanceNotes(parseMidiPerformance(await exportScoreMidi(original))).length,2);
+  await assert.rejects(editor.apply([{type:'insert-time',scope:'voice',position:pos('1'),durationBeats:'1'}],0),/P1.*measure 1.*tie/iu);
+  assert.deepEqual(editor.snapshot(),original);
+  assert.equal(editor.canUndo,false);
+});

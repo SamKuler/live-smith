@@ -1,3 +1,4 @@
+import { materializePartTime } from './measure-structure.js';
 import { Decimal } from 'decimal.js';
 import { indexMusicXml } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
@@ -6,7 +7,7 @@ import { carryLayoutDirections } from './layout-directions.js';
 import { groups } from './part-groups.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
-import type { ScoreDocumentView, ScoreLayout, ScoreLayoutBreak, ScorePageSettings } from './types.js';
+import type { ScoreDocumentView, ScoreLayout, ScorePageSettings } from './types.js';
 import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
@@ -128,7 +129,6 @@ export function layoutBreakMeasures(root:Element,layout:ScoreLayout) {
         if (kind) marks.push({partId:part.getAttribute('id')!,measureIndex,kind});
       }
     }
-    if (!marks.some(mark=>!visible.has(mark.partId))) return result;
   }
   if (!marks?.length) return result;
   const index=indexMusicXml(root.ownerDocument!), timeline=measureTimeline(index);
@@ -147,34 +147,39 @@ export function layoutBreakMeasures(root:Element,layout:ScoreLayout) {
     positions.set(key,position);
     if ((!visible || visible.has(measure.partId)) && !firstVisible.has(position)) firstVisible.set(position,key);
   }
-  const positionOf=(mark:ScoreLayoutBreak)=>positions.get(measureKey(mark.partId,mark.measureIndex));
-  const retained=new Map<string,'system'|'page'>();
-  if (!layout.breaks) for (const mark of marks) {
-    const position=positionOf(mark);
-    if (position && visible?.has(mark.partId) && retained.get(position)!=='page') retained.set(position,mark.kind);
-  }
+  const selected=new Map<string, {owner:string; kind:'system'|'page'; visible:boolean}>();
   for (const mark of marks) {
-    const position=positionOf(mark);
-    const present=position && retained.get(position);
-    if (present==='page' || present===mark.kind) continue;
-    const owner=position && firstVisible.get(position);
-    if (owner && result.get(owner)!=='page') result.set(owner,mark.kind);
+    const key=measureKey(mark.partId,mark.measureIndex), position=positions.get(key);
+    const first=position && firstVisible.get(position);
+    if (!position || !first) continue;
+    const retained=!layout.breaks && !!visible?.has(mark.partId);
+    const previous=selected.get(position);
+    if (!previous || previous.kind==='system' && mark.kind==='page' || previous.kind===mark.kind && !previous.visible && retained)
+      selected.set(position,{owner:retained ? key : first,kind:mark.kind,visible:retained});
   }
+  for (const {owner,kind} of selected.values()) result.set(owner,kind);
   return result;
 }
 
 export function layoutXml(xml:string, layout:ScoreLayout) {
   if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds) return xml;
   const document=parseMusicXml(xml,true), root=document.documentElement!, list=child(root,'part-list')!;
-  const marks=layoutBreakMeasures(root,layout);
+
   if (layout.id!==FULL_SCORE_LAYOUT_ID || layout.partIds) {
     takeScoreFields(root,SCORE_PROJECT_FIELD);
     takeScoreFields(root,LAYOUT_FIELD);
   }
-  if (layout.partIds) {
-    const visible=new Set(layout.partIds);
-    if (!layout.page) inheritFirstPrintPage(childElements(root,'part'),visible);
-    carryLayoutDirections(document,visible);
+  const visible=layout.partIds && new Set(layout.partIds);
+  if (visible) {
+    const parts=childElements(root,'part'), retained=parts.filter(part=>visible.has(part.getAttribute('id')!));
+    if (!layout.page) inheritFirstPrintPage(parts,visible);
+    if (retained.length!==parts.length) {
+      materializePartTime(undefined,document,retained[0]!.getAttribute('id')!,undefined,true);
+      carryLayoutDirections(document,visible);
+    }
+  }
+  const marks=layoutBreakMeasures(root,layout);
+  if (visible) {
     for (const group of groups(list,true)) if (!group.members.some(id=>visible.has(id))) {
       list.removeChild(group.start); list.removeChild(group.stop);
     }
@@ -193,14 +198,18 @@ export function layoutXml(xml:string, layout:ScoreLayout) {
   if (layout.breaks || marks.size) {
     for (const part of childElements(root,'part')) for (const [index,measure] of childElements(part,'measure').entries()) {
       const prints=childElements(measure,'print');
-      if (layout.breaks) for (const print of prints) {
-        print.removeAttribute('new-system'); print.removeAttribute('new-page');
+      const kind=marks.get(measureKey(part.getAttribute('id')!,index));
+      const flag=kind==='page'?'new-page':'new-system';
+      const retained = !layout.breaks && kind ? prints.find(print=>print.getAttribute(flag)==='yes') : undefined;
+      for (const print of prints) {
+        for (const flag of ['new-system','new-page'])
+          if (layout.breaks || print.getAttribute(flag)==='yes') print.removeAttribute(flag);
       }
-      const kind=marks.get(JSON.stringify([part.getAttribute('id'),index]));
-      if (kind) {
+      if (retained) retained.setAttribute(flag,'yes');
+      else if (kind) {
         const first=childElements(measure)[0], print=first?.localName==='print' && first.namespaceURI===measure.namespaceURI ? first : appendElement(measure,'print');
         if (first && first!==print) measure.insertBefore(print,first);
-        print.setAttribute(kind==='page'?'new-page':'new-system','yes');
+        print.setAttribute(flag,'yes');
       }
     }
   }

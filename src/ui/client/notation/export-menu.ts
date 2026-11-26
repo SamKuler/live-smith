@@ -1,3 +1,4 @@
+import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
 import type { ScoreFileFormat } from '../../../score/export-contracts.js';
 import { createScoreActionMenu } from '../score/action-menu.js';
 
@@ -14,8 +15,25 @@ export function originalChoiceLabel(files: readonly { id: string; metadata: { na
 
 export const notationExportFormats = ['pdf', 'svg', 'musicxml'] as const;
 
+type NotationFormat = typeof notationExportFormats[number];
+export type EditorExportChoice = NotationFormat | 'midi' | `full:${NotationFormat}`;
+export function editorExportChoices(layoutId = FULL_SCORE_LAYOUT_ID): EditorExportChoice[] {
+  return ['midi', 'musicxml', 'pdf', 'svg', ...(layoutId === FULL_SCORE_LAYOUT_ID ? [] : ['full:musicxml', 'full:pdf', 'full:svg'] as const)];
+}
+export function editorExportTarget(choice: EditorExportChoice, activeLayout = FULL_SCORE_LAYOUT_ID) {
+  if (choice === 'midi') return { format: choice };
+  const full = choice.startsWith('full:');
+  return { format: (full ? choice.slice(5) : choice) as NotationFormat, layoutId: full ? FULL_SCORE_LAYOUT_ID : activeLayout };
+}
+export function editorExportLabel(choice: EditorExportChoice, activeLayout = FULL_SCORE_LAYOUT_ID) {
+  if (activeLayout === FULL_SCORE_LAYOUT_ID || choice === 'midi') return undefined;
+  const { format, layoutId } = editorExportTarget(choice, activeLayout);
+  const title = layoutId === FULL_SCORE_LAYOUT_ID ? 'Full score' : 'Current layout';
+  return (window.LiveSmithI18n?.t(title) ?? title) + ' · ' + (format === 'musicxml' ? 'MusicXML' : format.toUpperCase());
+}
+
 /** A local action menu using the shared score controls. */
-export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined, anchor?: HTMLButtonElement) {
+export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice | EditorExportChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined, anchor?: HTMLButtonElement) {
   let formats = [...initialFormats], items: HTMLButtonElement[] = [];
   const menu = createScoreActionMenu('Export score', [], anchor); menu.element.hidden = !anchor;
   menu.button.hidden = !!anchor;

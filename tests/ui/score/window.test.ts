@@ -7,6 +7,7 @@ import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
+import { exportScoreOwnerXml } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import type { renderScoreDocument } from '../../../src/ui/score-document.js';
@@ -54,7 +55,13 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
       } });
       Object.assign(window, { TextEncoder, TextDecoder, fetch: async (url: string, options: RequestInit) => {
         fetchCall = { url, options };
-        if (new URL(url, window.location.href).pathname === '/export/midi') {
+        const path = new URL(url, window.location.href).pathname;
+        if (path === '/export/musicxml') {
+          const { layoutId } = JSON.parse(String(options.body)) as { layoutId?: string };
+          const bytes = new TextEncoder().encode(exportScoreOwnerXml(editor.snapshot(), layoutId));
+          return { ok: true, arrayBuffer: async () => bytes.buffer };
+        }
+        if (path === '/export/midi') {
           await exportWait;
           options.signal?.throwIfAborted();
           return { ok: exportReply.ok, arrayBuffer: async () => Uint8Array.from(exportReply.bytes ?? []).buffer, json: async () => exportReply.error };
@@ -150,7 +157,7 @@ test('project timing promotes a standalone score and keeps glyph editing, deleti
   const timingId = result.projectTimingSelection!;
   assert.equal(editor.snapshot().version, 3); assert.ok(timingId);
   h.reply(request, { ...state(), edit: { selection: [], projectTimingSelection: timingId } });
-  await wait(() => !h.button('Apply annotation').disabled && h.field<HTMLInputElement>('project-timing-bpm')?.value === '90');
+  await wait(() => h.button('Apply annotation')?.disabled === false && h.field<HTMLInputElement>('project-timing-bpm')?.value === '90');
   h.button('Cancel annotation').click();
   const glyphIds = new Set(Object.entries(editor.timingGlyphs ?? {}).filter(([, id]) => id === timingId).map(([glyph]) => glyph));
   await wait(() => [...h.dom.window.document.querySelectorAll<SVGElement>('[data-annotation-ids]')].some(node => JSON.parse(node.dataset.annotationIds!).some((id: string) => glyphIds.has(id))));
@@ -815,4 +822,20 @@ test('the normal annotation editor creates a timed project section from a select
   const id=editor.sections![0]!.id;
   h.button('Delete annotation').click();const removal=await h.next('edit');
   assert.deepEqual(removal.params.edits,[{type:'remove-section',sectionId:id}]);h.reply(removal);
+});
+
+test('the standalone export menu sends the selected layout or the full score to the revision-bound MusicXML exporter', async t => {
+  const h = await harness(t);
+  await h.editor.apply([{ type: 'add-part', partId: 'Viola', name: 'Viola', clef: 'treble', referencePartId: 'P1' }], 0);
+  await h.editor.apply([{ type: 'set-layout', layout: { id: 'viola-layout', name: 'Viola part', partIds: ['Viola'] } }], 1);
+  h.socket.receive({ state: h.state() });
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=viola-layout]')!.click();
+  for (const [label, layoutId, parts] of [['Current layout · MusicXML', 'viola-layout', ['Viola']], ['Full score · MusicXML', 'full-score', ['P1', 'Viola']]] as const) {
+    const before = h.files.length; h.chooseExport(label); await wait(() => h.files.length > before);
+    assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: 2, layoutId });
+    const file = h.files.at(-1)!, xml = Buffer.from(file.base64, 'base64').toString('utf8');
+    assert.deepEqual(inspectScoreDocument(importScoreDocument(xml)).parts.map(part => part.id), parts);
+    (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
+    await wait(() => !h.button('Export score').disabled);
+  }
 });

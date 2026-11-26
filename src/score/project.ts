@@ -218,6 +218,10 @@ export function scoreLayoutView(owner:ScoreOwnerDocument, layoutId?:string) {
   return projectScoreLayout(scoreOwnerView(owner),owner.layouts,layoutId);
 }
 
+export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView {
+  return scoreDocumentView(scoreLayoutView(owner));
+}
+
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
 /** Part exports are stand-alone notation. The full project carries its sources once. */

@@ -2,7 +2,7 @@ import { listToolArtifacts, readToolArtifact } from "../../storage/tool-artifact
 import { isSessionArtifactDeleted } from "../../storage/artifact-deletions.js";
 import { MAX_MIDI_ARTIFACT_OVERVIEW_NOTES, artifactKey, artifactVersion, isArtifactRef, pendingArtifactParentFromEvents, primaryArtifactsFromEvents, type ArtifactRef, type ArtifactSelection, type ArtifactVersion, type ArtifactVersionSummary } from "../../agent/artifact-contracts.js";
 import { listScoreArtifacts, readScoreArtifact, scoreArtifactSummary, type ScoreArtifactSummary } from "../../storage/score-artifacts.js";
-import { scoreOwnerView as scoreDocumentView } from "../../score/project.js";
+import { publishedScoreView } from "../../score/project.js";
 import type { ScoreDocumentView } from "../../score/types.js";
 import { audioOutputDescriptor } from "../../audio-services/audio-output.js";
 import type { MidiPreviewNote } from "../../agent/action-preview.js";
@@ -368,7 +368,7 @@ export async function readSessionArtifact(input: SessionInput & { artifact: Arti
   if (artifact.ref.kind === "midi") artifact = await hydrateMidiArtifact(input, artifact, MAX_MIDI_ARTIFACT_NOTES);
   if (artifact.ref.kind === "score") {
     const saved = await readScoreArtifact(input.storageDirectory, input.sessionId, artifact.ref.id, input.signal);
-    artifact = { ...artifact, score: { ...scoreArtifactSummary(saved.artifact), ...(saved.originals ? { originals: saved.originals } : {}), document: scoreDocumentView(saved.document) } };
+    artifact = { ...artifact, score: { ...scoreArtifactSummary(saved.artifact), ...(saved.originals ? { originals: saved.originals } : {}), document: publishedScoreView(saved.document) } };
   }
   if (artifact.ref.kind === "device-parameters") {
     const saved = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, artifact.ref.id);

@@ -1,7 +1,7 @@
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createScoreWorkspace, type ScoreWorkspaceActions } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
-import { createScoreExportMenu } from './notation/export-menu.js';
+import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreFormat, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
 
@@ -28,7 +28,10 @@ export function createToolScoreEditor(options: {
   const exportButton = button('Export score');
   exportButton.setAttribute('aria-haspopup', 'menu');
   const fileMenu = createScoreActionMenu('File', [publish, save, reload, 'separator', exportButton]);
-  const menu = createScoreExportMenu<ToolScoreFormat>(['musicxml', 'midi', 'pdf', 'svg'], format => { void exportFile(format, state!.workspace.document.revision).catch(showError); }, undefined, fileMenu.button);
+  const menu = createScoreExportMenu<EditorExportChoice>(editorExportChoices(), choice => {
+    const { format, layoutId } = editorExportTarget(choice, workspace?.layoutId);
+    void exportFile(format, state!.workspace.document.revision, layoutId ? { layoutId } : undefined).catch(showError);
+  }, choice => editorExportLabel(choice, workspace?.layoutId), fileMenu.button);
   exportButton.addEventListener('click', () => menu.open());
   const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
   fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
@@ -43,7 +46,7 @@ export function createToolScoreEditor(options: {
     fileMenu.button.disabled = !state; fileMenu.setBusy(busy);
     save.hidden = state?.saveState !== 'unsaved'; save.disabled = publish.disabled = reload.disabled = busy || !state;
     exportButton.disabled = busy || !state || !!exporting;
-    cancel.hidden = !exporting; menu.update(Boolean(exporting));
+    cancel.hidden = !exporting; menu.update(Boolean(exporting), editorExportChoices(workspace?.layoutId));
     status.textContent = state?.saveState === 'unsaved' ? t('Unsaved changes') : state?.published?.documentRevision === state?.workspace.document.revision && state?.published ? `${t('Saved')} · v${state.published.version.number}` : '';
   }
   function apply(next: ToolScoreState) {
@@ -53,7 +56,7 @@ export function createToolScoreEditor(options: {
     if (rebuild) {
       workspace?.dispose();
       const draftId = state.draftId;
-      workspace = createScoreWorkspace({ initial: state.workspace, canvas: createScoreCanvas, toolbar: controls, fileMenu: fileControl,
+      workspace = createScoreWorkspace({ initial: state.workspace, onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: fileControl,
         actions: {
           async sourceView(sourceId, expectedRevision) {
             const result = await options.call('scoreSourceView', { editorId: state!.editorId, draftId, expectedRevision, sourceId }) as ToolScoreState;
@@ -93,7 +96,7 @@ export function createToolScoreEditor(options: {
       apply(next); refresh(); return clone(next);
     } catch (reason) { refresh(); showError(reason); throw reason; }
   }
-  async function exportFile(format: ToolScoreFormat, expectedRevision: number, extra?: { signal?: AbortSignal }): Promise<ToolScoreSaveResult> {
+  async function exportFile(format: ToolScoreFormat, expectedRevision: number, extra?: { signal?: AbortSignal; layoutId?: string }): Promise<ToolScoreSaveResult> {
     await ready;
     if (disposed) throw new Error('The score editor has been disposed.');
     if (exporting) throw new Error('A score export is already in progress.');
@@ -101,7 +104,7 @@ export function createToolScoreEditor(options: {
     const abort = () => controller.abort(extra?.signal?.reason); extra?.signal?.addEventListener('abort', abort, { once: true });
     if (extra?.signal?.aborted) abort();
     refresh();
-    try { return await options.call('scoreExport', { editorId: state!.editorId, draftId: state!.draftId, expectedRevision, format }, controller.signal) as ToolScoreSaveResult; }
+    try { return await options.call('scoreExport', { editorId: state!.editorId, draftId: state!.draftId, expectedRevision, format, ...(extra?.layoutId !== undefined ? { layoutId: extra.layoutId } : {}) }, controller.signal) as ToolScoreSaveResult; }
     finally { extra?.signal?.removeEventListener('abort', abort); exporting = undefined; if (!disposed) refresh(); }
   }
   const ready = options.call('scoreOpen', options.source).then(value => {

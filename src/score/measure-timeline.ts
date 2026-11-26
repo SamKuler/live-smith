@@ -66,10 +66,11 @@ export function measureTimeline(index: Pick<ReturnType<typeof indexMusicXml>, 'm
     const found=intervals.findIndex(interval=>at.compare(interval.start)>=0&&at.compare(interval.end)<0);
     return found<0?undefined:found;
   }
-  function locate(partId: string, shared: Fraction, side: 'start' | 'end' = 'start'): SharedPosition {
+  function locate(partId: string, shared: Fraction, side: 'start' | 'end' = 'start', phase?: number): SharedPosition {
     const measures = index.measures.filter(measure=>measure.partId===partId);
     const ordered = side === 'end' ? [...measures].reverse() : measures;
     for (const measure of ordered) {
+      if (phase !== undefined && controlPhase(shared, intervalAt(measure,shared) ?? 0) !== phase) continue;
       const left=start(measure), right=left.add(measure.span);
       if (shared.compare(left)>=0&&shared.compare(right)<=0 && (side==='start'?shared.compare(right)<0||measure.span.equals(0):shared.compare(left)>0||measure.span.equals(0))) return {kind:'measure',measure,offset:shared.sub(left)};
     }

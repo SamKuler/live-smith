@@ -4,11 +4,13 @@ import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
 import type { ToolScoreFormat, ToolScoreSaveResult, ToolScoreState } from '../../tools/score-contract.js';
 import { throwIfAborted } from '../../runtime/cancellation.js';
 
-export interface ToolEditorExportRequest { editorId: string; draftId: string; expectedRevision: number; format: ToolScoreFormat }
+export interface ToolEditorExportRequest { editorId: string; draftId: string; expectedRevision: number; format: ToolScoreFormat; layoutId?: string }
 export function isToolEditorExportRequest(value: unknown): value is ToolEditorExportRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const p = value as Record<string, unknown>;
-  return Object.keys(p).sort().join(',') === 'draftId,editorId,expectedRevision,format' && typeof p.editorId === 'string' && typeof p.draftId === 'string'
+  const scoped = Object.hasOwn(p, 'layoutId');
+  if (scoped && (p.format === 'midi' || typeof p.layoutId !== 'string' || !p.layoutId)) return false;
+  return Object.keys(p).sort().join(',') === (scoped ? 'draftId,editorId,expectedRevision,format,layoutId' : 'draftId,editorId,expectedRevision,format') && typeof p.editorId === 'string' && typeof p.draftId === 'string'
     && Number.isSafeInteger(p.expectedRevision) && (p.expectedRevision as number) >= 0 && ['musicxml', 'midi', 'pdf', 'svg'].includes(String(p.format));
 }
 export async function exportToolEditor(request: ToolEditorExportRequest, options: {

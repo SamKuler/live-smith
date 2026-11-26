@@ -152,3 +152,27 @@ test('lower part preview and export inherit missing first-print fields and keep 
   assert.ok(Math.abs(authored.width-279.4)<.001 && Math.abs(authored.height-215.9)<.001);
   assert.equal(owner.xml,saved);
 });
+
+test('the published full score produces two landscape Letter pages in SVG and PDF',async t=>{
+  const {window,api}=harness(t), source=score();
+  const {publishedScoreView}=await import('../../../src/score/project.js');
+  const full={page:violin.page!,id:'full-score',name:'Conductor',breaks:[{partId:'V',measureIndex:4,kind:'page' as const}]};
+  const {xml}=publishedScoreView({...source,layouts:[full]});
+  const svgFile=await api.createMusicXmlScoreFile(xml,'svg','Festival');
+  const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(svgFile.bytes),'image/svg+xml');
+  assert.deepEqual(Array.from(svg.querySelectorAll('svg > svg'),p=>p.querySelectorAll('.vf-measure').length),[8,6]);
+  assert.ok(Math.abs(parseFloat(svg.documentElement.getAttribute('width')!)-279.4)<.001);
+  assert.ok(Math.abs(parseFloat(svg.documentElement.getAttribute('height')!)-431.8)<.001);
+  Object.defineProperty(window.SVGElement.prototype,'getBBox',{value(this:SVGElement) {
+    return {x:0,y:0,width:(this.textContent??'').length*8,height:12};
+  }});
+  Object.defineProperty(window.document,'fonts',{value:{ready:Promise.resolve()}});
+  const pdf=await api.createMusicXmlScoreFile(xml,'pdf','Festival');
+  const content=new TextDecoder('latin1').decode(pdf.bytes);
+  const boxes=Array.from(content.matchAll(/\/MediaBox\s*\[\s*0\.?\s+0\.?\s+([\d.]+)\s+([\d.]+)\s*\]/gu));
+  assert.equal(boxes.length,2);
+  for(const [,width,height] of boxes) {
+    assert.ok(Math.abs(Number(width)-792)<.01);
+    assert.ok(Math.abs(Number(height)-612)<.01);
+  }
+});

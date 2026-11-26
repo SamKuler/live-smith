@@ -11,7 +11,8 @@ import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js'
 import { createMusicXmlScoreFile } from './notation/export.js';
 import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
 import { readOriginalScoreFile } from './score/read-original.js';
-import { createScoreExportMenu, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from './notation/export-menu.js';
+import { namedScoreLayout } from '../../score/layouts.js';
+import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from './notation/export-menu.js';
 import { saveScoreFile } from './notation/save-file.js';
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
 
@@ -104,9 +105,8 @@ const checkLive = button('Check Live result');
 let previewToken: string | undefined;
 const saveState = document.createElement('span'); saveState.className = 'score-save-state';
 const retry = button('Retry save'); retry.hidden = true;
-type EditorExportChoice = 'midi' | 'musicxml' | 'pdf' | 'svg' | OriginalChoice;
-const generatedFormats = ['midi', 'musicxml', 'pdf', 'svg'] as const;
-const exportMenu = createScoreExportMenu<EditorExportChoice>(generatedFormats, format => { void exportScore(format); }, format => originalChoiceLabel(snapshot?.draft.originals, format), fileButton);
+const exportMenu = createScoreExportMenu<EditorExportChoice | OriginalChoice>(editorExportChoices(), choice => { void exportScore(choice); },
+  choice => isOriginalChoice(choice) ? originalChoiceLabel(snapshot?.draft.originals, choice) : editorExportLabel(choice, workspace?.layoutId), fileButton);
 const exportButton = button('Export score');
 exportButton.setAttribute('aria-haspopup', 'menu');
 exportButton.addEventListener('click', () => exportMenu.open());
@@ -140,7 +140,7 @@ function updateControls() {
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
   saveState.hidden = retry.hidden; saveState.textContent = t('Unsaved changes');
-  exportMenu.update(Boolean(exportController), [...generatedFormats, ...originalChoices(snapshot?.draft.originals, !!snapshot?.draft.original)]);
+  exportMenu.update(Boolean(exportController), [...editorExportChoices(workspace?.layoutId), ...originalChoices(snapshot?.draft.originals, !!snapshot?.draft.original)]);
   exportButton.disabled = !snapshot || fileBusy || closing || !!exportController;
   exportButton.setAttribute('aria-busy', String(!!exportController));
   cancelExport.hidden = !exportController;
@@ -214,7 +214,7 @@ function apply(next: ScoreWindowSnapshot) {
   if (rebuild) {
     exportController?.abort(); exportMenu.close(); closePanel();
     workspace?.dispose();
-    workspace = createScoreWorkspace({ initial: next.workspace, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, projectContext: liveContext.element, canvas: createScoreCanvas,
+    workspace = createScoreWorkspace({ initial: next.workspace, onLayoutChange: updateControls, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, projectContext: liveContext.element, canvas: createScoreCanvas,
       actions: {
         async sourceView(sourceId, expectedRevision) { const result = await request('source_view', { sourceId, expectedRevision, draftId: next.draft.id }); return result.workspace; },
         async edit(edits, expectedRevision) { return mutate('edit', { draftId: snapshot!.draft.id, expectedRevision, edits }); },
@@ -307,21 +307,23 @@ function fileOperation(operation: () => Promise<unknown>, writesDocument = false
   })();
   return fileIdle;
 }
-async function exportScore(format: EditorExportChoice) {
+async function exportScore(choice: EditorExportChoice | OriginalChoice) {
   if (!snapshot || exportController || fileBusy || closing) return;
+  const target = isOriginalChoice(choice) ? undefined : editorExportTarget(choice, workspace?.layoutId);
   const controller = new window.AbortController(); exportController = controller; updateControls(); workspace?.clearError();
   try {
     await workspace?.whenIdle();
     if (controller.signal.aborted) return;
     const current = snapshot;
     let file: ScoreFile;
-    if (isOriginalChoice(format)) {
-      const fileId = originalChoiceId(format);
+    if (!target) {
+      const fileId = originalChoiceId(choice);
       file = await readOriginalScoreFile(`/original/${encodeURIComponent(current.draft.id)}${fileId ? '/' + encodeURIComponent(fileId) : ''}?token=${encodeURIComponent(configuration.token)}`, controller.signal);
-    } else if (format === 'midi' || format === 'musicxml' && current.workspace.sources) {
+    } else if (target.format === 'midi' || target.format === 'musicxml') {
+      const { format } = target;
       const response = await window.fetch(`/export/${format}?token=${encodeURIComponent(configuration.token)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draftId: current.draft.id, expectedRevision: current.workspace.document.revision }), signal: controller.signal,
+        body: JSON.stringify({ draftId: current.draft.id, expectedRevision: current.workspace.document.revision, ...(target.layoutId ? { layoutId: target.layoutId } : {}) }), signal: controller.signal,
       });
       if (!response.ok) {
         const result = await response.json() as { error: UiMessage; state?: ScoreWindowSnapshot };
@@ -329,7 +331,7 @@ async function exportScore(format: EditorExportChoice) {
         throw new Error(localization.format(result.error));
       }
       file = { name: scoreFileName(scoreTitle(current.draft.title), format), format, bytes: new Uint8Array(await response.arrayBuffer()) };
-    } else file = await createMusicXmlScoreFile(current.workspace.document.xml, format, scoreTitle(current.draft.title), controller.signal);
+    } else file = await createMusicXmlScoreFile(current.workspace.document.xml, target.format, scoreTitle(current.draft.title), controller.signal, namedScoreLayout(current.workspace.layouts, target.layoutId));
     if (!controller.signal.aborted) await saveScoreFile(file);
   } catch (reason) { if (!controller.signal.aborted) showError(reason); }
   finally { if (exportController === controller) exportController = undefined; updateControls(); }

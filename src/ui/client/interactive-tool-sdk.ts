@@ -102,7 +102,7 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
       const controller = new window.AbortController(); exporting = controller;
       const abort = () => controller.abort(extra?.signal?.reason); extra?.signal?.addEventListener('abort', abort, { once: true });
       if (extra?.signal?.aborted) abort();
-      try { return await call('scoreExport', { editorId: current!.editorId, draftId: current!.draftId, expectedRevision, format }, controller.signal) as Awaited<ReturnType<ToolScoreEditor['export']>>; }
+      try { return await call('scoreExport', { editorId: current!.editorId, draftId: current!.draftId, expectedRevision, format, ...(extra?.layoutId !== undefined ? { layoutId: extra.layoutId } : {}) }, controller.signal) as Awaited<ReturnType<ToolScoreEditor['export']>>; }
       finally { extra?.signal?.removeEventListener('abort', abort); exporting = undefined; }
     },
     dispose() { if (disposed) return; disposed = true; exporting?.abort(); components.delete(handle); listeners.delete(translate); window.removeEventListener('message', size); unsubscribe?.(); subscribers.clear(); if (view) void call('scoreComponentDispose', { view }).catch(() => {}); if (current) { detachedScores.add(current.editorId); releaseScores(); } element.remove(); if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; } },

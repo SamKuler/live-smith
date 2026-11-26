@@ -27,7 +27,7 @@ export interface ToolScoreEditor {
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;
   saveVersion(expectedRevision: number): Promise<ToolScorePublication>;
-  export(format: ToolScoreFormat, expectedRevision: number, options?: { signal?: AbortSignal }): Promise<ToolScoreSaveResult>;
+  export(format: ToolScoreFormat, expectedRevision: number, options?: { signal?: AbortSignal; layoutId?: string }): Promise<ToolScoreSaveResult>;
   dispose(): void;
 }
 export interface ToolScoreMountOptions { source: ToolScoreSource; fresh?: boolean }

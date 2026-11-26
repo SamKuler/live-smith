@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
-import { indexMusicXml, contextAt } from './index.js';
+import { indexMusicXml, contextAt, type IndexedScoreNote } from './index.js';
 import { markedTuplets, timeModificationRatio, writeGroupCounts } from './rhythm-tuplets.js';
 import { indexScoreTies } from './ties.js';
 import { measureTimeline, measureKey } from './measure-timeline.js';
@@ -113,11 +113,35 @@ export function mapScoreTime(document: Document, change: TimeChange) {
               : [];
           })
       : [];
+  const ties = indexScoreTies(index.notes.values());
+  // A tie junction belongs to both segments. The unselected staff fixes its position.
+  const fixedStarts = new Set<string>(), fixedStops = new Set<string>(), movingJunctions = new Set<string>();
+  for (const group of new Set(ties.groups.values())) {
+    const ordered = [...group].sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
+    for (let i = 1; i < ordered.length; i++) {
+      const left = ordered[i - 1]!.view, right = ordered[i]!.view;
+      const moveLeft = lane(left.partId, left.staff, left.voice), moveRight = lane(right.partId, right.staff, right.voice);
+      if (moveLeft && moveRight) movingJunctions.add(left.id);
+      else if (moveLeft) fixedStops.add(left.id);
+      else if (moveRight) fixedStarts.add(right.id);
+    }
+  }
+  const removing = change.delta.compare(0) < 0;
+  function mappedInterval({view,element}: IndexedScoreNote) {
+    const at = new Fraction(view.at), oldEnd = at.add(view.duration);
+    const start = fixedStarts.has(view.id) ? at : mappedBeat(change, at);
+    const stop = fixedStops.has(view.id) ? oldEnd : mappedBeat(change, oldEnd, !view.grace && !movingJunctions.has(view.id));
+    if (change.scope === 'voice' && ties.ambiguous.has(view.id) && child(element,'tie') && (!start.equals(at) || !stop.equals(oldEnd)))
+      throw located(view.partId, view.measureIndex, 'The shifted tie shares its boundary with another tie in this voice.');
+    if (stop.compare(start) < 0 || stop.equals(start) && !removing && !view.grace)
+      throw located(view.partId, view.measureIndex, 'The cross-staff tie needs more time on the selected staff.');
+    return {at, oldEnd, start, stop};
+  }
   let through = change.delta.s > 0n ? change.at.add(change.delta) : change.at;
   for (const n of index.notes.values())
     if (lane(n.view.partId, n.view.staff, n.view.voice)) {
-      const e = mappedBeat(change, new Fraction(n.view.at).add(n.view.duration), !n.view.grace);
-      if (e.compare(through) > 0) through = e;
+      const {stop} = mappedInterval(n);
+      if (stop.compare(through) > 0) through = stop;
     }
   for (const mark of marks)
     for (const beat of [mark.notation, mark.sound, mark.listening, mark.standalone])
@@ -141,16 +165,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
     plans: PlannedNote[] = [],
     removed = new Set<string>();
   const touched = new Set<(typeof index.measures)[number]>();
-  const ties = indexScoreTies(notes),
-    interiorRelease = new Set<string>();
-  for (const group of new Set(ties.groups.values())) {
-    const ordered = [...group].sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
-    for (const [i, n] of ordered.slice(0, -1).entries())
-      if (lane(ordered[i + 1]!.view.partId, ordered[i + 1]!.view.staff, ordered[i + 1]!.view.voice))
-        interiorRelease.add(n.view.id);
-  }
   const tuplets = markedTuplets(notes);
-  const removing = change.delta.compare(0) < 0;
   const cutEnd = change.at.sub(change.delta);
   for (const group of tuplets.values()) {
     const { canReshape, unit, actual, normal } = group.view;
@@ -169,10 +184,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
     const original = index.measures.find(
       (m) => m.partId === n.view.partId && m.measureIndex === n.view.measureIndex
     )!;
-    const at = new Fraction(n.view.at),
-      oldEnd = at.add(n.view.duration),
-      start = mappedBeat(change, at),
-      stop = mappedBeat(change, oldEnd, !n.view.grace && !interiorRelease.has(n.view.id));
+    const {at, oldEnd, start, stop} = mappedInterval(n);
     if (!oldNotes.has(n.view.id) && n.view.kind === 'rest') {
       removed.add(n.view.id);
       touched.add(original);
@@ -413,6 +425,17 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       common,
       notes
     );
+  if (change.scope === 'voice') {
+    const writtenTies = plans.filter(plan => child(plan.element,'tie'));
+    if (writtenTies.length) {
+      const updated = indexScoreTies(indexMusicXml(document).notes.values());
+      for (const plan of writtenTies) {
+        const id = plan.element.getAttribute('id')!;
+        if (updated.ambiguous.has(id) && !ties.ambiguous.has(id))
+          throw located(plan.measure.partId, plan.measure.measureIndex, 'The shifted tie shares its boundary with another tie in this voice.');
+      }
+    }
+  }
   restoreOffsets(document, marks, (beat) => mappedBeat(change, beat), true);
   for (const meter of meters) {
     const current = indexMusicXml(document),

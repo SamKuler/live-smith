@@ -158,12 +158,13 @@ export function continueSound(newId:()=>string,source: IndexedScoreNote,length: 
   return note;
 }
 
-/** Give a part concrete cursor space through a requested physical position while retaining shared anchors. */
-export function materializePartTime(newId:()=>string,document:Document,partId:string,through:Fraction,afterZero=false,beforeGroup?:number):MeasureSegment[] {
+/** Fill shared-time gaps. Editing supplies IDs for tied continuations; layout projections add only cursor space. */
+export function materializePartTime(newId:(()=>string)|undefined,document:Document,partId:string,through?:Fraction,afterZero=false,beforeGroup?:number):MeasureSegment[] {
   const index=indexMusicXml(document),clock=measureTimeline(index),measures=index.measures.filter(value=>value.partId===partId);
+  through ??= clock.scoreEnd;
   const body=measures[0]!.element.parentNode as Element,groups:IndexedScoreMeasure[][]=[];
   const used=new Set(measures.map(measure=>measure.element.getAttribute('number'))),suffix=new Map<string,number>(),notesByMeasure=new Map<number,IndexedScoreNote[]>();
-  for(const note of index.notes.values())if(note.view.partId===partId){const values=notesByMeasure.get(note.view.measureIndex)??[];values.push(note);notesByMeasure.set(note.view.measureIndex,values);}
+  if (newId) for(const note of index.notes.values())if(note.view.partId===partId){const values=notesByMeasure.get(note.view.measureIndex)??[];values.push(note);notesByMeasure.set(note.view.measureIndex,values);}
   function label(original:string) {let i=suffix.get(original)??1;while(used.has(`${original}.${i}`))i++;const value=`${original}.${i}`;used.add(value);suffix.set(original,i+1);return value;}
   for(const measure of measures){if(!groups.length||measure.element.getAttribute('non-controlling')!=='yes')groups.push([]);groups.at(-1)!.push(measure);}
   const segments:MeasureSegment[]=[];
@@ -183,7 +184,7 @@ export function materializePartTime(newId:()=>string,document:Document,partId:st
     const bar=childElements(measure.element,'barline').find(value=>(value.getAttribute('location')??'right')==='right');
     let cursor=measure.entries.at(-1)?.after??new Fraction(0);
     for(const note of notesByMeasure.get(measure.measureIndex)??[])if(new Fraction(note.view.at).add(note.view.duration).equals(measure.start.add(measure.span))&&childElements(note.element,'tie').some(value=>value.getAttribute('type')==='start')) {
-      const tail=continueSound(newId,note,span.sub(measure.span),divisions);
+      const tail=continueSound(newId!,note,span.sub(measure.span),divisions);
       movement(measure.element,bar??null,cursor,measure.span,divisions);measure.element.insertBefore(tail,bar??null);cursor=span;
       segments.push({noteId:tail.getAttribute('id')!,originalId:note.view.id});
     }

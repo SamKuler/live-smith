@@ -1,3 +1,7 @@
+import { createLayoutProperties } from './layout-properties.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from '../../../score/layouts.js';
+import { layoutXml, projectScoreLayout } from '../../../score/layout-xml.js';
+import type { ScoreLayoutEdit } from '../../../score/types.js';
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
 import { markedTuplets, tupletEntryGrid, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import { createTupletProperties } from './tuplet-properties.js';
@@ -98,6 +102,7 @@ export function createScoreWorkspace(options: {
   initial: ScoreWorkspaceState;
   actions: ScoreWorkspaceActions;
   canvas(onSelect: (selection: ScoreCanvasSelection) => void, options?: ScoreCanvasInteractions): ScoreCanvas;
+  onLayoutChange?(): void;
   toolbar?: HTMLElement;
   fileMenu?: HTMLElement;
   liveMenu?: HTMLElement;
@@ -178,7 +183,11 @@ export function createScoreWorkspace(options: {
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
   const editMenu = createScoreActionMenu('Edit', [menuUndo, menuRedo, 'separator', cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, 'separator', move, copy, split]);
-  const scoreMenu = createScoreActionMenu('Score', [partsButton, addPartButton, deletePartButton, insertMeasuresButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
+  newLayout.addEventListener('click', () => openLayout(true)); layoutSettings.addEventListener('click', () => openLayout(false));
+  pageViewButton.setAttribute('role', 'menuitemcheckbox');
+  pageViewButton.addEventListener('click', () => { pageView = !pageView; cancelInteractions(); render(); });
+  const scoreMenu = createScoreActionMenu('Score', [newLayout, layoutSettings, pageViewButton, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -255,6 +264,7 @@ export function createScoreWorkspace(options: {
       closeContextDrafts(); cursor = first; selection = { kind: 'notes', ids: new Set() }; positionDirty = false;
       canvas.revealPosition?.(first); render(); canvas.element.focus({ preventScroll: true });
     },
+    onLayout: selectLayout,
     onTiming(id) { const target = uniqueTarget(id); if (target) { revealAnnotation = id; openSymbol('words', target); } },
   });
   scoreBody.append(sidebar.element, canvas.element);
@@ -284,7 +294,12 @@ export function createScoreWorkspace(options: {
   let pendingView: { id: string; revision: number; task: Promise<void> } | undefined;
   let sourceCache: { id: string; state: ScoreWorkspaceState } | undefined;
   let owner = options.initial, selectedSource: string | undefined, viewGeneration = 0, hostReadOnly = false;
-  let state = options.initial, indexed = indexScoreView(state.document, editingView(state) === 'project'), index = indexed.view;
+  let layoutId = FULL_SCORE_LAYOUT_ID, pageView = false;
+  let layoutForm: ReturnType<typeof createLayoutProperties> | undefined;
+  function layoutDocument(snapshot: ScoreWorkspaceState, id = layoutId) {
+    return projectScoreLayout(snapshot.document, snapshot.layouts, id);
+  }
+  let state: ScoreWorkspaceState = { ...options.initial, document: layoutDocument(options.initial) }, indexed = indexScoreView(state.document, editingView(state) === 'project'), index = indexed.view;
   let selection: ViewSelection = { kind: 'notes', ids: new Set() };
   const selectedIds = () => selection.kind === 'notes' ? selection.ids : new Set<string>();
   const selectedAnchor = () => selection.kind === 'notes' ? selection.anchor : undefined;
@@ -406,7 +421,7 @@ export function createScoreWorkspace(options: {
     return insertionMode && !fullProject() ? notes : notes.filter(note => note.kind !== 'rest');
   }
   function hasContextDraft() {
-    return !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!insertForm
+    return !!layoutForm || !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!insertForm
       || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm;
   }
   function refreshControls() {
@@ -421,7 +436,7 @@ export function createScoreWorkspace(options: {
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
     const contextDraftActive = hasContextDraft();
-    properties.hidden = !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
+    properties.hidden = !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
     deleteLabel.dataset.label = annotation ? isDeclaration(annotation) || isProjectTiming(annotation) ? 'Delete symbol' : !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; deleteLabel.textContent = t(deleteLabel.dataset.label);
@@ -481,6 +496,10 @@ export function createScoreWorkspace(options: {
     cutClipboard.disabled = copyClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
+    newLayout.hidden = layoutSettings.hidden = !!selectedSource;
+    newLayout.disabled = layoutSettings.disabled = busy || readOnly || !!historyPending;
+    pageViewButton.disabled = busy || !!pendingView; pageViewButton.setAttribute('aria-checked', String(pageView));
+    layoutForm?.setBusy(busy || readOnly || !!historyPending);
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
     editTuplet.hidden = !selectedTuplets().length; editTuplet.disabled = busy || readOnly || !!historyPending;
     createTuplet.disabled = busy || readOnly || !!historyPending || !inputPosition();
@@ -562,11 +581,12 @@ export function createScoreWorkspace(options: {
       pitchEnabled: !busy && !readOnly && !historyPending && !contextDraftActive && (entering ? !enteringRest && inputMode.value === 'pitched' : !!notes.length && notes.every(note => !!note.pitch)),
       inputEnabled,
     });
+    sidebar.updateLayouts(owner.layouts ?? [], selectedSource ? undefined : layoutId, !busy && !hostReadOnly && !historyPending);
     sidebar.update(index.parts, cursor?.partId, !busy && !readOnly && !historyPending,
       projectTimingTargets(state.timing, state.timingGlyphs, index).map(target => ({ id: target.id, label: pickerLabel(target) })), selection.kind === 'symbol' ? selection.id : undefined, !!selectedSource);
     for (const [menu, items] of [
       [editMenu, [menuUndo, menuRedo, cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, move, copy, split]],
-      [scoreMenu, [arrange, projectMeter, projectTempo, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addAnnotation, chooseAnnotation]],
+      [scoreMenu, [newLayout, layoutSettings, pageViewButton, arrange, projectMeter, projectTempo, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addAnnotation, chooseAnnotation]],
       [inputMenu, [menuInput, endInput, menuEnter, menuRest, addChord, menuInsert, ...menuVoices]],
     ] as const) {
       menu.button.disabled = !busy && !items.some(item => !item.hidden && !item.disabled);
@@ -618,7 +638,7 @@ export function createScoreWorkspace(options: {
       if (disposed) return;
       try {
         const target = selectedTarget();
-        await canvas.update(state.document, [...selectedIds()], { ...(selection.kind === 'symbol' ? target && isProjectTiming(target) ? { projectSymbolIds: target.glyphIds } : target && isDeclaration(target) ? { declarationId: selection.id } : { annotationId: selection.id } : selection.kind === 'tuplet' ? { tupletId:selection.id } : {}), ...(symbolForm && !symbolStale ? { endpointNoteIds: 'preview' in symbolForm ? symbolForm.preview() : [] } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
+        await canvas.update(state.document, [...selectedIds()], { ...(pageView ? { pageView } : {}), ...(selection.kind === 'symbol' ? target && isProjectTiming(target) ? { projectSymbolIds: target.glyphIds } : target && isDeclaration(target) ? { declarationId: selection.id } : { annotationId: selection.id } : selection.kind === 'tuplet' ? { tupletId:selection.id } : {}), ...(symbolForm && !symbolStale ? { endpointNoteIds: 'preview' in symbolForm ? symbolForm.preview() : [] } : {}), ...(revealAnnotation ? { revealAnnotation } : {}) });
         revealAnnotation = undefined;
         if (disposed) return;
         const unresolved = canvas.unresolvedNotes();
@@ -667,25 +687,29 @@ export function createScoreWorkspace(options: {
     } else if (command.target.measureIndex !== original.measureIndex || !new Fraction(command.target.offset).equals(original.offset)) return false;
     return !command.pitch || !command.pitch.chromatic && !command.pitch.diatonic;
   }
+  function matchesCurrentReceipt(document: ScoreWorkspaceState['document']) {
+    const canonical = selectedSource ? state.document : owner.document;
+    return document.revision === canonical.revision && document.xml === canonical.xml;
+  }
   function commitTransform(command: ScoreEventTransform, ticket: ScoreTransformTicket, before?: ViewPosition, focusTarget?: { partId: string; staff: number; sharedAt: string }) {
     if (!validTicket(ticket) || unchangedTransform(command)) return;
     if (before) restorePosition(before, false);
     const submitted = transformDraft, intent = contextIntent;
     const hadFocus = submitted ? submitted.form.element.contains(document.activeElement) : canvas.element.contains(document.activeElement);
-    let completed: { revision: number; xml: string } | undefined;
+    let completed: ScoreWorkspaceState['document'] | undefined;
     transformSubmitting = true;
     void run(async () => {
       const next = await options.actions.edit([command], ticket.revision);
       const owned = !disposed && !readOnly && intent === contextIntent && (!submitted || transformDraft === submitted);
-      if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
+      if (!owned) { const { edit: _edit, ...snapshot } = next; return snapshot; }
       if (next.edit && !activeOperation?.invalidated && (next.document.revision === state.document.revision || next.document.revision === ticket.revision + 1)) {
-        completed = { revision: next.document.revision, xml: next.document.xml }; if (submitted && transformDraft === submitted) closeTransform();
+        completed = next.document; if (submitted && transformDraft === submitted) closeTransform();
       }
       return next;
     }).then(async accepted => {
       if (!accepted || !completed) return;
       await work;
-      if (intent !== contextIntent || disposed || readOnly || state.document.revision !== completed.revision || state.document.xml !== completed.xml || !hadFocus || !(document.activeElement === document.body || canvas.element.contains(document.activeElement))) return;
+      if (intent !== contextIntent || disposed || readOnly || !matchesCurrentReceipt(completed) || !hadFocus || !(document.activeElement === document.body || canvas.element.contains(document.activeElement))) return;
       let anchor = selectedAnchor();
       if (focusTarget) {
         const clock = measureTimeline(indexed), at = new Fraction(focusTarget.sharedAt);
@@ -818,11 +842,49 @@ export function createScoreWorkspace(options: {
     select.addEventListener('change', () => { const target = select.value ? candidates[Number(select.value)] : undefined; if (!target) return; revealAnnotation = target.id; openSymbol('words', target, true); });
     const cancel = button('Cancel'); cancel.dataset.scoreAction = 'cancel-annotation'; cancel.addEventListener('click', () => { closeSymbol(true); render(); }); symbolPicker.append(select, cancel); render(); select.focus();
   }
+  function closeLayout() { layoutForm?.element.remove(); layoutForm = undefined; }
+  function selectLayout(id: string) {
+    if (disposed || busy || hostReadOnly || historyPending || !selectedSource && id === layoutId) return;
+    try {
+      const projected = layoutDocument(owner, id);
+      setEditingView(owner, undefined, id); update(owner, projected);
+    } catch (reason) { showError(reason); render(); }
+  }
+  function openLayout(creating: boolean) {
+    if (selectedSource || busy || readOnly || historyPending) return;
+    closeContextDrafts(); entering = false; entryIntent++; inputs.length = 0;
+    const revision = owner.document.revision, view = viewGeneration;
+    const parts = indexScoreView(owner.document, fullProject()).view.parts;
+    const layout = creating ? { id: 'layout-' + window.crypto.randomUUID(), name: '', ...(referencePart() ? { partIds: [referencePart()!] } : {}) } : namedScoreLayout(owner.layouts, layoutId);
+    let form: ReturnType<typeof createLayoutProperties>;
+    const cancel = () => { if (layoutForm !== form) return; closeLayout(); render(); scoreMenu.button.focus({ preventScroll: true }); };
+    const submit = (edit: ScoreLayoutEdit) => {
+      if (disposed || layoutForm !== form || view !== viewGeneration || revision !== owner.document.revision || selectedSource || busy || readOnly) return;
+      void run(async () => {
+        const { edit: _feedback, ...next } = await options.actions.edit([edit], revision);
+        return next;
+      }).then(accepted => {
+        if (!accepted || disposed || selectedSource || owner.document.revision !== revision + 1 || creating && view !== viewGeneration) return;
+        if (layoutForm === form) closeLayout();
+        if (creating && owner.layouts?.some(item => item.id === layout.id)) selectLayout(layout.id);
+        if (document.activeElement === document.body) scoreMenu.button.focus({ preventScroll: true });
+        render();
+      });
+    };
+    try {
+      const { page: _page, ...documentLayout } = layout;
+      form = createLayoutProperties({ layout, parts, xml: layoutXml(owner.document.xml, documentLayout), creating,
+        onApply: value => submit({ type: 'set-layout', layout: value }), onCancel: cancel,
+        onRemove: () => submit({ type: 'remove-layout', layoutId: layout.id }),
+      });
+      layoutForm = form; propertyRow.append(form.element); render(); form.focus();
+    } catch (reason) { showError(reason); render(); }
+  }
   function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
   function closeAddPart() { addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
-  function closeContextDrafts() { pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
+  function closeContextDrafts() { closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
   function referencePart(): string | undefined {
     const target = selection.kind === 'symbol' ? (selectedTarget() ? symbolPosition(selectedTarget()!).partId : undefined) : (() => {
       const ids = new Set(selectedNotes().map(note => note.partId));
@@ -860,22 +922,22 @@ export function createScoreWorkspace(options: {
     if (!insertForm || insertStale || insertRevision !== state.document.revision || insertXml !== state.document.xml || busy || readOnly || disposed || historyPending) return;
     const submitted = insertForm, command = submitted.command(); if (!command) return;
     const generation = submitted.generation(), intent = contextIntent, revision = insertRevision, hadFocus = submitted.element.contains(document.activeElement);
-    let target: ScorePosition | undefined, targetXml: string | undefined, restoreFocus = false;
+    let completed: { document: ScoreWorkspaceState['document']; cursor: ScorePosition } | undefined, restoreFocus = false;
     insertSubmitted = true;
     void run(async () => {
       const next = await options.actions.edit([command], revision);
       const owned = !disposed && !readOnly && contextIntent === intent && insertForm === submitted && submitted.generation() === generation && !!activeOperation && !activeOperation.invalidated;
-      if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
+      if (!owned) { const { edit: _edit, ...snapshot } = next; return snapshot; }
       if (next.edit?.cursor && (next.document.revision === state.document.revision || next.document.revision === revision + 1)) {
         restoreFocus = hadFocus && (submitted.element.contains(document.activeElement) || document.activeElement === document.body);
-        target = next.edit.cursor; targetXml = next.document.xml; closeInsert();
+        completed = { document: next.document, cursor: next.edit.cursor }; closeInsert();
       }
       return next;
     }).then(async accepted => {
-      if (!accepted || !target || !restoreFocus || disposed || readOnly || contextIntent !== intent) return;
+      if (!accepted || !completed || !restoreFocus || disposed || readOnly || contextIntent !== intent) return;
       await work;
-      if (disposed || readOnly || contextIntent !== intent || state.document.revision !== revision + 1 || state.document.xml !== targetXml || document.activeElement !== document.body) return;
-      canvas.revealPosition?.(target); canvas.element.focus({ preventScroll: true });
+      if (disposed || readOnly || contextIntent !== intent || completed.document.revision !== revision + 1 || !matchesCurrentReceipt(completed.document) || document.activeElement !== document.body) return;
+      canvas.revealPosition?.(completed.cursor); canvas.element.focus({ preventScroll: true });
     });
   }
   function openDeletePart() {
@@ -901,7 +963,7 @@ export function createScoreWorkspace(options: {
     void run(async () => {
       const next = await options.actions.edit([{ type: 'delete-part', partId }], revision);
       const owned = !disposed && !readOnly && contextIntent === intent && deletePartForm === submitted && submitted.generation() === generation && !activeOperation?.invalidated;
-      if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
+      if (!owned) { const { edit: _edit, ...snapshot } = next; return snapshot; }
       if ((next.document.revision === state.document.revision || next.document.revision === revision + 1) && !indexScoreView(next.document, fullProject()).view.parts.some(part => part.id === partId)) { closed = true; closeDeletePart(); }
       return next;
     }).then(accepted => { if (accepted && closed && !disposed && !readOnly && contextIntent === intent && hadFocus && document.activeElement === document.body) canvas.element.focus({ preventScroll: true }); });
@@ -936,7 +998,7 @@ export function createScoreWorkspace(options: {
     })()) ?? (index.parts.length === 1 ? index.parts[0]!.id : undefined);
     closeContextDrafts();
     entering = false; entryIntent++; inputs.length = 0; partRevision = state.document.revision;
-    partForm = createPartProperties({ parts: index.parts, allowReorder: !fullProject(), ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
+    partForm = createPartProperties({ parts: index.parts, allowReorder: !fullProject() && (selectedSource !== undefined || !owner.layouts?.find(layout => layout.id === layoutId)?.partIds), ...(target && index.parts.some(part => part.id === target) ? { selected: target } : {}),
       onSubmit: submitParts, onCancel: () => { closeParts(); render(); canvas.element.focus({ preventScroll: true }); },
       onReload: id => { closeParts(); openParts(id && index.parts.some(part => part.id === id) ? id : ''); partForm?.focus(); },
     });
@@ -958,13 +1020,18 @@ export function createScoreWorkspace(options: {
     if (!symbolForm || symbolStale || symbolRevision !== state.document.revision || busy || readOnly || disposed) return Promise.resolve(false);
     try {
       const edits = symbolForm.edits(); if (!edits.length) return Promise.resolve(true);
+      const previousView = editingView(state), generation = viewGeneration;
       const intent = symbolIntent, revision = symbolRevision, submitted = symbolForm, hadFieldFocus = symbolForm.element.contains(document.activeElement);
       let owned = false;
       symbolSubmission = { form: submitted, generation: submitted.generation() };
       return run(async () => {
         const next = await options.actions.edit(edits, revision);
-        owned = !disposed && !readOnly && intent === symbolIntent && symbolForm === submitted && !activeOperation?.invalidated;
-        if (!owned) return { document: next.document, canUndo: next.canUndo, canRedo: next.canRedo };
+        // A first project symbol promotes the leaf and retires its form before the command receipt.
+        const promoted = previousView === 'leaf' && fullProject() && generation + 1 === viewGeneration
+          && next.document.revision === revision + 1 && owner.document.revision === next.document.revision
+          && editingView(next) === 'project' && !!(next.edit?.annotationSelection || next.edit?.projectTimingSelection);
+        owned = !disposed && !readOnly && (promoted || intent === symbolIntent && symbolForm === submitted && !activeOperation?.invalidated);
+        if (!owned) { const { edit: _edit, ...snapshot } = next; return snapshot; }
         if (next.edit && symbolSubmission?.generation === submitted.generation() && (next.document.revision === state.document.revision || next.document.revision === revision + 1)) {
           closeSymbol();
         }
@@ -1075,24 +1142,28 @@ export function createScoreWorkspace(options: {
     }
     readOnly = hostReadOnly || pendingView !== undefined;
   }
-  function setEditingView(nextOwner: ScoreWorkspaceState, id: string | undefined) {
-    const changed = editingView(nextOwner, id) !== editingView(owner, selectedSource);
+  function setEditingView(nextOwner: ScoreWorkspaceState, id: string | undefined, nextLayout = id ? FULL_SCORE_LAYOUT_ID : layoutId) {
+    if (nextLayout !== FULL_SCORE_LAYOUT_ID && !nextOwner.layouts?.some(layout => layout.id === nextLayout)) nextLayout = FULL_SCORE_LAYOUT_ID;
+    const sourceChanged = editingView(nextOwner, id) !== editingView(owner, selectedSource);
+    const layoutChoiceChanged = nextLayout !== layoutId;
+    const changed = sourceChanged || layoutChoiceChanged;
     owner = nextOwner;
     if (!changed) return;
     viewGeneration++;
     closeContextDrafts();
     clearError();
-    selection = { kind: 'notes', ids: new Set() };
-    cursor = undefined; positionDirty = false;
+    if (sourceChanged) { selection = { kind: 'notes', ids: new Set() }; cursor = undefined; }
+    positionDirty = false;
     entering = false; entryIntent++; inputs.length = 0;
-    pendingView = undefined; selectedSource = id;
+    pendingView = undefined; selectedSource = id; layoutId = nextLayout;
+    if (!sourceChanged || layoutChoiceChanged) options.onLayoutChange?.();
     if (fullProject()) insertionMode = false;
   }
   sourcePicker.addEventListener('change', () => {
     if (busy || historyPending || hostReadOnly) { sourcePicker.value = selectedSource ?? ''; return; }
-    setEditingView(owner, sourcePicker.value || undefined); update(owner);
+    setEditingView(owner, sourcePicker.value || undefined, FULL_SCORE_LAYOUT_ID); update(owner);
   });
-  function update(next: ScoreWorkspaceUpdate) {
+  function update(next: ScoreWorkspaceUpdate, projectedLayout?: ScoreWorkspaceState['document']) {
     if (disposed || next.document.revision < state.document.revision || next.sourceId && next.sourceId !== selectedSource) return;
     if (!next.sourceId) {
       const { edit: _edit, ...snapshot } = next;
@@ -1121,7 +1192,15 @@ export function createScoreWorkspace(options: {
         });
         return;
       }
-    } else { pendingView = undefined; sourceCache = undefined; }
+    } else {
+      pendingView = undefined; sourceCache = undefined;
+      try { next = { ...next, document: projectedLayout ?? layoutDocument(next) }; }
+      catch (reason) {
+        setEditingView(owner, undefined, FULL_SCORE_LAYOUT_ID);
+        next = { ...next, document: layoutDocument(next) };
+        showError(reason);
+      }
+    }
 
     const advanced = next.document.revision !== state.document.revision;
     const viewChanged = editingView(next) !== editingView(state);
@@ -1133,7 +1212,7 @@ export function createScoreWorkspace(options: {
       if (!awaitingResult) { if (activeOperation) activeOperation.invalidated = true; clearCursorHistory(); }
     }
     if (viewChanged || next.document.xml !== state.document.xml) { indexed = indexScoreView(next.document, editingView(next) === 'project'); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values()); }
-    if (advanced || replaced) { arrangement.hidden = true; closeTuplet(); closeClef(); }
+    if (advanced || replaced) { closeLayout(); arrangement.hidden = true; closeTuplet(); closeClef(); }
     state = next;
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
     if (!activeOperation || viewChanged) historyRevision = state.document.revision;
@@ -1159,7 +1238,7 @@ export function createScoreWorkspace(options: {
       }
     } else if (selection.kind === 'notes') selection = { kind: 'notes', ids: expandSelection(selection.ids), ...(selection.anchor && indexed.notes.has(selection.anchor) ? { anchor: selection.anchor } : {}) };
     else if (selection.kind==='symbol' ? !uniqueTarget(selection.id) : !tuplets.has(selection.id)) { selection = { kind: 'notes', ids: new Set() }; }
-    if (next.edit?.cursor) { cursor = { ...next.edit.cursor }; positionDirty = false; }
+    if (next.edit?.cursor && index.parts.some(part => part.id === next.edit!.cursor!.partId)) { cursor = { ...next.edit.cursor }; positionDirty = false; }
     render();
   }
   function chosenPitch(): WrittenPitch {
@@ -1802,6 +1881,7 @@ export function createScoreWorkspace(options: {
   });
   syncSourcePicker(); render();
   return {
+    get layoutId() { return layoutId; },
     get sourceId() { return selectedSource; },
     element, update, showError, clearError,
     async editSourceMeter(id?: string) {

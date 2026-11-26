@@ -1,40 +1,45 @@
 import Fraction from 'fraction.js';
-import type { Document, Element } from '@xmldom/xmldom';
+import type { Document, Element, Node } from '@xmldom/xmldom';
 import { notationPosition, performancePosition } from './annotation-time.js';
-import { layoutDirectionInventory } from './layout-direction-equivalence.js';
+import { layoutDirectionInventory, navigationFacts } from './layout-direction-equivalence.js';
+import { readNavigation } from './symbol-read.js';
+import { carryLayoutBarlines, navigationSoundAttributes } from './part-navigation.js';
 import { decimalText } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreMeasure } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { ensureInitialAttributes, measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { child, childElements, orderedChild, replaceText } from './xml.js';
 
-/** One sound element can supply the score tempo and independent instrument controls. */
-function tempoSound(element: Element): Element | undefined {
-  if (!element.hasAttribute('tempo')) return;
+/** Retain score-wide playback while leaving part controls on their original instrument. */
+function globalSound(element: Element): Element | undefined {
+  if (!element.hasAttribute('tempo') && !navigationSoundAttributes.some(attribute=>element.hasAttribute(attribute))) return;
   const copy = element.cloneNode(false) as Element;
   for (const attr of Array.from(copy.attributes)) {
-    if (!['tempo', 'time-only', 'id'].includes(attr.name)) copy.removeAttribute(attr.name);
+    if (!['tempo', 'time-only', 'id', ...navigationSoundAttributes].includes(attr.name)) copy.removeAttribute(attr.name);
   }
+  // A numeric Fine changes only its owning part's final event. The shared stop survives that part.
+  if (copy.hasAttribute('fine') && /^\+?(?:\d+(?:\.\d*)?|\.\d+)$/u.test(copy.getAttribute('fine')!.trim())) copy.setAttribute('fine','yes');
   const offset = child(element, 'offset');
   if (offset) copy.appendChild(offset.cloneNode(true));
   return copy;
 }
 
 function globalDirection(element: Element): Element | undefined {
-  if (element.localName === 'sound') return tempoSound(element);
+  if (element.localName === 'sound') return globalSound(element);
   if (element.localName !== 'direction') return;
   const system = element.getAttribute('system');
   const systemWide = system === 'only-top' || system === 'also-top';
   const types = childElements(element, 'direction-type');
   const localSound = child(element, 'sound');
-  const tempo = localSound && tempoSound(localSound);
-  if (!systemWide && !tempo && !types.some(type => child(type, 'metronome') || child(type, 'rehearsal'))) return;
-
+  const tempo = localSound && globalSound(localSound);
+  const sharedMark = (mark: Element) => mark.namespaceURI === element.namespaceURI &&
+    (['metronome','rehearsal','segno','coda'].includes(mark.localName!) || !!readNavigation(mark,element));
+  if (!tempo && !systemWide && !types.some(type => childElements(type).some(sharedMark))) return;
   const copy = element.cloneNode(false) as Element;
   for (const type of types) {
     const scoped = type.cloneNode(true) as Element;
     if (!systemWide) for (const mark of childElements(scoped)) {
-      if (mark.namespaceURI !== element.namespaceURI || !['metronome','rehearsal'].includes(mark.localName!)) scoped.removeChild(mark);
+      if (!sharedMark(mark)) scoped.removeChild(mark);
     }
     if (childElements(scoped).length) copy.appendChild(scoped);
   }
@@ -69,10 +74,14 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
       if (copy) transfers.set(element,copy);
     }
   }
-  if (!transfers.size) return;
   const index = indexMusicXml(document), clock = measureTimeline(index);
+  if (!transfers.size) { carryLayoutBarlines(index,clock,visible); return; }
   const destinations = index.view.parts.map(part => part.id).filter(id => visible.has(id));
-  type Transfer = { element:Element; written:Fraction; played:Fraction };
+  type InsertAt = {measure:IndexedScoreMeasure; before:Node|null; cursor:Fraction};
+  type Transfer = { element:Element; written:Fraction; played:Fraction; anchor?: InsertAt };
+  const navigationOwners=new Map<string,{before:InsertAt; after:InsertAt}>();
+  const relativeTo=new Map<Element,InsertAt>();
+  const phaseAt=(measure:IndexedScoreMeasure,at:Fraction)=>clock.controlPhase(at,clock.intervalAt(measure,at)??0);
   const byMeasure = new Map<IndexedScoreMeasure, Transfer[]>();
   const inventory = layoutDirectionInventory();
   function times(original: Element, stream: Fraction, divisions: Fraction) {
@@ -87,21 +96,61 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
     const element = entry.node as Element;
     if (element.namespaceURI !== root.namespaceURI || element.localName !== 'direction' && element.localName !== 'sound') continue;
     const {written,played} = times(element,clock.start(source).add(entry.before),entry.divisions);
-    inventory.include(element,written,played);
+    const phase=phaseAt(source,played);
+    inventory.include(element,written,played,phase);
+    for(const {key} of navigationFacts(element,played,phase)) if (!navigationOwners.has(key)) navigationOwners.set(key,{
+      before:{measure:source,before:element,cursor:entry.before},
+      after:{measure:source,before:element.nextSibling,cursor:entry.after},
+    });
+  }
+  // Keep authored same-beat jump order around marks already carried by a visible part.
+  if (navigationOwners.size) for (const source of index.measures.filter(bar=>!visible.has(bar.partId))) {
+    const positions=new Map<string,{element:Element; owner:ReturnType<typeof navigationOwners.get>}[]>();
+    for (const entry of source.entries) {
+      const element=entry.node as Element;
+      if (!transfers.has(element)) continue;
+      const {played}=times(element,clock.start(source).add(entry.before),entry.divisions), phase=phaseAt(source,played);
+      const facts=navigationFacts(element,played,phase);
+      if (!facts.length) continue;
+      const key=JSON.stringify([played.toFraction(),phase]), entries=positions.get(key)??[];
+      entries.push({element,owner:facts.map(f=>navigationOwners.get(f.key)).find(value=>!!value)});
+      positions.set(key,entries);
+    }
+    for (const entries of positions.values()) {
+      let anchor:InsertAt|undefined;
+      for (const {element,owner} of entries) {
+        if (owner) anchor=owner.after;
+        else if (anchor) relativeTo.set(element,anchor);
+      }
+      anchor=undefined;
+      for (const {element,owner} of entries.reverse()) {
+        if (owner) anchor=owner.before;
+        else if (anchor && !relativeTo.has(element)) relativeTo.set(element,anchor);
+      }
+    }
   }
   for (const source of index.measures) for (const entry of source.entries) {
     const original = entry.node as Element, candidate = transfers.get(original);
     if (!candidate) continue;
     const {written,played} = times(original,clock.start(source).add(entry.before),entry.divisions);
-    for (const copy of inventory.missing(candidate,written,played)) {
+    const phase=phaseAt(source,played), anchor=relativeTo.get(original);
+    for (const copy of inventory.missing(candidate,written,played,phase)) {
       const metronome = !child(copy,'sound') && copy.getElementsByTagName('metronome').length > 0;
       const beat = copy.localName === 'sound' || metronome ? played : written;
-      const location = destinations.map(id => clock.locate(id,beat,beat.equals(clock.scoreEnd) ? 'end' : 'start')).find(point => point.kind === 'measure');
-      if (location?.kind !== 'measure') continue;
-      inventory.include(copy,written,played);
-      const marks = byMeasure.get(location.measure) ?? [], start = clock.start(location.measure);
-      marks.push({element:copy, written:written.sub(start), played:played.sub(start)});
-      byMeasure.set(location.measure, marks);
+      const atEnd = beat.equals(clock.scoreEnd) || beat.equals(clock.rightBoundary(source)) && !beat.equals(clock.start(source));
+      const measure=anchor?.measure ?? destinations.map(id=>clock.locate(id,beat,atEnd?'end':'start',phaseAt(source,beat))).find(location=>location.kind==='measure')?.measure;
+      if (!measure) continue;
+      inventory.include(copy,written,played,phase);
+      const marks = byMeasure.get(measure) ?? [], start = clock.start(measure);
+      // Carried navigation follows local controls at its beat; shared marks retain their authored order.
+      const localControl = !anchor && navigationFacts(copy,played,phase).length ? measure.entries.findLast(entry => {
+        const element = entry.node as Element;
+        return entry.before.equals(beat.sub(start)) && entry.after.equals(entry.before) &&
+          (element.localName==='direction' || element.localName==='sound') && !globalDirection(element);
+      }) : undefined;
+      const placement = anchor ?? (localControl ? {measure,before:localControl.node.nextSibling,cursor:localControl.after} : undefined);
+      marks.push({element:copy, written:written.sub(start), played:played.sub(start), ...(placement ? {anchor:placement} : {})});
+      byMeasure.set(measure, marks);
     }
   }
   for (const measure of index.measures) {
@@ -111,21 +160,23 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
     const next = clock.measureMap.get(measureKey(measure.partId,measure.measureIndex+1));
     if (next) restoreInheritedDivisions(next);
     normalizeMeasureDivisions(measure,divisions);
-    const before = ensureInitialAttributes(measure.element).nextSibling;
-    for (const {element,written,played} of marks) {
-      const zero = new Fraction(0);
+    const head = ensureInitialAttributes(measure.element).nextSibling;
+    for (const {element,written,played,anchor:placement} of marks) {
+      const before = placement ? placement.before : head, cursor=placement?.cursor??new Fraction(0);
       const sound = child(element, 'sound');
       // A printed metronome without a sound element can use a different playback anchor.
       const implicitTempo = !sound && element.getElementsByTagName('metronome').length > 0;
-      const anchor = implicitTempo && !played.equals(written) ? played : zero;
-      if (element.localName === 'sound') writeOffset(element,played,divisions);
+      const anchor = implicitTempo && !played.equals(written) ? played : cursor;
+      if (element.localName === 'sound') writeOffset(element,played.sub(anchor),divisions);
       else {
         writeOffset(element,written.sub(anchor),divisions,played.equals(written));
-        if (sound && (!played.equals(written) || child(sound,'offset'))) writeOffset(sound,played,divisions);
+        if (sound && (!played.equals(written) || child(sound,'offset'))) writeOffset(sound,played.sub(anchor),divisions);
       }
-      movement(measure.element,before,zero,anchor,divisions);
+      movement(measure.element,before,cursor,anchor,divisions);
       measure.element.insertBefore(element,before);
-      movement(measure.element,before,anchor,zero,divisions);
+      movement(measure.element,before,anchor,cursor,divisions);
     }
   }
+  const withDirections=indexMusicXml(document);
+  carryLayoutBarlines(withDirections,measureTimeline(withDirections),visible);
 }

@@ -8,7 +8,7 @@ import { throwIfAborted } from '../../runtime/host.js';
 import { SCORE_EDITS_SCHEMA } from '../../score/commands.js';
 import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
-import { importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import { exportScoreOwnerXml, importPortableScore, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { createScoreOwnerEditor } from '../../score/editor.js';
 import { ScoreError } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
@@ -28,7 +28,8 @@ const saveSchema = {
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  properties: { artifactRef: { type: 'string' }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'xml'] },
+  allOf: [{ if: { required: ['layoutId'] }, then: { properties: { section: { const: 'xml' } }, not: { required: ['sourceId'] } } }],
+  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'xml'] },
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
@@ -39,7 +40,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete canonical XML. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -162,14 +163,14 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       ...(offset + page.length < sources.length ? { nextOffset: offset + page.length } : {}) };
   }
   if (args.sourceId !== undefined && owner.version !== 3) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
-  const document = scoreOwnerView(owner, args.sourceId as string | undefined);
   if (section === 'summary') {
     if (offset !== 0 || limit !== 1) throw new ScoreError('invalid-edit', 'Summary uses offset 0 and limit 1.');
     return { ...scoreArtifactView(artifact), section, offset, limit };
   }
   if (section === 'xml') {
     let total = 0, xml = '';
-    for (const character of document.xml) {
+    const content = args.layoutId === undefined ? scoreOwnerView(owner, args.sourceId as string | undefined).xml : exportScoreOwnerXml(owner, args.layoutId as string);
+    for (const character of content) {
       if (total >= offset && total < offset + limit) xml += character;
       total++;
     }
@@ -178,6 +179,7 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
   }
   if (limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
+  const document = scoreOwnerView(owner, args.sourceId as string | undefined);
   const indexed = indexScoreView(document, owner.version === 3 && args.sourceId === undefined), index = indexed.view;
   if (section === 'annotations' || section === 'directions' || section === 'declarations' || section==='tuplets') {
     const values = section==='tuplets' ? [...markedTuplets(indexed.notes.values()).values()].map(group=>group.view) : index[section];

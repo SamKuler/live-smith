@@ -7,6 +7,7 @@ import { readMidiArtifact } from '../../storage/midi-artifacts.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { listSessions } from '../../storage/sessions.js';
 import { importMidiScore } from '../../score/midi.js';
+import { projectScoreLayout } from '../../score/layout-xml.js';
 import { ScoreError } from '../../score/types.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
 import { createHostAbortController } from '../../runtime/host.js';
@@ -215,14 +216,19 @@ export function createInteractiveScores(options: {
     async exportState(scope: ToolScoreScope, value: unknown) {
       const incarnation = frame;
       const portable = !!value && typeof value === 'object' && Object.hasOwn(value, 'portable');
-      const p = record(value, ['editorId', 'draftId', 'expectedRevision', ...(portable ? ['portable'] : [])]);
+      const scoped = !!value && typeof value === 'object' && Object.hasOwn(value, 'layoutId');
+      const p = record(value, ['editorId', 'draftId', 'expectedRevision', ...(portable ? ['portable'] : []), ...(scoped ? ['layoutId'] : [])]);
+      if (scoped && !isSafeStorageId(p.layoutId)) throw invalid();
       if (portable && p.portable !== true) throw invalid(); const owner = bound(scope, p.editorId, incarnation);
       await session(); current(scope, incarnation);
       const result = view(owner, await owner.state.operate('state', {}));
       if (result.draftId !== p.draftId || result.workspace.document.revision !== p.expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
-      if (portable && result.workspace.sources) {
-        const bytes = await owner.state.exportFile({ draftId: p.draftId, expectedRevision: p.expectedRevision }, 'musicxml');
+      if (portable) {
+        const bytes = await owner.state.exportFile({ draftId: p.draftId, expectedRevision: p.expectedRevision, ...(scoped ? { layoutId: p.layoutId } : {}) }, 'musicxml');
         result.workspace = { ...result.workspace, document: { ...result.workspace.document, xml: Buffer.from(bytes).toString('utf8') } };
+      } else if (scoped || result.workspace.layouts?.length) {
+        const { xml } = projectScoreLayout(result.workspace.document, result.workspace.layouts, p.layoutId as string | undefined);
+        result.workspace = { ...result.workspace, document: { ...result.workspace.document, xml } };
       }
       return result;
     },

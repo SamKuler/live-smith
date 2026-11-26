@@ -1,4 +1,5 @@
-import type { ScorePart } from '../../../score/types.js';
+import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
+import type { ScoreLayout, ScorePart } from '../../../score/types.js';
 import { SCORE_SYMBOL_CATEGORIES, SCORE_SYMBOL_CHOICES, type ScoreSymbolCatalogChoice } from './symbol-catalog.js';
 import { createScoreSymbolPalette } from './symbol-palette.js';
 import { createScoreSymbolPreview } from './symbol-preview.js';
@@ -11,7 +12,7 @@ export function createScoreSidebar(options: {
   button: HTMLButtonElement; sourcePicker: HTMLSelectElement;
   context?: HTMLElement;
   onOpen(value: boolean): void; onChoose(choice: ScoreSymbolCatalogChoice, preview: HTMLElement): void; onPart(id: string): void;
-  onTiming(id: string): void;
+  onTiming(id: string): void; onLayout(id: string): void;
 }) {
   const element = document.createElement('aside'); element.className = 'score-sidebar'; element.id = `score-sidebar-${++sidebarSequence}`;
   const content = document.createElement('div'); content.className = 'score-sidebar-content'; element.append(content);
@@ -20,6 +21,10 @@ export function createScoreSidebar(options: {
   const project = document.createElement('section'); project.id = `${element.id}-project`; project.setAttribute('role', 'tabpanel'); project.className = 'score-project-panel';
   const sourceField = document.createElement('label'), sourceLabel = document.createElement('span'); sourceLabel.dataset.label = 'Score source'; sourceLabel.textContent = t('Score source'); sourceField.append(sourceLabel, options.sourcePicker);
   const parts = document.createElement('div'); parts.className = 'score-project-parts'; project.append(sourceField);
+  const views = document.createElement('section'), viewsTitle = document.createElement('h3'), layouts = document.createElement('div');
+  viewsTitle.dataset.label = 'Score layouts'; viewsTitle.textContent = t('Score layouts');
+  layouts.className = 'score-project-parts'; views.className = 'score-project-layouts'; views.append(viewsTitle, layouts);
+  project.insertBefore(views, sourceField);
   if (options.context) project.append(options.context);
   project.append(parts);
   const timing = document.createElement('section'); timing.className = 'score-project-timing'; timing.hidden = true;
@@ -75,9 +80,24 @@ export function createScoreSidebar(options: {
     }
     for (const control of timingEvents.querySelectorAll<HTMLButtonElement>('button')) { control.disabled = !enabled; control.setAttribute('aria-pressed', String(selectedSymbol === control.dataset.timingId)); }
   }
+  let layoutKey = '';
+  function updateLayouts(saved: readonly ScoreLayout[], active: string | undefined, enabled: boolean) {
+    const choices = [{ id: FULL_SCORE_LAYOUT_ID, name: t('Full score') }, ...saved.filter(layout => layout.id !== FULL_SCORE_LAYOUT_ID)];
+    const key = JSON.stringify(choices.map(item => [item.id, item.name]));
+    if (key !== layoutKey) {
+      layoutKey = key;
+      layouts.replaceChildren(...choices.map(item => {
+        const control = button(item.name); delete control.dataset.label; control.textContent = item.name; control.dataset.layoutId = item.id;
+        control.addEventListener('click', () => options.onLayout(item.id)); return control;
+      }));
+    }
+    for (const control of layouts.querySelectorAll<HTMLButtonElement>('button')) {
+      control.disabled = !enabled; control.setAttribute('aria-pressed', String(control.dataset.layoutId === active));
+    }
+  }
   function translate() { palette.translate(); tabs.setAttribute('aria-label', t('Score panels')); }
   translate(); show(false);
-  return { element, update, translate, setPending: palette.setSelected, show,
+  return { element, update, updateLayouts, translate, setPending: palette.setSelected, show,
     dispose() { disposed = true; options.button.removeEventListener('click', toggle); palette.dispose(); element.remove(); },
   };
 }

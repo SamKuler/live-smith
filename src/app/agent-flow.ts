@@ -73,7 +73,7 @@ import { hasSessionToolContent } from "../storage/tool-artifacts.js";
 import { hasSessionScoreContent } from "../storage/score-drafts.js";
 import { hasSessionScoreArtifactContent, readScoreArtifact, readScoreArtifactOriginal, scoreArtifactSummary, ScoreArtifactStorageError } from "../storage/score-artifacts.js";
 import { originalScoreFile, scoreFileName } from "../score/export-contracts.js";
-import { exportScoreOwnerXml, scoreOwnerView as scoreDocumentView } from "../score/project.js";
+import { exportScoreOwnerXml, publishedScoreView } from "../score/project.js";
 import { initializeScoreWindows } from "./score/windows.js";
 import { searchSessions } from "./session/session-search.js";
 import {
@@ -2985,7 +2985,7 @@ export async function createAgentRuntime(
           await authorize();
           return { sessionId, detail: { entry: detail.entry,
             ...("midi" in detail ? { midi: midiArtifactPreview(detail.midi, MAX_MIDI_ARTIFACT_NOTES) } : {}),
-            ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), ...(detail.score.originals ? { originals: detail.score.originals } : {}), document: scoreDocumentView(detail.score.document) } } : {}),
+            ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), ...(detail.score.originals ? { originals: detail.score.originals } : {}), document: publishedScoreView(detail.score.document) } } : {}),
             ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
         }
         case "status": {

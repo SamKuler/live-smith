@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { annotationText, readTempo } from './annotation-index.js';
+import { navigationSoundAttributes } from './part-navigation.js';
 import { readNavigation } from './symbol-read.js';
 import { decimalText, durationBeats } from './rhythm-time.js';
 import { child, childElements } from './xml.js';
@@ -10,9 +11,9 @@ function numeric(value: string): string {
   return /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(text) ? new Fraction(text).toFraction() : text;
 }
 
-function audibleKey(played: Fraction, bpm: string, passes: string | null): string {
+function audibleKey(played: Fraction, value: unknown, passes: string | null): string {
   const visits = passes === null ? null : [...new Set(passes.split(',').map(value => value.trim()))].sort();
-  return JSON.stringify(['playback', played.toFraction(), bpm, visits]);
+  return JSON.stringify(['playback', played.toFraction(), value, visits]);
 }
 
 /** Unrecognized direction symbols retain their XML semantics; application IDs only identify instances. */
@@ -22,16 +23,29 @@ function symbolContent(element: Element): string {
   return copy.toString();
 }
 
-function directionFacts(element: Element, written: Fraction, played: Fraction) {
+export function navigationFacts(element:Element, played:Fraction, phase:number) {
+  const sound = element.localName === 'sound' ? element : child(element,'sound');
+  return navigationSoundAttributes.flatMap(attribute => {
+    const value = sound?.getAttribute(attribute);
+    if (!sound || value == null) return [];
+    const label = attribute === 'fine' ? 'fine' : value.trim().replace(/\s+/gu,' ');
+    return [{attribute,key:audibleKey(played,[attribute,label,phase],sound.getAttribute('time-only'))}];
+  });
+}
+
+function directionFacts(element: Element, written: Fraction, played: Fraction, phase:number) {
   const sound = element.localName === 'sound' ? element : child(element, 'sound');
   const rate = sound?.getAttribute('tempo');
   const soundKey = rate ? audibleKey(played, numeric(rate), sound!.getAttribute('time-only')) : undefined;
+  const jumps=navigationFacts(element,played,phase);
   const marks = childElements(element, 'direction-type').flatMap(type => childElements(type).map(node => {
     const name = node.localName;
     let value: unknown;
     let implicit: string | undefined, implicitRate: Fraction | undefined;
-    if (node.namespaceURI === element.namespaceURI && (name === 'rehearsal' || name === 'words')) {
-      value = readNavigation(node,element) ?? annotationText(node);
+    const navigation = node.namespaceURI === element.namespaceURI && readNavigation(node,element);
+    if (navigation) value = navigation.symbol === 'fine' ? {symbol:'fine'} : navigation;
+    else if (node.namespaceURI === element.namespaceURI && (name === 'rehearsal' || name === 'words')) {
+      value = annotationText(node);
     } else if (node.namespaceURI === element.namespaceURI && name === 'metronome') {
       const tempo = readTempo(node);
       if (tempo) {
@@ -47,7 +61,7 @@ function directionFacts(element: Element, written: Fraction, played: Fraction) {
     const key = JSON.stringify(['print',written.toFraction(),node.namespaceURI,name,value]);
     return {node, key, implicit, implicitRate};
   }));
-  return {marks, sound, soundKey};
+  return {marks, sound, soundKey, jumps};
 }
 
 export function layoutDirectionInventory() {
@@ -58,13 +72,14 @@ export function layoutDirectionInventory() {
       if (!facts.soundKey && mark.implicit) known.add(mark.implicit);
     }
     if (facts.soundKey) known.add(facts.soundKey);
+    for (const jump of facts.jumps) known.add(jump.key);
   }
   return {
-    include(element: Element, written: Fraction, played: Fraction) {
-      remember(directionFacts(element,written,played));
+    include(element: Element, written: Fraction, played: Fraction, phase:number) {
+      remember(directionFacts(element,written,played,phase));
     },
-    missing(copy: Element, written: Fraction, played: Fraction): Element[] {
-      const facts = directionFacts(copy,written,played);
+    missing(copy: Element, written: Fraction, played: Fraction, phase:number): Element[] {
+      const facts = directionFacts(copy,written,played,phase);
       const controls = new Map<string,Element>();
       const retained = facts.marks.filter(mark => {
         if (!known.has(mark.key)) return true;
@@ -82,7 +97,9 @@ export function layoutDirectionInventory() {
       const duplicateSound = facts.soundKey && known.has(facts.soundKey);
       // Keep a sounding override if removing it would give a retained metronome a different rate or repeat pass.
       const needsOverride = retained.some(mark => mark.implicit && mark.implicit !== facts.soundKey);
-      const keepSound = facts.sound && (!duplicateSound || needsOverride);
+      if (duplicateSound && !needsOverride) facts.sound!.removeAttribute('tempo');
+      for (const jump of facts.jumps) if (known.has(jump.key)) facts.sound!.removeAttribute(jump.attribute);
+      const keepSound = facts.sound && (facts.sound.hasAttribute('tempo') || navigationSoundAttributes.some(name=>facts.sound!.hasAttribute(name)));
       const result = [...controls.values()];
       if (retained.length) {
         if (facts.sound && !keepSound) copy.removeChild(facts.sound);

@@ -1,3 +1,4 @@
+import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -24,7 +25,8 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
     dom.window.eval(`${script}\nwindow.LiveSmithI18n.configure(${JSON.stringify(options.locale)});`);
   } else Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreOwnerEdit[]; revision: number }[] = [];
-  const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  const wireState = (value: ScoreWorkspaceState): ScoreWorkspaceState => dom.window.JSON.parse(JSON.stringify(value));
+  const snapshot = (): ScoreWorkspaceState => wireState(scoreWorkspaceState(editor));
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   const reveals: ScorePosition[] = [];
@@ -32,7 +34,7 @@ async function harness(t: test.TestContext, initial: ScoreDocument = importScore
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const workspace = options && 'workspace' in options ? options : undefined;
-  const view = factory({ initial: workspace?.workspace ?? snapshot(), actions: workspace?.actions ?? {
+  const view = factory({ initial: workspace ? wireState(workspace.workspace) : snapshot(), actions: workspace?.actions ?? {
     async edit(edits, revision) {
       calls.push({ edits, revision }); await gate;
       try {
@@ -2253,3 +2255,167 @@ test('nested note selection edits either bracket and keyboard and pointer input 
   await h.view.whenIdle();
   assert.deepEqual(inspectScoreDocument(editor.snapshot()).notes.filter(n=>n.kind==='pitched').map(n=>[n.at,n.duration]),[['0','2/15'],['2/15','2/15'],['4/15','2/15']]);
 });
+
+function layoutBoundaryScore(repeat=true) {
+  const attributes='<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>';
+  const note=(id:string,length:number)=>'<note id="'+id+'"><pitch><step>C</step><octave>4</octave></pitch><duration>'+length+'</duration></note>';
+  return importScoreDocument('<score-partwise><part-list><score-part id="A"><part-name>A</part-name></score-part><score-part id="B"><part-name>B</part-name></score-part></part-list>'+
+    '<part id="A"><measure number="1" implicit="yes">'+attributes+note('a',2)+(repeat?'<barline location="right"><repeat direction="backward"/></barline>':'')+'</measure><measure number="2" implicit="yes" non-controlling="yes"><forward><duration>2</duration></forward></measure></part>'+
+    '<part id="B"><measure number="1" implicit="yes">'+attributes+note('b',4)+'</measure></part></score-partwise>');
+}
+
+test('a rejected part layout leaves the displayed score, selection and edit identity intact',async t=>{
+  const initial=layoutBoundaryScore(),editor=await createScoreEditor(initial);
+  await editor.apply([{type:'set-layout',layout:{id:'lower',name:'Lower',partIds:['B']}}],0);
+  const h=await harness(t,initial,editor); await h.view.whenIdle(); await h.clickNote('a');
+  const errors:unknown[]=[]; h.dom.window.addEventListener('error',event=>{errors.push(event.error);event.preventDefault();});
+  h.view.element.querySelector<HTMLButtonElement>('[data-layout-id="lower"]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(errors,[]); assert.equal(h.view.layoutId,'full-score'); assert.equal(h.view.sourceId,undefined);
+  assert.deepEqual([...h.view.element.querySelectorAll<HTMLElement>('[data-note-id]')].map(n=>n.dataset.noteId),['a','b']);
+  assert.deepEqual([...h.view.selection()],['a']);
+  assert.match(h.view.element.querySelector<HTMLElement>('[role=alert]:not([hidden])')!.textContent!,/part A.*measure 1.*beat 2/i);
+  await h.key('ArrowUp'); assert.equal(h.calls.at(-1)!.revision,1); assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(n=>n.id==='a')!.midiPitch,61);
+});
+
+test('creating an unrenderable part layout keeps its saved revision and a usable full score',async t=>{
+  const h=await harness(t,layoutBoundaryScore()); await h.view.whenIdle(); await h.clickNote('a');
+  h.control('New part layout…').click(); change(h,'layout-name','Lower');
+  h.view.element.querySelector<HTMLInputElement>('[name=layout-part][value=A]')!.click();
+  h.view.element.querySelector<HTMLInputElement>('[name=layout-part][value=B]')!.click();
+  h.view.element.querySelector<HTMLFormElement>('.score-layout-properties')!.dispatchEvent(new h.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision,1); assert.deepEqual(h.editor.snapshot().layouts![0]!.partIds,['B']);
+  assert.equal(h.view.layoutId,'full-score'); assert.ok(h.view.element.querySelector('[data-note-id="a"]'));
+  assert.match(h.view.element.querySelector<HTMLElement>('[role=alert]:not([hidden])')!.textContent!,/part A.*measure 1.*beat 2/i);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.editor.snapshot().layouts,undefined);
+});
+
+test('a newly invalid part layout accepts the latest owner revision and falls back to the full score',async t=>{
+  const initial=layoutBoundaryScore(false),editor=await createScoreEditor(initial);
+  await editor.apply([{type:'set-layout',layout:{id:'lower',name:'Lower',partIds:['B']}}],0);
+  const h=await harness(t,initial,editor); await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('[data-layout-id="lower"]')!.click(); await h.view.whenIdle();
+  assert.equal(h.view.layoutId,'lower'); assert.equal(h.view.element.querySelector('[data-note-id="a"]'),null);
+  await editor.apply([{type:'insert-annotation',annotation:{kind:'repeat',position:{partId:'A',measureIndex:0,location:'right'},direction:'backward',times:2}}],1);
+  h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.equal(h.view.layoutId,'full-score'); assert.ok(h.view.element.querySelector('[data-note-id="a"]'));
+  assert.match(h.view.element.querySelector<HTMLElement>('[role=alert]:not([hidden])')!.textContent!,/part A.*measure 1.*beat 2/i);
+  await h.clickNote('b'); await h.key('ArrowUp'); assert.equal(h.calls.at(-1)!.revision,2);
+  assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(n=>n.id==='b')!.midiPitch,61);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(editor.snapshot()).notes.find(n=>n.id==='b')!.midiPitch,60);
+});
+
+test('part layout form shares notes with the full score and commits its page and breaks in one revision', async t => {
+  const initial = createScoreDocument({ title: 'Duo', parts: [{ id: 'upper', name: 'Flute', clef: 'treble' }, { id: 'lower', name: 'Cello', clef: 'bass' }], measures: 2, meter: { beats: 4, beatType: 4 } });
+  initial.xml = initial.xml.replace('<part-list>', '<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling><page-layout><page-height>1400</page-height><page-width>1200</page-width></page-layout></defaults><part-list>');
+  const h = await harness(t, initial, undefined, { locale: 'zh-CN' });
+  await h.view.whenIdle();
+  const form = () => h.view.element.querySelector<HTMLFormElement>('.score-layout-properties')!;
+  const action = (label: string) => form().querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const field = (name: string) => form().querySelector<HTMLInputElement>(`[name="${name}"]`)!;
+  const layout = (id: string) => h.view.element.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!;
+  const [a, b] = ['upper', 'lower'].map(id => inspectScoreDocument(initial).notes.find(note => note.partId === id)!.id);
+  await h.clickNote(a!); await h.clickNote(b!, { ctrlKey: true });
+  h.control('New part layout…').click(); assert.equal(h.dom.window.document.activeElement, field('layout-name'));
+  assert.equal(h.control('New part layout…').textContent, '新建分谱…');
+  assert.equal(field('layout-paper').value, 'custom'); assert.equal(field('layout-staff-size').value, '8');
+  change(h, 'layout-name', 'Cello'); form().querySelector<HTMLInputElement>('[name=layout-part][value=upper]')!.click();
+  action('Apply').click(); await h.view.whenIdle();
+  const saved = h.editor.snapshot().layouts![0]!;
+  assert.deepEqual(saved.partIds, ['lower']); assert.equal(saved.page, undefined); assert.equal(h.view.layoutId, saved.id);
+  assert.deepEqual([...h.view.selection()], [b]); assert.equal(h.view.element.querySelector(`[data-note-id="${a}"]`), null);
+  h.control('Layout settings…').click(); change(h, 'layout-name', 'Wrong');
+  const stale = form(); layout('full-score').click(); stale.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  assert.equal(h.editor.snapshot().revision, 1); assert.equal(h.editor.snapshot().layouts![0]!.name, 'Cello');
+  layout(saved.id).click(); h.control('Layout settings…').click(); change(h, 'layout-name', 'Solo cello');
+  change(h, 'layout-paper', 'letter'); change(h, 'layout-orientation', 'landscape'); change(h, 'layout-left', '21');
+  field('layout-custom-breaks').click(); action('Add break').click(); change(h, 'break-measure', '2'); change(h, 'break-kind', 'page');
+  action('Apply').click(); await h.view.whenIdle();
+  const edited = h.editor.snapshot().layouts![0]!;
+  assert.equal(h.editor.snapshot().revision, 2); assert.equal(edited.name, 'Solo cello');
+  assert.equal(edited.page?.orientation, 'landscape'); assert.equal(edited.page?.margins.left, 21);
+  assert.deepEqual(edited.breaks, [{ partId: 'lower', measureIndex: 1, kind: 'page' }]);
+  h.control('Page view').click(); await h.view.whenIdle(); assert.equal(h.decoration().pageView, true);
+  h.control('Undo').click(); await h.view.whenIdle(); assert.deepEqual(h.editor.snapshot().layouts, [saved]);
+  await h.clickNote(b!); change(h, 'pitch', 'G');
+  h.view.element.querySelector<HTMLFormElement>('form.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await h.view.whenIdle(); layout('full-score').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === b)!.pitch?.step, 'G');
+  layout(saved.id).click(); h.control('Layout settings…').click();
+  change(h, 'layout-name', 'Cancelled'); field('layout-name').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(form(), null); assert.equal(h.editor.snapshot().layouts![0]!.name, 'Cello');
+  h.control('Layout settings…').click(); action('Delete layout').click(); await h.view.whenIdle(); assert.equal(h.view.layoutId, 'full-score');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.ok(layout(saved.id));
+});
+
+test('a source fetch and a detached layout form cannot replace the selected project layout', async t => {
+  const leaf = blankScore(), project = appendScoreSource(leaf, leaf), editor = await createScoreOwnerEditor(project);
+  const part = inspectScoreDocument(editor.documentView()).parts[1]!.id;
+  await editor.apply([{ type: 'set-layout', layout: { id: 'second', name: 'Second', partIds: [part] } }], 0);
+  const held = Promise.withResolvers<void>(), source = project.sources[0]!.id;
+  let writes = 0;
+  const h = await harness(t, leaf, undefined, { workspace: scoreWorkspaceState(editor), actions: {
+    async sourceView(id) { await held.promise; return scoreWorkspaceState(editor, id); },
+    async edit() { writes++; return scoreWorkspaceState(editor); }, async history() { return scoreWorkspaceState(editor); },
+  } });
+  const box = h.view.element, choose = (id: string) => box.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!.click();
+  const picker = box.querySelector<HTMLSelectElement>('[name=score-source]')!;
+  const chooseSource = () => { picker.value = source; picker.dispatchEvent(new h.dom.window.Event('change')); };
+  choose('second'); await h.view.whenIdle(); h.control('Layout settings…').click();
+  change(h, 'layout-name', 'Stale'); const old = box.querySelector<HTMLFormElement>('.score-layout-properties')!;
+  chooseSource(); assert.equal(h.view.sourceId, source); choose('second'); held.resolve(); await h.view.whenIdle();
+  old.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  assert.equal(writes, 0); assert.equal(h.view.sourceId, undefined);
+  const projectIds = inspectScoreDocument(editor.documentView()).notes.filter(note => note.partId === part).map(note => note.id);
+  assert.deepEqual([...box.querySelectorAll<HTMLElement>('[data-note-id]')].map(node => node.dataset.noteId), projectIds);
+  chooseSource(); await h.view.whenIdle();
+  assert.equal(h.control('Layout settings…').hidden, true);
+  assert.deepEqual([...box.querySelectorAll<HTMLElement>('[data-note-id]')].map(node => node.dataset.noteId), inspectScoreDocument(leaf).notes.map(note => note.id));
+});
+
+async function partLayoutFocusHarness(t: test.TestContext) {
+  const editor = await createScoreEditor(transformScore());
+  await editor.apply([{ type: 'add-part', partId: 'P2', name: 'Bass', clef: 'bass', referencePartId: 'P1' }], 0);
+  const layout = { id: 'solo', name: 'Piano', partIds: ['P1'], page: { ...DEFAULT_SCORE_PAGE, paper: 'letter' as const, orientation: 'landscape' as const } };
+  await editor.apply([{ type: 'set-layout', layout }, { type: 'set-layout', layout: { ...layout, id: 'rehearsal', name: 'Rehearsal' } }], 1);
+  const h = await harness(t, editor.snapshot(), editor);
+  const choose = (id: string) => h.view.element.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!.click();
+  choose('solo'); await h.view.whenIdle(); await h.clickNote('melody'); h.pushBeforeReply();
+  return { ...h, choose };
+}
+
+for (const command of ['Move…', 'Copy to…', 'Insert measures…'] as const) {
+  test(`a part layout restores keyboard focus to the edited target after ${command}`, async t => {
+    const h = await partLayoutFocusHarness(t);
+    h.control(command).click();
+    if (command === 'Insert measures…') {
+      h.control('Insert measures').click(); await h.view.whenIdle();
+      assert.deepEqual(h.reveals, [{ partId: 'P1', measureIndex: 0, staff: 1, voice: '1', offset: '0' }]);
+      assert.equal(h.dom.window.document.activeElement, h.view.element.querySelector('[data-canvas]'));
+      assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === 'melody')!.measureIndex, 1);
+    } else {
+      change(h, 'transform-measure', '2');
+      h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click(); await h.view.whenIdle();
+      const [id] = h.view.selection(), moved = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.id === id)!;
+      assert.equal(moved.measureIndex, 1); assert.equal(moved.partId, 'P1'); assert.equal(moved.id === 'melody', command === 'Move…');
+      assert.equal(h.dom.window.document.activeElement, h.view.element.querySelector(`[data-note-id="${id}"]`));
+    }
+    assert.equal(h.editor.snapshot().revision, 3); assert.equal(h.view.layoutId, 'solo');
+  });
+}
+
+for (const command of ['Copy to…', 'Insert measures…'] as const) {
+  test(`switching part layouts before the ${command} render finishes retires its focus request`, async t => {
+    const h = await partLayoutFocusHarness(t), render = Promise.withResolvers<void>();
+    h.control(command).click(); h.setRenderGate(render.promise);
+    if (command === 'Copy to…') {
+      change(h, 'transform-measure', '2'); h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!.click();
+    } else h.control('Insert measures').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.editor.snapshot().revision, 3);
+    h.choose('rehearsal'); assert.equal(h.view.layoutId, 'rehearsal');
+    render.resolve(); await h.view.whenIdle();
+    assert.equal(h.dom.window.document.activeElement, h.dom.window.document.body);
+    assert.deepEqual(h.reveals, []);
+  });
+}

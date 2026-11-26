@@ -1373,3 +1373,41 @@ test('two authored score mounts inspect and edit a project source through the pu
   await assert.rejects(a.getSourceView(right!.id, 0));
   a.dispose(); b.dispose();
 });
+
+test('SDK and component exports resolve explicit project layouts and keep the saved owner recoverable', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { importScoreDocument, createScoreDocument } = await import('../../../src/score/document.js');
+  const { appendScoreSource, importPortableScore, scoreOwnerView } = await import('../../../src/score/project.js');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const leaf = createScoreDocument({ title: 'Duo', parts: [{ id: 'P', name: 'Strings', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const project = appendScoreSource(leaf, leaf), part = inspectScoreDocument(scoreOwnerView(project)).parts[1]!.id;
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'layout_export', document: project, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
+  const root = ui.window.document.getElementById('first')!, source = { kind: 'score-draft' as const, draftId: draft.id };
+  const editor = sdk.ui.mountScoreEditor(root, { source }); await editor.ready();
+  await editor.edit([{ type: 'set-layout', layout: { id: 'solo', name: 'Solo', partIds: [part] } }], 0);
+  const files: string[] = [];
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string }) {
+    files.push(Buffer.from(value.base64, 'base64').toString('utf8'));
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
+  } } } } });
+  assert.equal(await editor.export('musicxml', 1, { layoutId: 'solo' }), 'saved');
+  const exported = importPortableScore(importScoreDocument(files[0]!));
+  assert.equal(exported.version, 1); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
+  assert.deepEqual(exported.layouts?.map(layout => layout.id), ['solo']);
+  await assert.rejects(editor.export('musicxml', 0, { layoutId: 'solo' }));
+  await assert.rejects(editor.export('musicxml', 1, { layoutId: 'missing' }));
+  await assert.rejects(editor.export('midi', 1, { layoutId: 'solo' }));
+  const pane = scoreDoc(editor.element);
+  pane.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  const file = [...pane.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('File'))!;
+  file.click(); pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
+  const menu = pane.querySelector('[role=menu][aria-label="Export score"]')!;
+  [...menu.querySelectorAll('button')].find(button => button.textContent === 'Full score · MusicXML')!.click();
+  await waitForCondition(() => files.length === 2);
+  const full = importPortableScore(importScoreDocument(files[1]!)); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
+  await editor.save(1); editor.dispose();
+  const reopened = sdk.ui.mountScoreEditor(root, { source }); const snapshot = await reopened.ready();
+  assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{ id: 'solo', name: 'Solo', partIds: [part] }]);
+  assert.equal(inspectScoreDocument(snapshot.workspace.document).parts.length, 2); reopened.dispose();
+});

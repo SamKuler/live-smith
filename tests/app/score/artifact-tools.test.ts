@@ -13,7 +13,7 @@ import { createScoreArtifactToolset, scoreArtifactTools, scoreArtifactView } fro
 import { createSessionArtifactToolset } from '../../../src/app/session/session-artifact-tools.js';
 import { createSessionToolRuntime } from '../../../src/app/tools/tool-runtime.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
-import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
@@ -480,4 +480,20 @@ test('layout edits publish an immutable version and model inspection reads its c
   const second=revised.artifacts![0]!.id;
   assert.deepEqual(JSON.parse((await h.inspect(second,'layouts')).content).layouts,[layout]);
   assert.deepEqual(JSON.parse((await h.inspect(first,'layouts')).content).layouts,[]);
+});
+
+test('model XML pages return the portable score for the requested layout', async t => {
+  const h = await setup(t), initial = createScoreDocument({ title: 'Duo', parts: [{ id: 'lead', name: 'Flute', clef: 'treble' }, { id: 'low', name: 'Bass', clef: 'bass' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const first = (await h.save({ label: 'Duo', xml: initial.xml })).artifacts![0]!.id;
+  const version = (await h.save({ revisionOf: first, expectedRevision: 0, edits: [{ type: 'set-layout', layout: { id: 'solo', name: 'Solo', partIds: ['lead'] } }] })).artifacts![0]!.id;
+  const { importPortableScore } = await import('../../../src/score/project.js');
+  let offset: number | undefined = 0, xml = '';
+  do {
+    const page = await h.inspect(version, 'xml', { layoutId: 'solo', limit: 127, offset });
+    assert.equal(page.failed, undefined, page.content); const data = JSON.parse(page.content); xml += data.xml; offset = data.nextOffset;
+  } while (offset !== undefined);
+  const restored = importPortableScore(importScoreDocument(xml)); assert.ok(restored.version !== 3);
+  assert.deepEqual(inspectScoreDocument(restored).parts.map(part => part.id), ['lead']); assert.equal(restored.layouts?.[0]?.id, 'solo');
+  assert.equal((await h.inspect(version, 'xml', { layoutId: 'missing' })).invalidArguments, true);
+  assert.equal((await h.inspect(version, 'xml', { layoutId: 'solo', sourceId: 'source' })).invalidArguments, true);
 });

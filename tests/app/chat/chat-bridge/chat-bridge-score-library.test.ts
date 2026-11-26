@@ -9,6 +9,11 @@ import { zipSync, strToU8 } from 'fflate';
 import { runAgentFlow } from '../../../../src/app/agent-flow.js';
 import { createSession, listSessions } from '../../../../src/storage/sessions.js';
 import { saveScoreArtifact } from '../../../../src/storage/score-artifacts.js';
+import { createScoreOwnerEditor } from '../../../../src/score/editor.js';
+import { importPortableScore, scoreLayoutView } from '../../../../src/score/project.js';
+import { isSessionArtifactDetail } from '../../../../src/ui/client/wire-contracts/artifacts.js';
+import { resolveScorePageGeometry } from '../../../../src/ui/client/notation/layout-rendering.js';
+import { parseMusicXml } from '../../../../src/score/xml.js';
 import { importScoreDocument } from '../../../../src/score/document.js';
 import { isMaterialLibraryResponse } from '../../../../src/ui/client/wire-contracts/material-library.js';
 import type { ChatDialogState } from '../../../../src/ui/chat-state.js';
@@ -30,10 +35,23 @@ test('the real chat bridge previews retained scores and exports independent orig
       const initial = await (await fetch(route('/state'))).json() as ChatDialogState;
       const sourceId = initial.activeSessionId!, sourceSession = (await listSessions(h.storage)).find(value => value.id === sourceId)!;
       const destination = await createSession(h.storage, { title: 'Destination', projectKey: sourceSession.projectKey, scope: sourceSession.scope });
-      const document = importScoreDocument(annotatedScore);
+      const authored = await createScoreOwnerEditor(importScoreDocument(annotatedScore));
+      await authored.apply([{type:'set-layout',layout:{id:'full-score',name:'Conductor',
+        page:{paper:'letter',orientation:'landscape',margins:{left:10,right:10,top:15,bottom:15},staffSize:8,systemDistance:13},
+        breaks:[{partId:'P1',measureIndex:1,kind:'page'}]}}],0);
+      const document = authored.snapshot();
+      function checkPreview(xml:string) {
+        const page = resolveScorePageGeometry(xml);
+        assert.ok(Math.abs(page.width-279.4)<.001 && Math.abs(page.height-215.9)<.001);
+        assert.equal(parseMusicXml(xml).getElementsByTagName('measure')[1]!.getElementsByTagName('print')[0]!.getAttribute('new-page'),'yes');
+        assert.equal(xml,scoreLayoutView(document).xml);
+      }
       const original = zipSync({ 'META-INF/container.xml': strToU8('<container><rootfiles><rootfile full-path="score.musicxml" media-type="application/vnd.recordare.musicxml+xml"/></rootfiles></container>'), 'score.musicxml': strToU8(annotatedScore) });
       const artifact = await saveScoreArtifact(h.storage, sourceId, { document, label: 'Theme', source: { kind: 'editor' },
         original: { name: '原谱.MXL', mediaType: 'application/vnd.recordare.musicxml', bytes: original } });
+      const detail = await (await fetch(route('/session-artifact'), {method:'POST',headers,body:JSON.stringify({sessionId:sourceId,artifact:{kind:'score',id:artifact.id}})})).json();
+      assert.ok(isSessionArtifactDetail(detail) && detail.artifact.score?.document);
+      checkPreview(detail.artifact.score.document.xml);
       const notifications = await openBridgeEvents(route('/events'));
       t.after(() => notifications.close());
       const saved = await (await post({ action: 'favorite', sessionId: sourceId, artifact: { kind: 'score', id: artifact.id } })).json();
@@ -59,7 +77,12 @@ test('the real chat bridge previews retained scores and exports independent orig
       assert.equal((await command('switch-score-chat', { kind: 'select_session', sessionId: destination.id })).status, 200);
       const inspected = await (await post({ action: 'inspect', sessionId: destination.id, id: favoriteId })).json();
       assert.ok(isMaterialLibraryResponse(inspected) && 'detail' in inspected && inspected.detail.score?.document);
-      assert.equal(inspected.detail.score.document.xml, document.xml);
+      checkPreview(inspected.detail.score.document.xml);
+      const archive = file('library',favoriteId,destination.id);
+      archive.pathname=archive.pathname.replace('score-original','score-musicxml');
+      const archived=await fetch(archive);
+      assert.equal(archived.status,200);
+      assert.deepEqual(importPortableScore(importScoreDocument(await archived.text())).layouts,document.layouts);
       assert.deepEqual(Object.keys(inspected.detail.score.document).sort(), ['format', 'revision', 'version', 'xml']);
       const used = await (await post({ action: 'use', sessionId: destination.id, id: favoriteId })).json();
       assert.ok(isMaterialLibraryResponse(used) && 'artifact' in used && used.artifact.kind === 'score');

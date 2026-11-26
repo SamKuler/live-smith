@@ -5,6 +5,7 @@ import type { Document, Element } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml } from './index.js';
 import { alignScoreBoundary, type MeasureSegment } from './measure-structure.js';
 import { measureTimeline } from './measure-timeline.js';
+import { barlineLocation, mergeNavigationBarline, navigationMarks, navigationSoundAttributes } from './part-navigation.js';
 import { assertRetainedGraceTime } from './delete-part-grace.js';
 import { globalControlsAt } from './global-controls.js';
 import { decimalText } from './rhythm-time.js';
@@ -158,8 +159,7 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     }
     const tempos = controls.filter(value => value.key === 'tempo');
     const originalSound = element.localName === 'sound' ? element : child(element, 'sound');
-    const globalSoundAttributes = ['dacapo', 'segno', 'dalsegno', 'coda', 'tocoda', 'forward-repeat', 'fine'];
-    const jump = !!originalSound && globalSoundAttributes.some(name => originalSound.hasAttribute(name));
+    const jump = !!originalSound && navigationSoundAttributes.some(name => originalSound.hasAttribute(name));
     const symbols = element.localName === 'direction' && childElements(element, 'direction-type').some(value => child(value, 'segno') || child(value, 'coda'));
     const unique = jump || symbols || (tempos.length > 0 && needed(element)) || tempos.some(value => ![...providers.get(controlKey(value))!].some(part => part !== partId));
     if (unique && !migrated.has(element)) {
@@ -176,10 +176,10 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
       }
       const sound = copy.localName === 'sound' ? copy : child(copy, 'sound');
       if (sound) {
-        for (const attribute of Array.from(sound.attributes)) if (!['tempo', 'time-only', 'id', 'divisions', ...globalSoundAttributes].includes(attribute.name)) sound.removeAttribute(attribute.name);
+        for (const attribute of Array.from(sound.attributes)) if (!['tempo', 'time-only', 'id', 'divisions', ...navigationSoundAttributes].includes(attribute.name)) sound.removeAttribute(attribute.name);
         for (const item of childElements(sound)) if (item.localName !== 'offset') sound.removeChild(item);
         const metronomeTiming = copy.localName === 'direction' && childElements(copy, 'direction-type').some(type => child(type, 'metronome')) && (child(sound, 'offset') || sound.hasAttribute('time-only'));
-        if (!sound.hasAttribute('tempo') && !globalSoundAttributes.some(name => sound.hasAttribute(name)) && !metronomeTiming) sound.parentNode!.removeChild(sound);
+        if (!sound.hasAttribute('tempo') && !navigationSoundAttributes.some(name => sound.hasAttribute(name)) && !metronomeTiming) sound.parentNode!.removeChild(sound);
       }
       if (copy.localName === 'direction' && !childElements(copy, 'direction-type').length) {
         const soundOnly = child(copy, 'sound') ?? fail(uiMessage('The tempo in part {part}, measure {measure} cannot be migrated.', { part: partId, measure: measure.measureIndex + 1 }));
@@ -194,41 +194,16 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
       place(targetId, measure.measureIndex, entry.before, entry.divisions, copy);
     }
     if (element.localName === 'barline') {
-      const marks = childElements(element).filter(value => ['segno', 'coda', 'repeat', 'ending'].includes(value.localName!));
-      if (!marks.length && !element.hasAttribute('segno') && !element.hasAttribute('coda')) continue;
-      const location = element.getAttribute('location') ?? 'right';
-      const destinationIndex=destinationAt(targetId,measure.measureIndex,location==='right'?measure.span:entry.before,location==='right'?'end':'start').measure;
-      const destination=destinationIndex.element;
-      let barline = destinationIndex.entries.find(value => value.node.nodeType === 1 && (value.node as Element).localName === 'barline' && ((value.node as Element).getAttribute('location') ?? 'right') === location && (location !== 'middle' || value.before.equals(entry.before)))?.node as Element | undefined;
-      if (!barline) {
-        barline = element.cloneNode(false) as Element;
-        if (location === 'left') destination.insertBefore(barline, destination.firstChild);
-        else if (location === 'middle') place(targetId, measure.measureIndex, entry.before, entry.divisions, barline);
-        else destination.appendChild(barline);
-      } else {
-        for (const name of ['segno', 'coda', 'divisions']) if (element.hasAttribute(name)) {
-          if (barline.hasAttribute(name) && barline.getAttribute(name) !== element.getAttribute(name)) fail(uiMessage('The repeat in part {part}, measure {measure} conflicts with the destination.', { part: partId, measure: measure.measureIndex + 1 }));
-          barline.setAttribute(name, element.getAttribute(name)!);
-        }
-        const id = element.getAttribute('id');
-        if (id && incoming.has(id)) {
-          if (barline.hasAttribute('id') && barline.getAttribute('id') !== id) fail(uiMessage('The repeat in part {part}, measure {measure} conflicts with the destination.', { part: partId, measure: measure.measureIndex + 1 }));
-          barline.setAttribute('id', id);
-        }
-      }
-      const sameMark = (left: Element, right: Element) => {
-        if (left.localName === 'repeat') return left.getAttribute('direction') === right.getAttribute('direction') && (left.getAttribute('times') ?? '2') === (right.getAttribute('times') ?? '2') && left.getAttribute('after-jump') === right.getAttribute('after-jump');
-        if (left.localName === 'ending') return left.getAttribute('type') === right.getAttribute('type') && (left.getAttribute('number') ?? '').split(',').map(value => value.trim()).join(',') === (right.getAttribute('number') ?? '').split(',').map(value => value.trim()).join(',');
-        return left.toString() === right.toString();
-      };
-      const order = ['bar-style', 'footnote', 'level', 'wavy-line', 'segno', 'coda', 'fermata', 'ending', 'repeat'];
-      for (const mark of marks) {
-        const existing = child(barline, mark.localName!);
-        if (existing && sameMark(existing, mark) && !needed(mark)) continue;
-        if (existing) fail(uiMessage('The repeat in part {part}, measure {measure} conflicts with the destination.', { part: partId, measure: measure.measureIndex + 1 }));
-        const before = childElements(barline).find(value => order.indexOf(value.localName!) > order.indexOf(mark.localName!));
-        barline.insertBefore(mark.cloneNode(true), before ?? null);
-      }
+      if (!navigationMarks(element).length && !element.hasAttribute('segno') && !element.hasAttribute('coda')) continue;
+      const location = barlineLocation(element);
+      const dest = destinationAt(targetId,measure.measureIndex,location === 'right' ? measure.span : entry.before,location === 'right' ? 'end' : 'start');
+      const existing = dest.measure.entries.filter(value => value.node.nodeType === 1 && (value.node as Element).localName === 'barline' &&
+        barlineLocation(value.node as Element) === location && (location !== 'middle' || value.before.equals(dest.offset))).map(value => value.node as Element);
+      mergeNavigationBarline(element,existing,bar => {
+        if (location === 'left') dest.measure.element.insertBefore(bar,dest.measure.element.firstChild);
+        else if (location === 'middle') place(targetId,measure.measureIndex,entry.before,entry.divisions,bar);
+        else dest.measure.element.appendChild(bar);
+      },measure,incoming);
     }
   }
   for (const group of groupBoundaries) if (group.members.length === 1 && group.members[0] === partId) { list.removeChild(group.start); list.removeChild(group.stop); }

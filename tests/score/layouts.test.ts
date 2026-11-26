@@ -4,7 +4,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
 import { exportScoreOwnerXml, importPortableScore, scoreLayoutView, scoreOwnerView } from '../../src/score/project.js';
 import type { ScoreLayout } from '../../src/score/types.js';
-import { parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
+import { appendElement, childElements, parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
 const leaf = () => createScoreDocument({title:'Duo', parts:[{id:'A',name:'Violin',clef:'treble'},{id:'B',name:'Cello',clef:'bass'}], measures:3, meter:{beats:4,beatType:4}});
 const parts = (xml:string) => inspectScoreDocument({xml}).parts.map(part=>part.id);
@@ -272,4 +272,142 @@ test('the visible metronome owns the printed beat while a hidden implicit tempo 
   const index=indexScoreView({xml:part});
   assert.deepEqual(index.view.annotations.flatMap(mark=>mark.kind==='tempo'?[[mark.id,mark.at]]:[]),[['markB','1']]);
   assert.deepEqual(index.measures.flatMap(bar=>bar.entries.flatMap(entry=>globalControlsAt(bar,entry,false))).map(control=>control.at.toFraction()).sort(),['0','1']);
+});
+
+const lowerLayout = {id:'lower',name:'Lower',partIds:['B']};
+function independentParts(upper:string[],lower:string[],other?:string[]) {
+  const parts = [['A',upper],['B',lower],...(other ? [['C',other] as const] : [])] as const;
+  const measures = (bars:readonly string[]) => bars.map((body,i) =>
+    '<measure implicit="yes" number="'+(i+1)+'">'+(!i?'<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>':'')+body+'</measure>').join('');
+  return importScoreDocument('<score-partwise><part-list>'+parts.map(([id])=>'<score-part id="'+id+'"><part-name>'+id+'</part-name></score-part>').join('')+'</part-list>'+
+    parts.map(([id,bars])=>'<part id="'+id+'">'+measures(bars)+'</part>').join('')+'</score-partwise>');
+}
+const silence = (length:number) => '<forward><duration>'+length+'</duration></forward>';
+const lowerNote = (index:number,length=1) => '<note id="lower-'+index+'"><pitch><step>D</step><octave>4</octave></pitch><duration>'+length+'</duration></note>';
+async function lowerPerformance(xml:string) {
+  const {exportScoreMidi}=await import('../../src/score/midi-export.js');
+  const {parseMidiPerformance,performanceNotes}=await import('../../src/score/midi-performance.js');
+  const state=parseMidiPerformance(await exportScoreMidi(importPortableScore(importScoreDocument(xml))));
+  return performanceNotes(state).filter(n=>n.pitch===62).map(n=>[n.startTick/state.ticksPerQuarterNote,n.endTick/state.ticksPerQuarterNote]);
+}
+test('standalone part XML retains repeat visits, alternate endings and visible navigation identities',async()=>{
+  const forward='<barline location="left"><repeat direction="forward"/></barline>';
+  const end=(pass:number,side:string,repeat='')=>'<barline location="'+side+'"><ending number="'+pass+'" type="'+(side==='left'?'start':'stop')+'"/>'+repeat+'</barline>';
+  const back='<repeat direction="backward"/>';
+  const source=independentParts([forward+silence(4),end(1,'left')+silence(4)+end(1,'right',back),end(2,'left')+silence(4)+end(2,'right')],
+    [forward.replace('<repeat','<repeat id="retained"')+lowerNote(0,4),lowerNote(1,4),lowerNote(2,4)]);
+  const editor=await createScoreOwnerEditor(source);
+  await editor.apply([set(lowerLayout)],0);
+  const owner=editor.snapshot(), complete=await lowerPerformance(exportScoreOwnerXml(owner));
+  assert.deepEqual(complete,[[0,4],[4,8],[8,12],[12,16]]);
+  const part=exportScoreOwnerXml(owner,lowerLayout.id), xml=parseMusicXml(part);
+  assert.deepEqual(await lowerPerformance(part),complete);
+  assert.equal(xml.getElementsByTagName('repeat').length,2);
+  assert.equal(xml.getElementsByTagName('ending').length,4);
+  assert.ok(xml.getElementById('retained'));
+});
+test('a projected part carries hidden D.S. and Fine at their original measure boundaries',async()=>{
+  const segno='<direction><direction-type><segno/></direction-type><sound segno="A"/></direction>';
+  const fine='<sound fine="yes"/>';
+  const ds='<direction><direction-type><words>D.S.</words></direction-type><sound dalsegno="A"/></direction>';
+  const source=independentParts([segno+silence(2),silence(2)+fine,silence(2)+ds],
+    [segno+lowerNote(0,2),lowerNote(1,2),lowerNote(2,2)]);
+  const editor=await createScoreOwnerEditor(source); await editor.apply([set(lowerLayout)],0);
+  const part=exportScoreOwnerXml(editor.snapshot(),lowerLayout.id);
+  const complete=await lowerPerformance(exportScoreOwnerXml(editor.snapshot()));
+  assert.deepEqual(complete,[[0,2],[2,4],[4,6],[6,8],[8,10]]);
+  assert.deepEqual(await lowerPerformance(part),complete);
+  assert.equal(Array.from(parseMusicXml(part).getElementsByTagName('sound')).filter(s=>s.hasAttribute('segno')).length,1);
+});
+test('projected implicit measures retain full-score beats and canonical authored edit positions',async()=>{
+  const source=independentParts([silence(4),silence(5),silence(3)],[lowerNote(0,3),lowerNote(1,2),lowerNote(2,1)]);
+  const editor=await createScoreOwnerEditor(source); await editor.apply([set(lowerLayout)],0);
+  const owner=editor.snapshot(), full=await lowerPerformance(exportScoreOwnerXml(owner)), xml=exportScoreOwnerXml(owner,lowerLayout.id);
+  assert.deepEqual(full,[[0,3],[4,6],[9,10]]);
+  assert.deepEqual(await lowerPerformance(xml),full);
+  assert.deepEqual(inspectScoreDocument({xml}).notes.map(n=>[n.id,n.measureIndex,n.duration]),[['lower-0',0,'3'],['lower-1',1,'2'],['lower-2',2,'1']]);
+  assert.equal(scoreOwnerView(owner).xml,source.xml);
+});
+test('a hidden page break supersedes a coincident system break while each print retains its other settings',async()=>{
+  const source=independentParts([silence(4),'<print new-page="yes"/>'+silence(4)],[lowerNote(0,4),lowerNote(1,4)],
+    [silence(4),'<print new-system="yes" page-number="iv"><measure-numbering>measure</measure-numbering></print>'+silence(4)]);
+  const layout={...lowerLayout,partIds:['B','C']};
+  const editor=await createScoreOwnerEditor(source); await editor.apply([set(layout)],0);
+  const prints=Array.from(parseMusicXml(exportScoreOwnerXml(editor.snapshot(),layout.id)).getElementsByTagName('print'));
+  assert.equal(prints.filter(p=>p.getAttribute('new-page')==='yes').length,1);
+  assert.equal(prints.filter(p=>p.getAttribute('new-system')==='yes').length,0);
+  assert.equal(prints.find(p=>p.getAttribute('page-number')==='iv')?.getElementsByTagName('measure-numbering')[0]?.textContent,'measure');
+});
+
+test('hidden repeats use matching independent barlines and reject a missing written boundary with its beat',async()=>{
+  const f='<barline location="left"><repeat direction="forward"/></barline>', r='<barline><repeat direction="backward"/></barline>';
+  async function editorFor(split:boolean) {
+    const source=independentParts([f+silence(2)+r,silence(2)],[lowerNote(0,split?2:4),...(split?[lowerNote(1,2)]:[])]);
+    const xml=source.xml.replaceAll('implicit="yes" number="2"','non-controlling="yes" implicit="yes" number="2"');
+    const editor=await createScoreOwnerEditor(importScoreDocument(xml)); await editor.apply([set(lowerLayout)],0);
+    return editor;
+  }
+  const aligned=await editorFor(true), full=await lowerPerformance(exportScoreOwnerXml(aligned.snapshot()));
+  assert.deepEqual(full,[[0,2],[2,4],[4,6]]);
+  assert.deepEqual(await lowerPerformance(exportScoreOwnerXml(aligned.snapshot(),lowerLayout.id)),full);
+  const unaligned=await editorFor(false), prior=unaligned.snapshot();
+  assert.throws(()=>exportScoreOwnerXml(prior,lowerLayout.id), /part A.*measure 1.*beat 2/i);
+  assert.deepEqual(unaligned.snapshot(),prior);
+  assert.equal(unaligned.canUndo,true);
+});
+
+test('a retained part keeps distinct middle barline symbols at their shared beat',async()=>{
+  const marker='<barline location="middle" segno="S"><segno/></barline>';
+  const source=independentParts([silence(1)+marker+silence(3)],[lowerNote(0,2)+'<barline location="middle"><bar-style>dotted</bar-style></barline>'+silence(2)]);
+  const editor=await createScoreOwnerEditor(source); await editor.apply([set(lowerLayout)],0);
+  const xml=exportScoreOwnerXml(editor.snapshot(),lowerLayout.id);
+  const {indexScoreView}=await import('../../src/score/document.js');
+  const bars=indexScoreView({xml}).measures[0]!.entries.flatMap(entry=>entry.node.localName==='barline'?[[entry.before.toFraction(),entry.node.textContent]]:[]);
+  assert.deepEqual(bars.sort(),[['1',''],['2','dotted']]);
+  assert.deepEqual(await lowerPerformance(xml),await lowerPerformance(exportScoreOwnerXml(editor.snapshot())));
+});
+
+test('the order of a hidden Fine and a retained Coda determines the last played measure',async()=>{
+  const fine='<sound fine="yes" time-only="1"/>', coda='<sound coda="Z"/>';
+  for(const order of [fine+coda,coda+fine]) {
+    const source=independentParts([silence(1)+'<sound tocoda="Z" time-only="1"/>',silence(1),order+silence(1)],
+      [lowerNote(0),lowerNote(1),coda+lowerNote(2)]);
+    const editor=await createScoreOwnerEditor(source); await editor.apply([set(lowerLayout)],0);
+    const owner=editor.snapshot(), complete=await lowerPerformance(exportScoreOwnerXml(owner));
+    assert.deepEqual(complete,order===fine+coda ? [[0,1],[1,2]] : [[0,1]]);
+    assert.deepEqual(await lowerPerformance(exportScoreOwnerXml(owner,lowerLayout.id)),complete);
+  }
+});
+
+test('part projection preserves navigation order across consecutive zero-time measures',async()=>{
+  const {exportScoreMidi}=await import('../../src/score/midi-export.js');
+  const {parseMidi}=await import('midi-file');
+  async function pedals(xml:string) {
+    const midi=parseMidi(await exportScoreMidi(importPortableScore(importScoreDocument(xml))));
+    return midi.tracks.flatMap(track=>{
+      let tick=0;
+      return track.flatMap(event=>{
+        tick+=event.deltaTime;
+        return event.type==='controller' && event.controllerType===64 ? [[tick/midi.header.ticksPerBeat!,event.value]] : [];
+      });
+    });
+  }
+  for (const fineIndex of [1,2,3]) {
+    const upper=[silence(1),'','',silence(1)];
+    upper[fineIndex]='<sound fine="yes"/>'+upper[fineIndex];
+    const xml=parseMusicXml(independentParts(upper,[lowerNote(0),'<sound damper-pedal="yes"/>','','<sound damper-pedal="no"/>'+lowerNote(3)]).xml);
+    for (const time of Array.from(xml.getElementsByTagName('time'))) {
+      for (const field of childElements(time)) time.removeChild(field);
+      appendElement(time,'senza-misura');
+    }
+    const source=importScoreDocument(serializeMusicXml(xml));
+    assert.deepEqual(inspectScoreDocument(source).parts[0]!.measures.map(measure=>measure.duration),['1','0','0','1']);
+    const editor=await createScoreOwnerEditor(source); await editor.apply([set(lowerLayout)],0);
+    const owner=editor.snapshot(),part=exportScoreOwnerXml(owner,lowerLayout.id);
+    const measures=Array.from(parseMusicXml(part).getElementsByTagName('measure'));
+    assert.equal(measures.findIndex(measure=>Array.from(measure.getElementsByTagName('sound')).some(sound=>sound.hasAttribute('fine'))),fineIndex);
+    const expected=await pedals(exportScoreOwnerXml(owner));
+    if (fineIndex===2) assert.deepEqual(expected,[[1,127]]);
+    assert.deepEqual(await pedals(part),expected,'Fine measure '+(fineIndex+1));
+  }
 });
