@@ -8,7 +8,8 @@ import AdmZip from 'adm-zip';
 import { importScoreDocument } from './document.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 
-export const MAX_SCORE_FILE_BYTES = 32 * 1024 * 1024;
+import { MAX_SCORE_FILE_BYTES } from './export-contracts.js';
+export { MAX_SCORE_FILE_BYTES } from './export-contracts.js';
 const MAX_CONTAINER_BYTES = 256 * 1024;
 const MAX_ARCHIVE_ENTRIES = 4_096;
 const CONTAINER_PATH = 'META-INF/container.xml';

@@ -4,13 +4,13 @@ import {adoptProjectTiming} from './midi-export-mixed.js';
 import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
-import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField } from './layout-xml.js';
+import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
 import type {ScoreLayout,ScoreProjectTiming} from './types.js';
 import {navigationMarker} from './symbol-read.js';
 import { isScoreSymbolElement } from './symbol-identity.js';
 import { Buffer } from 'node:buffer';
 import { gzipSync, gunzipSync } from 'node:zlib';
-import { MAX_SCORE_FILE_BYTES } from './files.js';
+import { assertScoreXmlExportSize } from './export-contracts.js';
 import type { Element } from '@xmldom/xmldom';
 import { rational } from './rhythm-time.js';
 import { clipNumberFraction } from './clip-time.js';
@@ -26,7 +26,7 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from './
 import { scorePerformanceView } from './performance-groups.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2, type ScoreDocumentView, type ScoreEdit } from './types.js';
-import { child, childElements, isDeclarationElement, parseMusicXml, SCORE_PROJECT_FIELD, serializeMusicXml } from './xml.js';
+import { child, childElements, isDeclarationElement, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, serializeMusicXml } from './xml.js';
 
 export interface ScoreProjectSource {
   id: string;
@@ -224,30 +224,43 @@ export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView
 
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
-/** Part exports are stand-alone notation. The full project carries its sources once. */
+function portableData(value: ScoreOwnerDocument): string {
+  const json = Buffer.from(JSON.stringify(value));
+  if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
+  return 'gzip-base64:' + gzipSync(json).toString('base64');
+}
+function readPortableData(raw: string): unknown {
+  const json = raw.startsWith('gzip-base64:') ? gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length), 'base64'), { maxOutputLength: maxUnpackedProjectBytes }).toString('utf8') : raw;
+  return JSON.parse(json);
+}
+
+/** Part exports are stand-alone notation. Full exports retain their performance sources. */
 export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string): string {
   const view=scoreLayoutView(owner,layoutId), full=view.layout.id===FULL_SCORE_LAYOUT_ID;
-  if (owner.version!==3 && !owner.layouts?.length) return view.xml;
+  const performance = owner.version !== 3 && full && (owner.version === 2 || owner.midi || owner.clipSource) ? scorePerformanceView(owner) : undefined;
+  if (owner.version!==3 && !owner.layouts?.length && !performance) {
+    assertScoreXmlExportSize(Buffer.byteLength(view.xml));
+    return view.xml;
+  }
   const document = parseMusicXml(view.xml,true), root = document.documentElement!;
   if (owner.version===3 && full) {
     const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
-    const json = Buffer.from(JSON.stringify(portable));
-    if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
-    writeScoreField(root,SCORE_PROJECT_FIELD,'gzip-base64:' + gzipSync(json).toString('base64'));
-  } else {
+    writeScoreField(root, SCORE_PROJECT_FIELD, portableData(portable));
+  } else if (owner.layouts?.length || !full) {
     const layouts=full ? owner.layouts : [view.layout];
     const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
     writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {})}));
   }
+  if (performance) writeScoreField(root, SCORE_PERFORMANCE_FIELD, portableData(performance));
   const xml = serializeMusicXml(document);
-  if (Buffer.byteLength(xml) > MAX_SCORE_FILE_BYTES) throw new ScoreError('unsupported-musicxml', 'The portable MusicXML file exceeds the 32 MiB import limit.');
+  assertScoreXmlExportSize(Buffer.byteLength(xml));
   return xml;
 }
 
 export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
   const root = parseMusicXml(leaf.xml,true).documentElement!;
-  const layoutFields=takeScoreFields(root,LAYOUT_FIELD), fields=takeScoreFields(root,SCORE_PROJECT_FIELD);
-  if (!layoutFields.length && !fields.length) return leaf;
+  const layoutFields=takeScoreFields(root,LAYOUT_FIELD), fields=takeScoreFields(root,SCORE_PROJECT_FIELD), performanceFields=takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
+  if (!layoutFields.length && !fields.length && !performanceFields.length) return leaf;
   const standard = serializeMusicXml(root.ownerDocument!), visible = importScoreDocument(standard);
   if (layoutFields.length===1) {
     try {
@@ -272,13 +285,21 @@ export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
       if (layouts.length) visible.layouts=layouts;
     } catch { /* External notation stays readable when application metadata is damaged. */ }
   }
+  if (performanceFields.length) {
+    if (performanceFields.length !== 1 || fields.length) return visible;
+    try {
+      const source = snapshotScoreDocument(readPortableData(performanceFields[0]!));
+      if (source.version === 2 && notationTree(standard).isEqualNode(notationTree(layoutXml(source.xml, namedScoreLayout(source.layouts)))))
+        return { ...source, revision: 0 };
+    } catch { /* The visible notation remains usable when performance metadata is invalid. */ }
+    return visible;
+  }
   if (fields.length !== 1) return visible;
   const raw=fields[0]!;
   let project: ScoreProjectV3;
   const missingMarkerIds = new Map<string,Set<string>>();
   try {
-    const data = raw.startsWith('gzip-base64:') ? gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length), 'base64'), { maxOutputLength: maxUnpackedProjectBytes }).toString('utf8') : raw;
-    const decoded:unknown = JSON.parse(data), admitted = snapshotScoreOwner(decoded);
+    const decoded = readPortableData(raw), admitted = snapshotScoreOwner(decoded);
     if (admitted.version !== 3) return visible;
     for (const [i,source] of admitted.sources.entries()) {
       // Snapshot admission has validated the original source shape. Keep evidence of absent IDs before normalization.
@@ -356,5 +377,6 @@ function notationTree(xml: string): Element {
       if (node.nodeType === 3 && !node.nodeValue?.trim()) parent.removeChild(node);
     }
   }
+  pruneEmptyScoreMetadata(root);
   return root;
 }

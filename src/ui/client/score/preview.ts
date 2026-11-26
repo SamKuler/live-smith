@@ -3,7 +3,8 @@ import { createScoreCanvas } from './canvas.js';
 import { createMusicXmlScoreFile } from '../notation/export.js';
 import { createScoreExportMenu, notationExportFormats, originalChoices, isOriginalChoice, originalChoiceId, originalChoiceLabel, type OriginalChoice } from '../notation/export-menu.js';
 import { saveScoreFile } from '../notation/save-file.js';
-import type { ScoreFile } from '../../../score/export-contracts.js';
+import { scoreFileName, type ScoreFile } from '../../../score/export-contracts.js';
+import { compressMusicXml } from '../../../score/mxl-export.js';
 
 /** Saved versions use the editor's engraving surface with portable document exports. */
 export function createSavedScorePreview(document: ScoreDocumentView, title: string, readOriginal?: (signal: AbortSignal, fileId?: string) => Promise<ScoreFile>, files?: import('../../../storage/score-drafts.js').ScoreOriginalFile[], portable?: (signal: AbortSignal) => Promise<ScoreFile>) {
@@ -22,7 +23,12 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
     if (disposed || exporting) return;
     const controller = new window.AbortController(); exporting = controller; menu.update(true); status.hidden = true;
     try {
-      const file = isOriginalChoice(format) ? await readOriginal!(controller.signal, originalChoiceId(format)) : format === 'musicxml' && portable ? await portable(controller.signal) : await createMusicXmlScoreFile(current.xml, format, name, controller.signal);
+      let file: ScoreFile;
+      if (isOriginalChoice(format)) file = await readOriginal!(controller.signal, originalChoiceId(format));
+      else if ((format === 'musicxml' || format === 'mxl') && portable) {
+        file = await portable(controller.signal);
+        if (format === 'mxl') file = { name: scoreFileName(name, format), format, bytes: compressMusicXml(file.bytes) };
+      } else file = await createMusicXmlScoreFile(current.xml, format, name, controller.signal);
       if (!disposed && !controller.signal.aborted) await saveScoreFile(file);
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
     finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(false); }

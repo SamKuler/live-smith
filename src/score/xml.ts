@@ -82,6 +82,7 @@ export function isDeclarationElement(node: Element): boolean {
 }
 
 export const SCORE_PROJECT_FIELD = 'Live Smith score project v3';
+export const SCORE_PERFORMANCE_FIELD = 'Live Smith score performance v2';
 export function scoreProjectFields(root: Element) {
   const identification=child(root,'identification'), miscellaneous=identification&&child(identification,'miscellaneous');
   return miscellaneous ? childElements(miscellaneous,'miscellaneous-field').filter(field=>field.getAttribute('name')===SCORE_PROJECT_FIELD) : [];

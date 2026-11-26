@@ -1,6 +1,14 @@
 import { uiMessage, UiMessageError } from '../i18n/ui-message.js';
+import { ScoreError } from './types.js';
 
-export type ScoreFileFormat = 'midi' | 'musicxml' | 'mxl' | 'pdf' | 'svg';
+export const MAX_SCORE_FILE_BYTES = 32 * 1024 * 1024;
+export function assertScoreXmlExportSize(byteLength: number): void {
+  if (byteLength > MAX_SCORE_FILE_BYTES) throw new ScoreError('unsupported-musicxml', 'The portable MusicXML file exceeds the 32 MiB import limit.');
+}
+
+export const notationExportFormats = ['pdf', 'svg', 'musicxml', 'mxl'] as const;
+export type ScoreNotationFormat = typeof notationExportFormats[number];
+export type ScoreFileFormat = 'midi' | ScoreNotationFormat;
 export interface ScoreFile { name: string; format: ScoreFileFormat; bytes: Uint8Array }
 export const scoreMediaTypes = { pdf: 'application/pdf', svg: 'image/svg+xml', musicxml: 'application/vnd.recordare.musicxml+xml', mxl: 'application/vnd.recordare.musicxml', midi: 'audio/midi' } as const;
 export const isScoreFileFormat = (value: unknown): value is ScoreFileFormat => typeof value === 'string' && Object.hasOwn(scoreMediaTypes, value);

@@ -329,7 +329,7 @@ async function exportScore(choice: EditorExportChoice | OriginalChoice) {
     if (!target) {
       const fileId = originalChoiceId(choice);
       file = await readOriginalScoreFile(`/original/${encodeURIComponent(current.draft.id)}${fileId ? '/' + encodeURIComponent(fileId) : ''}?token=${encodeURIComponent(configuration.token)}`, controller.signal);
-    } else if (target.format === 'midi' || target.format === 'musicxml') {
+    } else if (target.format === 'midi' || target.format === 'musicxml' || target.format === 'mxl') {
       const { format } = target;
       const response = await window.fetch(`/export/${format}?token=${encodeURIComponent(configuration.token)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },

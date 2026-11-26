@@ -9,6 +9,8 @@ import type { MaterialLibraryRequest } from '../../../src/app/session/material-l
 import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from '../../../src/score/document.js';
 import type { MaterialSummary } from '../../../src/storage/material-library.js';
 import type { ScoreArtifactSummary } from '../../../src/storage/score-artifacts.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { appendScoreSource, exportScoreOwnerXml, importPortableScore } from '../../../src/score/project.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { commandCalls, createDialogHarness, stateFixture, waitForCondition } from '../support/chat-dialog.test-harness.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
@@ -368,5 +370,33 @@ test('MusicXML download shows the localized size diagnostic in the saved-score p
     [...h.document.querySelectorAll<HTMLButtonElement>('.artifact-score-preview .score-export-menu button')].find(button => button.textContent === 'MusicXML')!.click();
     await waitForCondition(() => h.document.querySelector('.artifact-score-preview [role=alert]')?.textContent === '导出的 MusicXML 超过了 32 MiB 的导入上限。', 'Expected the specific localized portable export diagnostic');
     assert.equal(s.files.length, 0);
+  } finally { s.release(); h.close(); }
+});
+
+
+for (const library of [false, true]) test(`MXL ${library ? 'Library' : 'artifact'} export packages the portable owner instead of its display-only preview`, async () => {
+  const s = await setup('en'), { h } = s, project = appendScoreSource(document, document);
+  const xml = exportScoreOwnerXml(project), requests: string[] = [];
+  try {
+    const fetch = h.window.fetch;
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+      const url = new URL(String(target));
+      if (!url.pathname.startsWith('/score-musicxml/')) return fetch(target, init);
+      requests.push(url.pathname);
+      const bytes = Uint8Array.from(Buffer.from(xml));
+      return { ok: true, headers: new Headers({ 'X-Score-Filename': 'Portable.musicxml', 'X-Score-Format': 'musicxml' }), arrayBuffer: async () => bytes.buffer };
+    } });
+    s.open(); await s.waitButton('Open score editor');
+    if (library) { s.click('Material Library'); await s.waitButton('Edit in this chat'); }
+    await waitForPreview(h);
+    h.document.querySelector<HTMLButtonElement>('.artifact-score-preview .score-export > button')!.click();
+    [...h.document.querySelectorAll<HTMLButtonElement>('.artifact-score-preview .score-export-menu button')].find(button => button.textContent === 'MXL')!.click();
+    await waitForCondition(() => s.files.length === 1, 'Expected a compressed score save request');
+    assert.equal(requests.length, 1); assert.ok(requests[0]!.includes(library ? '/library/' : '/artifact/'));
+    const file = s.files[0]!; assert.equal(file.format, 'mxl'); assert.ok(file.name.endsWith('.mxl'));
+    const reopened = importPortableScore(importScoreFile(Buffer.from(file.base64, 'base64'), file.name));
+    assert.equal(reopened.version, 3); assert.deepEqual(reopened, importPortableScore(importScoreDocument(xml)));
+    (h.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
+    assert.deepEqual(h.errors, []);
   } finally { s.release(); h.close(); }
 });

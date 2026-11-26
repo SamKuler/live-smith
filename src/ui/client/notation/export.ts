@@ -13,9 +13,10 @@ import { DEFAULT_SCORE_PAGE, scorePageDimensions } from '../../../score/layouts.
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from './layout-rendering.js';
 import { preparePdfText } from './pdf-text.js';
 import { preparePdfPaint } from './pdf-paint.js';
-import { scoreFileName, type ScoreFile } from '../../../score/export-contracts.js';
+import { assertScoreXmlExportSize, scoreFileName, type ScoreFile, type ScoreNotationFormat } from '../../../score/export-contracts.js';
+import { compressMusicXml } from '../../../score/mxl-export.js';
 
-export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: 'pdf' | 'svg' | 'musicxml' }
+export interface ScoreExportOptions { view: ScoreView; grid: StaffScoreGrid; format: ScoreNotationFormat }
 export const isScoreView = (view: string): view is ScoreView => view === 'staff' || view === 'guitar-tab';
 const nextTask = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 
@@ -41,7 +42,11 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
     throwIfAborted(signal);
     const xml = await source();
     let bytes: Uint8Array;
-    if (format === 'musicxml') bytes = new TextEncoder().encode(xml);
+    if (format === 'musicxml' || format === 'mxl') {
+      const sourceBytes = new TextEncoder().encode(xml);
+      if (format === 'mxl') bytes = compressMusicXml(sourceBytes);
+      else { assertScoreXmlExportSize(sourceBytes.byteLength); bytes = sourceBytes; }
+    }
     else {
       const library = await import('opensheetmusicdisplay');
       const { OpenSheetMusicDisplay } = library;

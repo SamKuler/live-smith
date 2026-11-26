@@ -1,6 +1,6 @@
 import { createMusicXmlScoreFile } from './notation/export.js';
 import { saveScoreFile } from './notation/save-file.js';
-import { scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
+import { isScoreFileFormat, scoreFileName, type ScoreFile } from '../../score/export-contracts.js';
 import type { ToolScoreFormat, ToolScoreSaveResult, ToolScoreState } from '../../tools/score-contract.js';
 import { throwIfAborted } from '../../runtime/cancellation.js';
 
@@ -11,7 +11,7 @@ export function isToolEditorExportRequest(value: unknown): value is ToolEditorEx
   const scoped = Object.hasOwn(p, 'layoutId');
   if (scoped && (p.format === 'midi' || typeof p.layoutId !== 'string' || !p.layoutId)) return false;
   return Object.keys(p).sort().join(',') === (scoped ? 'draftId,editorId,expectedRevision,format,layoutId' : 'draftId,editorId,expectedRevision,format') && typeof p.editorId === 'string' && typeof p.draftId === 'string'
-    && Number.isSafeInteger(p.expectedRevision) && (p.expectedRevision as number) >= 0 && ['musicxml', 'midi', 'pdf', 'svg'].includes(String(p.format));
+    && Number.isSafeInteger(p.expectedRevision) && (p.expectedRevision as number) >= 0 && isScoreFileFormat(p.format);
 }
 export async function exportToolEditor(request: ToolEditorExportRequest, options: {
   state(): Promise<ToolScoreState>;

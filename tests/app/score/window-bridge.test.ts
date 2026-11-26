@@ -13,7 +13,9 @@ import { WebSocket } from 'ws';
 import { parseMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
-import { inspectScoreDocument } from '../../../src/score/document.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { readScoreOriginal, listScoreDrafts } from '../../../src/storage/score-drafts.js';
 import { formatUiMessage } from '../../../src/i18n/ui-message.js';
@@ -429,4 +431,29 @@ test('binary append keeps both source files on one versioned score and exports b
   assert.deepEqual(importedProject.workspace.sources?.map(s => s.id), [keys!.id, song!.id]);
   url.pathname = '/original/' + importedProject.draft.id + '/' + project.draft.originals![1]!.id;
   assert.equal((await fetch(url)).status, 400);
+});
+
+
+test('MXL download binds the selected revision and layout while preserving the imported original', async t => {
+  const h = await scoreWindowFixture(t);
+  const score = createScoreDocument({ title: '合奏', parts: [{ id: 'V', name: 'Violin', clef: 'treble' }, { id: 'C', name: 'Cello', clef: 'bass' }], measures: 2, meter: { beats: 3, beatType: 4 } });
+  const original = Buffer.from(score.xml), imported = await h.state.importFile('ensemble.musicxml', original);
+  await h.state.operate('edit', { ...selected(imported), edits: [{ type: 'set-layout', layout: { id: 'cello', name: '大提琴', partIds: ['C'] } }] });
+  const before = h.state.snapshot(), url = new URL(h.bridge.url); url.pathname = '/export/mxl';
+  const headers = { Origin: url.origin, 'Content-Type': 'application/json' };
+  for (const [layoutId, parts] of [['cello', ['C']], ['full-score', ['V', 'C']]] as const) {
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...selected(before), layoutId }) });
+    assert.equal(response.status, 200); assert.equal(response.headers.get('content-type'), 'application/vnd.recordare.musicxml');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.equal(Number(response.headers.get('content-length')), bytes.byteLength);
+    const reopened = importPortableScore(importScoreFile(bytes, 'ensemble.mxl'));
+    assert.deepEqual(inspectScoreDocument(scoreOwnerView(reopened)).parts.map(part => part.id), parts);
+  }
+  for (const params of [selected(imported), { ...selected(before), layoutId: 'missing' }, { ...selected(before), bytes: [] }])
+    assert.equal((await fetch(url, { method: 'POST', headers, body: JSON.stringify(params) })).status, 400);
+  assert.equal((await fetch(url, { method: 'POST', headers: { ...headers, Origin: 'https://foreign.example' }, body: JSON.stringify(selected(before)) })).status, 403);
+  const wrongToken = new URL(url); wrongToken.searchParams.set('token', 'wrong');
+  assert.equal((await fetch(wrongToken, { method: 'POST', headers, body: JSON.stringify(selected(before)) })).status, 403);
+  assert.deepEqual(h.state.snapshot(), before);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, before.draft.id))!.bytes, original);
 });

@@ -135,9 +135,9 @@ arm64/x86_64 通用二进制并执行 ad-hoc 签名。其他平台构建时使�
 工具输入与结果通过 `midiFile` 提供对应元数据。
 `src/score/projection/{score,rhythm,voices,musicxml,guitar}.ts` 负责有界的记谱适配，`midi-notation-view.ts`
 通过 OpenSheetMusicDisplay 处理 MusicXML 排版。
-两种记谱视图共用 PDF、SVG、MusicXML 导出菜单；导出从当前输入或结果的所选来源
+两种记谱视图共用 PDF、SVG、MusicXML、MXL 导出菜单；导出从当前输入或结果的所选来源
 part 汇集完整小节。PDF 为 A4 纵向白底黑色矢量页面，SVG 将这些页面纵向堆叠为
-独立文档，MusicXML 保存 UTF-8 记谱数据。导出限制为 1024 个来源小节、65536 个
+独立文档，MusicXML 保存 UTF-8 记谱数据，MXL 压缩相同正文。导出限制为 1024 个来源小节、65536 个
 记谱事件与符头的合计工作量及 32 MiB 文件大小，超限返回错误。
 `notation/export.ts` 按需加载 jsPDF 与 svg2pdf.js，`notation/save-file.ts` 在可信顶层
 原生窗口调用 `NSSavePanel` 保存桥，浏览器使用下载。嵌入 SDK 发送请求 ID 和
@@ -216,8 +216,8 @@ await editor.saveVersion(state.workspace.document.revision);
 工作区的 `layouts` 列出所有者保存的布局。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayout`）或 `remove-layout`。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
 `insert-event`、`set-duration`、`delete-events` 和剪贴板剪切、粘贴可携带 `insertion: { scope: "voice" | "part" | "score" }`。范围作用于单份来源。多来源工程通过 `sourceId` 提交这些操作。
 
-`export(format, expectedRevision, { signal, layoutId }?)` 支持 `midi`、`musicxml`、`pdf`、`svg`，
-MusicXML、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导出总谱。MIDI 使用完整演奏，只接受取消信号。方法返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
+`export(format, expectedRevision, { signal, layoutId }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
+MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导出总谱。MIDI 使用完整演奏，只接受取消信号。方法返回 `saved`、`downloaded` 或 `cancelled`。文件交给系统保存对话框后，以系统实际结果为准。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
 
 `element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，
@@ -261,7 +261,7 @@ WKWebView 中验收；系统剪贴板、原生 Edit 菜单与嵌入谱面的快�
 
 浏览器验收包含导入 MIDI/MusicXML、修改音高、撤销重做、刷新恢复、新建和切换草稿，
 并检查宽窗口与 480px 窄窗口下的文件菜单位置。输入验收还包含无音符的有效空谱、快速
-连续输入、跨小节续接及撤销后继续输入。MIDI、PDF、SVG 和 MusicXML 应从实际导出入口
+连续输入、跨小节续接及撤销后继续输入。MIDI、PDF、SVG、MusicXML 和 MXL 应从实际导出入口
 生成后重新读取；MIDI 使用独立解码器核对演奏事件，PDF 需渲染页面检查文字、符号与分页。
 标注验收需点击实际绘制区域，检查文字合并后的候选选择、跨行连奏线高亮、歌词连续输入、
 未提交端点的取消，以及独立窗口与嵌入组件在中英文和窄窗口中的字段布局。分别检查

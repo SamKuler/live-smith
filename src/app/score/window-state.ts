@@ -31,6 +31,7 @@ import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
 import { exportScoreMidi } from '../../score/midi-export.js';
+import { compressMusicXml } from '../../score/mxl-export.js';
 import { originalScoreFile, type ScoreFile } from '../../score/export-contracts.js';
 import { scoreWorkspaceState } from '../../score/workspace-state.js';
 import { ScoreError, type ScoreDocument } from '../../score/types.js';
@@ -606,10 +607,10 @@ export async function createScoreWindowState(options: {
       if (!original) throw new UiMessageError(uiMessage('The original score file is unavailable.'));
       return originalScoreFile(original.metadata.name, original.bytes);
     },
-    async exportFile(value: unknown, format: 'midi' | 'musicxml', callerSignal?: AbortSignal): Promise<Uint8Array> {
+    async exportFile(value: unknown, format: 'midi' | 'musicxml' | 'mxl', callerSignal?: AbortSignal): Promise<Uint8Array> {
       let input: Record<string, unknown>;
       try {
-        const scoped=format==='musicxml' && !!value && typeof value==='object' && Object.hasOwn(value,'layoutId');
+        const scoped=format!=='midi' && !!value && typeof value==='object' && Object.hasOwn(value,'layoutId');
         input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(scoped?['layoutId']:[])]);
         if (scoped && !isSafeStorageId(input.layoutId)) throw invalid();
       }
@@ -621,7 +622,9 @@ export async function createScoreWindowState(options: {
       selected(input);
       // The admitted in-memory document remains exportable when its storage needs recovery.
       const document = editor.snapshot();
-      return format === 'midi' ? exportScoreMidi(document, { signal }) : Buffer.from(exportScoreOwnerXml(document,input.layoutId as string|undefined));
+      if (format === 'midi') return exportScoreMidi(document, { signal });
+      const xml = Buffer.from(exportScoreOwnerXml(document, input.layoutId as string | undefined));
+      return format === 'mxl' ? compressMusicXml(xml) : xml;
     },
     exportMidi(value: unknown, signal?: AbortSignal): Promise<Uint8Array> { return this.exportFile(value, 'midi', signal); },
     operate(method: string, value: unknown, assertConnection?: () => void) { return operate(method, value, undefined, assertConnection); },

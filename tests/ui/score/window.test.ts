@@ -7,6 +7,8 @@ import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { compressMusicXml } from '../../../src/score/mxl-export.js';
 import { exportScoreOwnerXml } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
@@ -56,10 +58,10 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
       Object.assign(window, { TextEncoder, TextDecoder, fetch: async (url: string, options: RequestInit) => {
         fetchCall = { url, options };
         const path = new URL(url, window.location.href).pathname;
-        if (path === '/export/musicxml') {
+        if (path === '/export/musicxml' || path === '/export/mxl') {
           const { layoutId } = JSON.parse(String(options.body)) as { layoutId?: string };
           const bytes = new TextEncoder().encode(exportScoreOwnerXml(editor.snapshot(), layoutId));
-          return { ok: true, arrayBuffer: async () => bytes.buffer };
+          return { ok: true, arrayBuffer: async () => path === '/export/mxl' ? compressMusicXml(bytes).buffer : bytes.buffer };
         }
         if (path === '/export/midi') {
           await exportWait;
@@ -422,10 +424,12 @@ test('explicit reload rebuilds a lower document revision and disconnect rejects 
   await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(h.requests.length, before);
 });
 
-test('MusicXML export saves the complete canonical source with metadata, lyrics and unknown annotations', async t => {
-  const h = await harness(t); h.chooseExport('MusicXML');
+for (const format of ['musicxml', 'mxl'] as const) test(`${format} export saves the complete canonical source with metadata, lyrics and unknown annotations`, async t => {
+  const h = await harness(t); h.chooseExport(format === 'mxl' ? 'MXL' : 'MusicXML');
   await wait(() => h.files.length === 1);
-  const xml = Buffer.from(h.files[0]!.base64, 'base64').toString('utf8');
+  const saved = h.files[0]!, bytes = Buffer.from(saved.base64, 'base64');
+  assert.equal(new URL(h.uploadCall()!.url, h.dom.window.location.href).pathname, `/export/${format}`);
+  const xml = importScoreFile(bytes, saved.name).xml;
   assert.equal(xml, h.editor.documentView().xml);
   const parsed = new h.dom.window.DOMParser().parseFromString(xml, 'application/xml');
   assert.equal(parsed.querySelector('work-title')!.textContent, 'Theme & variation 🎵'); assert.equal(parsed.querySelector('creator')!.textContent, 'Test composer');
@@ -896,11 +900,11 @@ test('the standalone export menu sends the selected layout or the full score to 
   await h.editor.apply([{ type: 'set-layout', layout: { id: 'viola-layout', name: 'Viola part', partIds: ['Viola'] } }], 1);
   h.socket.receive({ state: h.state() });
   h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=viola-layout]')!.click();
-  for (const [label, layoutId, parts] of [['Current layout · MusicXML', 'viola-layout', ['Viola']], ['Full score · MusicXML', 'full-score', ['P1', 'Viola']]] as const) {
+  for (const [label, layoutId, parts] of [['Current layout · MusicXML', 'viola-layout', ['Viola']], ['Full score · MusicXML', 'full-score', ['P1', 'Viola']], ['Current layout · MXL', 'viola-layout', ['Viola']], ['Full score · MXL', 'full-score', ['P1', 'Viola']]] as const) {
     const before = h.files.length; h.chooseExport(label); await wait(() => h.files.length > before);
     assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: 2, layoutId });
-    const file = h.files.at(-1)!, xml = Buffer.from(file.base64, 'base64').toString('utf8');
-    assert.deepEqual(inspectScoreDocument(importScoreDocument(xml)).parts.map(part => part.id), parts);
+    const file = h.files.at(-1)!;
+    assert.deepEqual(inspectScoreDocument(importScoreFile(Buffer.from(file.base64, 'base64'), file.name)).parts.map(part => part.id), parts);
     (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
     await wait(() => !h.button('Export score').disabled);
   }

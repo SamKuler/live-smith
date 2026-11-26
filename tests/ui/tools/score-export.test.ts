@@ -6,6 +6,8 @@ import * as esbuild from 'esbuild';
 import { JSDOM } from 'jsdom';
 import { XMLParser } from 'fast-xml-parser';
 import { completeScore, createScoreFile } from '../../../src/ui/client/notation/export.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { inspectScoreDocument } from '../../../src/score/document.js';
 import { scoreFileName } from '../../../src/score/export-contracts.js';
 import type { InteractiveToolState } from '../../../src/tools/author-contract.js';
 import type * as Save from '../../../src/ui/client/notation/save-file.js';
@@ -108,9 +110,22 @@ test('tool export resolves the trusted selected snapshot and rejects stale or ma
     result: { resultId: 'result', input: original, output: { durationBeats: 8, tracks: [{ name: 'Result', channel: 1, notes: [note(60, 0, 8)] }] }, parameters: {}, seed: 0 } };
   const request = { toolId: 'tool', inputId: 'input', resultId: 'result', side: 'original' as const, partIndex: 1, view: 'guitar-tab' as const, grid: 'auto' as const, format: 'musicxml' as const };
   assert.equal(api.isToolScoreExportRequest(request), true);
+  assert.equal(api.isToolScoreExportRequest({ ...request, format: 'mxl' }), true);
+  assert.equal(api.isToolScoreExportRequest({ ...request, format: 'midi' }), false);
   const resolved = api.resolveToolScore(state, request);
   assert.equal(resolved.data.durationBeats, 4); assert.deepEqual(JSON.parse(JSON.stringify(resolved.data.notes)), original.tracks[1]!.notes);
   assert.throws(() => api.resolveToolScore(state, { ...request, resultId: 'stale' }), /changed/);
   assert.throws(() => api.resolveToolScore(state, { ...request, partIndex: 9 }), /Choose/);
   for (const bad of [{ ...request, format: ['pdf'] }, { ...request, grid: ['auto'] }, { ...request, partIndex: -1 }, { ...request, bytes: 'anything' }]) assert.equal(api.isToolScoreExportRequest(bad), false);
+});
+
+
+test('MIDI preview exports compressed staff and TAB scores through the shared document writer', async () => {
+  const data = { durationBeats: 8, notes: [note(60, 0, 5), note(67, 7, 1)] };
+  for (const view of ['staff', 'guitar-tab'] as const) {
+    const plain = await createScoreFile(data, { view, grid: 'auto', format: 'musicxml' }, '旋律');
+    const packed = await createScoreFile(data, { view, grid: 'auto', format: 'mxl' }, '旋律');
+    assert.equal(packed.name, '旋律.mxl'); assert.equal(packed.format, 'mxl');
+    assert.deepEqual(inspectScoreDocument(importScoreFile(packed.bytes, packed.name)), inspectScoreDocument(importScoreFile(plain.bytes, plain.name)));
+  }
 });

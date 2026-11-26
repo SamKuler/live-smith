@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import process from 'node:process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -8,20 +9,23 @@ import test from 'node:test';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 import { DOMParser } from '@xmldom/xmldom';
+import type { compressMusicXml } from '../../src/score/mxl-export.js';
 import type { importScoreFile as ImportScoreFile } from '../../src/score/files.js';
 import { inspectScoreDocument } from '../../src/score/document.js';
 import { mxl, container, scoreXml, changeZipHeaders } from '../score/support/mxl.js';
 
 for (const minify of [false,true]) test(`MXL ${minify ? 'production' : 'development'} bundle imports Node and foreign byte views inside the Extension VM`,async t=>{
-  const result=await build({ entryPoints:['src/score/files.ts'],bundle:true,platform:'node',format:'cjs',write:false,minify,
+  const result=await build({ stdin:{contents:"export { importScoreFile } from './src/score/files.js'; export { compressMusicXml } from './src/score/mxl-export.js';",resolveDir:process.cwd()},bundle:true,platform:'node',format:'cjs',write:false,minify,
     inject:['src/runtime/network-node-globals.ts'],banner:{js:'(function () {'},footer:{js:'})();'},logLevel:'silent' });
-  const module:{exports:Partial<{importScoreFile:typeof ImportScoreFile}>}={exports:{}};
+  const module:{exports:Partial<{importScoreFile:typeof ImportScoreFile;compressMusicXml:typeof compressMusicXml}>}={exports:{}};
   const context=vm.createContext({module,exports:module.exports,require:createRequire(import.meta.url)});
   const intrinsic=vm.runInContext('Uint8Array',context);
   vm.runInContext(result.outputFiles[0]!.text,context,{timeout:5000});
   assert.equal(vm.runInContext('Uint8Array',context),intrinsic);
   assert.equal(vm.runInContext('typeof Buffer',context),'undefined');
   const importFile=module.exports.importScoreFile!;
+  const exported=module.exports.compressMusicXml!(Buffer.from(scoreXml));
+  assert.equal(importFile(exported,'exported.mxl').xml,importFile(Buffer.from(scoreXml),'score.musicxml').xml);
   const directory=mkdtempSync(join(tmpdir(),'live-smith-mxl-host-'));
   t.after(()=>rmSync(directory,{recursive:true,force:true}));
 

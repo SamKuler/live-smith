@@ -4,7 +4,7 @@ import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 
 export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
 export type ToolScoreSource = { kind: 'score-artifact'; artifactRef: string } | { kind: 'score-draft'; draftId: string } | ToolMidiScoreSource;
-export type ToolScoreFormat = 'musicxml' | 'midi' | 'pdf' | 'svg';
+export type ToolScoreFormat = import('../score/export-contracts.js').ScoreFileFormat;
 export type ToolScoreSaveResult = 'saved' | 'cancelled' | 'downloaded';
 export interface ToolScorePublication { artifactRef: string; documentRevision: number; version: ArtifactVersion }
 export interface ToolScoreState {

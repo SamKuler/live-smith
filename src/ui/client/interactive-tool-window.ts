@@ -81,7 +81,7 @@ window.addEventListener('message', event => {
       const request = params, controller = new window.AbortController(), { format: _format, ...exportParams } = request;
       const exportTask = { controller, handedOff: false }; view.exports.set(message.id, exportTask);
       task = exportToolEditor(request, { signal: controller.signal, handoff() { exportTask.handedOff = true; },
-        async state() { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call<ToolScoreState>('scoreExportState', { scope, params: { ...exportParams, ...(request.format === 'musicxml' ? { portable: true } : {}) } }); },
+        async state() { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call<ToolScoreState>('scoreExportState', { scope, params: { ...exportParams, ...(request.format === 'musicxml' || request.format === 'mxl' ? { portable: true } : {}) } }); },
         midi: signal => fetchScoreMidi(scope, exportParams, signal),
       });
     }
@@ -362,7 +362,7 @@ window.addEventListener('message', event => {
     void exportToolEditor(request, {
       signal: task.controller.signal, handoff() { task.handedOff = true; },
       async state() { if (generation !== frameGeneration || !scoreBindings.has(request.editorId)) throw new Error('The score editor has disconnected. Reopen it to continue.');
-        return call<ToolScoreState>('scoreExportState', { scope, params: { ...params, ...(request.format === 'musicxml' ? { portable: true } : {}) } }); },
+        return call<ToolScoreState>('scoreExportState', { scope, params: { ...params, ...(request.format === 'musicxml' || request.format === 'mxl' ? { portable: true } : {}) } }); },
       midi: signal => fetchScoreMidi(scope, params, signal),
     }).then(result => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, result }); }, reason => {
       if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } });

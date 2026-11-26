@@ -1,5 +1,6 @@
 import type { ToolScoreExportRequest } from '../tool-score-export.js';
 import { isScoreView } from '../notation/export.js';
+import { isScoreFileFormat } from '../../../score/export-contracts.js';
 
 export function isToolScoreExportRequest(value: unknown): value is ToolScoreExportRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -11,5 +12,5 @@ export function isToolScoreExportRequest(value: unknown): value is ToolScoreExpo
     && (data.side === 'original' || data.side === 'result') && Number.isInteger(data.partIndex) && Number(data.partIndex) >= 0 && Number(data.partIndex) < 32
     && typeof data.view === 'string' && isScoreView(data.view)
     && typeof data.grid === 'string' && ['auto', '1/16', '1/32', 'triplet'].includes(data.grid)
-    && typeof data.format === 'string' && ['pdf', 'svg', 'musicxml'].includes(data.format);
+    && isScoreFileFormat(data.format) && data.format !== 'midi';
 }

@@ -1,5 +1,6 @@
 import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
-import type { ScoreFileFormat } from '../../../score/export-contracts.js';
+import { notationExportFormats, type ScoreFileFormat } from '../../../score/export-contracts.js';
+export { notationExportFormats } from '../../../score/export-contracts.js';
 import { createScoreActionMenu } from '../score/action-menu.js';
 
 export type OriginalChoice = 'original' | `original:${string}`;
@@ -13,12 +14,11 @@ export function originalChoiceLabel(files: readonly { id: string; metadata: { na
   return index >= 0 ? (index + 1) + ' · ' + files![index]!.metadata.name : undefined;
 }
 
-export const notationExportFormats = ['pdf', 'svg', 'musicxml'] as const;
-
 type NotationFormat = typeof notationExportFormats[number];
 export type EditorExportChoice = NotationFormat | 'midi' | `full:${NotationFormat}`;
 export function editorExportChoices(layoutId = FULL_SCORE_LAYOUT_ID): EditorExportChoice[] {
-  return ['midi', 'musicxml', 'pdf', 'svg', ...(layoutId === FULL_SCORE_LAYOUT_ID ? [] : ['full:musicxml', 'full:pdf', 'full:svg'] as const)];
+  const formats = ['musicxml', 'mxl', 'pdf', 'svg'] as const;
+  return ['midi', ...formats, ...(layoutId === FULL_SCORE_LAYOUT_ID ? [] : formats.map(format => `full:${format}` as const))];
 }
 export function editorExportTarget(choice: EditorExportChoice, activeLayout = FULL_SCORE_LAYOUT_ID) {
   if (choice === 'midi') return { format: choice };

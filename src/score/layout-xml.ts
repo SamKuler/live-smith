@@ -8,7 +8,7 @@ import { groups } from './part-groups.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
 import type { ScoreDocumentView, ScoreLayout, ScorePageSettings } from './types.js';
-import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, replaceText, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
 const defaultsOrder = ['scaling','concert-score','page-layout','system-layout','staff-layout','appearance','music-font','word-font','lyric-font','lyric-language'];
@@ -167,6 +167,7 @@ export function layoutXml(xml:string, layout:ScoreLayout) {
 
   if (layout.id!==FULL_SCORE_LAYOUT_ID || layout.partIds) {
     takeScoreFields(root,SCORE_PROJECT_FIELD);
+    takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
     takeScoreFields(root,LAYOUT_FIELD);
   }
   const visible=layout.partIds && new Set(layout.partIds);
@@ -229,8 +230,16 @@ export function takeScoreFields(root:Element,name:string):string[] {
   if (!fields.length) return [];
   const contents=fields.map(field=>field.textContent??'');
   for (const field of fields) misc.removeChild(field);
-  const empty=(node:Element)=>!node.attributes.length && Array.from(node.childNodes).every(child=>child.nodeType===3 && !child.nodeValue?.trim());
-  if (empty(misc)) identification.removeChild(misc);
-  if (empty(identification)) root.removeChild(identification);
+  pruneEmptyScoreMetadata(root);
   return contents;
+}
+
+/** Normalize field-only containers without removing authored metadata or foreign payload. */
+export function pruneEmptyScoreMetadata(root: Element): void {
+  const identification = child(root, 'identification');
+  if (!identification) return;
+  const empty = (node: Element) => !node.attributes.length && Array.from(node.childNodes).every(child => child.nodeType === 3 && !child.nodeValue?.trim());
+  const miscellaneous = child(identification, 'miscellaneous');
+  if (miscellaneous && empty(miscellaneous)) identification.removeChild(miscellaneous);
+  if (empty(identification)) root.removeChild(identification);
 }
