@@ -1,6 +1,4 @@
-import { scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
-import { indexMusicXml } from '../../score/index.js';
-import { parseMusicXml } from '../../score/xml.js';
+import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
 import { projectScoreNotes } from '../../score/note-performance.js';
 import { projectLinkedClip, resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
@@ -13,7 +11,7 @@ export function liveTargetAvailable(owner:ScoreOwnerDocument,target:ProjectClipT
   const document=liveTargetDocument(owner,target,leafSourceId);
   if(!document)return false;
   try {
-    return target.projection==='notes' ? indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts.some(p=>p.id===target.partId)
+    return target.projection==='notes' ? scoreOwnerStructure(document).parts.some(p=>p.id===target.partId)
       : document.version!==3 && resolveLinkedPart(document,target.groupId!,target.partId)===target.partId;
   } catch {return false;}
 }

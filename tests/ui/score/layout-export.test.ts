@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { exportScoreOwnerXml } from '../../../src/score/project.js';
+import { exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
 import type { ScoreLayout } from '../../../src/score/types.js';
 import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
@@ -204,4 +205,61 @@ test('saved rest ranges draw native bars on both staves in continuous, paginated
   }}});
   const pdf=await api.createMusicXmlScoreFile(original.xml,'pdf','Quiet',undefined,layout);
   assert.equal(new TextDecoder().decode(pdf.bytes.slice(0,5)),'%PDF-');assert.equal(pdfBars,4);
+});
+
+test('concert and written layouts render their bound note and key in SVG and the PDF paint input', async t => {
+  const { window, api } = harness(t);
+  const source = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
+  const layout: ScoreLayout = { id: 'clarinet', name: 'Clarinet', partIds: ['P'], page: violin.page! };
+  const owner = { ...source, layouts: [layout] };
+  const chosen: string[] = [];
+  const canvas = api.createScoreCanvas(value => { if ('noteId' in value) chosen.push(value.noteId); });
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  const originY = (element: Element) => Number(element.getAttribute('d')!.match(/^M\s*[\d.-]+[ ,]+([\d.-]+)/u)![1]);
+  const footprint = (root: ParentNode) => {
+    const notehead = root.querySelector('.vf-notehead path, path.vf-notehead')!;
+    const staff = root.querySelector('.vf-stave path')!;
+    const clef = root.querySelector('.vf-clef path, path.vf-clef')!;
+    const aboveStaff = (element: Element) => Number((originY(element) - originY(staff)).toFixed(2));
+    return {
+      staffOffset: aboveStaff(notehead),
+      clefOffset: aboveStaff(clef),
+      keyGlyphs: root.querySelectorAll('.vf-keysignature path, path.vf-keysignature').length,
+    };
+  };
+  const rendered = [];
+  for (const [mode, step, fifths] of [['written', 'D', '2'], ['concert', 'C', '0']] as const) {
+    const view = scoreLayoutView(owner, layout.id, mode), xml = exportScoreOwnerXml(owner, layout.id, mode);
+    const notation = new window.DOMParser().parseFromString(xml, 'application/xml');
+    assert.equal(notation.querySelector('key fifths')!.textContent, fifths);
+    assert.equal(notation.querySelector('clef sign')!.textContent, 'G');
+    const note = inspectScoreDocument(view).notes[0]!;
+    assert.deepEqual([note.id, note.pitch?.step, note.midiPitch], ['head', step, 60]);
+    await canvas.update(view, ['head'], { pageView: true });
+    const button = canvas.element.querySelector('[data-note-id="head"]')!;
+    assert.match(button.getAttribute('aria-label')!, new RegExp(step + '4'));
+    button.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    const drawn = footprint(canvas.element);
+    const svg = await api.createMusicXmlScoreFile(xml, 'svg', 'Clarinet');
+    const drawing = new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes), 'image/svg+xml');
+    assert.deepEqual(footprint(drawing), drawn);
+    let pdfPaint: ReturnType<typeof footprint> | undefined;
+    Object.defineProperty(window.document, 'fonts', { configurable: true, value: { get ready() {
+      const print = window.document.querySelector('[aria-hidden=true][inert]') ?? window.document.querySelector('body > div[aria-hidden=true]')!;
+      pdfPaint = footprint(print);
+      return Promise.resolve();
+    } } });
+    const pdf = await api.createMusicXmlScoreFile(xml, 'pdf', 'Clarinet');
+    const body = new TextDecoder('latin1').decode(pdf.bytes);
+    assert.equal([...body.matchAll(/\/Type \/Page\b/g)].length, 1);
+    assert.deepEqual(pdfPaint, drawn);
+    rendered.push(drawn);
+  }
+  assert.deepEqual(chosen, ['head', 'head']);
+  assert.ok(rendered[1]!.staffOffset > rendered[0]!.staffOffset);
+  assert.equal(rendered[0]!.clefOffset, rendered[1]!.clefOffset);
+  assert.ok(rendered[0]!.keyGlyphs > rendered[1]!.keyGlyphs);
 });

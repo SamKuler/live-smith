@@ -1,8 +1,9 @@
+import { occurrenceVisits } from './occurrence-playback.js';
 import { Buffer } from 'node:buffer';
 import type Fraction from 'fraction.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { performanceTempoBpm, projectProjectPerformance, projectScorePerformance } from './midi-export-mixed.js';
-import { projectNotation } from './project-notation.js';
+import { laneDisplayPrefix } from './project-notation.js';
 import type { ScoreOwnerDocument } from './project.js';
 import { comparePlaybackEvents } from './source-playback.js';
 import { ScoreError } from './types.js';
@@ -22,16 +23,16 @@ export interface ScoreNotePerformance { notes: ScorePerformanceNote[]; end: Frac
 export async function projectScoreNotes(document: ScoreOwnerDocument, options: { signal?: AbortSignal } = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
   const performance = document.version===3 ? await projectProjectPerformance(document,options,true) : await projectScorePerformance(document,options,'notes');
-  const notation = document.version===3 ? projectNotation(document) : undefined;
+  const lanes = document.version===3 ? new Map(Array.from(occurrenceVisits(document.occurrences),visit=>[visit.id,laneDisplayPrefix(visit.laneId??visit.id)])) : undefined;
   const notes:ScorePerformanceNote[] = [];
   for (const note of performance.tracks.flatMap(track=>track.notes).sort((a,b)=>comparePlaybackEvents(a.on,b.on))) {
     throwIfAborted(options.signal);
     if(note.on.event.kind!=='channel' || note.off.event.kind!=='channel') continue;
-    const partId = notation ? notation.displayId(note.placement!,note.partId) : note.partId;
-    if(!partId) throw new ScoreError('unsupported-musicxml','A played note has no visible score part.');
+    const lane=lanes?.get(note.placement!);
+    if(lanes && lane===undefined) throw new ScoreError('unsupported-musicxml','A played note has no visible score part.');
     notes.push({
       id:'ls-score-performance-v1:'+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url'),
-      partId,pitch:note.on.event.data[0]!,start:note.on.at,end:note.off.at,velocity:note.on.event.data[1]!,releaseVelocity:note.releaseVelocity,
+      partId:(lane??'')+note.partId,pitch:note.on.event.data[0]!,start:note.on.at,end:note.off.at,velocity:note.on.event.data[1]!,releaseVelocity:note.releaseVelocity,
     });
   }
   const initial=performance.tracks.flatMap(track=>track.events).filter(point=>point.at.compare(0)<=0 && point.event.kind==='meta' && point.event.metaType===0x51).sort(comparePlaybackEvents).at(-1)?.event;

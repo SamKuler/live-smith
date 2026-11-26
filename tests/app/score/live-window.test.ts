@@ -22,20 +22,24 @@ import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/stor
 import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import type { ScoreDocument } from '../../../src/score/types.js';
+import { appendElement, child, childElements, parseMusicXml, serializeMusicXml, setChildText } from '../../../src/score/xml.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
 async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement', changed?: () => void,
-  initial?: Partial<ReturnType<typeof scoreEditFixture>['clipData']>) {
+  initial?: Partial<ReturnType<typeof scoreEditFixture>['clipData']>, prepareDocument?: (document: ScoreDocument) => ScoreDocument) {
   const f = scoreEditFixture(kind, [{ pitch: 60, startTime: -0.25, duration: 1.125, velocity: 87.5, muted: true, probability: 0.5, velocityDeviation: -3.5, releaseVelocity: 17.5, selected: true }]);
   Object.assign(f.clipData, initial);
   const directory = await mkdtemp(join(tmpdir(), 'score-live-'));
   const session = await createSession(directory, { title: 'Score', projectKey: 'score', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const queue = new LiveMutationQueue();
+  const initialClip = await captureWindowScoreClip(f.context, f.clip);
+  if (prepareDocument) initialClip.document = prepareDocument(initialClip.document);
   const options = { storageDirectory: directory, sessionId: session.id, projectKey: 'score',
     live: { context: f.context, mutationQueue: queue, interaction: { target: {} } as never, track: f.track },
-    initialClip: await captureWindowScoreClip(f.context, f.clip), ...(changed ? { changed } : {}) };
+    initialClip, ...(changed ? { changed } : {}) };
   const state = await createScoreWindowState(options);
   t.after(async () => { await state.close().catch(() => {}); await rm(directory, { recursive: true, force: true }); });
   const input = () => ({ draftId: state.snapshot().draft.id, expectedRevision: state.snapshot().workspace.document.revision });
@@ -883,4 +887,46 @@ test('layout edits and history save revisions without staging linked Clip writes
   assert.equal(h.writes(),0);
   assert.deepEqual(await h.liveRecord(),before);
   assert.deepEqual(h.state.snapshot().workspace.layouts,[layout]);
+});
+
+test('pitch views leave linked clip state intact before, during and after a queued concert edit', async t => {
+  const h = await fixture(t, 'arrangement', undefined, undefined, score => {
+    const document = parseMusicXml(score.xml, true);
+    const measures = childElements(child(document.documentElement!, 'part')!, 'measure');
+    const transpose = appendElement(child(measures[0]!, 'attributes')!, 'transpose');
+    appendElement(transpose, 'diatonic', '-1'); appendElement(transpose, 'chromatic', '-2');
+    for (const measure of measures) for (const note of childElements(measure, 'note')) {
+      const pitch = child(note, 'pitch'); if (pitch) setChildText(pitch, 'step', 'D');
+    }
+    return { ...score, xml: serializeMusicXml(document) };
+  });
+  const checkView = async (written: string, concert: string, sounding: number, writes: number) => {
+    const state = h.state.snapshot(), stored = await h.liveRecord();
+    for (const [pitchView, step] of [['written', written], ['concert', concert]] as const) {
+      const visible = await h.state.trustedOperate('source_view', { ...h.input(), pitchView });
+      const notes = inspectScoreDocument(visible.workspace.document).notes.filter(note => note.kind === 'pitched');
+      assert.ok(notes.length > 0);
+      assert.deepEqual(new Set(notes.map(note => `${note.pitch!.step}${note.midiPitch}`)), new Set([`${step}${sounding}`]));
+      await h.state.exportFile({ ...h.input(), pitchView }, 'musicxml');
+    }
+    assert.deepEqual(h.state.snapshot(), state);
+    assert.deepEqual(await h.liveRecord(), stored);
+    assert.equal(h.writes(), writes);
+    assert.equal(h.setters(), 0);
+  };
+  await checkView('D', 'C', 60, 0);
+  await h.enable(); assert.equal(h.state.snapshot().live!.linked, true);
+  await checkView('D', 'C', 60, 0);
+  const held = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const blocker = h.queue.run(new AbortController().signal, async () => { held.resolve(); await release.promise; });
+  await held.promise;
+  const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
+  try {
+    const edited = await h.state.trustedOperate('edit', { ...h.input(), pitchView: 'concert', edits: [{ type: 'set-pitch', noteId, pitch: { step: 'D', octave: 4 } }] });
+    assert.equal(edited.live?.status, 'pending');
+    await checkView('E', 'D', 62, 0);
+  } finally { release.resolve(); await blocker; }
+  await h.synced();
+  assert.deepEqual(h.clipData.notes, [{ ...h.notes[0], pitch: 62 }]);
+  await checkView('E', 'D', 62, 1);
 });

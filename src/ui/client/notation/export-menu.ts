@@ -1,5 +1,6 @@
 import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
 import { notationExportFormats, type ScoreFileFormat } from '../../../score/export-contracts.js';
+import type { ScorePitchView } from '../../../score/types.js';
 export { notationExportFormats } from '../../../score/export-contracts.js';
 import { createScoreActionMenu } from '../score/action-menu.js';
 
@@ -16,19 +17,29 @@ export function originalChoiceLabel(files: readonly { id: string; metadata: { na
 
 type NotationFormat = typeof notationExportFormats[number];
 export type EditorExportChoice = NotationFormat | 'midi' | `full:${NotationFormat}`;
-export function editorExportChoices(layoutId = FULL_SCORE_LAYOUT_ID): EditorExportChoice[] {
-  const formats = ['musicxml', 'mxl', 'pdf', 'svg'] as const;
-  return ['midi', ...formats, ...(layoutId === FULL_SCORE_LAYOUT_ID ? [] : formats.map(format => `full:${format}` as const))];
+interface EditorExportView {
+  layoutId: string;
+  sourceId: string | undefined;
+  pitchViewForLayout(layoutId?: string): ScorePitchView | undefined;
 }
-export function editorExportTarget(choice: EditorExportChoice, activeLayout = FULL_SCORE_LAYOUT_ID) {
+const exportLayout = (view?: EditorExportView) => view?.sourceId ? FULL_SCORE_LAYOUT_ID : view?.layoutId ?? FULL_SCORE_LAYOUT_ID;
+
+export function editorExportChoices(view?: EditorExportView): EditorExportChoice[] {
+  const formats = ['musicxml', 'mxl', 'pdf', 'svg'] as const;
+  return ['midi', ...formats, ...(exportLayout(view) === FULL_SCORE_LAYOUT_ID ? [] : formats.map(format => `full:${format}` as const))];
+}
+export function editorExportTarget(choice: EditorExportChoice, view: EditorExportView) {
   if (choice === 'midi') return { format: choice };
   const full = choice.startsWith('full:');
-  return { format: (full ? choice.slice(5) : choice) as NotationFormat, layoutId: full ? FULL_SCORE_LAYOUT_ID : activeLayout };
+  const layoutId = full ? FULL_SCORE_LAYOUT_ID : exportLayout(view);
+  const pitchView = view.pitchViewForLayout(layoutId);
+  return { format: (full ? choice.slice(5) : choice) as NotationFormat, layoutId, ...(pitchView === undefined ? {} : { pitchView }) };
 }
-export function editorExportLabel(choice: EditorExportChoice, activeLayout = FULL_SCORE_LAYOUT_ID) {
-  if (activeLayout === FULL_SCORE_LAYOUT_ID || choice === 'midi') return undefined;
-  const { format, layoutId } = editorExportTarget(choice, activeLayout);
-  const title = layoutId === FULL_SCORE_LAYOUT_ID ? 'Full score' : 'Current layout';
+export function editorExportLabel(choice: EditorExportChoice, view?: EditorExportView) {
+  if (choice === 'midi' || !view?.sourceId && exportLayout(view) === FULL_SCORE_LAYOUT_ID) return undefined;
+  const full = choice.startsWith('full:');
+  const format = full ? choice.slice(5) : choice;
+  const title = full || view?.sourceId ? 'Full score' : 'Current layout';
   return (window.LiveSmithI18n?.t(title) ?? title) + ' · ' + (format === 'musicxml' ? 'MusicXML' : format.toUpperCase());
 }
 

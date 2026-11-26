@@ -4,7 +4,30 @@ import Fraction from 'fraction.js';
 import type { IndexedScoreMeasure } from './index.js';
 import { appendElement, child, childElements, childText, definesXmlId } from './xml.js';
 
-const contextOrder = ['key','time','staves','clef','staff-details','transpose'];
+const attributesOrder = ['footnote','level','divisions','key','time','staves','part-symbol','instruments','clef','staff-details','transpose','for-part','directive','measure-style'];
+const contextOrder = ['key','time','staves','clef','staff-details','transpose','for-part'];
+
+export function placeDeclaration(attributes: Element, element: Element): void {
+  const order = attributesOrder.indexOf(element.localName!);
+  const later = childElements(attributes).find(value => value.namespaceURI === attributes.namespaceURI && attributesOrder.indexOf(value.localName!) > order);
+  attributes.insertBefore(element,later ?? null);
+}
+
+/** Assemble inherited attributes at one beat, observing the transpose / for-part choice in MusicXML. */
+export function writeMeasureSetup(attributes:Element,elements:Iterable<Element>):void {
+  const values=[...elements];
+  const split=values.some(el=>el.localName==='transpose') && values.some(el=>el.localName==='for-part');
+  let parts:Element|undefined;
+  for (const value of values) {
+    if (split && value.localName==='for-part') {
+      if (!parts) {
+        parts=attributes.ownerDocument!.createElement('attributes');
+        attributes.parentNode!.insertBefore(parts,attributes.nextSibling);
+      }
+      placeDeclaration(parts,value);
+    } else placeDeclaration(attributes,value);
+  }
+}
 
 /** The first staff owns the part-wide meter consumed by the common playback clock. */
 export function primaryTime(attributes:Element):Element|undefined {
@@ -27,7 +50,7 @@ export function measureDeclarations(measures: readonly IndexedScoreMeasure[], bo
         const name = element.localName!;
         if (name === 'clef' && element.getAttribute('additional') === 'yes') continue;
         if (name === 'staves') { staves = Number(element.textContent); values.set(name,element); }
-        else if (['key','time','clef','transpose','staff-details'].includes(name)) {
+        else if (['key','time','clef','transpose','for-part','staff-details'].includes(name)) {
           const scope = String(Number(element.getAttribute('number') ?? (['clef','staff-details'].includes(name) ? 1 : 0)));
           if (scope === '0') for (const key of values.keys()) if (key.startsWith(`${name}:`)) values.delete(key);
           const key=`${name}:${scope}`,prior=values.get(key);

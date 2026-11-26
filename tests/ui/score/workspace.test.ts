@@ -1360,7 +1360,7 @@ test('slur endpoint summaries show the indexed instrument and complete written p
   const h = await harness(t); await h.view.whenIdle(); await h.clickNote('melody'); h.control('Add annotation…').click(); annotationCategory(h, 'slur');
   const outputs = () => [...h.view.element.querySelectorAll<HTMLOutputElement>('.score-position-fields output')].map(value => value.textContent!);
   assert.ok(outputs().some(value => /Guitar.*E4/.test(value))); h.control('Pick end').click(); await h.clickNote('next');
-  assert.ok(outputs().some(value => /Guitar.*F \(\+1\)4/.test(value)));
+  assert.ok(outputs().some(value => /Guitar.*F♯4/.test(value)));
   assert.equal(h.calls.length, 0); h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
   assert.equal(h.control('Apply annotation').disabled, true);
 });
@@ -2312,7 +2312,7 @@ test('a source fetch and a detached layout form cannot replace the selected proj
   const held = Promise.withResolvers<void>(), source = project.sources[0]!.id;
   let writes = 0;
   const h = await harness(t, leaf, undefined, { workspace: scoreWorkspaceState(editor), actions: {
-    async sourceView(id) { await held.promise; return scoreWorkspaceState(editor, id); },
+    async sourceView(id, _revision, pitch, layout) { if (id) await held.promise; return scoreWorkspaceState(editor, id, pitch, layout); },
     async edit() { writes++; return scoreWorkspaceState(editor); }, async history() { return scoreWorkspaceState(editor); },
   } });
   const box = h.view.element, choose = (id: string) => box.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!.click();

@@ -7,12 +7,13 @@ import { listToolRunReceipts } from "../../../src/storage/tool-artifacts.js";
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { interactiveWindowFixture } from './support/window-fixture.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { listMidiArtifacts } from '../../../src/storage/midi-artifacts.js';
-import { deleteSession, restoreSession } from '../../../src/storage/sessions.js';
+import { deleteSession, restoreSession, setSessionArchived } from '../../../src/storage/sessions.js';
 import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { parseCommandInput } from '../../../src/app/chat/chat-bridge-http.js';
@@ -403,9 +404,67 @@ test('persistent score bridge retains authenticated recovery after failed close 
   const url = new URL(h.bridge.url); url.pathname = '/export/midi';
   const exported = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params: selected }) });
   assert.equal(exported.status, 200); assert.ok((await exported.arrayBuffer()).byteLength);
+  url.pathname = '/export/state';
+  const notation = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, params: { ...selected, pitchView: 'concert' } }) });
+  assert.equal(notation.status, 200);
+  const projection = await notation.json() as typeof reopened;
+  assert.equal(projection.workspace.document.pitchView, 'concert');
+  assert.equal(inspectScoreDocument(projection.workspace.document).notes.find(note => note.id === noteId)!.midiPitch, 64);
   await call('scoreSave', selected);
   await h.bridge.close();
   assert.equal((await readScoreDraft(h.directory, h.session.id, first.draftId)).summary.revision, 1);
+});
+
+test('tool notation HTTP cancellation ends the host read while its paired edit remains queued', async t => {
+  const { inspectScoreDocument } = await import('../../../src/score/document.js');
+  const h = await interactiveWindowFixture(t, 'transform');
+  const page = await h.state.page(); await h.state.operate('input', { id: page.inputs[0]!.id });
+  const config = JSON.parse((await (await fetch(h.bridge.url)).text()).match(/window\.__LIVE_SMITH_TOOL__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!);
+  const channel = await connect(h.bridge.url, config.instanceId); t.after(() => channel.socket.terminate());
+  await channel.call('state');
+  const scope = { generation: 1, toolArtifactId: h.tool.id }; await channel.call('scoreFrame', scope);
+  const call = (method: string, params: unknown) => channel.call('score', { scope, method, params });
+  const first = await call('scoreOpen', { source: { kind: 'midi-input', artifactRef: page.inputs[0]!.id } });
+  const expectedRevision = first.workspace.document.revision;
+  const selected = { editorId: first.editorId, draftId: first.draftId, expectedRevision };
+  const url = new URL(h.bridge.url); url.pathname = '/export/state';
+  const post = (params: unknown, signal?: AbortSignal) => fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope, params }), ...(signal ? { signal } : {}) });
+  assert.equal((await post({ ...selected, editorId: 'foreign-editor' })).status, 400);
+  assert.equal((await post({ ...selected, expectedRevision: expectedRevision + 1 })).status, 400);
+  await setSessionArchived(h.directory, h.session.id, true);
+  try { assert.equal((await post(selected)).status, 400); }
+  finally { await setSessionArchived(h.directory, h.session.id, false); }
+
+  const entered = Promise.withResolvers<void>(), settled = Promise.withResolvers<unknown>();
+  const exportState = h.state.scores.exportState.bind(h.state.scores);
+  const hook = t.mock.method(h.state.scores, 'exportState', async (...args: Parameters<typeof exportState>) => {
+    entered.resolve();
+    try { const value = await exportState(...args); settled.resolve(value); return value; }
+    catch (reason) { settled.resolve(reason); throw reason; }
+  });
+  const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const lock = withStorageTransaction(h.directory, async () => { locked.resolve(); await release.promise; });
+  await locked.promise;
+  const note = inspectScoreDocument(first.workspace.document).notes.find(note => note.kind === 'pitched')!;
+  const edit = call('scoreEdit', { ...selected, edits: [{ type: 'set-pitch', noteId: note.id, pitch: { step: 'A', octave: 4 } }] });
+  const controller = new AbortController();
+  try {
+    assert.equal(await Promise.race([edit.then(() => 'saved'), delay(50, 'queued')]), 'queued');
+    const request = post({ ...selected, pitchView: 'concert' }, controller.signal);
+    await Promise.race([entered.promise, request.then(() => assert.fail('Export replied before the host read'))]);
+    assert.equal(await Promise.race([settled.promise, delay(50, 'queued')]), 'queued');
+    const cancelled = assert.rejects(request, { name: 'AbortError' });
+    controller.abort(); await cancelled;
+    const error = await Promise.race([settled.promise, delay(1200, undefined, { ref: false })]);
+    assert.ok(error instanceof Error && error.name === 'AbortError');
+  } finally { hook.mock.restore(); release.resolve(); await lock; }
+  const edited = await edit;
+  assert.equal(edited.workspace.document.revision, expectedRevision + 1);
+  const result = await post({ ...selected, expectedRevision: expectedRevision + 1, pitchView: 'concert' });
+  assert.equal(result.status, 200);
+  assert.equal(inspectScoreDocument((await result.json() as typeof edited).workspace.document).notes.find(candidate => candidate.id === note.id)!.midiPitch, 69);
 });
 
 test('interactive socket bounds private clipboard envelopes and keeps normal large responses', async t => {

@@ -3,7 +3,9 @@ import type { DirectionPosition, ScoreAnnotation } from '../../../score/annotati
 import { BAR_STYLES, BREATH_SHAPES, CAESURA_SHAPES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, NOTE_SPANS, ORNAMENT_SYMBOLS, type BarPosition, type NoteMark, type SymbolChange, type SymbolInsert } from '../../../score/symbol-types.js';
 import type { ScoreIndex, ScoreNote, ScoreOwnerEdit, ScorePosition, WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
-import { writtenPitchLabel } from './labels.js';
+import { noteViewPosition } from './rhythm-context.js';
+import { octaveLineOffset } from './octave-context.js';
+import { notePitchLabel } from './labels.js';
 import { NOTE_MARK_LABELS, NOTATION_SYMBOL_LABELS, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
 import { createScorePropertyFields } from './property-fields.js';
 
@@ -64,7 +66,7 @@ export function createNotationSymbolProperties(options: {
       control.options[0]!.textContent = t('Select a note');
       for (const [index, option] of [...control.options].slice(1).entries()) {
         const note = options.index.notes[index]!;
-        option.textContent = `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Staff')} ${note.staff} · ${note.pitch ? writtenPitchLabel(note.pitch) : t('Rest')}`;
+        option.textContent = `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Staff')} ${note.staff} · ${notePitchLabel(options.index, note)}`;
       }
     }; translate(); translateCallbacks.push(translate); notePicks.push(control);
     button('Pick on score', () => { picking = note => { control.value = note.id; }; options.onPick(true); }, parent);
@@ -132,11 +134,22 @@ export function createNotationSymbolProperties(options: {
   } else if (kind === 'grace') {
     const initial = original?.kind === kind ? original : undefined, preset = options.preset?.kind === kind ? options.preset : undefined;
     const note = noteChoice('note', initial?.noteId ?? firstNote, 'Main note');
-    const initialPitch = initial?.pitch ?? options.note?.pitch ?? { step: 'C', octave: 4 };
+    const shiftAt = (id: string) => {
+      const anchor = options.index.notes.find(n => n.id === id);
+      return anchor && octaveLineOffset(options.index, noteViewPosition(options.index, anchor));
+    };
+    const xmlPitch = initial?.pitch ?? options.note?.pitch ?? { step: 'C', octave: 4 };
+    const initialPitch = {...xmlPitch, octave: xmlPitch.octave - (shiftAt(note.value) ?? 0)};
     const step = select('step', ['C', 'D', 'E', 'F', 'G', 'A', 'B'].map(step => [step, step]), initialPitch.step, 'Pitch');
     const alter = numeric('alter', initialPitch.alter ?? 0, 'Alteration', -2, 2), octave = numeric('octave', initialPitch.octave, 'Octave', 0, 9);
     const style = select('grace-style', [['acciaccatura', 'Acciaccatura'], ['appoggiatura', 'Appoggiatura']], preset?.style ?? initial?.style ?? 'acciaccatura', 'Style');
-    read = () => ({ kind, noteId: note.value, pitch: { step: step.value as WrittenPitch['step'], alter: Number(alter.value), octave: Number(octave.value) }, style: style.value as 'acciaccatura' | 'appoggiatura' });
+    alter.step = 'any';
+    read = () => {
+      const shift = shiftAt(note.value);
+      if (shift === undefined) throw new Error(t('This octave line cannot be mapped for pitch entry. Edit or remove it first.'));
+      const displacement = Number(alter.value);
+      return { kind, noteId: note.value, pitch: { step: step.value as WrittenPitch['step'], ...(displacement ? {alter:displacement} : {}), octave: Number(octave.value) + shift }, style: style.value as 'acciaccatura' | 'appoggiatura' };
+    };
   } else if (NOTE_SPANS.includes(kind as typeof NOTE_SPANS[number])) {
     const initial = original && 'startNoteId' in original ? original : undefined;
     const start = noteChoice('start', initial?.startNoteId ?? firstNote, 'Start'), end = noteChoice('end', initial?.endNoteId ?? nextNote, 'End');

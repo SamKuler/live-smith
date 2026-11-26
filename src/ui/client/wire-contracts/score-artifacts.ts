@@ -1,5 +1,5 @@
 import type { ScoreArtifactSummary } from '../../../storage/score-artifacts.js';
-import type { ScoreDocumentView } from '../../../score/types.js';
+import { isScorePitchView, type ScoreDocumentView } from '../../../score/types.js';
 import { MAX_SCORE_XML_CHARACTERS } from '../../../score/xml.js';
 
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -7,7 +7,10 @@ const integer = (value: unknown, minimum = 0): value is number => Number.isSafeI
 const text = (value: unknown, maximum: number): value is string => typeof value === 'string' && value.length <= maximum;
 
 export function isScoreDocumentView(value: unknown): value is ScoreDocumentView {
-  return object(value) && Object.keys(value).length === 4 && value.format === 'musicxml' && value.version === 1 &&
+  if (!object(value)) return false;
+  const hasPitchView = Object.hasOwn(value, 'pitchView');
+  return Object.keys(value).length === (hasPitchView ? 5 : 4) && (!hasPitchView || isScorePitchView(value.pitchView)) &&
+    value.format === 'musicxml' && value.version === 1 &&
     integer(value.revision) && text(value.xml, MAX_SCORE_XML_CHARACTERS) && value.xml.length > 0;
 }
 

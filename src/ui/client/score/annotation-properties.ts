@@ -1,5 +1,5 @@
 import type { ScoreSection } from '../../../score/section-mark.js';
-import { harmonyKindLabel, noteValueLabel, writtenPitchLabel } from './labels.js';
+import { harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
 import Fraction from 'fraction.js';
 import { DYNAMIC_SYMBOLS, HARMONY_KINDS, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
 import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
@@ -38,7 +38,10 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
     else if (target.kind === 'slur' || target.kind === 'wedge') { const end = target.endpoints.find(endpoint => endpoint.id === target.endEndpointId)!; value = `${target.shape ? t(target.shape === 'crescendo' ? 'Crescendo' : 'Diminuendo') + ' · ' : ''}→ ${t('Measure')} ${end.position.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(end.position.offset).add(1).toFraction()}`; }
     else if (target.kind === 'endpoint') value = (isNotationSymbolKind(target.spanKind) ? t(NOTATION_SYMBOL_LABELS[target.spanKind]) + ' · ' : '') + String(target.number);
     else if (target.kind === 'note-mark') value = target.mark ? t(noteMarkLabel(target.mark)) : '';
-    else if (target.kind === 'grace') value = target.pitch ? writtenPitchLabel(target.pitch) : '';
+    else if (target.kind === 'grace') {
+      const grace = index?.notes.find(note => note.id === target.graceNoteId);
+      value = grace && index ? notePitchLabel(index, grace) : target.pitch ? writtenPitchLabel(target.pitch) : '';
+    }
     else if (target.kind === 'barline') value = t(SYMBOL_VALUE_LABELS[target.style] ?? target.style);
     else if (target.kind === 'repeat') value = t(target.direction === 'forward' ? 'Repeat start' : 'Repeat end');
     else if (target.kind === 'navigation') value = t(SYMBOL_VALUE_LABELS[target.symbol]!);
@@ -234,7 +237,7 @@ export function createAnnotationProperties(options: {
     const start = kind === 'wedge' ? location('start', span && !('noteId' in span.start) ? span.start : basePosition, body) : undefined;
     const end = kind === 'wedge' ? location('end', span && !('noteId' in span.end) ? span.end : basePosition, body) : undefined;
     const startLabel = document.createElement('output'), endLabel = document.createElement('output');
-    const summary = () => { const describe = (id: string) => { const note = options.index.notes.find(value => value.id === id); return note ? `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(note.at).sub(options.index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).add(1).toFraction()} · ${note.pitch ? writtenPitchLabel(note.pitch) : t(note.kind === 'rest' ? 'Rest' : 'Unpitched')}` : t('Select a note'); }; startLabel.textContent = describe(startId); endLabel.textContent = describe(endId); };
+    const summary = () => { const describe = (id: string) => { const note = options.index.notes.find(value => value.id === id); return note ? `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(note.at).sub(options.index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).add(1).toFraction()} · ${notePitchLabel(options.index, note)}` : t('Select a note'); }; startLabel.textContent = describe(startId); endLabel.textContent = describe(endId); };
     if (kind === 'slur') { label('Start', startLabel, body); label('End', endLabel, body); summary(); translations.push(summary); }
     const startButton = button('Pick start', () => { endpointPreview = true; picking = 'start'; startButton.setAttribute('aria-pressed', 'true'); endButton.setAttribute('aria-pressed', 'false'); options.onPick(true); }, body), endButton = button('Pick end', () => { endpointPreview = true; picking = 'end'; startButton.setAttribute('aria-pressed', 'false'); endButton.setAttribute('aria-pressed', 'true'); options.onPick(true); }, body);
     placement = place(span ? span.placement : kind === 'slur' ? null : 'above', kind === 'slur' || span?.placement === null);

@@ -1,3 +1,4 @@
+import { contextViewInterval, mapViewPitch, nativePitchView, viewTransposition, fragmentViewInterval } from './layout-pitch-interval.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { contextAt, pitchToMidi, readPitch, type indexMusicXml, type IndexedScoreNote } from './index.js';
@@ -43,6 +44,23 @@ export function writeTransformTarget(element: Element, change: Change, original:
   const rootDestination = transform.lanes.get(root.view.id)!;
   const rootMeasure = index.measures.find(m => m.partId === rootDestination.partId && change.after.start.compare(m.start) >= 0 && change.after.start.compare(m.start.add(m.span)) < 0)!;
   const rootContext = contextAt(rootMeasure, change.after.start.sub(rootMeasure.start), rootDestination.staff);
+  const native=nativePitchView(root.element.ownerDocument!.documentElement!), view=transform.pitchView??native,anchor=transform.visibleAnchor;
+  if (view!==native || anchor) {
+    const shownContext=(ctx:ReturnType<typeof contextAt>)=>{
+      const shift=contextViewInterval(ctx,native,view),shown=viewTransposition(ctx,native,view);
+      return {shift,transpose:shown.chromatic,transposeDiatonic:shown.diatonic};
+    };
+    const noteContext=(note:IndexedScoreNote)=>{
+      const bar=index.measures.find(m=>m.partId===note.view.partId && m.measureIndex===note.view.measureIndex)!;
+      return contextAt(bar,new Fraction(note.view.at).sub(bar.start),note.view.staff);
+    };
+    const start=anchor?.note??root,attack=noteContext(start),from=shownContext(anchor?.from??attack),dest=shownContext(context);
+    const shift=anchor?fragmentViewInterval({attack,fragment:anchor.from},native,view):from.shift;
+    const result=resolveTransformPitch({root:{pitch:mapViewPitch(start.view.pitch!,shift),soundingPitch:root.view.midiPitch!,...from},
+      originalPitch:anchor?original.view.pitch!:mapViewPitch(original.view.pitch!,shownContext(noteContext(original)).shift),
+      rootTarget:shownContext(anchor?.to??rootContext),target:dest,interval:transform.pitch,...(anchor?{outputShift:dest.shift}:{})});
+    setPitch(element,anchor?result.pitch:mapViewPitch(result.pitch,dest.shift,true)); return result.soundingPitch;
+  }
   const result = resolveTransformPitch({ root: { pitch: root.view.pitch!, soundingPitch: root.view.midiPitch!, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) }, originalPitch: original.view.pitch!, rootTarget: rootContext, target: context, interval: transform.pitch });
   setPitch(element, result.pitch); return result.soundingPitch;
 }

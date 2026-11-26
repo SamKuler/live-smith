@@ -12,9 +12,7 @@ import { requireActiveStorageTransaction, withStorageTransaction, type StorageTr
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 import { clipNumberFraction, clipFractionNumber } from '../score/clip-time.js';
 import { resolveLinkedPart, projectLinkedClip } from '../score/linked-clip-projection.js';
-import { scoreOwnerView, type ScoreOwnerDocument, type ScoreProjectV3 } from '../score/project.js';
-import { indexMusicXml } from '../score/index.js';
-import { parseMusicXml } from '../score/xml.js';
+import { scoreOwnerStructure, type ScoreOwnerDocument, type ScoreProjectV3 } from '../score/project.js';
 import type { ClipScoreSource } from '../score/types.js';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 
@@ -130,7 +128,7 @@ export function activeProjectClipTargets(owner:ScoreOwnerDocument,ledger:Pick<Pr
     const document=projectClipTargetDocument(owner,target,ledger.leafSourceId);if(!document)return false;
     if(target.projection!=='notes')return true;
     let visible=parts.get(document);
-    if(!visible){visible=new Set(indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts.map(part=>part.id));parts.set(document,visible);}
+    if(!visible){visible=new Set(scoreOwnerStructure(document).parts.map(part=>part.id));parts.set(document,visible);}
     return visible.has(target.partId);
   });
 }

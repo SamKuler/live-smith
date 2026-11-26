@@ -22,7 +22,10 @@ export function inputVoice(index: ScoreIndex, target: StaffPosition, current?: S
 }
 
 export function notePosition(index: Index, note: ScoreNote): ScorePosition {
-  const measure = index.view.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
+  return noteViewPosition(index.view, note);
+}
+export function noteViewPosition(index: ScoreIndex, note: ScoreNote): ScorePosition {
+  const measure = index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
   return { partId: note.partId, measureIndex: note.measureIndex, offset: new Fraction(note.at).sub(measure.at).toFraction(), voice: note.voice, staff: note.staff };
 }
 

@@ -95,7 +95,7 @@ export function createTransformProperties(options: {
   }
   beat.value = new Fraction(options.edit.target.offset).mul(positionBeatType(index, target()) ?? 4).div(4).add(1).toFraction(); updateBeatLabel();
   const pitchDetails = details('Pitch interval'); pitchDetails.node.hidden = !options.edit.noteIds.some(id => index.notes.get(id)!.view.kind === 'pitched');
-  const basis = select('pitch-basis', [['preserve', 'Keep sounding pitch'], ['sounding', 'Sounding interval'], ['written', 'Written interval']], 'preserve', 'Pitch handling', pitchDetails.body, true);
+  const basis = select('pitch-basis', [['preserve', 'Keep sounding pitch'], ['sounding', 'Sounding interval'], ['written', 'Interval on score']], 'preserve', 'Pitch handling', pitchDetails.body, true);
   const chromatic = input('chromatic', '0', 'Semitone change', 'number', pitchDetails.body); chromatic.step = 'any';
   const diatonic = input('diatonic', '0', 'Diatonic step change', 'number', pitchDetails.body); diatonic.step = '1';
   function pitchVisibility() { chromatic.closest('label')!.hidden = diatonic.closest('label')!.hidden = basis.value === 'preserve'; }

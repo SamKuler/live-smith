@@ -55,7 +55,7 @@ export interface Change {
   split?: Fraction; written?: WrittenDuration | undefined; partId: string; voice: string; staff: number; kind: 'pitched' | 'rest' | 'unpitched';
   input?: Extract<RhythmEdit, { type: 'insert-event' }>['content']; ratio: Fraction; tuplet?: RhythmTuplet;
   retime?: (at:Fraction)=>Fraction;
-  transform?: { shared: { start: Fraction; end: Fraction }; root: IndexedScoreNote; lanes: Map<string, ScoreEventLaneMapping['to']>; tuplets: ReadonlyMap<string,RhythmTuplet>; preserveInstruments?: boolean; pitch?: ScoreEventTransform['pitch'] } | undefined;
+  transform?: { shared: { start: Fraction; end: Fraction }; root: IndexedScoreNote; lanes: Map<string, ScoreEventLaneMapping['to']>; tuplets: ReadonlyMap<string,RhythmTuplet>; preserveInstruments?: boolean; visibleAnchor?:{note:IndexedScoreNote;from:ReturnType<typeof contextAt>;to:ReturnType<typeof contextAt>}; pitchView?:import('./types.js').ScorePitchView; pitch?: ScoreEventTransform['pitch'] } | undefined;
 }
 const max = (a: Fraction, b: Fraction) => a.compare(b) >= 0 ? a : b;
 const min = (a: Fraction, b: Fraction) => a.compare(b) <= 0 ? a : b;
@@ -112,7 +112,7 @@ function requireStaffAcrossSpan(measures: IndexedScoreMeasure[], change: Pick<Ch
   if (change.after.end.compare(last.start.add(last.span)) > 0) requireStaff(last, last.span, change.staff);
 }
 
-export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeers?: (id: string) => readonly string[] | undefined, externalSource?: { document: Document; index: ReturnType<typeof indexMusicXml>; tuplets?: ReadonlyMap<string, RhythmTuplet> }): RhythmEffect {
+export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeers?: (id: string) => readonly string[] | undefined, externalSource?: { document: Document; index: ReturnType<typeof indexMusicXml>; tuplets?: ReadonlyMap<string, RhythmTuplet> },pitchView?:import('./types.js').ScorePitchView): RhythmEffect {
   let index = indexMusicXml(document);
   let notes = [...index.notes.values()];
   let rhythmIndex: {notes:IndexedScoreNote[]; resolve:ReturnType<typeof memberTuplets>} | undefined;
@@ -165,7 +165,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     };
     const positioned={...edit,target:{partId:target.partId,sharedAt:targetTime.toFraction()}};
     changes.push(...(externalSource ? planEventTransform(externalSource.index,index,positioned,expandedPeers,externalSource.tuplets,true) : resolveEventTransform(index,positioned,expandedPeers)));
-    for (const change of changes) for (const note of change.originals) selected.add(note.view.id);
+    for (const change of changes) {
+      if (pitchView && change.transform) change.transform.pitchView=pitchView;
+      for (const note of change.originals) selected.add(note.view.id);
+    }
   } else if (reshape) {
     changes.push(...reshape.changes);
     for (const id of reshape.selected) selected.add(id);

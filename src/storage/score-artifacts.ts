@@ -7,8 +7,7 @@ import { allocateArtifactVersion, isArtifactLabel, isArtifactVersion, type Artif
 import { isMcpToolActor, type ToolActor } from '../agent/tool-actor.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
-import { inspectScoreDocument } from '../score/document.js';
-import { snapshotScoreOwner, scoreOwnerView, type ScoreOwnerDocument } from '../score/project.js';
+import { snapshotScoreOwner, scoreOwnerStructure, type ScoreOwnerDocument } from '../score/project.js';
 import { hasExactKeys } from '../tools/contracts.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
 import { deletedArtifactVersions, isSessionArtifactDeleted, libraryArtifactCopyId } from './artifact-deletions.js';
@@ -66,10 +65,9 @@ export function scoreArtifactSummary(artifact: ScoreArtifact): ScoreArtifactSumm
   return { title, partCount, measureCount, noteCount, documentRevision, ...(original ? { original: { ...original } } : {}), ...(originalManifest ? { originalManifest: { ...originalManifest } } : {}) };
 }
 function summary(document: ScoreOwnerDocument): ScoreArtifactSummary {
-  const index = inspectScoreDocument(scoreOwnerView(document));
-  return { title: Array.from(index.title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join(''),
-    partCount: index.parts.length, measureCount: Math.max(0, ...index.parts.map(part => part.measures.length)),
-    noteCount: index.notes.filter(note => note.kind !== 'rest').length, documentRevision: document.revision };
+  const { title, parts, noteCount } = scoreOwnerStructure(document);
+  return { title: Array.from(title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join(''),
+    partCount: parts.length, measureCount: Math.max(0, ...parts.map(part => part.measures.length)), noteCount, documentRevision: document.revision };
 }
 function digest(bytes: Uint8Array): string { return createHash('sha256').update(bytes).digest('hex'); }
 function guard(options: ScoreDraftMutation): () => void { return () => { throwIfAborted(options.signal); options.assertCurrent?.(); }; }
@@ -342,13 +340,15 @@ export async function publishScoreDraftVersion(directory: string | undefined, se
     }
   });
 }
-export async function openScoreArtifactDraft(directory: string | undefined, sessionId: string, artifactId: string, options: ScoreDraftMutation = {}) {
+export async function openScoreArtifactDraft(directory: string | undefined, sessionId: string, artifactId: string,
+  { validateDocument, ...options }: ScoreDraftMutation & { validateDocument?(document: ScoreOwnerDocument): void } = {}) {
   requireDirectory(directory);
   return withStorageTransaction(directory, async transaction => {
     const current = guard(options);
     await requireSession(directory, sessionId, true, options.projectKey); current();
     const path = keys(sessionId, artifactId), artifact = await requiredMetadata(directory, sessionId, artifactId);
     const document = await readRetainedScoreDocument(directory, path.document, artifact, options.signal);
+    validateDocument?.(document);
     const original = artifact.original ? { key: path.original, metadata: artifact.original } : undefined;
     if (original) await requireScoreArtifactEntry(directory, original.key, original.metadata);
     for (const candidate of await listScoreDraftsInTransaction(transaction, directory, sessionId)) {

@@ -1,3 +1,5 @@
+import { nativePitchEdit, type RoutedPitchEdit } from './layout-pitch-edits.js';
+import type { IndexedScoreNote } from './index.js';
 import Fraction from 'fraction.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
@@ -105,13 +107,13 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
 }
 
 /** Values keyed by the source property they set. Destination IDs are values, not target identity. */
-function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown][] | undefined {
+function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [string, unknown][] | undefined {
   switch (command.type) {
     case 'set-pitch': case 'set-tab': {
-      if (!node.pitchContext) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
-      const sounding = editSoundingPitch(node.pitchContext, command);
+      if (!note) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
+      const sounding = editSoundingPitch(note, command);
       return [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
-        : ['spelling:' + node.pitchContext.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
+        : ['spelling:' + note.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
     }
     case 'set-cue': return [['cue', command.enabled]];
     case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
@@ -134,7 +136,7 @@ function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown
 
 const visitKey = (node: ProjectNode) => JSON.stringify([node.occurrenceId,node.traversal ?? null,node.fragmentId??null]);
 
-export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[]) {
+export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[], pitchView=projection.view.pitchView) {
   const sources = new Map<string, RoutedEdit[]>();
   const durationClaims = new Map<string, { occurrence: string; operation: RoutedEdit }>();
   function operationsFor(sourceId: string) {
@@ -204,7 +206,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     return JSON.stringify([kind,p.partId,p.measureIndex,p.offset,p.staff]);
   }
   function claimDeclaration(command: ScoreDeclarationEdit, primary: ProjectNode): string {
-    const declarations = projection.sourceDeclarations(primary.sourceId);
+    const declarations = projection.sourceDeclarations(primary.sourceId,pitchView,command.declarationId);
     let declarationKey: string;
     const byId = command.declarationId ? declarations.find(d => d.view.id === command.declarationId) : undefined;
     if (command.type === 'delete-declaration' || command.type === 'move-declaration') {
@@ -292,18 +294,35 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       claims.push({ visit,start,end,command });
       entries.set(lane, claims);
     }
+    const {document:sourceDocument,index:nativeIndex}=projection.sourceNativeIndex(primary.sourceId);
+    if (command.type==='transform-events') {
+      const offsets=refs.flatMap(n=>{
+        const at=n.sustainId && projection.visibleSustainStart(n);
+        return at && !at.equals(0)?[{noteId:n.localId,offset:at.toFraction()}]:[];
+      });
+      if (offsets.length) {
+        const transform:import('./event-transform-plan.js').RoutedTransform={...command,visibleSustainOffsets:offsets};
+        command=transform;
+      }
+    }
+    if (primary.cropOffset && !primary.cropOffset.equals(0) && (command.type==='set-pitch' || command.type==='add-chord-note' && command.input.kind==='pitched')) {
+      const sourceEdit:RoutedPitchEdit={...command,sourcePitchOffset:primary.cropOffset.toFraction()};
+      command=sourceEdit;
+    }
+    const nativeCommand=nativePitchEdit(sourceDocument,command,pitchView,nativeIndex);
+    const nativeNote=nativeIndex.notes.get(primary.localId);
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Note properties and chord edits can own the complete sustain.
     const sustained = ['set-cue', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
-    const declarationKey = isDeclarationEdit(command) ? claimDeclaration(command, primary) : undefined;
+    const declarationKey = isDeclarationEdit(nativeCommand) ? claimDeclaration(nativeCommand, primary) : undefined;
     const targets = command.type==='set-time-signature' ? [declarationKey!] : refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
-    const fields = assignedFields(command, primary);
+    const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields);
-    let value: unknown = command.type==='set-time-signature' ? {...command,declarationId:declarationKey} : command;
-    if (sustained && 'noteId' in command) value = { ...command, noteId: targets[0]! };
-    if (command.type === 'add-chord-note' && primary.pitchContext) {
-      value = { noteId: targets[0], input: command.input, sounding: noteInputSoundingPitch(primary.pitchContext, command.input) };
+    let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
+    if (sustained && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
+    if (nativeCommand.type === 'add-chord-note' && nativeNote) {
+      value = { noteId: targets[0], input: nativeCommand.input, sounding: noteInputSoundingPitch(nativeNote, nativeCommand.input) };
     }
     const key = JSON.stringify([primary.sourceId, command.type, targets,
       command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation : declarationKey ?? (

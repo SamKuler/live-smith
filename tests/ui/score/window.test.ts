@@ -9,8 +9,9 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreOwnerEditor,createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { compressMusicXml } from '../../../src/score/mxl-export.js';
-import { exportScoreOwnerXml } from '../../../src/score/project.js';
+import { appendScoreSource, exportScoreOwnerXml, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import type { ScorePitchView } from '../../../src/score/types.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import type { renderScoreDocument } from '../../../src/ui/score-document.js';
 import { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
@@ -37,6 +38,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   let fetchCall: { url: string; options: RequestInit } | undefined, importReply: unknown;
   let exportReply: { ok: boolean; bytes?: Uint8Array; error?: unknown } = { ok: true, bytes: new Uint8Array() };
   let exportWait: Promise<void> | undefined;
+  let notationWait: Promise<void> | undefined, exportOwner: () => ScoreOwnerDocument = () => editor.snapshot();
   const observers: Array<{ targets: Set<Element>; active: boolean }> = [];
   const dom = new JSDOM(render({ token: 'token</script>', instanceId: 'instance', sessionId: 'session', native: true }), {
     url: 'http://127.0.0.1:43123/score', runScripts: 'dangerously', virtualConsole: console,
@@ -58,9 +60,12 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
       Object.assign(window, { TextEncoder, TextDecoder, fetch: async (url: string, options: RequestInit) => {
         fetchCall = { url, options };
         const path = new URL(url, window.location.href).pathname;
-        if (path === '/export/musicxml' || path === '/export/mxl') {
-          const { layoutId } = JSON.parse(String(options.body)) as { layoutId?: string };
-          const bytes = new TextEncoder().encode(exportScoreOwnerXml(editor.snapshot(), layoutId));
+        if (path === '/export/view' || path === '/export/musicxml' || path === '/export/mxl') {
+          const { layoutId, pitchView } = JSON.parse(String(options.body)) as { layoutId?: string; pitchView?: ScorePitchView };
+          await notationWait; options.signal?.throwIfAborted();
+          const owner = exportOwner();
+          const xml = path === '/export/view' ? scoreLayoutView(owner, layoutId, pitchView).xml : exportScoreOwnerXml(owner, layoutId, pitchView);
+          const bytes = new TextEncoder().encode(xml);
           return { ok: true, arrayBuffer: async () => path === '/export/mxl' ? compressMusicXml(bytes).buffer : bytes.buffer };
         }
         if (path === '/export/midi') {
@@ -121,6 +126,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   socket.open(); reply(await next('state')); await note('melody');
   return { dom, socket, requests, native, files, editor, state, next, reply, button, field, note, clickNote, close, beforeUnload, observers, exportMenu, chooseExport,
     importResult(value: unknown) { importReply = value; }, uploadCall: () => fetchCall,
+    notationResult(owner: () => ScoreOwnerDocument, wait?: Promise<void>) { exportOwner = owner; notationWait = wait; },
     midiResult(value: typeof exportReply, wait?: Promise<void>) { exportReply = value; exportWait = wait; },
   };
 }
@@ -132,7 +138,7 @@ test('trusted score document starts with canonical notes, sends selected edits a
   await wait(() => !h.field<HTMLSelectElement>('pitch').disabled);
   h.field<HTMLSelectElement>('pitch').value = 'F'; h.field('pitch').dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
   h.dom.window.document.querySelector<HTMLFormElement>('.score-note-properties')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0); assert.equal(edit.params.draftId, 'first'); assert.equal(h.beforeUnload(), true);
+  const edit = await h.next('edit'); assert.equal(edit.params.expectedRevision, 0); assert.equal(edit.params.draftId, 'first'); assert.equal(edit.params.pitchView, 'written'); assert.equal(h.beforeUnload(), true);
   await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
   await wait(() => !h.button('Undo').disabled); h.button('Undo').click();
   const undo = await h.next('history'); assert.equal(undo.params.direction, 'undo'); assert.equal(undo.params.expectedRevision, 1);
@@ -424,6 +430,38 @@ test('explicit reload rebuilds a lower document revision and disconnect rejects 
   await new Promise(resolve => setTimeout(resolve, 5)); assert.equal(h.requests.length, before);
 });
 
+test('standalone same-draft rollback keeps the chosen full-score pitch and a fresh draft uses its opening pitch', async t => {
+  const h = await harness(t);
+  const editor = await createScoreOwnerEditor(importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8')));
+  const state = (revision: number, pitchView?: ScorePitchView, id = 'clarinet') => {
+    const next = h.state(), view = scoreWorkspaceState(editor, undefined, pitchView);
+    return { ...next, draft: { ...next.draft, id, revision }, saveState: revision ? 'unsaved' as const : 'saved' as const,
+      workspace: { ...view, document: { ...view.document, revision }, openingPitchView: 'concert' as const } };
+  };
+  const control = (mode: ScorePitchView) => h.dom.window.document.querySelector<HTMLButtonElement>(`[data-pitch-view=${mode}]`)!;
+  const checked = (mode: ScorePitchView) => control(mode).getAttribute('aria-checked') === 'true';
+  h.socket.receive({ state: state(0) });
+  const opening = await h.next('source_view');
+  h.reply(opening, state(0, 'concert'));
+  await wait(() => checked('concert'));
+  (control('written').closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click(); control('written').click();
+  await wait(() => checked('written'));
+  h.socket.receive({ state: state(1) });
+  h.dom.window.confirm = () => true;
+  h.button('File').click(); h.button('Reload saved score').click();
+  const reload = await h.next('reload');
+  assert.deepEqual(reload.params, { draftId: 'clarinet' });
+  h.reply(reload, state(0));
+  await wait(() => checked('written') && h.dom.window.document.querySelector('[data-note-id=head]')?.getAttribute('aria-label')?.includes('D4') === true);
+  assert.equal(h.requests.at(-1)?.method, 'reload');
+
+  h.socket.receive({ state: state(0, undefined, 'another') });
+  const imported = await h.next('source_view');
+  assert.deepEqual(imported.params, { draftId: 'another', expectedRevision: 0, pitchView: 'concert' });
+  h.reply(imported, state(0, 'concert', 'another'));
+  await wait(() => checked('concert') && h.dom.window.document.querySelector('[data-note-id=head]')?.getAttribute('aria-label')?.includes('C4') === true);
+});
+
 for (const format of ['musicxml', 'mxl'] as const) test(`${format} export saves the complete canonical source with metadata, lyrics and unknown annotations`, async t => {
   const h = await harness(t); h.chooseExport(format === 'mxl' ? 'MXL' : 'MusicXML');
   await wait(() => h.files.length === 1);
@@ -478,6 +516,24 @@ test('MIDI export rejection preserves the score and cancelling a pending export 
   assert.equal(h.uploadCall()!.options.signal!.aborted, true); assert.equal(h.files.length, 0);
 });
 
+test('standalone export cancels its wait without changing the pending edit', async t => {
+  const h = await harness(t);
+  await h.clickNote('melody');
+  await wait(() => !h.button('Delete note').disabled);
+  h.button('Delete note').click();
+  const edit = await h.next('edit');
+  h.chooseExport('MusicXML');
+  await wait(() => !h.button('Cancel export').hidden);
+  h.button('Cancel export').click();
+  await wait(() => !h.button('Export score').disabled);
+  assert.equal(h.uploadCall(), undefined);
+  assert.equal(h.files.length, 0);
+  await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  h.reply(edit);
+  await wait(() => !h.button('Undo').disabled);
+  assert.equal(h.editor.snapshot().revision, 1);
+});
+
 test('full SVG engraving includes authored title, composer and lyrics while canonical XML remains unchanged', async t => {
   const h = await harness(t), original = h.editor.documentView().xml;
   for (const dimension of ['width', 'height']) Object.defineProperty(h.dom.window.SVGSVGElement.prototype, dimension, {
@@ -486,6 +542,7 @@ test('full SVG engraving includes authored title, composer and lyrics while cano
   h.chooseExport('SVG');
   await wait(() => h.files.length === 1 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);
   assert.equal(h.files.length, 1, h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.textContent ?? 'SVG export failed');
+  assert.equal(new URL(h.uploadCall()!.url, h.dom.window.location.href).pathname, '/export/view');
   const parsed = new h.dom.window.DOMParser().parseFromString(Buffer.from(h.files[0]!.base64, 'base64').toString('utf8'), 'image/svg+xml');
   assert.equal(parsed.documentElement.localName, 'svg', parsed.documentElement.textContent ?? 'Invalid SVG');
   const text = [...parsed.querySelectorAll('text')].map(node => node.textContent).join(' ');
@@ -572,6 +629,9 @@ test('Live publication uses the visible part layout and the shared project revie
   h.socket.receive({state});
   await wait(()=>!!h.dom.window.document.querySelector('[data-layout-id="cello"]'));
   h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id="cello"]')!.click();
+  const layoutRead = await h.next('source_view');
+  assert.deepEqual(layoutRead.params, { draftId: 'first', expectedRevision: 1, layoutId: 'cello' });
+  h.reply(layoutRead, { ...state, workspace: scoreWorkspaceState(editor, undefined, undefined, 'cello') });
   h.button('Send to Live…').click();
   await wait(()=>!!h.field('publish-start-beat') && !h.field('publish-start-beat').closest('[hidden]'));
   const checks=[...h.dom.window.document.querySelectorAll<HTMLInputElement>('[name=publish-part]')];
@@ -795,6 +855,7 @@ test('score clipboard errors follow locale through the window bridge and allow a
 test('asynchronous SVG export preserves authored XML and renders original part measure numbers', async t => {
   const h = await harness(t), xml = await readFile('tests/score/support/async-measures/async12.musicxml', 'utf8');
   const editor = await createScoreEditor(importScoreDocument(xml)), canonical = editor.documentView().xml;
+  h.notationResult(() => editor.snapshot());
   h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(editor) }) });
   await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 2);
   for (const dimension of ['width', 'height']) Object.defineProperty(h.dom.window.SVGSVGElement.prototype, dimension, {
@@ -812,6 +873,7 @@ test('asynchronous SVG export preserves authored XML and renders original part m
   const hiddenXml = xml.replace('<note id="P1n0">', '<note id="P1n0" print-object="no">')
     .replace('</measure>', '<barline location="right"><bar-style>heavy-heavy</bar-style></barline></measure>');
   const hidden = await createScoreEditor(importScoreDocument(hiddenXml)), hiddenCanonical = hidden.documentView().xml;
+  h.notationResult(() => hidden.snapshot());
   h.socket.receive({ state: h.state({ workspace: scoreWorkspaceState(hidden) }) });
   await wait(() => h.dom.window.document.querySelectorAll('[data-note-id="P1n0"]').length === 0);
   run('SVG'); await wait(() => h.files.length === 2 || !h.dom.window.document.querySelector<HTMLElement>('[role=alert]')!.hidden);
@@ -900,12 +962,98 @@ test('the standalone export menu sends the selected layout or the full score to 
   await h.editor.apply([{ type: 'set-layout', layout: { id: 'viola-layout', name: 'Viola part', partIds: ['Viola'] } }], 1);
   h.socket.receive({ state: h.state() });
   h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=viola-layout]')!.click();
+  const layoutRead = await h.next('source_view');
   for (const [label, layoutId, parts] of [['Current layout · MusicXML', 'viola-layout', ['Viola']], ['Full score · MusicXML', 'full-score', ['P1', 'Viola']], ['Current layout · MXL', 'viola-layout', ['Viola']], ['Full score · MXL', 'full-score', ['P1', 'Viola']]] as const) {
-    const before = h.files.length; h.chooseExport(label); await wait(() => h.files.length > before);
-    assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: 2, layoutId });
+    const before = h.files.length; h.chooseExport(label);
+    if (before === 0) h.reply(layoutRead, h.state({ workspace: scoreWorkspaceState(h.editor, undefined, undefined, 'viola-layout') }));
+    await wait(() => h.files.length > before);
+    assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: 2, layoutId, ...(before === 0 ? {} : { pitchView: 'written' }) });
     const file = h.files.at(-1)!;
     assert.deepEqual(inspectScoreDocument(importScoreFile(Buffer.from(file.base64, 'base64'), file.name)).parts.map(part => part.id), parts);
     (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
     await wait(() => !h.button('Export score').disabled);
   }
+});
+
+test('standalone notation export keeps the clicked pitch and layout across delayed reads and source changes', async t => {
+  const h = await harness(t);
+  const clarinet = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
+  const project = appendScoreSource(clarinet, clarinet);
+  const part = inspectScoreDocument(scoreOwnerView(project)).parts[1]!.id;
+  const editor = await createScoreOwnerEditor({ ...project, layouts: [{ id: 'solo', name: 'Solo', partIds: [part] }] });
+  const state = () => h.state({ workspace: scoreWorkspaceState(editor) });
+  h.socket.receive({ state: state() }); h.notationResult(() => editor.snapshot());
+  const pitchControl = (pitchView: ScorePitchView) => h.dom.window.document.querySelector<HTMLButtonElement>(`[data-pitch-view=${pitchView}]`)!;
+  const pitch = (pitchView: ScorePitchView) => {
+    const control = pitchControl(pitchView);
+    (control.closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click();
+    control.click();
+  };
+  const checked = (pitchView: ScorePitchView) => pitchControl(pitchView).getAttribute('aria-checked') === 'true';
+  await wait(() => checked('written'));
+  pitch('concert');
+  const fullRead = await h.next('source_view');
+  assert.deepEqual(fullRead.params, { draftId: 'first', expectedRevision: project.revision, pitchView: 'concert' });
+  const full = state();
+  h.reply(fullRead, { ...full, draft: { ...full.draft, title: 'Private projection' }, workspace: scoreWorkspaceState(editor, undefined, 'concert') });
+  await wait(() => checked('concert'));
+  assert.equal(h.dom.window.document.title, 'Theme & variation 🎵 — Live Smith');
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  const solo = await h.next('source_view');
+  assert.deepEqual(solo.params, { draftId: 'first', expectedRevision: project.revision, layoutId: 'solo' });
+  h.reply(solo, { ...state(), workspace: scoreWorkspaceState(editor, undefined, undefined, 'solo') });
+  await wait(() => checked('written'));
+
+  const hold = Promise.withResolvers<void>();
+  h.notationResult(() => editor.snapshot(), hold.promise);
+  h.chooseExport('Current layout · MusicXML');
+  await wait(() => Boolean(h.uploadCall()));
+  assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: project.revision, layoutId: 'solo', pitchView: 'written' });
+  pitch('concert');
+  const concertSolo = await h.next('source_view');
+  assert.deepEqual(concertSolo.params, { draftId: 'first', expectedRevision: project.revision, layoutId: 'solo', pitchView: 'concert' });
+  h.reply(concertSolo, { ...state(), workspace: scoreWorkspaceState(editor, undefined, 'concert', 'solo') });
+  await wait(() => checked('concert'));
+  hold.resolve();
+  await wait(() => h.files.length === 1);
+  const xml = (index: number) => {
+    const file = h.files[index]!;
+    return importScoreFile(Buffer.from(file.base64, 'base64'), file.name);
+  };
+  const steps = (index: number) => inspectScoreDocument(xml(index)).notes.map(note => [note.pitch?.step, note.midiPitch]);
+  assert.deepEqual(inspectScoreDocument(xml(0)).parts.map(row => row.id), [part]);
+  assert.deepEqual(steps(0), [['D', 60]]);
+  const save = (index: number) => (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[index]!.id, status: 'saved' });
+  save(0);
+  await wait(() => !h.button('Export score').disabled);
+
+  const sourceId = editor.projectSources![1]!.id;
+  h.button('Project').click();
+  const source = h.field<HTMLSelectElement>('score-source');
+  source.value = sourceId; source.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  const sourceRead = await h.next('source_view');
+  assert.equal(sourceRead.params.sourceId, sourceId);
+  h.reply(sourceRead, { ...state(), workspace: scoreWorkspaceState(editor, sourceId) });
+  await wait(() => checked('written'));
+  h.chooseExport('Full score · MXL');
+  await wait(() => h.files.length === 2);
+  assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)), { draftId: 'first', expectedRevision: project.revision, layoutId: 'full-score', pitchView: 'concert' });
+  assert.deepEqual(steps(1), [['C', 60], ['C', 60]]);
+  save(1);
+  await wait(() => !h.button('Export score').disabled);
+
+  const replacement = Promise.withResolvers<void>(), previous = h.uploadCall();
+  h.notationResult(() => editor.snapshot(), replacement.promise);
+  h.chooseExport('Full score · SVG');
+  await wait(() => h.uploadCall() !== previous);
+  const pending = h.uploadCall()!;
+  assert.equal(new URL(pending.url, h.dom.window.location.href).pathname, '/export/view');
+  assert.deepEqual(JSON.parse(String(pending.options.body)), { draftId: 'first', expectedRevision: project.revision, layoutId: 'full-score', pitchView: 'concert' });
+  const next = h.state();
+  h.socket.receive({ state: { ...next, draft: { ...next.draft, id: 'second', title: 'Another score' } } });
+  replacement.resolve();
+  await wait(() => !h.button('Export score').disabled);
+  assert.equal(pending.options.signal?.aborted, true);
+  assert.equal(h.files.length, 2);
+  assert.equal(h.dom.window.document.title, 'Another score — Live Smith');
 });

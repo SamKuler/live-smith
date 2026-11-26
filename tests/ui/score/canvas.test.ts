@@ -1348,23 +1348,26 @@ async function interactiveWorkspace(t: test.TestContext, doc: ScoreDocument, gat
     Object.defineProperty(canvas.element.querySelector('.score-canvas'), 'offsetWidth', { value: 960 });
     return canvas;
   }, actions: {
-    async edit(edits, revision) {
+    async sourceView(id, _revision, mode) { return {...snapshot(), document: editor.documentView(id, mode)}; },
+    async edit(edits, revision, mode) {
       calls.push({ edits: JSON.parse(JSON.stringify(edits)), revision }); await gate;
-      const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision);
+      const edit = await editor.apply(JSON.parse(JSON.stringify(edits)), revision, mode ? {pitchView:mode} : {});
       return { ...snapshot(), edit };
     },
     async history(direction, revision) { await editor[direction](revision); return snapshot(); },
   } });
   h.dom.window.document.body.append(workspace.element);
   h.beforeClose(() => workspace.dispose()); await workspace.whenIdle();
-  for (const svg of workspace.element.querySelectorAll('.score-canvas svg')) {
+  function connectCoordinates() { for (const svg of workspace.element.querySelectorAll('.score-canvas svg')) {
     Object.defineProperty(svg, 'getScreenCTM', { value: () => ({ inverse: () => ({}) }) });
     Object.defineProperty(svg, 'createSVGPoint', { value: () => ({ x: 0, y: 0, matrixTransform() { return { x: this.x, y: this.y }; } }) });
   }
+  }
+  connectCoordinates();
   const button = (selector: string) => workspace.element.querySelector<HTMLButtonElement>(selector)!;
   const clickHead = (id: string, x: number, y: number) => workspace.element.querySelector(`[data-note-id="${id}"]`)!.dispatchEvent(
     new h.dom.window.MouseEvent('click', { bubbles: true, clientX: x * 10, clientY: y * 10 }));
-  return { ...h, editor, workspace, calls, button, clickHead };
+  return { ...h, editor, workspace, calls, button, clickHead, connectCoordinates };
 }
 
 test('palette note marks use the exact rendered chord head in either simultaneous voice', async t => {
@@ -1883,4 +1886,43 @@ test('expanding a focused rest follows its measure while respecting focus moved 
     assert.equal(range.isConnected,false);
     assert.equal(document.activeElement,expected, `focus destination ${destination}, programmatic request ${requestNote}`);
   }
+});
+
+test('a concert-pitch staff with an octave line draws, labels and accepts the same paper pitch', async t => {
+  const attributes = '<attributes><divisions>4</divisions><key><fifths>2</fifths></key><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>';
+  const doc = score(note('first','C',{octave:5}) + note('second','D',{octave:5}) + note('outside','D'), '', attributes);
+  const editor = await createScoreEditor(doc);
+  const start = {partId:'P1', measureIndex:0, offset:'0', voice:'1', staff:1};
+  await editor.apply([{type:'insert-annotation', annotation:{kind:'octave-shift', start, end:{...start,offset:'2'}, shift:'down', size:8, placement:'above'}}],0);
+  const h = await interactiveWorkspace(t, editor.snapshot());
+  const head = () => h.workspace.element.querySelector<SVGElement>('[data-note-id=first]')!;
+  const point = () => h.notes().filter(n => n.sourceNote.Pitch)[0]!.PositionAndShape.AbsolutePosition;
+  h.clickHead('first', point().x, point().y); await h.workspace.whenIdle();
+  const writtenY = point().y; assert.match(head().getAttribute('aria-label')!, /C4/);
+  h.button('[data-pitch-view=concert]').click(); await h.workspace.whenIdle(); h.connectCoordinates();
+  assert.match(head().getAttribute('aria-label')!, /B♭3/);
+  assert.equal(head().getAttribute('aria-pressed'), 'true'); assert.ok(point().y > writtenY);
+  assert.equal(h.workspace.element.querySelector<HTMLInputElement>('[name=octave]')!.value, '3');
+  const [first, second] = h.notes().filter(n => n.sourceNote.Pitch).map(n => n.PositionAndShape.AbsolutePosition);
+  h.button('[data-label="Note input"]').click();
+  const accidental = h.workspace.element.querySelector<HTMLSelectElement>('[name=accidental]')!;
+  accidental.value = '0'; accidental.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  h.clickHead('first', first!.x, second!.y); await h.workspace.whenIdle();
+  const inserted = inspectScoreDocument(h.editor.snapshot()).notes.find(n => n.at === '0' && !n.grace)!;
+  assert.deepEqual([inserted.pitch?.step, inserted.pitch?.octave, inserted.midiPitch], ['D',5,72]);
+});
+
+
+test('engraved note names track locale and music while the selected head stays accessible', async t => {
+  const h = harness(t), doc = chord(), editor = await createScoreEditor(doc);
+  Object.assign(h.dom.window, {LiveSmithI18n:{t:(label:string) => h.dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][label] ?? label : label}});
+  await h.canvas.update(editor.documentView(), ['upper']);
+  assert.match(h.head('upper').getAttribute('aria-label')!, /Measure.*G4/);
+  h.dom.window.document.documentElement.lang = 'zh-CN'; await h.canvas.update(editor.documentView(), ['lower']);
+  assert.match(h.head('upper').getAttribute('aria-label')!, /小节.*G4/);
+  assert.equal(h.head('upper').getAttribute('aria-pressed'), 'false'); assert.equal(h.head('lower').getAttribute('aria-pressed'), 'true');
+  await editor.apply([{type:'set-pitch',noteId:'upper',pitch:{step:'B',alter:-1,octave:4}}],0);
+  await h.canvas.update(editor.documentView(),['upper']);
+  assert.match(h.head('upper').getAttribute('aria-label')!, /小节.*B♭4/);
+  assert.equal(h.head('upper').getAttribute('aria-pressed'),'true');
 });

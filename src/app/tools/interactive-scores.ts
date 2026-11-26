@@ -7,10 +7,9 @@ import { readMidiArtifact } from '../../storage/midi-artifacts.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { listSessions } from '../../storage/sessions.js';
 import { importMidiScore } from '../../score/midi.js';
-import { projectScoreLayout } from '../../score/layout-xml.js';
-import { ScoreError } from '../../score/types.js';
+import { scoreLayoutPitchView } from '../../score/project.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
-import { createHostAbortController } from '../../runtime/host.js';
+import { createHostAbortController, waitForPromiseWithSignal } from '../../runtime/host.js';
 import { validateInteractiveMidi } from './interactive-midi.js';
 import { hasExactKeys } from '../../tools/contracts.js';
 import type { InteractiveToolState } from '../../tools/author-contract.js';
@@ -20,8 +19,9 @@ import type { ScoreWindowSnapshot, ScoreWindowCommandResult } from '../../ui/sco
 import type { UiLanguage } from '../../i18n/languages.js';
 
 const invalid = () => new Error('Choose a valid score operation.');
-function record(value: unknown, keys: string[]) {
-  if (!value || typeof value !== 'object' || Array.isArray(value) || !hasExactKeys(value as Record<string, unknown>, keys)) throw invalid();
+function record(value: unknown, keys: string[], optional: string[] = []) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !hasExactKeys(value as Record<string, unknown>, [...keys, ...optional.filter(key => Object.hasOwn(value, key))])) throw invalid();
   return value as Record<string, unknown>;
 }
 function source(value: unknown): ToolScoreSource {
@@ -61,7 +61,13 @@ export function createInteractiveScores(options: {
   }
   const notify = (owner: Owner) => { if (bindings.has(owner.id)) options.changed(view(owner)); };
   async function session() {
-    if (!(await listSessions(options.storageDirectory, options.projectKey)).some(item => item.id === options.sessionId)) throw new Error('The owning Session is unavailable for this score.');
+    const owningSession = (await listSessions(options.storageDirectory, options.projectKey)).find(item => item.id === options.sessionId);
+    if (!owningSession) throw new Error('The owning Session is unavailable for this score.');
+    return owningSession;
+  }
+  async function ensureExportSession(signal?: AbortSignal) {
+    const owningSession = await waitForPromiseWithSignal(session(), signal);
+    if (owningSession.archivedAt) throw new UiMessageError(uiMessage('The owning Session is unavailable for this score.'));
   }
   function current(scope: ToolScoreScope, incarnation: ToolScoreScope | undefined) {
     record(scope, ['generation', 'toolArtifactId']);
@@ -99,7 +105,7 @@ export function createInteractiveScores(options: {
         else if (selected.kind === 'score-artifact') {
           owner = [...owners.values()].find(item => item.state.snapshot().draft.published?.id === selected.artifactRef);
           if (!owner) owner = await own((await openScoreArtifactDraft(options.storageDirectory, options.sessionId, selected.artifactRef,
-            { projectKey: options.projectKey, assertCurrent: assertCapture })).summary.id);
+            { projectKey: options.projectKey, assertCurrent: assertCapture, validateDocument: scoreLayoutPitchView })).summary.id);
         } else {
           const identity = { toolGroupId: tool.version.groupId, toolArtifactId: tool.id, source: selected,
             projectKey: options.projectKey, assertCurrent: assertCapture, fresh };
@@ -171,23 +177,26 @@ export function createInteractiveScores(options: {
           const result = await draftList(); current(scope, incarnation); return offline ? result.filter(item => owners.has(item.draftId)) : result;
         }
         const keys = method === 'scoreState' || method === 'scoreDetach' ? ['editorId'] : method === 'scoreReload' ? ['editorId', 'draftId']
-          : ['editorId', 'draftId', 'expectedRevision', ...(method === 'scoreSourceView' ? ['sourceId'] : method === 'scoreEdit' ? ['edits', ...(params && typeof params === 'object' && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [])] : method === 'scoreHistory' ? ['direction', ...(params && typeof params === 'object' && Object.hasOwn(params, 'sourceId') ? ['sourceId'] : [])] : [])];
-        const p = record(params, keys), owner = bound(scope, p.editorId, incarnation);
+          : ['editorId', 'draftId', 'expectedRevision', ...(method === 'scoreEdit' ? ['edits'] : method === 'scoreHistory' ? ['direction'] : [])];
+        const optional = method === 'scoreSourceView' ? ['sourceId', 'pitchView', 'layoutId']
+          : method === 'scoreEdit' ? ['sourceId', 'pitchView'] : method === 'scoreHistory' ? ['sourceId'] : [];
+        const p = record(params, keys, optional), owner = bound(scope, p.editorId, incarnation);
+        const assertBound = () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); };
         if (method === 'scoreDetach') { bindings.delete(owner.id); return null; }
         try {
           await session(); current(scope, incarnation);
           if (method === 'scoreSourceView') {
             const { editorId: _editor, ...target } = p;
-            return view(owner, await owner.state.operate('source_view', target, () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); }));
+            const snapshot = await owner.state.operate('source_view', target, assertBound);
+            assertBound();
+            return view(owner, snapshot);
           }
           if (method === 'scoreState') return view(owner, await owner.state.operate('state', {}));
           const operation = { scoreEdit: 'edit', scoreHistory: 'history', scoreSave: 'save', scoreReload: 'reload', scoreSaveVersion: 'publish' }[method];
           if (!operation) throw invalid();
           if (['edit', 'history', 'publish'].includes(operation)) await admit(scope, incarnation);
           const { editorId: _id, ...input } = p;
-          const result: ScoreWindowCommandResult = await owner.state.operate(operation, input, () => {
-            if (bound(scope, p.editorId, incarnation) !== owner) throw invalid();
-          });
+          const result: ScoreWindowCommandResult = await owner.state.operate(operation, input, assertBound);
           const update: ToolScoreUpdate = { ...view(owner, result), ...(result.edit ? { edit: result.edit } : {}) };
           return update;
         } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }
@@ -213,24 +222,17 @@ export function createInteractiveScores(options: {
         } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }
       })());
     },
-    async exportState(scope: ToolScoreScope, value: unknown) {
+    async exportState(scope: ToolScoreScope, value: unknown, signal?: AbortSignal) {
       const incarnation = frame;
-      const portable = !!value && typeof value === 'object' && Object.hasOwn(value, 'portable');
-      const scoped = !!value && typeof value === 'object' && Object.hasOwn(value, 'layoutId');
-      const p = record(value, ['editorId', 'draftId', 'expectedRevision', ...(portable ? ['portable'] : []), ...(scoped ? ['layoutId'] : [])]);
-      if (scoped && !isSafeStorageId(p.layoutId)) throw invalid();
-      if (portable && p.portable !== true) throw invalid(); const owner = bound(scope, p.editorId, incarnation);
-      await session(); current(scope, incarnation);
-      const result = view(owner, await owner.state.operate('state', {}));
-      if (result.draftId !== p.draftId || result.workspace.document.revision !== p.expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
-      if (portable) {
-        const bytes = await owner.state.exportFile({ draftId: p.draftId, expectedRevision: p.expectedRevision, ...(scoped ? { layoutId: p.layoutId } : {}) }, 'musicxml');
-        result.workspace = { ...result.workspace, document: { ...result.workspace.document, xml: Buffer.from(bytes).toString('utf8') } };
-      } else if (scoped || result.workspace.layouts?.length) {
-        const { xml } = projectScoreLayout(result.workspace.document, result.workspace.layouts, p.layoutId as string | undefined);
-        result.workspace = { ...result.workspace, document: { ...result.workspace.document, xml } };
-      }
-      return result;
+      const p = record(value, ['editorId', 'draftId', 'expectedRevision'], ['portable', 'layoutId', 'pitchView']);
+      if (Object.hasOwn(p, 'portable') && p.portable !== true) throw invalid();
+      const owner = bound(scope, p.editorId, incarnation);
+      const assertBound = () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); };
+      const { editorId: _editor, portable, ...target } = p;
+      await ensureExportSession(signal); assertBound();
+      const snapshot = await owner.state.exportNotationView(target, portable === true, assertBound, signal);
+      await ensureExportSession(signal); assertBound();
+      return view(owner, snapshot);
     },
     async exportMidi(scope: ToolScoreScope, value: unknown, signal: AbortSignal) {
       const incarnation = frame;

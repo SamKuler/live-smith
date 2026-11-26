@@ -1,11 +1,15 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { WebSocket } from 'ws';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { inspectScoreDocument } from '../../../src/score/document.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
@@ -84,6 +88,43 @@ test('rendered score page imports a real file and saves selected pitch, undo and
   assert.ok(inspectScoreDocument(h.state.snapshot().workspace.document).annotations.some(value => value.id === annotation.id));
   assert.equal(inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')!.midiPitch, 64);
   assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, 3);
+});
+
+test('the standalone window reads and exports a written part when the hidden part needs concert pitch', async t => {
+  const { h, dom, doc, button } = await renderedScoreWindow(t);
+  const owner = clarinetLayoutProject(), partId = owner.layouts![0]!.partIds![0]!;
+  const artifact = await saveScoreArtifact(h.directory, h.session.id, { document: owner, label: 'Clarinet layout', source: { kind: 'editor' } });
+  const opened = await h.state.operate('open_artifact', { artifactId: artifact.id });
+  const initial = opened.workspace.document;
+  assert.equal(initial.pitchView, 'concert');
+  const note = inspectScoreDocument(initial).notes.find(value => value.partId === partId)!;
+  const label = () => doc.querySelector(`[data-note-id="${note.id}"]`)?.getAttribute('aria-label');
+  await waitForScore(() => label()?.includes('C4') === true);
+
+  const written = () => doc.querySelector<HTMLButtonElement>('[data-pitch-view=written]')!;
+  (written().closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click();
+  written().click();
+  await waitForScore(() => [...doc.querySelectorAll('[role=alert]:not([hidden])')].some(alert => alert.textContent?.includes('falls outside MusicXML octaves')));
+  assert.match(label()!, /C4/);
+
+  doc.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  await waitForScore(() => label()?.includes('D4') === true);
+  assert.equal(written().getAttribute('aria-checked'), 'true');
+  assert.deepEqual(h.state.snapshot().workspace.document, initial);
+
+  const files: Array<{ id: string; name: string; base64: string }> = [];
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(file: typeof files[number]) {
+    files.push(file);
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
+  } } } } });
+  button('File').click(); button('Export score').click();
+  const formats = doc.querySelector('[role=menu][aria-label="Export score"]')!;
+  [...formats.querySelectorAll('button')].find(item => item.textContent === 'Current layout · MusicXML')!.click();
+  await waitForScore(() => files.length === 1);
+  const [saved] = files;
+  const score = inspectScoreDocument(importScoreFile(Buffer.from(saved!.base64, 'base64'), saved!.name));
+  assert.deepEqual(score.parts.map(part => part.id), [partId]);
+  assert.deepEqual(score.notes.map(value => [value.pitch?.step, value.midiPitch]), [['D', 60]]);
 });
 
 test('printed rehearsal marks select their own source, including grouped runs and a shared orchestral label', async t => {

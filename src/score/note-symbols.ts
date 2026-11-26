@@ -1,12 +1,14 @@
+import { mapViewPitch, transferInterval } from './layout-pitch-interval.js';
 import { assertRemovableGraceRelations, prepareTransformXml } from './event-transform-xml.js';
 import { deleteSpan } from './annotation-spans.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 import Fraction from 'fraction.js';
+import { writeNotationPitch } from './pitch-notation.js';
 import { decimalText } from './rhythm-time.js';
 import { ornamentAccidentals } from './symbol-read.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { appendOrderedNoteChild } from './score-xml-structure.js';
-import { indexMusicXml, pitchToMidi, type IndexedScoreNote } from './index.js';
+import { appendOrderedNoteChild, setPitch } from './operations.js';
+import { contextAt, indexMusicXml, pitchToMidi, type IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, ensureElement, replaceText } from './xml.js';
 import { numberText, failAnnotation, identify, removeAnnotationElement } from './annotation-xml.js';
 import { type NoteMark, type SymbolChange, type SymbolInsert } from './symbol-types.js';
@@ -113,25 +115,14 @@ function anchorGrace(note: Element, principal: IndexedScoreNote): void {
   replaceText(child(note, 'staff') ?? appendOrderedNoteChild(note, 'staff'), String(principal.view.staff));
   principal.element.parentNode!.insertBefore(note, principal.element);
 }
-function gracePitch(note: Element, pitch: Extract<SymbolInsert, { kind: 'grace' }>['pitch']): void {
-  pitchToMidi(pitch);
-  const element = child(note, 'pitch') ?? appendOrderedNoteChild(note, 'pitch');
-  replaceText(ensureElement(element, 'step'), pitch.step);
-  const octave = ensureElement(element, 'octave');
-  replaceText(octave, String(pitch.octave));
-  const alter = child(element, 'alter');
-  if (pitch.alter || alter) {
-    const value = alter ?? appendElement(element, 'alter');
-    element.insertBefore(value, octave);
-    replaceText(value, numberText(pitch.alter ?? 0));
-  }
-}
 export function insertGrace(document: Document, value: Extract<SymbolInsert, { kind: 'grace' }>): string {
   const principal = anchor(document, value.noteId),
     note = identify(document.createElement('note'));
   const grace = identify(appendElement(note, 'grace'));
   grace.setAttribute('slash', value.style === 'acciaccatura' ? 'yes' : 'no');
-  gracePitch(note, value.pitch);
+  appendOrderedNoteChild(note,'pitch');
+  pitchToMidi(value.pitch);
+  writeNotationPitch(child(note,'pitch')!,value.pitch);
   appendOrderedNoteChild(note, 'type').textContent = 'eighth';
   for (const instrument of childElements(principal.element, 'instrument')) {
     const copy = appendOrderedNoteChild(note, 'instrument');
@@ -182,10 +173,17 @@ export function updateGrace(
         'make-time',
         decimalText(new Fraction(make).mul(principal.divisions).div(entry.note!.divisions))
       );
+    if (!change.pitch && source.view.pitch) {
+      const context=(n:IndexedScoreNote)=>{
+        const bar=index.measures.find(m=>m.partId===n.view.partId && m.measureIndex===n.view.measureIndex)!;
+        return contextAt(bar,new Fraction(n.view.at).sub(bar.start),n.view.staff);
+      };
+      setPitch(note,mapViewPitch(source.view.pitch,transferInterval(context(source),context(principal))));
+    }
     anchorGrace(note, principal);
     relations.finish();
   }
-  if (change.pitch) gracePitch(note, change.pitch);
+  if (change.pitch) setPitch(note,change.pitch);
   if (change.style) entry.element.setAttribute('slash', change.style === 'acciaccatura' ? 'yes' : 'no');
 }
 

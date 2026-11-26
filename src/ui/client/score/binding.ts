@@ -39,7 +39,7 @@ export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentO
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngravingSource {
-  const document = parseMusicXml(xml, 'project-body'), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
+  const document = parseMusicXml(xml, true), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
   const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(canonical.measures.map(measure => measure.element)), originalByElement = new Map(canonical.measures.map(measure => [measure.element, measure]));
   const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];

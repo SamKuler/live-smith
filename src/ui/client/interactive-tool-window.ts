@@ -22,14 +22,22 @@ let page: Page | undefined, state: InteractiveToolState | undefined, serial = 0,
 let scoreExportController: AbortController | undefined;
 let scoreExportRequestId: number | undefined;
 let frameReady: Promise<unknown> = Promise.resolve();
-async function fetchScoreMidi(scope: unknown, params: unknown, signal: AbortSignal): Promise<Uint8Array> {
-  const response = await window.fetch(`/export/midi?token=${encodeURIComponent(config.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }), signal });
+async function fetchScoreExport(endpoint: 'midi' | 'state', scope: unknown, params: unknown, signal: AbortSignal): Promise<Response> {
+  const response = await window.fetch(`/export/${endpoint}?token=${encodeURIComponent(config.token)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, params }), signal });
   if (!response.ok) {
     const result: unknown = await response.json().catch(() => undefined);
     if (signal.aborted) throw new window.DOMException('The operation was aborted.', 'AbortError');
     throw new Error(isWireRecord(result) && isWireUiMessage(result.error) ? localization.format(result.error) : localization.t('The score operation could not finish. Try again.'));
   }
+  return response;
+}
+async function fetchScoreMidi(scope: unknown, params: unknown, signal: AbortSignal): Promise<Uint8Array> {
+  const response = await fetchScoreExport('midi', scope, params, signal);
   return new Uint8Array(await response.arrayBuffer());
+}
+async function fetchScoreExportState(scope: unknown, params: unknown, signal: AbortSignal): Promise<ToolScoreState> {
+  const response = await fetchScoreExport('state', scope, params, signal);
+  return await response.json() as ToolScoreState;
 }
 const scoreBindings = new Map<string, ToolScoreState>();
 type ComponentView = { editorId: string; generation: number; nonce: string; url: string; port?: MessagePort; ready: Promise<ToolScoreState>; resolve(value: ToolScoreState): void; reject(reason: Error): void; closed: boolean; timer: number; exports: Map<number, { controller: AbortController; handedOff: boolean }>; controls: Map<string, { resolve(): void; reject(reason: Error): void }> };
@@ -78,15 +86,15 @@ window.addEventListener('message', event => {
     else if (message.method === 'scoreSourceView') task = call('score', { scope, method: message.method, params });
     else if (['scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion'].includes(message.method)) task = call('score', { scope, method: message.method, params }).then(result => { publishScore(result as ToolScoreState); return result; });
     else if (message.method === 'scoreExport' && isToolEditorExportRequest(params)) {
-      const request = params, controller = new window.AbortController(), { format: _format, ...exportParams } = request;
+      const controller = new window.AbortController();
       const exportTask = { controller, handedOff: false }; view.exports.set(message.id, exportTask);
-      task = exportToolEditor(request, { signal: controller.signal, handoff() { exportTask.handedOff = true; },
-        async state() { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call<ToolScoreState>('scoreExportState', { scope, params: { ...exportParams, ...(request.format === 'musicxml' || request.format === 'mxl' ? { portable: true } : {}) } }); },
-        midi: signal => fetchScoreMidi(scope, exportParams, signal),
+      task = exportToolEditor(params, { signal: controller.signal, handoff() { exportTask.handedOff = true; },
+        async state(params, signal) { if (view.closed || generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return fetchScoreExportState(scope, params, signal); },
+        midi: (params, signal) => fetchScoreMidi(scope, params, signal),
       });
     }
     else { reply(undefined, new Error('Unknown score operation.')); return; }
-    void task.then(value => reply(value), reason => { const failed = reason as Error & { scoreState?: ToolScoreState }; if (failed.scoreState && !view.closed) publishScore(failed.scoreState); reply(undefined, reason); }).finally(() => {
+    void task.then(value => reply(value), reason => { const failed = reason as Error & { scoreState?: ToolScoreState }; if (failed.scoreState && !view.closed && message.method !== 'scoreSourceView') publishScore(failed.scoreState); reply(undefined, reason); }).finally(() => {
       view.exports.delete(message.id);
       if (view.closed && ![...view.exports.values()].some(value => value.handedOff)) port.close();
     });
@@ -346,10 +354,10 @@ window.addEventListener('message', event => {
     void frameReady.then(() => { if (generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call('score', { scope, method, params: message.params }); }).then(result => {
       if (generation !== frameGeneration) return;
       if (method === 'scoreDetach') scoreBindings.delete(message.params.editorId);
-      else if (method !== 'scoreDrafts') { const next = result as ToolScoreState; const previous = scoreBindings.get(next.editorId); if (!next.workspace.sourceId && (!previous || previous.sequence < next.sequence)) scoreBindings.set(next.editorId, next); }
+      else if (method !== 'scoreDrafts' && method !== 'scoreSourceView') { const next = result as ToolScoreState; const previous = scoreBindings.get(next.editorId); if (!next.workspace.sourceId && (!previous || previous.sequence < next.sequence)) scoreBindings.set(next.editorId, next); }
       post({ jsonrpc: '2.0', id: message.id, result });
     }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message,
-      ...(reason.scoreState ? { data: { scoreState: reason.scoreState } } : {}) } }); });
+      ...(reason.scoreState && method !== 'scoreSourceView' ? { data: { scoreState: reason.scoreState } } : {}) } }); });
     return;
   }
   if (method === 'scoreExport') {
@@ -358,12 +366,11 @@ window.addEventListener('message', event => {
     }
     const request = message.params, scope = scoreScope();
     const task = { controller: new window.AbortController(), handedOff: false }; editorExports.set(message.id, task);
-    const { format: _format, ...params } = request;
     void exportToolEditor(request, {
       signal: task.controller.signal, handoff() { task.handedOff = true; },
-      async state() { if (generation !== frameGeneration || !scoreBindings.has(request.editorId)) throw new Error('The score editor has disconnected. Reopen it to continue.');
-        return call<ToolScoreState>('scoreExportState', { scope, params: { ...params, ...(request.format === 'musicxml' || request.format === 'mxl' ? { portable: true } : {}) } }); },
-      midi: signal => fetchScoreMidi(scope, params, signal),
+      async state(params, signal) { if (generation !== frameGeneration || !scoreBindings.has(request.editorId)) throw new Error('The score editor has disconnected. Reopen it to continue.');
+        return fetchScoreExportState(scope, params, signal); },
+      midi: (params, signal) => fetchScoreMidi(scope, params, signal),
     }).then(result => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, result }); }, reason => {
       if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: t(reason.message) } });
     }).finally(() => { editorExports.delete(message.id); }); return;

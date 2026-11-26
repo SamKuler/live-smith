@@ -1,4 +1,5 @@
 import Fraction from 'fraction.js';
+import { writeMeasureSetup } from './measure-declarations.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
@@ -86,7 +87,7 @@ export function insertScoreMeasures(document: Document, edit: InsertMeasures, bo
       measure.setAttribute('number',newLabels[i]!); measure.setAttribute('implicit','no');
       const divisions=new Fraction(length.d); setInitialDivisions(measure,divisions);
       const attributes=child(measure,'attributes')!;
-      if(i===0)for(const value of declarationPlan.setup)attributes.appendChild(value);
+      if(i===0)writeMeasureSetup(attributes,declarationPlan.setup);
       if(position===0&&i===0)initializeControls(measure,measures,timeline);
       const lanes=new Map<string,IndexedScoreNote[]>();
       for(const source of sustained) { const key=JSON.stringify([source.view.voice,source.view.staff]);const lane=lanes.get(key)??[];lane.push(source);lanes.set(key,lane); }

@@ -1,11 +1,13 @@
 import type { ScoreSection } from './section-mark.js';
 import type { ScoreProjectOccurrence } from './project.js';
-import type { ScoreDocumentView, ScoreLayout, ScoreProjectTiming } from './types.js';
+import type { ScoreDocumentView, ScoreLayout, ScorePitchView, ScoreProjectTiming } from './types.js';
 import type { ScoreEditor } from './editor.js';
 
 /** The editable view of one document; file ownership and Live bindings stay in the host. */
 export interface ScoreWorkspaceState {
   document: ScoreDocumentView;
+  /** The pitch representation declared by a file when first opened in this draft. */
+  openingPitchView?: ScorePitchView;
   layouts?: ScoreLayout[];
   canUndo: boolean;
   canRedo: boolean;
@@ -28,7 +30,9 @@ export function scoreWorkspaceState(
     readonly sections?: ScoreWorkspaceState['sections'];
     readonly sectionAnchorBeats?: ScoreWorkspaceState['sectionAnchorBeats'];
   },
-  sourceId?: string
+  sourceId?: string,
+  pitchView?: ScorePitchView,
+  layoutId?: string,
 ): ScoreWorkspaceState {
   const sources = editor.projectSources;
   const layouts = editor.layouts;
@@ -47,7 +51,7 @@ export function scoreWorkspaceState(
         }
       : {}),
     ...(sourceId ? { sourceId } : {}),
-    document: editor.documentView(sourceId),
+    document: editor.documentView(sourceId, pitchView, layoutId),
     canUndo: editor.canUndo,
     canRedo: editor.canRedo,
   };

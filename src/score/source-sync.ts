@@ -67,7 +67,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections']) {
+export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -216,7 +216,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         const beforeClock=measureTimeline(index);
         const beforeBindings=new Map([...active].map(source=>[source,[...bindings].filter(([,value])=>value===source).map(([id])=>id)]));
         const beforeSpans=new Map([...beforeBindings].map(([source,ids])=>[source,{local:sourceSpans(ids.map(noteId=>({noteId,sourceIds:['source']})),index).get('source')!,shared:sharedSpan(index,ids,beforeClock)}]));
-        const effect = applyRhythmEdit(document, edit, allPeers), after = indexMusicXml(document),afterClock=measureTimeline(after);
+        const effect = applyRhythmEdit(document, edit, allPeers,undefined,pitchView), after = indexMusicXml(document),afterClock=measureTimeline(after);
         for(const segment of effect.sourceSegments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
         const reshaped=new Set<SourceHandle>();
         const resolved = effect.sustains.map(sustain => {
@@ -287,7 +287,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
           assertUnambiguousTie(ties, edit.noteId); peers = ties.groups.get(edit.noteId)?.map(note => note.view.id);
         }
       }
-      const result = applyScoreEdit(document, edit, peers), after = reconcile(document);
+      const result = applyScoreEdit(document, edit, peers,pitchView), after = reconcile(document);
       const effect: RhythmEffect = { removedNoteIds: result.removedNoteIds, sustains: [], selection: result.insertedNoteIds.length ? result.insertedNoteIds : after.notes.has(edit.noteId) ? [edit.noteId] : [],
         ...(result.retainsNoteTarget ? { retainsNoteTarget: true } : {}) };
       if (result.restoredSoundTies?.length) effect.restoredSoundTies = result.restoredSoundTies;

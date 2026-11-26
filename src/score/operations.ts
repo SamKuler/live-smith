@@ -1,9 +1,11 @@
+import { nativePitchView, sustainPitch, viewTransposition } from './layout-pitch-interval.js';
+import { writeAccidental, writeNotationPitch } from './pitch-notation.js';
 import Fraction from 'fraction.js';
 import { noteInputSoundingPitch, tabInputSoundingPitch } from './note-input-pitch.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
-import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
-import { ScoreError, type ScoreSourceEdit, type WrittenPitch } from './types.js';
+import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
+import { child, childElements, ensureElement, setChildText } from './xml.js';
+import { ScoreError, type ScoreSourceEdit, type ScorePitchView, type WrittenPitch } from './types.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import type { SoundTiePair } from './note-ties.js';
 import { setCue } from './cue-edit.js';
@@ -17,25 +19,19 @@ const orderedNoteChild = (note: Element, name: string): Element => child(note, n
 export function setPitch(note: Element, pitch: WrittenPitch): void {
   pitchToMidi(pitch);
   let element = child(note, 'pitch');
+  let previous:WrittenPitch|undefined;
   if (!element) {
     const rest = child(note, 'rest');
     if (!rest) throw new ScoreError('invalid-edit', 'Unpitched percussion conversion requires a separate note-input command.');
     element = appendOrderedNoteChild(note, 'pitch');
     note.removeChild(rest);
   } else {
-    const previous = readPitch(element);
+    previous = readPitch(element);
     if (previous.step === pitch.step && previous.octave === pitch.octave && (previous.alter ?? 0) === (pitch.alter ?? 0)) return;
   }
-  while (element.firstChild) element.removeChild(element.firstChild);
-  appendElement(element, 'step', pitch.step);
-  if (pitch.alter) appendElement(element, 'alter', String(pitch.alter));
-  appendElement(element, 'octave', String(pitch.octave));
-  const accidental = child(note, 'accidental');
-  if (accidental) {
-    const value = pitch.alter ?? 0;
-    const names: Record<number, string> = { '-2': 'flat-flat', '-1': 'flat', '0': 'natural', '1': 'sharp', '2': 'double-sharp' };
-    if (names[value]) accidental.textContent = names[value]!; else note.removeChild(accidental);
-  }
+  writeNotationPitch(element,pitch);
+  const accidental=child(note,'accidental');
+  if (accidental && (previous?.alter??0)!==(pitch.alter??0)) writeAccidental(accidental,pitch.alter??0,note.getAttribute('id')!);
 }
 export function setTab(note: Element, string: number, fret: number): void {
   const containers = notationChildren(note, 'technical');
@@ -69,7 +65,7 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
 }
 
 export interface NoteEditEffect { removedNoteIds: string[]; insertedNoteIds: string[]; retainsNoteTarget?: true; restoredSoundTies?: SoundTiePair[] }
-export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteEditEffect {
+export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[], pitchView?:ScorePitchView): NoteEditEffect {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -79,6 +75,19 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       if (!peer) throw new ScoreError('missing-note', 'A bound score note is no longer in this score.');
       return peer;
     }) : tiedNotes(entry, index.notes.values());
+  const native=nativePitchView(document.documentElement!);
+  function spellPeer(source:IndexedScoreNote,peer:IndexedScoreNote,pitch:WrittenPitch,retainAt?:number):WrittenPitch {
+    if (source===peer) return pitch;
+    const context=(n:IndexedScoreNote)=>{
+      const bar=index.measures.find(m=>m.partId===n.view.partId && m.measureIndex===n.view.measureIndex)!;
+      return contextAt(bar,new Fraction(n.view.at).sub(bar.start),n.view.staff);
+    };
+    const sourceContext=context(source),peerContext=context(peer),mode=pitchView??native;
+    if (retainAt!==undefined && peer.view.midiPitch===retainAt && peer.view.pitch &&
+        (viewTransposition(sourceContext,native,mode).chromatic-viewTransposition(peerContext,native,mode).chromatic)%12!==0)
+      return peer.view.pitch;
+    return sustainPitch(pitch,sourceContext,peerContext,native,mode);
+  }
   const retained: NoteEditEffect = { removedNoteIds: [], insertedNoteIds: [], retainsNoteTarget: true };
   switch (edit.type) {
     case 'set-cue': return { ...retained, restoredSoundTies: setCue(peers(), edit.enabled) };
@@ -95,7 +104,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
         if (string === undefined) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
       }
       for (const peer of group) {
-        const pitch = input.kind === 'pitched' && peer.transpose === entry.transpose ? input.pitch : midiToPitch(midi - peer.transpose);
+        const pitch = input.kind === 'pitched' ? spellPeer(entry,peer,input.pitch) : midiToPitch(midi - peer.transpose);
         let tab: { string: number; fret: number } | undefined;
         if (requestedString !== undefined || peer.clef === 'TAB') {
           tab = chordTabPosition(peer, midi, index.notes.values(), string!);
@@ -127,8 +136,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
           if (!position) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
           setTab(peer.element, position.string, position.fret);
         }
-        const spelling = peer.transpose === entry.transpose ? edit.pitch
-          : peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(midi - peer.transpose);
+        const spelling=spellPeer(entry,peer,edit.pitch,midi);
         setPitch(peer.element, spelling);
       }
       return retained;

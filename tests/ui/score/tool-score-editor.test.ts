@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
@@ -6,7 +7,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreOwnerEditor, createScoreEditor } from '../../../src/score/editor.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
-import type { ScoreEdit, ScoreOwnerEdit } from '../../../src/score/types.js';
+import type { ScoreEdit, ScoreOwnerEdit, ScorePitchView } from '../../../src/score/types.js';
 import type { createToolScoreEditor } from '../../../src/ui/client/tool-score-editor.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/tool-score-editor.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'Carrier', write: false,
@@ -76,6 +77,70 @@ test('tool editor normal UI feedback and public edit both select the resulting s
   const previous = h.selected()[0]!; const target = h.original; assert.ok(!h.selected().includes(target)); const result = await h.carrier.handle.edit([{ type: 'set-pitch', noteId: target, pitch: { step: 'D', octave: 4 } }], 2);
   assert.ok(result.edit); await until(() => h.selected().includes(target));
   assert.ok(result.edit!.selection.every(id => h.selected().includes(id))); assert.ok(!h.selected().includes(previous)); assert.equal(h.editor.snapshot().revision, 3);
+});
+
+test('the embedded export menu cancels its local wait while the accepted edit can finish', async t => {
+  const h = await harness(t);
+  h.carrier.handle.element.querySelector<HTMLButtonElement>(`[data-note-id="${h.original}"]`)!.click();
+  await until(() => h.selected().includes(h.original));
+  const gate = h.hold();
+  try {
+    h.button('Add annotation…').click(); h.change('annotation-text', 'Export cancellation');
+    h.carrier.handle.element.querySelector<HTMLButtonElement>('[data-score-action=apply-annotation]')!.click();
+    await until(() => h.calls.includes('scoreEdit'));
+    const file = h.carrier.handle.element.querySelector('[role=menu][aria-label="File"]')!;
+    (file.previousElementSibling as HTMLButtonElement).click();
+    h.button('Export score').click();
+    const formats = h.carrier.handle.element.querySelector('[role=menu][aria-label="Export score"]')!;
+    [...formats.querySelectorAll('button')].find(button => button.textContent === 'MusicXML')!.click();
+    await until(() => !h.button('Cancel export').hidden);
+    h.button('Cancel export').click();
+    await until(() => !h.button('Export score').disabled);
+    assert.equal(h.calls.includes('scoreExport'), false);
+    assert.equal(h.carrier.handle.getState().workspace.document.revision, 1);
+  } finally { gate.resolve(); }
+  await until(() => h.carrier.handle.getState().workspace.document.revision === 2);
+  assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(mark => mark.kind === 'words' && mark.text === 'Export cancellation'));
+});
+
+test('embedded same-draft rollback keeps the chosen pitch, while a new draft uses its opening pitch', async t => {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+  dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
+  const create = (dom.window as unknown as { createCarrier: typeof createToolScoreEditor }).createCarrier;
+  const editor = await createScoreOwnerEditor(importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8')));
+  let draftId = 'first', revision = 1, sequence = 0;
+  const reads: Array<{ draftId: string; pitchView?: ScorePitchView }> = [];
+  const snapshot = (pitchView?: ScorePitchView) => {
+    const view = scoreWorkspaceState(editor, undefined, pitchView);
+    return { editorId: 'e', draftId, sequence: ++sequence, saveState: 'saved' as const,
+      workspace: { ...view, document: { ...view.document, revision }, openingPitchView: 'concert' as const } };
+  };
+  let publish: ((value: ReturnType<typeof snapshot>) => void) | undefined;
+  const carrier = create({ source: { source: { kind: 'score-draft', draftId } }, async call(method, params) {
+    if (method === 'scoreOpen') return snapshot();
+    if (method === 'scoreReload') { revision = 0; return snapshot(); }
+    if (method === 'scoreSourceView') {
+      const target = params as { draftId: string; pitchView?: ScorePitchView };
+      reads.push(target);
+      return snapshot(target.pitchView);
+    }
+    throw new Error(`Unexpected command: ${method}`);
+  }, subscribe(_id, listener) { publish = listener; return () => {}; }, opened() {}, release() {} });
+  dom.window.document.body.append(carrier.handle.element); await carrier.handle.ready();
+  t.after(() => { carrier.handle.dispose(); dom.window.close(); });
+  const control = (mode: ScorePitchView) => carrier.handle.element.querySelector<HTMLButtonElement>(`[data-pitch-view=${mode}]`)!;
+  const checked = (mode: ScorePitchView) => control(mode).getAttribute('aria-checked') === 'true';
+  await until(() => checked('concert'));
+  (control('written').closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click(); control('written').click();
+  await until(() => checked('written'));
+  await carrier.handle.reload();
+  await until(() => checked('written'));
+  assert.equal(reads.length, 1);
+  assert.equal(carrier.handle.getState().workspace.document.revision, 0);
+
+  draftId = 'second'; publish!(snapshot());
+  await until(() => checked('concert'));
+  assert.deepEqual(reads.map(({ draftId, pitchView }) => [draftId, pitchView]), [['first', 'concert'], ['second', 'concert']]);
 });
 
 

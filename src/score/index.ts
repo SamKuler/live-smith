@@ -22,8 +22,10 @@ export interface IndexedScoreNote {
 }
 
 export interface ScoreStreamAnchor { node: Node; before: Fraction; after: Fraction; divisions: Fraction }
+export interface InstrumentTransposition { chromatic: number; diatonic?: number; doubling?:Element }
+export interface PartTransposition { element:Element; interval: InstrumentTransposition; clef?: Element }
 export interface ScoreAttributeContext {
-  at: Fraction; staffCount: number; tunings: Map<number, readonly (number | undefined)[]>; transpositions: Map<number, { chromatic: number; diatonic?: number }>; clefs: Map<number, string | undefined>;
+  at: Fraction; staffCount: number; tunings: Map<number, readonly (number | undefined)[]>; transpositions: Map<number, InstrumentTransposition>; partTranspositions: Map<number, PartTransposition>; keys: Map<number, Element>; clefs: Map<number, Element>;
 }
 export interface IndexedScoreMeasure {
   partId: string; measureIndex: number; element: Element; start: Fraction; span: Fraction;
@@ -32,7 +34,7 @@ export interface IndexedScoreMeasure {
 export function contextAt(measure: IndexedScoreMeasure, offset: Fraction, staff: number) {
   const context = measure.contexts.filter(value => value.at.compare(offset) <= 0).at(-1)!;
   const transpose = context.transpositions.get(staff) ?? context.transpositions.get(0);
-  return { staffCount: context.staffCount, tuning: context.tunings.get(staff), transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clef: context.clefs.get(staff) };
+  return { doubling:transpose?.doubling, key: context.keys.get(staff) ?? context.keys.get(0), partTranspose: context.partTranspositions.get(staff) ?? context.partTranspositions.get(0), staffCount: context.staffCount, tuning: context.tunings.get(staff), transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clefElement:context.clefs.get(staff), clef: context.clefs.has(staff)?childText(context.clefs.get(staff)!,'sign'):undefined };
 }
 
 function decimal(value: string | undefined, label: string): Fraction {
@@ -74,25 +76,45 @@ export function midiToPitch(value: number): WrittenPitch {
   return { step, octave: Math.floor(value / 12) - 1, ...(alter ? { alter } : {}) };
 }
 
+export function readTransposition(element: Element): InstrumentTransposition {
+  const chromatic = decimal(childText(element, 'chromatic'), 'chromatic transposition');
+  const octave = decimal(childText(element, 'octave-change') ?? '0', 'octave transposition');
+  if (octave.d !== 1n) throw new ScoreError('invalid-musicxml', 'MusicXML octave transposition must be an integer.');
+  const diatonic = childText(element, 'diatonic');
+  const doubling=child(element,'double');
+  return { ...(doubling?{doubling}:{}), chromatic: chromatic.add(octave.mul(12)).valueOf(), ...(diatonic === undefined && !chromatic.equals(0) ? {} :
+    { diatonic: integer(diatonic, 0, 'diatonic transposition', Number.MIN_SAFE_INTEGER) + octave.valueOf() * 7 }) };
+}
 function applyStaffAttributes(
   entry: Element,
   tunings: Map<number, readonly (number | undefined)[]>,
-  transpositions: Map<number, { chromatic: number; diatonic?: number }>,
-  clefs: Map<number, string | undefined>,
+  transpositions: Map<number, InstrumentTransposition>,
+  partTranspositions: Map<number, PartTransposition>,
+  keys: Map<number, Element>,
+  clefs: Map<number, Element>,
 ): void {
   for (const clef of childElements(entry, 'clef')) {
     if (clef.getAttribute('additional') === 'yes') continue;
     const staff = integer(clef.getAttribute('number') ?? undefined, 1, 'clef staff');
-    clefs.set(staff, childText(clef, 'sign'));
+    clefs.set(staff,clef);
   }
   for (const transpose of childElements(entry, 'transpose')) {
     const staff = integer(transpose.getAttribute('number') ?? undefined, 0, 'transpose staff');
-    const chromatic = decimal(childText(transpose, 'chromatic'), 'chromatic transposition');
-    const octave = decimal(childText(transpose, 'octave-change') ?? '0', 'octave transposition');
-    if (octave.d !== 1n) throw new ScoreError('invalid-musicxml', 'MusicXML octave transposition must be an integer.');
     if (staff === 0) transpositions.clear();
-    const diatonic = childText(transpose, 'diatonic');
-    transpositions.set(staff, { chromatic: chromatic.add(octave.mul(12)).valueOf(), ...(diatonic === undefined && !chromatic.equals(0) ? {} : { diatonic: integer(diatonic, 0, 'diatonic transposition', Number.MIN_SAFE_INTEGER) + octave.valueOf() * 7 }) });
+    transpositions.set(staff, readTransposition(transpose));
+  }
+  for (const element of childElements(entry, 'for-part')) {
+    const transpose = child(element, 'part-transpose');
+    if (!transpose) throw new ScoreError('invalid-musicxml', 'A transposed part requires its transposition.');
+    const staff = integer(element.getAttribute('number') ?? undefined, 0, 'transpose staff');
+    if (staff === 0) partTranspositions.clear();
+    const clef = child(element, 'part-clef');
+    partTranspositions.set(staff, { element, interval: readTransposition(transpose), ...(clef ? { clef } : {}) });
+  }
+  for (const key of childElements(entry, 'key')) {
+    const staff = integer(key.getAttribute('number') ?? undefined, 0, 'key staff');
+    if (staff === 0) keys.clear();
+    keys.set(staff, key);
   }
   for (const details of childElements(entry, 'staff-details')) {
     const staff = integer(details.getAttribute('number') ?? undefined, 1, 'staff number');
@@ -131,10 +153,11 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
     const result: ScoreIndex['parts'][number] = { id, name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
-    const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, { chromatic: number; diatonic?: number }>();
-    const clefs = new Map<number, string | undefined>();
+    const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, InstrumentTransposition>();
+    const partTranspositions = new Map<number, PartTransposition>(), keys = new Map<number, Element>();
+    const clefs = new Map<number,Element>();
     for (const [measureIndex, measure] of childElements(part, 'measure').entries()) {
-      const contexts: ScoreAttributeContext[] = [{ at: new Fraction(0), staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), clefs: new Map(clefs) }];
+      const contexts: ScoreAttributeContext[] = [{ at: new Fraction(0), staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), partTranspositions: new Map(partTranspositions), keys: new Map(keys), clefs: new Map(clefs) }];
       const entries: ScoreStreamAnchor[] = [], initialDivisions = divisions;
       const contextEvents: ({ at: Fraction; attributes: Element } | { at: Fraction; note: IndexedScoreNote })[] = [];
       let cursor = new Fraction(0), extent = new Fraction(0), previousOnset: Fraction | undefined, previousDuration: Fraction | undefined;
@@ -209,8 +232,8 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
       for (const event of contextEvents) {
         if ('attributes' in event) {
           staffCount = integer(childText(event.attributes, 'staves'), staffCount, 'staff count', 0);
-          applyStaffAttributes(event.attributes, tunings, transpositions, clefs);
-          contexts.push({ at: event.at, staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), clefs: new Map(clefs) });
+          applyStaffAttributes(event.attributes, tunings, transpositions, partTranspositions, keys, clefs);
+          contexts.push({ at: event.at, staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), partTranspositions: new Map(partTranspositions), keys: new Map(keys), clefs: new Map(clefs) });
         }
         else {
           const note = event.note;
@@ -219,7 +242,8 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
           if (transpose?.diatonic !== undefined) note.transposeDiatonic = transpose.diatonic;
           else if (!transpose || transpose.chromatic === 0) note.transposeDiatonic = 0;
           note.tuning = tunings.get(note.view.staff);
-          note.clef = clefs.get(note.view.staff);
+          const clef=clefs.get(note.view.staff);
+          note.clef=clef && childText(clef,'sign');
           if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch) + note.transpose;
         }
       }

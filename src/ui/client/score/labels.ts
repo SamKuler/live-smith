@@ -1,5 +1,7 @@
 import type { HarmonyKind } from '../../../score/annotation-types.js';
-import type { NoteValue, ScorePart, WrittenPitch } from '../../../score/types.js';
+import { displayedScorePitch } from './octave-context.js';
+import { noteViewPosition } from './rhythm-context.js';
+import type { NoteValue, ScoreIndex, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
 
 function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
   const source = kind === 'part' ? 'Part {number}' : 'Instrument {number}';
@@ -36,6 +38,18 @@ const harmonyLabels: Record<HarmonyKind, string> = {
   pedal: 'Pedal', power: 'Power chord', Tristan: 'Tristan chord', other: 'Other', none: 'None',
 };
 export function harmonyKindLabel(value: string): string { return harmonyLabels[value as HarmonyKind] ?? value; }
+const accidentals = new Map<number, string>([[-2, '𝄫'], [-1, '♭'], [0, ''], [1, '♯'], [2, '𝄪']] as const);
 export function writtenPitchLabel(pitch: WrittenPitch): string {
-  return `${pitch.step}${pitch.alter ? ` (${pitch.alter > 0 ? '+' : ''}${pitch.alter})` : ''}${pitch.octave}`;
+  const alter = pitch.alter ?? 0;
+  const accidental = accidentals.get(alter)
+    ?? `(${alter > 0 ? '+' : ''}${alter})`;
+  return `${pitch.step}${accidental}${pitch.octave}`;
+}
+export function notePitchLabel(index: ScoreIndex, note: ScoreNote): string {
+  if (note.pitch) {
+    const pitch = displayedScorePitch(index, noteViewPosition(index, note), note.pitch);
+    if (pitch) return writtenPitchLabel(pitch);
+  }
+  const label = note.kind === 'rest' ? 'Rest' : note.kind === 'pitched' ? 'Pitch' : 'Unpitched';
+  return window.LiveSmithI18n?.t(label) ?? label;
 }

@@ -6,13 +6,13 @@ import { importScoreDocument, inspectScoreDocument } from '../../../../src/score
 import { createScoreEditor } from '../../../../src/score/editor.js';
 import type { ScoreDocument, ScoreOwnerEdit, ScorePosition } from '../../../../src/score/types.js';
 import { scoreWorkspaceState, type ScoreWorkspaceState } from '../../../../src/score/workspace-state.js';
-import type { createScoreWorkspace, ScoreWorkspaceActions, ScoreCanvasDecoration, ScoreCanvasInteractions } from '../../../../src/ui/client/score/workspace.js';
+import type { createScoreWorkspace, ScoreWorkspaceActions, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreWorkspacePitchPreferences } from '../../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../../score/support/musicxml.js';
 import { serializeUiI18nData, uiCatalogs } from '../../../../src/ui/i18n/messages.js';
 import { UiMessageError } from '../../../../src/i18n/ui-message.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
-export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: { locale: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions }) {
+export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: { locale: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions; pitchPreferences?: ScoreWorkspacePitchPreferences }) {
   const dom = new JSDOM('<!doctype html><html lang="en"><body></body></html>', { runScripts: 'outside-only' });
   if (options && 'locale' in options) {
     const script = readFileSync(new URL('../../../../src/ui/client/i18n.script.html', import.meta.url), 'utf8').replace('__UI_I18N__', serializeUiI18nData());
@@ -20,6 +20,11 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   } else Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreOwnerEdit[]; revision: number }[] = [];
   const wireState = (value: ScoreWorkspaceState): ScoreWorkspaceState => dom.window.JSON.parse(JSON.stringify(value));
+  function wireError(reason: unknown) {
+    const error = new dom.window.Error((reason as Error).message);
+    if (reason instanceof UiMessageError) Object.assign(error, { displayMessage: reason.displayMessage });
+    return error;
+  }
   const snapshot = (): ScoreWorkspaceState => wireState(scoreWorkspaceState(editor));
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
@@ -29,20 +34,22 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const workspace = options && 'workspace' in options ? options : undefined;
-  const view = factory({ initial: workspace ? wireState(workspace.workspace) : snapshot(), actions: workspace?.actions ?? {
-    async edit(edits, revision) {
+  const view = factory({ initial: workspace ? wireState(workspace.workspace) : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), actions: workspace?.actions ?? {
+    async sourceView(id, _revision, pitchView, layoutId) {
+      try { return wireState(scoreWorkspaceState(editor, id, pitchView, layoutId)); }
+      catch (reason) { throw wireError(reason); }
+    },
+    async edit(edits, revision, pitchView) {
       calls.push({ edits, revision }); await gate;
       try {
         if (failure) throw new Error('Rejected');
-        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision);
+        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision, pitchView ? {pitchView} : {});
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
         return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}) } } : {}) };
       } catch (reason) {
-        const error = new dom.window.Error((reason as Error).message);
-        if (reason instanceof UiMessageError) Object.assign(error, { displayMessage: reason.displayMessage });
-        throw error;
+        throw wireError(reason);
       }
     },
     async history(direction, revision) { await editor[direction](revision); if (pushBeforeReply) view.update(snapshot()); return snapshot(); },
@@ -61,7 +68,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
         }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
-    }, unfoldPosition() { onUnfold?.(); return unfoldGate; }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return inspectScoreDocument(editor.snapshot()).notes.filter(note => unresolved.includes(note.id)); }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
+    }, unfoldPosition() { onUnfold?.(); return unfoldGate; }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return xml ? inspectScoreDocument({xml}).notes.filter(note => unresolved.includes(note.id)) : []; }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);
   t.after(() => { view.dispose(); dom.window.close(); });

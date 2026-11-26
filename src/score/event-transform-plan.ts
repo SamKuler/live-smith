@@ -1,13 +1,15 @@
 import Fraction from 'fraction.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
-import type { indexMusicXml, IndexedScoreNote } from './index.js';
+import { contextAt, type indexMusicXml, type IndexedScoreNote } from './index.js';
 import { tiedNotes, assertCompleteSourceTies } from './ties.js';
 import { rational } from './rhythm-time.js';
 import { memberTuplets, ratioFor, type RhythmTuplet } from './rhythm-tuplets.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { ScoreError, type ScoreEventLane, type ScoreEventTransform, type ScoreTransformTarget } from './types.js';
 import type { Change } from './rhythm-edit.js';
+
+export type RoutedTransform=ScoreEventTransform & {visibleSustainOffsets?: {noteId:string;offset:string}[]};
 
 const laneKey = (lane: ScoreEventLane) => JSON.stringify([lane.partId, lane.voice, lane.staff]);
 const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
@@ -64,12 +66,12 @@ function localTime(clock:MeasureTimeline,partId:string,at:Fraction,side:'start'|
 }
 
 /** Resolve one revision's complete occurrences before planning destination intervals. */
-export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, edit: ScoreEventTransform, sourcePeers?: (id: string) => readonly string[] | undefined): Change[] {
+export function resolveEventTransform(index: ReturnType<typeof indexMusicXml>, edit: RoutedTransform, sourcePeers?: (id: string) => readonly string[] | undefined): Change[] {
   return planEventTransform(index, index, edit, sourcePeers);
 }
 
 /** Plan source events against the destination score without mixing their identities. */
-export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>, index: ReturnType<typeof indexMusicXml>, edit: ScoreEventTransform, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, preserveInstruments = false): Change[] {
+export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>, index: ReturnType<typeof indexMusicXml>, edit: RoutedTransform, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, preserveInstruments = false): Change[] {
   const { selected, events, anchor, tuplets } = resolveTransformSelection(sourceIndex, edit.noteIds, edit.anchorNoteId, sourcePeers, sourceTuplets);
   const lookup = (id: string) => sourceIndex.notes.get(id)!;
   const clock=measureTimeline(index),sourceClock=sourceIndex===index?clock:measureTimeline(sourceIndex);
@@ -96,6 +98,14 @@ export function planEventTransform(sourceIndex: ReturnType<typeof indexMusicXml>
     if (!index.view.parts.some(p => p.id === destination.partId)) transformError('Choose a part that exists in this score.');
     if (root.view.kind !== 'pitched' && edit.pitch && (edit.pitch.chromatic !== 0 || edit.pitch.diatonic !== 0)) transformError('Select pitched notes before applying a pitch interval.');
     const tuplet = tuplets.get(root.view.id), ratio = ratioFor(tuplet);
-    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { shared, root, lanes, tuplets, ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
+    const offset=edit.visibleSustainOffsets?.find(entry=>lanes.has(entry.noteId))?.offset;
+    let visibleAnchor:NonNullable<Change['transform']>['visibleAnchor'];
+    if (offset) {
+      const sourceAt=sharedAt(root).add(offset);
+      const note=originals.findLast(n=>sharedAt(n).compare(sourceAt)<=0)!;
+      const lane=lanes.get(note.view.id)!,from=sourceClock.locate(note.view.partId,sourceAt),to=clock.locate(lane.partId,shared.start.add(offset));
+      if (from.kind==='measure' && to.kind==='measure') visibleAnchor={note,from:contextAt(from.measure,from.offset,note.view.staff),to:contextAt(to.measure,to.offset,lane.staff)};
+    }
+    return { originals, source: edit.mode === 'move' ? 'retain' : 'copy', before, after, partId: destination.partId, voice: destination.voice, staff: destination.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}), transform: { shared, root, lanes, tuplets, ...(visibleAnchor?{visibleAnchor}:{}), ...(preserveInstruments ? { preserveInstruments: true } : {}), ...(edit.pitch ? { pitch: edit.pitch } : {}) } };
   });
 }

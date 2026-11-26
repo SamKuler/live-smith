@@ -79,7 +79,7 @@ export async function startScoreWindowBridge(options: {
         } finally { response.off('close', cancel); }
         return;
       }
-      if (request.method === 'POST' && (url.pathname === '/export/midi' || url.pathname === '/export/musicxml' || url.pathname === '/export/mxl')) {
+      if (request.method === 'POST' && (url.pathname === '/export/midi' || url.pathname === '/export/musicxml' || url.pathname === '/export/mxl' || url.pathname === '/export/view')) {
         assertJsonContentType(request);
         const controller = createHostAbortController();
         const cancel = () => controller.abort();
@@ -87,7 +87,9 @@ export async function startScoreWindowBridge(options: {
         try {
           const input = await readJsonBody<unknown>(request, 4096);
           const format = url.pathname === '/export/midi' ? 'midi' : url.pathname === '/export/mxl' ? 'mxl' : 'musicxml';
-          const bytes = format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);
+          const bytes = url.pathname === '/export/view'
+            ? Buffer.from((await options.state.exportNotationView(input, false, undefined, controller.signal)).workspace.document.xml)
+            : format === 'midi' ? await options.state.exportMidi(input, controller.signal) : await options.state.exportFile(input, format, controller.signal);
           if (!response.destroyed) {
             response.writeHead(200, { ...headers, 'Content-Type': scoreMediaTypes[format], 'Content-Length': bytes.byteLength });
             response.end(Buffer.from(bytes));

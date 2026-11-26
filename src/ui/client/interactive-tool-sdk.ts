@@ -87,23 +87,40 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     } catch (reason) { if (!disposed) handle.dispose(); throw reason; }
     finally { openingScores--; releaseScores(); }
   })();
-  async function command(method: string, params: Record<string, unknown>) { await ready; if (disposed) throw new Error('The score editor has been disposed.'); const result = await call(method, { editorId: current!.editorId, draftId: current!.draftId, ...params }) as ToolScoreState; apply(result); return clone(result); }
+  async function command(method: string, params: Record<string, unknown>) {
+    const requested = current;
+    await ready;
+    if (disposed) throw new Error('The score editor has been disposed.');
+    const { editorId, draftId } = requested ?? current!;
+    const result = await call(method, { editorId, draftId, ...params }) as ToolScoreState;
+    if (method !== 'scoreSourceView') apply(result);
+    return clone(result);
+  }
+  const getView: ToolScoreEditor['getView'] = async (expectedRevision, { sourceId, pitchView, layoutId } = {}) =>
+    (await command('scoreSourceView', {
+      expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}),
+      ...(layoutId !== undefined ? { layoutId } : {}),
+    })).workspace.document;
   handle = {
     element, ready: () => ready.then(clone), getState() { if (!current) throw new Error('Await the score editor ready() first.'); return clone(current); },
     onStateChange(fn) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
-    getSourceView: async (sourceId, expectedRevision) => (await command('scoreSourceView', { sourceId, expectedRevision })).workspace.document,
-    edit: (edits, expectedRevision, sourceId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}) }), history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
+    getView,
+    getSourceView: (sourceId, expectedRevision) => getView(expectedRevision, { sourceId }),
+    edit: (edits, expectedRevision, sourceId, pitchView) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) }),
+    history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const result = await command('scoreSaveVersion', { expectedRevision }); if (!result.published) throw new Error('The score version could not be saved.'); return result.published; },
     async export(format, expectedRevision, extra) {
+      const clicked = current, { signal, layoutId, pitchView } = extra ?? {};
       await ready;
       if (disposed) throw new Error('The score editor has been disposed.');
       if (exporting) throw new Error('A score export is already in progress.');
       const controller = new window.AbortController(); exporting = controller;
-      const abort = () => controller.abort(extra?.signal?.reason); extra?.signal?.addEventListener('abort', abort, { once: true });
-      if (extra?.signal?.aborted) abort();
-      try { return await call('scoreExport', { editorId: current!.editorId, draftId: current!.draftId, expectedRevision, format, ...(extra?.layoutId !== undefined ? { layoutId: extra.layoutId } : {}) }, controller.signal) as Awaited<ReturnType<ToolScoreEditor['export']>>; }
-      finally { extra?.signal?.removeEventListener('abort', abort); exporting = undefined; }
+      const abort = () => controller.abort(signal?.reason); signal?.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) abort();
+      const { editorId, draftId } = clicked ?? current!;
+      try { return await call('scoreExport', { editorId, draftId, expectedRevision, format, ...(layoutId !== undefined ? { layoutId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) }, controller.signal) as Awaited<ReturnType<ToolScoreEditor['export']>>; }
+      finally { signal?.removeEventListener('abort', abort); exporting = undefined; }
     },
     dispose() { if (disposed) return; disposed = true; exporting?.abort(); components.delete(handle); listeners.delete(translate); window.removeEventListener('message', size); unsubscribe?.(); subscribers.clear(); if (view) void call('scoreComponentDispose', { view }).catch(() => {}); if (current) { detachedScores.add(current.editorId); releaseScores(); } element.remove(); if (!components.size) { componentObserver?.disconnect(); componentObserver = undefined; } },
   };

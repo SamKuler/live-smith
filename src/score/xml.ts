@@ -75,7 +75,7 @@ export function definesXmlId(element: Element): boolean {
 export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
 
 export function isDeclarationElement(node: Element): boolean {
-  if (node.namespaceURI || !['key','clef','time'].includes(node.localName!)) return false;
+  if (node.namespaceURI || !['key','clef','time'].includes(node.localName!) && !(node.localName==='for-part' && child(node,'part-clef'))) return false;
   const attributes = node.parentNode, measure = attributes?.parentNode, part = measure?.parentNode;
   return attributes?.localName === 'attributes' && !attributes.namespaceURI && measure?.localName === 'measure' && !measure.namespaceURI &&
     part?.localName === 'part' && !part.namespaceURI && part.parentNode === node.ownerDocument?.documentElement;
@@ -83,9 +83,10 @@ export function isDeclarationElement(node: Element): boolean {
 
 export const SCORE_PROJECT_FIELD = 'Live Smith score project v3';
 export const SCORE_PERFORMANCE_FIELD = 'Live Smith score performance v2';
-export function scoreProjectFields(root: Element) {
+export const SCORE_NOTATION_FIELD = 'Live Smith score notation v1';
+export function scoreProjectFields(root: Element, names:readonly string[]=[SCORE_PROJECT_FIELD]) {
   const identification=child(root,'identification'), miscellaneous=identification&&child(identification,'miscellaneous');
-  return miscellaneous ? childElements(miscellaneous,'miscellaneous-field').filter(field=>field.getAttribute('name')===SCORE_PROJECT_FIELD) : [];
+  return miscellaneous ? childElements(miscellaneous,'miscellaneous-field').filter(field=>names.includes(field.getAttribute('name')??'')) : [];
 }
 
 export function parseMusicXml(source: string, preserveMarkerIds?: true | 'project-body'): Document {
@@ -145,7 +146,7 @@ export function parseMusicXml(source: string, preserveMarkerIds?: true | 'projec
     const id = `ls-annotation-${serial++}`; ids.add(id); element.setAttribute('id', id);
   }
   serial = 1;
-  const assignMarkerIds = preserveMarkerIds !== true && (preserveMarkerIds !== 'project-body' || !scoreProjectFields(root).length);
+  const assignMarkerIds = preserveMarkerIds !== true && (preserveMarkerIds !== 'project-body' || !scoreProjectFields(root,[SCORE_PROJECT_FIELD,SCORE_PERFORMANCE_FIELD,SCORE_NOTATION_FIELD]).length);
   if (assignMarkerIds) for (const node of symbols) if (!node.hasAttribute('id')) {
     while (ids.has(`ls-symbol-${serial}`)) serial++;
     const id=`ls-symbol-${serial++}`; ids.add(id); node.setAttribute('id',id);

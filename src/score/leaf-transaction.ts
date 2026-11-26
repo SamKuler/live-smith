@@ -1,3 +1,5 @@
+import { nativePitchEdit, staffKeyEdits } from './layout-pitch-edits.js';
+import type { ScorePitchView } from './types.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
@@ -30,10 +32,10 @@ import { parseMusicXml, serializeMusicXml } from './xml.js';
 import type { ScoreDocument, ScoreDocumentV2, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Compute a complete candidate without publishing content, revision or history. */
-export function applyLeafScoreEdits(document: ScoreDocumentV2, edits: readonly ScoreEdit[], feedback: (index: number, value: LeafEditFeedback) => void): ScoreEditResult & { document: ScoreDocumentV2 };
+export function applyLeafScoreEdits(document: ScoreDocumentV2, edits: readonly ScoreEdit[], feedback: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult & { document: ScoreDocumentV2 };
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void): ScoreEditResult {
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult {
   if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
   const next = parseMusicXml(document.xml);
   const working = scorePerformanceView(document);
@@ -45,7 +47,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       : createClipScoreTransaction(group.id, { ...group, partId: '', bindings }, next);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults,working.meterProjections);
+  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults,working.meterProjections,pitchView);
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -54,7 +56,8 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   // Project commands in one revision were all routed against the same rendered score.
   let projectClock:MeasureTimeline|undefined;
   for (const [index, routed] of edits.entries()) {
-    const edit = projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
+    const visible=projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
+    const edit=nativePitchEdit(next,visible,pitchView);
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
       if (isDeclarationEdit(edit)) {
@@ -68,7 +71,11 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
             result=changed.feedback;
             return changed.segments;
           });
-        } else result = applyDeclarationEdit(next, edit);
+        } else {
+          const extra=edit.type==='set-key-signature' && visible.type==='set-key-signature'?staffKeyEdits(next,visible,edit,pitchView):[];
+          result=applyDeclarationEdit(next,edit,pitchView);
+          for (const staff of extra) applyDeclarationEdit(next,staff,pitchView);
+        }
         if (result) {
           hasFeedback = true; annotationSelection = undefined; declarationSelection = result.declarationSelection;
           effect = { removedNoteIds: [], sustains: [], selection: [] }; feedback?.(index,result);

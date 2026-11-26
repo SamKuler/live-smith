@@ -81,6 +81,7 @@ test('score editing and import failures retain their meaning in both UI language
   const cases: Array<[() => unknown, string, string]> = [
     [async () => await editor.apply([{ type: 'delete-note', noteId: 'missing' }], 0),
       'The selected note is no longer in this score.', '所选音符已从乐谱中移除。'],
+    [() => editor.documentView('source', 'written', 'solo'), 'Choose a score source or a score layout.', '请选择一个乐谱来源或一个乐谱布局。'],
     [async () => await editor.undo(1), 'The score revision changed. Reload before editing.', '乐谱版本已变化，请重新载入后编辑。'],
     [() => parseScoreEdits([{ type: 'set-pitch', noteId: 'missing', pitch: { step: 'H', octave: 4 } }]),
       'Choose a valid score edit.', '请选择有效的乐谱编辑操作。'],
@@ -171,4 +172,12 @@ test('shared score timing errors localize actual command and playback diagnostic
     'Part B (P2), measure start, beat offset 0: Conflicting playback navigation declarations: Alternate ending (1) and Alternate ending (2). Other declaration: part A (P1), measure start, beat offset 0.',
     '分部 B (P2) 第 start 小节内偏移 0 拍：播放导航声明存在冲突：不同结尾（1） 与 不同结尾（2）。 另一处声明位于分部 A (P1) 第 start 小节内偏移 0 拍。');
   assert.deepEqual(endingDocument,endingBefore);
+});
+
+
+test('a projected note outside MusicXML octaves identifies its part, measure and note in both locales', async t => {
+  const doc = importScoreDocument('<score-partwise><part-list><score-part id="C"><part-name>Clarinet</part-name></score-part></part-list><part id="C"><measure number="1"><attributes><divisions>1</divisions><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes><note id="low"><pitch><step>C</step><octave>0</octave></pitch><duration>1</duration></note></measure></part></score-partwise>');
+  const editor = await createScoreEditor(doc);
+  localization(t)(await thrown(() => editor.documentView(undefined, 'concert')),
+    'Note low in part C, measure 1, falls outside MusicXML octaves 0–9.', '分部 C 第 1 小节的音符 low 超出 MusicXML 八度范围（0–9）。');
 });

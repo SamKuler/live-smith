@@ -56,7 +56,7 @@ export function createScoreNoteFindPanel(options: {
   const part = form.select('part', [], '', 'Part');
   const staff = form.select('staff', [], '', 'Staff');
   const voice = form.select('voice', [], '', 'Voice');
-  const pitch = form.select('pitch', [], '', 'Written pitch');
+  const pitch = form.select('pitch', [], '', 'Pitch');
   const value = form.select('value', [], '', 'Note value');
   const dots = form.select('dots', [], '', 'Dots');
 

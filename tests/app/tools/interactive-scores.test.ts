@@ -7,18 +7,21 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession } from '../../../src/storage/sessions.js';
 import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
-import { listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
+import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
-import { inspectScoreDocument } from '../../../src/score/document.js';
+import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
+import { projectPitchXml } from '../../../src/score/layout-pitch.js';
 import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
 import { ToolScoreOperationError } from '../../../src/app/tools/interactive-scores.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { saveMidiArtifact, readMidiArtifact } from '../../../src/storage/midi-artifacts.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import type { InteractiveAlgorithmRunner } from '../../../src/app/tools/interactive-runner.js';
+import { clarinetLayoutProject, clarinetScore } from '../score/support/transposing-score.js';
 
 async function setup(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tool-score-'));
@@ -45,6 +48,70 @@ async function setup(t: test.TestContext) {
 }
 const selected = (state: ToolScoreState) => ({ editorId: state.editorId, draftId: state.draftId, expectedRevision: state.workspace.document.revision });
 const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteId: inspectScoreDocument(state.workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }];
+
+test('SDK operations read, edit and export exact pitch views without publishing a selected view', async t => {
+  const h = await setup(t);
+  const written = importScoreDocument(clarinetScore), concert = importScoreDocument(projectPitchXml(written.xml, 'concert'));
+  const project = appendScoreSource(written, concert, { placement: { at: 4, shift: 0 } });
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'sdk-pitch-draft', document: project });
+  const first = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const target = selected(first), [writtenSource, concertSource] = project.sources;
+  const read = (options: Record<string, unknown> = {}) => h.call('scoreSourceView', { ...target, ...options }) as Promise<ToolScoreState>;
+  const exportView = (options: Record<string, unknown> = {}) => h.state.operate('scoreExportState', { scope: h.scope, params: { ...target, ...options } }) as Promise<ToolScoreState>;
+  const notes = (state: ToolScoreState) => inspectScoreDocument(state.workspace.document).notes.filter(note => note.kind === 'pitched');
+  assert.equal(first.workspace.document.pitchView, 'written');
+  assert.deepEqual(notes(first).map(note => [note.pitch!.step, note.midiPitch]), [['D', 60], ['D', 60]]);
+  const origin = await read({ sourceId: writtenSource!.id });
+  assert.equal(origin.workspace.document.pitchView, 'written');
+  assert.equal((await read({ sourceId: concertSource!.id })).workspace.document.pitchView, 'concert');
+  const full = await read({ pitchView: 'concert' });
+  assert.deepEqual(notes(full).map(note => [note.pitch!.step, note.midiPitch]), [['C', 60], ['C', 60]]);
+  assert.deepEqual(await read(), first);
+  for (const portable of [false, true]) {
+    const output = await exportView({ pitchView: 'concert', layoutId: 'full-score', ...(portable ? { portable: true } : {}) });
+    assert.equal(output.workspace.document.pitchView, 'concert');
+    assert.deepEqual(notes(output).map(note => [note.pitch!.step, note.midiPitch]), [['C', 60], ['C', 60]]);
+  }
+  for (const invalid of [{ pitchView: 'sounding' }, { expectedRevision: target.expectedRevision + 1 }, { draftId: 'foreign-draft' }, { editorId: 'foreign-editor' }]) {
+    await assert.rejects(read(invalid)); await assert.rejects(exportView(invalid));
+  }
+  assert.equal(h.changes.length, 0);
+  const local = await h.call('scoreEdit', { ...target, pitchView: 'concert', sourceId: writtenSource!.id, edits: pitch(origin) }) as ToolScoreState;
+  assert.equal(local.workspace.document.pitchView, 'concert');
+  assert.deepEqual(notes(local).map(note => [note.pitch!.step, note.midiPitch]), [['D', 62]]);
+  const published = h.changes.at(-1)!;
+  assert.equal(published.workspace.sourceId, undefined);
+  assert.equal(published.workspace.document.pitchView, 'written');
+  assert.deepEqual(notes(published).map(note => [note.pitch!.step, note.midiPitch]), [['E', 62], ['D', 60]]);
+  const edited = await h.call('scoreEdit', { ...selected(published), edits: [{ type: 'set-pitch', noteId: notes(published)[1]!.id, pitch: { step: 'F', octave: 4 } }] }) as ToolScoreState;
+  const secondLocal = await h.call('scoreSourceView', { ...selected(edited), sourceId: concertSource!.id }) as ToolScoreState;
+  assert.deepEqual(notes(secondLocal).map(note => [note.pitch!.step, note.midiPitch]), [['E', 63]]);
+  assert.equal(notes(secondLocal)[0]!.pitch!.alter, -1);
+});
+
+test('SDK score reads select a named layout without changing the base score state', async t => {
+  const h = await setup(t), document = clarinetLayoutProject();
+  const boundaryPart = scoreOwnerStructure(document).parts[1]!;
+  document.layouts!.push({ id: 'low-wind', name: 'Low wind', partIds: [boundaryPart.id] });
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'sdk-layout-pitch', document });
+  const opened = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const request = { ...selected(opened), layoutId: document.layouts![0]!.id };
+  const read = await h.call('scoreSourceView', request) as ToolScoreState;
+  const projected = inspectScoreDocument(read.workspace.document);
+  assert.equal(read.workspace.document.pitchView, 'written');
+  assert.deepEqual(projected.notes.flatMap(note => note.pitch ? [[note.pitch.step, note.midiPitch]] : []), [['D', 60]]);
+  const exported = await h.state.operate('scoreExportState', { scope: h.scope, params: request }) as ToolScoreState;
+  assert.deepEqual(exported.workspace.document, read.workspace.document);
+  const edge = { ...request, layoutId: 'low-wind' };
+  const fallback = await h.call('scoreSourceView', edge) as ToolScoreState;
+  assert.equal(fallback.workspace.document.pitchView, 'concert');
+  assert.deepEqual(inspectScoreDocument(fallback.workspace.document).notes.flatMap(note => note.pitch ? [[note.pitch.octave, note.midiPitch]] : []), [[0, 12]]);
+  await assert.rejects(h.call('scoreSourceView', { ...edge, pitchView: 'written' }));
+  await assert.rejects(h.call('scoreSourceView', { ...request, sourceId: document.sources[0]!.id }));
+  assert.equal(h.changes.length, 0);
+  assert.equal(opened.workspace.document.pitchView, 'concert');
+  assert.deepEqual(await h.call('scoreSourceView', selected(opened)), opened);
+});
 
 test('MIDI capture preserves complete bytes, shares owner, persists edits and reopens after successful close', async t => {
   const h = await setup(t), source = { kind: 'midi-input', artifactRef: h.midi.id };
@@ -130,7 +197,6 @@ test('unknown capture acknowledgement reuses its reserved draft ID, and publicat
   await assert.rejects(h.call('scoreSave', { ...selected(resumed), editorId: 'editor-unknown' }));
   const other = await createSession(h.directory, { title: 'Other', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const original = await readScoreDraft(h.directory, h.session.id, resumed.draftId);
-  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
   await createScoreDraft(h.directory, other.id, { id: 'foreign-draft', document: original.document });
   await assert.rejects(h.call('scoreOpen', { source: { kind: 'score-draft', draftId: 'foreign-draft' } }));
 });

@@ -7,8 +7,7 @@ import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isUint8Array } from 'node:util/types';
 import { throwIfAborted } from '../runtime/host.js';
-import { inspectScoreDocument } from '../score/document.js';
-import { snapshotScoreOwner, scoreOwnerView, type ScoreOwnerDocument } from '../score/project.js';
+import { snapshotScoreOwner, scoreOwnerStructure, type ScoreOwnerDocument } from '../score/project.js';
 import { hasExactKeys } from '../tools/contracts.js';
 import { isPlainJsonObject } from '../tools/parameters.js';
 import { isSafeStorageId, requireSafeStorageId } from './id.js';
@@ -384,7 +383,7 @@ let lastVerifiedProject: { digest: string; title: string } | undefined;
 function draftTitle(document: ScoreOwnerDocument, body?: Buffer): string {
   const digest = document.version === 3 ? hash(body ?? Buffer.from(JSON.stringify(document))) : undefined;
   if (digest && lastVerifiedProject?.digest === digest) return lastVerifiedProject.title;
-  const title = Array.from(inspectScoreDocument(scoreOwnerView(document)).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join('');
+  const title = Array.from(scoreOwnerStructure(document).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join('');
   if (digest) lastVerifiedProject = { digest, title };
   return title;
 }

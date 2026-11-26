@@ -61,15 +61,20 @@ export async function startInteractiveWindowBridge(options: {
           'Content-Security-Policy': `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src ${origin} ${origin.replace('http:', 'ws:')}; frame-src ${new URL(registration.url).origin}; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` });
         response.end((options.render ?? renderInteractiveToolDocument)({ token, instanceId, sandboxUrl: registration.url, sessionId: options.sessionId, native: options.native })); return;
       }
-      if (request.method === 'POST' && url.pathname === '/export/midi') {
+      if (request.method === 'POST' && (url.pathname === '/export/midi' || url.pathname === '/export/state')) {
         assertJsonContentType(request);
-        const input = await readJsonBody<unknown>(request, 4096);
-        if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).sort().join(',') !== 'params,scope') throw new Error('Invalid score export.');
-        const { scope, params } = input as { scope: import('./interactive-scores.js').ToolScoreScope; params: unknown };
         const controller = createHostAbortController(), cancel = () => controller.abort(); response.once('close', cancel);
         try {
-          const bytes = await options.state.scores.exportMidi(scope, params, controller.signal);
-          if (!response.destroyed) { response.writeHead(200, { ...headers, 'Content-Type': 'audio/midi', 'Content-Length': bytes.byteLength }); response.end(Buffer.from(bytes)); }
+          const input = await readJsonBody<unknown>(request, 4096);
+          if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).sort().join(',') !== 'params,scope') throw new Error('Invalid score export.');
+          const { scope, params } = input as { scope: import('./interactive-scores.js').ToolScoreScope; params: unknown };
+          const midi = url.pathname === '/export/midi';
+          const body = midi ? Buffer.from(await options.state.scores.exportMidi(scope, params, controller.signal))
+            : Buffer.from(JSON.stringify(await options.state.operate('scoreExportState', input, controller.signal)));
+          if (!response.destroyed) {
+            response.writeHead(200, { ...headers, 'Content-Type': midi ? 'audio/midi' : 'application/json; charset=utf-8', 'Content-Length': body.byteLength });
+            response.end(body);
+          }
         } finally { response.off('close', cancel); }
         return;
       }

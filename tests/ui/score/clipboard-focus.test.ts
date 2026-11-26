@@ -30,14 +30,16 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
   const create = (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : one);
-  const text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
+  let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
+  let painted: ScoreDocument | undefined;
   let gate: Promise<void> | undefined, renderStarted: (() => void) | undefined, readGate: Promise<void> | undefined, inspectGate: Promise<void> | undefined, writeGate: Promise<void> | undefined, pasteCalls = 0, inspections = 0, cutCalls = 0;
   const view = create({ initial: snapshot(), actions: {
+    async sourceView(id, _revision, mode) { return {...snapshot(),document:editor.documentView(id,mode)}; },
     async edit(edits, revision) { const result = await editor.apply(edits, revision); return { ...snapshot(), ...(result.selection !== undefined ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } } : {}) }; },
     async history(direction, revision) { await editor[direction](revision); return snapshot(); },
     clipboard: {
-      async write({ noteIds, anchorNoteId, revision }) { await writeGate; editor.prepareClipboard(noteIds, anchorNoteId, revision); },
+      async write({ noteIds, anchorNoteId, revision }) { await writeGate; text = editor.prepareClipboard(noteIds, anchorNoteId, revision).text; },
       async cut({ noteIds, anchorNoteId, revision, insertion }) { cutCalls++; const result = await editor.cutClipboard(noteIds, anchorNoteId, revision, {}, insertion); return { ...snapshot(), edit: result }; },
       async read() { await readGate; return text; },
       async inspect(value, target, _revision, lanes) { inspections++; await inspectGate; return inspectScoreClipboard(editor.snapshot(), value, target, lanes); },
@@ -47,22 +49,24 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
     const element = win.document.createElement('div'); element.tabIndex = 0;
     return { element, async update(next, selected) {
       if (next.revision && gate) { renderStarted?.(); await gate; }
+      painted = next;
       const hadFocus = element.contains(win.document.activeElement);
       element.replaceChildren(...inspectScoreDocument(next).notes.map(note => { const node = win.document.createElement('button'); node.dataset.noteId = note.id; node.textContent = note.id; node.setAttribute('aria-pressed', String(selected.includes(note.id))); node.addEventListener('click', () => select({ noteId: note.id, additive: false, range: false })); return node; }));
       if (hadFocus && win.document.hasFocus() && (win.document.activeElement === win.document.body || element.contains(win.document.activeElement))) element.querySelector('button')?.focus({ preventScroll: true });
     }, unresolvedNotes() { return []; }, focusNote(id) { const target = [...element.querySelectorAll<HTMLButtonElement>('button')].find(node => node.dataset.noteId === id); (target ?? element).focus({ preventScroll: true }); }, dispose() { element.remove(); } };
   } });
   win.document.body.append(view.element); t.after(() => { view.dispose(); win.close(); });
-  async function keyboardClipboard(key: 'x' | 'v', id?: string) {
+  async function keyboardClipboard(key: 'c' | 'x' | 'v', id?: string) {
     await view.whenIdle(); const selector = id ? `[data-note-id="${id}"]` : '[data-note-id]';
     const note = view.element.querySelector<HTMLButtonElement>(selector)!; note.focus(); note.click(); await view.whenIdle();
     const active = view.element.querySelector<HTMLButtonElement>(selector)!; active.focus(); active.dispatchEvent(new win.KeyboardEvent('keydown', { key, metaKey: true, bubbles: true, cancelable: true }));
   }
-  return { win, view, editor, snapshot, outside: win.document.getElementById('outside') as HTMLInputElement,
+  return { win, view, editor, snapshot, painted: () => painted, outside: win.document.getElementById('outside') as HTMLInputElement,
     start: (id?: string) => keyboardClipboard('v', id),
     leaveWindow() { documentFocused = false; win.dispatchEvent(new win.Event('blur')); }, pasteCalls: () => pasteCalls, inspections: () => inspections, cutCalls: () => cutCalls,
     holdWrite() { const wait = Promise.withResolvers<void>(); writeGate = wait.promise; return wait; },
     startCut: (id?: string) => keyboardClipboard('x', id),
+    startCopy: (id?: string) => keyboardClipboard('c', id),
     holdRead() { const wait = Promise.withResolvers<void>(); readGate = wait.promise; return wait; },
     holdInspect() { const wait = Promise.withResolvers<void>(); inspectGate = wait.promise; return wait; },
     holdRender() { const wait = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(); gate = wait.promise; renderStarted = started.resolve; return { wait, started }; },
@@ -164,4 +168,49 @@ test('mapped paste yields to annotation picker and editor, then add-part replace
   const picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!; assert.ok(picker.options.length > 1); picker.value = picker.options[1]!.value; picker.dispatchEvent(new h.win.Event('change', { bubbles: true }));
   assert.equal(h.view.element.querySelector('[data-lane]'), null); assert.ok(h.view.element.querySelector('[data-score-action=cancel-annotation]'));
   h.view.element.querySelector<HTMLButtonElement>('[data-label="Add part…"]')!.click(); assert.ok(h.view.element.querySelector('[name=add-part-name]')); assert.equal(h.view.element.querySelector('[data-score-action=cancel-annotation]'), null); assert.equal(h.pasteCalls(), 0);
+});
+
+test('changing pitch view retires a clipboard read before it can inspect or paste', async t => {
+  const h = await harness(t, false, false, phrase);
+  const gate = h.holdRead(); await h.start('second');
+  const concert = h.view.element.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!;
+  assert.equal(concert.disabled, false); concert.click();
+  gate.resolve(); await h.view.whenIdle();
+  assert.equal(h.view.pitchView, 'concert'); assert.equal(h.inspections(), 0);
+  assert.equal(h.pasteCalls(), 0); assert.equal(h.editor.snapshot().revision, 0);
+});
+
+test('copy in concert pitch then paste in a differently transposing written staff preserves sound', async t => {
+  const document = importScoreDocument(two.xml
+    .replace('<step>C</step>', '<step>D</step>')
+    .replace('</attributes><note id="a"', '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes><note id="a"')
+    .replace('</attributes><note id="b"', '<transpose><diatonic>-4</diatonic><chromatic>-7</chromatic></transpose></attributes><note id="b"'));
+  const h = await harness(t, false, false, document);
+  const mode = (name: string) => h.view.element.querySelector<HTMLButtonElement>(`[data-pitch-view="${name}"]`)!.click();
+  await h.view.whenIdle(); mode('concert'); await h.view.whenIdle();
+  await h.startCopy('a'); await h.view.whenIdle();
+  mode('written'); await h.view.whenIdle();
+  await h.start('b'); await h.view.whenIdle();
+  const horn = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.partId === 'S2' && note.pitch)!;
+  assert.equal(h.pasteCalls(), 1); assert.deepEqual([horn.pitch?.step, horn.pitch?.octave, horn.midiPitch], ['G', 4, 60]);
+  assert.ok(h.view.selection().includes(horn.id));
+});
+
+
+test('retiring a system clipboard read releases its canvas and busy ownership before it replies', async t => {
+  const score = importScoreDocument(phrase.xml.replace('</attributes>', '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'));
+  const h = await harness(t, false, false, score);
+  const gate = h.holdRead(); await h.start('second');
+  h.view.element.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!.click();
+  await until(() => h.view.pitchView === 'concert');
+  assert.equal(h.view.element.getAttribute('aria-busy'), 'false');
+  await h.view.whenIdle();
+  const note = inspectScoreDocument(h.painted()!).notes.find(item => item.id === 'second')!;
+  assert.equal(note.pitch?.step, 'C');
+  // A late read can finish while a different real operation owns the workspace.
+  const write = h.holdWrite(); await h.startCut('second'); gate.resolve();
+  await new Promise(resolve => setTimeout(resolve,0));
+  assert.equal(h.view.element.getAttribute('aria-busy'), 'true');
+  write.resolve(); await h.view.whenIdle();
+  assert.equal(h.pasteCalls(),0); assert.equal(h.cutCalls(),1);
 });

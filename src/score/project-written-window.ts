@@ -6,7 +6,7 @@ import type { Element } from '@xmldom/xmldom';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { playbackPasses } from './global-controls.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
-import { declarationCopy, measureDeclarations } from './measure-declarations.js';
+import { declarationCopy, measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
 import { alignScoreBoundaries } from './measure-structure.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { makeTimeClock, makeTimeInsertions, prepareGraceTiming } from './midi-export-grace.js';
@@ -235,8 +235,8 @@ function detachNavigation(measure: Element) {
   for (const sound of Array.from(measure.getElementsByTagName('sound'))) for (const name of ['forward-repeat','segno','coda','dacapo','dalsegno','tocoda','fine']) sound.removeAttribute(name);
 }
 
-function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>) {
-  const doc = parseMusicXml(xml), index = indexMusicXml(doc), clock = measureTimeline(index);
+function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>, historicAttributes:boolean) {
+  const doc = parseMusicXml(xml,true), index = indexMusicXml(doc), clock = measureTimeline(index);
   const owners = new Map<string,string>();
   const controls = new Map<string, Parameters<typeof prepareWrittenWindowControls>[0]>();
   for (const measure of index.measures) for (const entry of measure.entries) {
@@ -337,9 +337,12 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         const declarations = measureDeclarations(measures,measure.measureIndex);
         const attrs = doc.createElementNS(measure.element.namespaceURI,'attributes');
         appendElement(attrs,'divisions',decimalText(uniform ?? measure.divisions));
-        for (const value of declarations.values.values()) attrs.appendChild(declarationCopy(value));
         const after = childElements(measure.element).find(node => !['print','bookmark','link'].includes(node.localName!));
         measure.element.insertBefore(attrs,after??null);
+        const inherited=[...declarations.values.values()].map(declarationCopy);
+        if (historicAttributes) {
+          for (const field of inherited) if (field.localName!=='for-part') attrs.appendChild(field);
+        } else writeMeasureSetup(attrs,inherited);
         measure.element.removeAttribute('non-controlling');
       }
       if (graceOnly && !zero) {
@@ -395,13 +398,13 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
   return { selected, visible, routes, endings };
 }
 
-export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start)) {
-  const result = parseMusicXml(xml), source = indexMusicXml(result), sourceClock = measureTimeline(source);
+export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), historicAttributes=false) {
+  const result = parseMusicXml(xml,true), source = indexMusicXml(result), sourceClock = measureTimeline(source);
   const path = silent ? { slices:[],end:start } : windowSlices(score,source,sourceClock,start,end);
   const slices = path.slices;
   const notes = new Map<string,WindowNote>(), positions = new Map<Element,WrittenWindowMeasure>();
   const sustains = scoreSustainKeys(source.notes, score.bindings);
-  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains) }));
+  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains,historicAttributes) }));
   const leading = start.compare(0) < 0 ? (end.compare(0) <= 0 ? end.sub(start) : start.neg()) : new Fraction(0);
   const first = start.add(leading);
   const stop = path.end.compare(end) < 0 ? path.end : end;

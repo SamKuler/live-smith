@@ -1,3 +1,6 @@
+import { transferInterval } from './layout-pitch-interval.js';
+import { transposeHarmony } from './layout-pitch.js';
+import { pitchPosition } from './layout-pitch-edits.js';
 import { insertMark, insertGrace, updateGrace, updateMark, removeMark, removeGrace } from './note-symbols.js';
 import { insertBar, updateBar, insertNavigation, updateNavigation, removeNavigation, removeBarChild } from './navigation-symbols.js';
 import { insertPaired, updatePaired, removePairedEndpoint } from './paired-symbols.js';
@@ -322,6 +325,9 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
   if (edit.type === 'move-harmony') {
     if (view.kind !== 'harmony')
       failAnnotation();
+    const index=indexMusicXml(document);
+    const shift=transferInterval(pitchPosition(index,view.position),pitchPosition(index,edit.position));
+    transposeHarmony(entry.element,shift);
     moveTimedElement(document, entry.element, { ...edit.position, voice: null });
     return selected(id);
   }

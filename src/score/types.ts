@@ -71,7 +71,12 @@ export interface ScoreDocumentV2 {
   clipSource?: never;
 }
 export type ScoreDocument = ScoreDocumentV1 | ScoreDocumentV2;
-export interface ScoreDocumentView { format: 'musicxml'; version: 1; revision: number; xml: string; diagnostics?: UiMessage[] }
+export const SCORE_PITCH_VIEWS = ['written', 'concert'] as const;
+export type ScorePitchView = typeof SCORE_PITCH_VIEWS[number];
+export function isScorePitchView(value: unknown): value is ScorePitchView {
+  return SCORE_PITCH_VIEWS.some(mode => mode === value);
+}
+export interface ScoreDocumentView { pitchView?: ScorePitchView; format: 'musicxml'; version: 1; revision: number; xml: string; diagnostics?: UiMessage[] }
 
 
 export const WRITTEN_PITCH_STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const;
@@ -204,4 +209,9 @@ export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {
     super(typeof message === 'string' ? uiMessage(message) : message); this.name = 'ScoreError';
   }
+}
+
+/** Standard notation cannot express the requested pitch representation at this object. */
+export class PitchViewError extends ScoreError {
+  constructor(message:string|UiMessageDescriptor) { super('unsupported-musicxml',message); }
 }

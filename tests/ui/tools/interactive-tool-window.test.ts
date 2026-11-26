@@ -1,9 +1,11 @@
-import { importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { readFile } from 'node:fs/promises';
+import { importPortableScore, scoreOwnerStructure, scoreOwnerView } from '../../../src/score/project.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { saveMidiArtifact } from "../../../src/storage/midi-artifacts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
+import { waitForPromiseWithSignal } from '../../../src/runtime/cancellation.js';
 import { midiBytes, event, noteTrack } from "../../attachments/support/midi-test-helpers.js";
 import { deleteStoredSessionArtifacts } from "../../../src/storage/delete-artifacts.js";
 import assert from 'node:assert/strict';
@@ -16,10 +18,13 @@ import { MessageChannel } from 'node:worker_threads';
 import { interactiveWindowFixture } from '../../app/tools/support/window-fixture.js';
 import { waitForCondition as wait } from '../support/chat-dialog.test-harness.js';
 import type { InteractiveToolUiSdk } from '../../../src/tools/author-contract.js';
+import type { ScorePitchView } from '../../../src/score/types.js';
 import { listToolPresets, readToolPreset } from '../../../src/storage/tool-artifacts.js';
 import { ToolAlgorithmError } from '../../../src/runtime/tool-algorithm-contract.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
+import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { installNotationDom } from './support/notation-dom.js';
+import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
@@ -42,10 +47,21 @@ async function setup(t: test.TestContext, systemLocale = false, example = "drum"
   const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const html = await (await fetch(fixture.bridge.url)).text();
+  const origin = new URL(fixture.bridge.url).origin;
   const dom = new JSDOM(html, { url: fixture.bridge.url, runScripts: 'dangerously', virtualConsole: console, beforeParse(window) {
     Object.defineProperty(window, 'TextEncoder', { value: TextEncoder });
     Object.defineProperty(window.navigator, 'languages', { value: ['zh-CN'] });
-    window.WebSocket = class extends WebSocket { constructor(url: string | URL) { super(String(url), { origin: new URL(fixture.bridge.url).origin }); } } as unknown as typeof window.WebSocket;
+    window.WebSocket = class extends WebSocket { constructor(url: string | URL) { super(String(url), { origin }); } } as unknown as typeof window.WebSocket;
+    window.fetch = async (input, init) => {
+      const headers = new Headers(init?.headers);
+      headers.set('Origin', origin);
+      const controller = new AbortController(), signal = init?.signal;
+      const cancel = () => controller.abort();
+      signal?.addEventListener('abort', cancel, { once: true });
+      if (signal?.aborted) cancel();
+      try { return await fetch(new URL(String(input), origin), { ...init, headers, signal: controller.signal }); }
+      finally { signal?.removeEventListener('abort', cancel); }
+    };
   } });
   t.after(async () => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); });
   await fixture.bridge.ready;
@@ -844,12 +860,6 @@ test('embedded score workspace edits shared host drafts with independent selecti
   const recovered = importPortableScore(importScoreFile(Buffer.from(exported[0]!.base64, 'base64'), exported[0]!.name));
   assert.equal(scoreOwnerView(recovered).xml, first.getState().workspace.document.xml);
   assert.equal(recovered.version, 2);
-  Object.defineProperty(dom.window, 'fetch', { value: async (url: string, init: RequestInit) => {
-    const controller = new AbortController(); const cancel = () => controller.abort(); init.signal?.addEventListener('abort', cancel, { once: true });
-    if (init.signal?.aborted) cancel();
-    try { return await fetch(new URL(url, fixture.bridge.url), { ...init, signal: controller.signal, headers: { ...init.headers, Origin: new URL(fixture.bridge.url).origin } }); }
-    finally { init.signal?.removeEventListener('abort', cancel); }
-  } });
   assert.equal(await first.export('midi', 2), 'saved');
   assert.deepEqual(Buffer.from(exported[1]!.base64, 'base64'), Buffer.from(await exportScoreMidi(recovered)));
   first.dispose(); first.dispose();
@@ -1161,14 +1171,101 @@ test('public score export cancels before handoff on dispose and rejects concurre
   const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source }), second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
   await Promise.all([first.ready(), second.ready()]); t.after(() => { first.dispose(); second.dispose(); });
   const started = Promise.withResolvers<void>(), aborted = Promise.withResolvers<void>();
-  Object.defineProperty(dom.window, 'fetch', { value: (_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
-    started.resolve(); init.signal!.addEventListener('abort', () => { aborted.resolve(); reject(new Error('aborted')); }, { once: true });
-  }) });
+  const request = dom.window.fetch;
+  dom.window.fetch = (input, init) => {
+    if (!String(input).startsWith('/export/midi?')) return request(input, init);
+    return new Promise((_resolve, reject) => {
+      started.resolve(); init!.signal!.addEventListener('abort', () => { aborted.resolve(); reject(new Error('aborted')); }, { once: true });
+    });
+  };
   const exporting = first.export('midi', 0); await started.promise;
   await assert.rejects(first.export('musicxml', 0), /already in progress/);
   first.dispose(); await aborted.promise; assert.equal(await exporting, 'cancelled');
   await assert.rejects(first.export('musicxml', 0), /disposed/);
   assert.equal(second.getState().workspace.document.revision, 0);
+});
+
+for (const phase of ['initial', 'final'] as const) test(`tool notation export cancels its ${phase} host read while an accepted edit is waiting to save`, { timeout: 15_000 }, async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk, channels } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
+  const opened = await editor.ready(); t.after(() => editor.dispose());
+  const note = inspectScoreDocument(opened.workspace.document).notes.find(node => !!node.pitch)!;
+  const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const editIssued = Promise.withResolvers<void>(), readEntered = Promise.withResolvers<void>(), readSettled = Promise.withResolvers<void>();
+  const operation = fixture.state.scores.operation.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'operation', (...args: Parameters<typeof operation>) => {
+    const task = operation(...args);
+    if (args[1] === 'scoreEdit') editIssued.resolve();
+    return task;
+  });
+  const read = fixture.state.scores.exportState.bind(fixture.state.scores);
+  let reads = 0, editFinished = false, readCancelled = false, arrivals = 0;
+  let held: Promise<void> | undefined, edit: ReturnType<typeof editor.edit> | undefined;
+  async function holdEdit() {
+    held = withStorageTransaction(fixture.directory, async () => { locked.resolve(); await release.promise; });
+    await locked.promise;
+    edit = editor.edit([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'A', octave: 4 } }], 0);
+    void edit.then(() => { editFinished = true; }, () => { editFinished = true; });
+    await editIssued.promise;
+  }
+  t.mock.method(fixture.state.scores, 'exportState', async (...args: Parameters<typeof read>) => {
+    const readNumber = ++reads;
+    if (phase === 'final' && readNumber === 1) {
+      const snapshot = await read(...args);
+      await holdEdit();
+      return snapshot;
+    }
+    const pending = read(...args);
+    readEntered.resolve();
+    try { return await pending; }
+    catch (error) { readCancelled = args[2]?.aborted === true; throw error; }
+    finally { readSettled.resolve(); }
+  });
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage() { arrivals++; } } } } });
+  async function exportAndCancel() {
+    if (phase === 'initial') {
+      const controller = new ui.window.AbortController();
+      const exporting = editor.export('svg', 0, { pitchView: 'concert', signal: controller.signal });
+      await waitForPromiseWithSignal(Promise.race([readEntered.promise, exporting.then(() => assert.fail('Export completed before the expected host read'))]), t.signal);
+      controller.abort();
+      assert.equal(await waitForPromiseWithSignal(exporting, t.signal), 'cancelled');
+      return;
+    }
+    const port = channels.get(editor.element as HTMLIFrameElement)!.port1;
+    const receipt = Promise.withResolvers<void>();
+    const receive = (value: { result?: unknown }) => { if (value.result === 'cancelled') receipt.resolve(); };
+    port.on('message', receive);
+    try {
+      const pane = scoreDoc(editor.element);
+      const file = () => pane.querySelector('[role=menu][aria-label=File]');
+      await waitForCondition(() => Boolean(file()));
+      (file()!.previousElementSibling as HTMLButtonElement).click();
+      file()!.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
+      const formats = pane.querySelector('[role=menu][aria-label="Export score"]')!;
+      [...formats.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent === 'MusicXML')!.click();
+      await waitForPromiseWithSignal(readEntered.promise, t.signal);
+      pane.querySelector<HTMLButtonElement>('[data-label="Cancel export"]')!.click();
+      await waitForPromiseWithSignal(receipt.promise, t.signal);
+    } finally { port.off('message', receive); }
+  }
+  try {
+    if (phase === 'initial') await holdEdit();
+    await exportAndCancel();
+    await waitForPromiseWithSignal(readSettled.promise, t.signal);
+    assert.equal(readCancelled, true);
+    assert.equal(editFinished, false);
+    assert.equal(arrivals, 0);
+    assert.equal(reads, phase === 'initial' ? 1 : 2);
+  } finally {
+    release.resolve();
+    await held;
+    if (edit) assert.equal((await edit).workspace.document.revision, 1);
+  }
 });
 
 test('a throwing score subscriber is reported without interrupting commands or sibling updates', async t => {
@@ -1319,12 +1416,12 @@ for (const [instruction, expected] of [
   const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
   await editor.ready(); t.after(() => editor.dispose());
   const responses: number[] = []; let malformed = false;
-  Object.defineProperty(dom.window, 'fetch', { value: async (url: string, init: RequestInit) => {
+  const request = dom.window.fetch;
+  dom.window.fetch = async (input, init) => {
+    if (!String(input).startsWith('/export/midi?')) return request(input, init);
     if (malformed) return new Response(JSON.stringify({ error: { source: 12, values: {} }, cause: 'secret' }), { status: 400, headers: { 'Content-Type': 'application/json' } });
-    const controller = new AbortController(), cancel = () => controller.abort(); init.signal?.addEventListener('abort', cancel, { once: true }); if (init.signal?.aborted) cancel();
-    try { const response = await fetch(new URL(url, fixture.bridge.url), { ...init, signal: controller.signal, headers: { ...init.headers, Origin: new URL(fixture.bridge.url).origin } }); responses.push(response.status); return response; }
-    finally { init.signal?.removeEventListener('abort', cancel); }
-  } });
+    const response = await request(input, init); responses.push(response.status); return response;
+  };
   await assert.rejects(editor.export('midi', 0), error => { assert.equal((error as Error).message, expected); return true; });
   const component = editor.element as HTMLIFrameElement, view = component.contentDocument!;
   await waitForCondition(() => [...view.querySelectorAll('button')].some(button => button.textContent === 'MIDI'));
@@ -1355,7 +1452,7 @@ test('two authored score mounts inspect and edit a project source through the pu
   const [left, right] = initial.workspace.sources!;
   const view = await b.getSourceView(right!.id, 0);
   assert.equal(inspectScoreDocument(view).notes[0]!.id, 'shared');
-  assert.deepEqual(Object.keys(view).sort(), ['format', 'revision', 'version', 'xml']);
+  assert.equal(view.pitchView, 'written');
   const update = await b.edit([{ type: 'set-pitch', noteId: 'shared', pitch: { step: 'F', octave: 4 } }], 0, right!.id);
   assert.equal(update.workspace.sourceId, right!.id);
   await waitForCondition(() => a.getState().workspace.document.revision === 1);
@@ -1379,12 +1476,141 @@ test('two authored score mounts inspect and edit a project source through the pu
   a.dispose(); b.dispose();
 });
 
+test('authored SDK pitch reads stay private and edits use the requested representation', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { appendScoreSource } = await import('../../../src/score/project.js');
+  const { importScoreDocument } = await import('../../../src/score/document.js');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const leaf = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'pitch_views', document: appendScoreSource(leaf, leaf), projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const source = { kind: 'score-draft' as const, draftId: draft.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source });
+  const sibling = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  const [initial] = await Promise.all([first.ready(), sibling.ready()]);
+  t.after(() => { first.dispose(); sibling.dispose(); });
+  const baseline = first.getState(), siblingBaseline = sibling.getState();
+  let notifications = 0;
+  first.onStateChange(() => { notifications++; });
+  sibling.onStateChange(() => { notifications++; });
+  const pitch = (document: typeof baseline.workspace.document) => {
+    const doc = new ui.window.DOMParser().parseFromString(document.xml, 'application/xml');
+    return doc.querySelector('note pitch step')!.textContent;
+  };
+  const [left, right] = initial.workspace.sources!;
+  const full = await first.getView(0, { pitchView: 'concert' });
+  assert.equal(full.pitchView, 'concert');
+  assert.equal(pitch(full), 'C');
+  assert.deepEqual(first.getState(), baseline);
+  assert.deepEqual(sibling.getState(), siblingBaseline);
+  assert.equal(notifications, 0);
+  const legacy = await first.getSourceView(right!.id, 0);
+  assert.equal(legacy.pitchView, 'written');
+  assert.equal(pitch(legacy), 'D');
+  const sourceView = await first.getView(0, { sourceId: right!.id, pitchView: 'concert' });
+  const note = inspectScoreDocument(sourceView).notes[0]!;
+  assert.equal(note.id, 'head');
+  assert.equal(pitch(sourceView), 'C');
+  await first.edit([{ type: 'set-pitch', noteId: note.id, pitch: { step: 'E', octave: 4 } }], 0, right!.id, sourceView.pitchView);
+  await waitForCondition(() => sibling.getState().workspace.document.revision === 1);
+  assert.equal(pitch(await sibling.getSourceView(left!.id, 1)), 'D');
+  const edited = await sibling.getSourceView(right!.id, 1);
+  assert.equal(pitch(edited), 'F');
+  assert.equal(inspectScoreDocument(edited).notes[0]!.midiPitch, 64);
+  assert.equal(sibling.getState().workspace.document.pitchView, 'written');
+  assert.equal(pitch(sibling.getState().workspace.document), 'D');
+});
+
+test('authored SDK and embedded score read the named written part without promoting its view to the owner', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const project = clarinetLayoutProject(), partId = project.layouts![0]!.partIds![0]!;
+  const hiddenPartId = scoreOwnerStructure(project).parts.find(part => part.id !== partId)!.id;
+  const owner = { ...project, layouts: [...project.layouts!, { id: 'wind-only', name: 'Wind', partIds: [hiddenPartId] }] };
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'clarinet_layout', document: owner, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  await handle.ready(); t.after(() => handle.dispose());
+  const baseline = handle.getState(), revision = baseline.workspace.document.revision;
+  let notifications = 0;
+  handle.onStateChange(() => { notifications++; });
+  const full = inspectScoreDocument(await handle.getView(revision, { pitchView: 'concert' }));
+  const note = full.notes.find(value => value.partId === partId)!;
+  assert.equal(full.parts.length, 2);
+  assert.deepEqual([note.pitch?.step, note.midiPitch], ['C', 60]);
+
+  const projection = await handle.getView(revision, { layoutId: 'solo', pitchView: 'written' });
+  const written = inspectScoreDocument(projection);
+  assert.equal(projection.pitchView, 'written');
+  assert.deepEqual(written.parts.map(part => part.id), [partId]);
+  assert.deepEqual(written.notes.map(value => [value.id, value.pitch?.step, value.midiPitch]), [[note.id, 'D', 60]]);
+  await assert.rejects(handle.getView(revision, { pitchView: 'written' }), /falls outside MusicXML octaves/);
+  const native = await handle.getSourceView(owner.sources[0]!.id, revision);
+  assert.equal(native.pitchView, 'written');
+  assert.equal(inspectScoreDocument(native).notes[0]!.pitch?.step, 'D');
+  const auto = await handle.getView(revision);
+  assert.equal(auto.pitchView, 'concert');
+  assert.equal(inspectScoreDocument(auto).parts.length, 2);
+  assert.deepEqual(handle.getState(), baseline);
+  assert.equal(notifications, 0);
+
+  const pane = scoreDoc(handle.element);
+  const label = () => pane.querySelector(`[data-note-id="${note.id}"]`)?.getAttribute('aria-label');
+  await waitForCondition(() => label()?.includes('C4') === true);
+  pane.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  await waitForCondition(() => label()?.includes('D4') === true);
+  assert.equal(pane.querySelector('[data-pitch-view=written]')!.getAttribute('aria-checked'), 'true');
+  assert.deepEqual(handle.getState(), baseline);
+  assert.equal(notifications, 0);
+
+  const finishView = Promise.withResolvers<void>();
+  let pendingProjection: Record<string, unknown> | undefined;
+  const operation = fixture.state.scores.operation.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'operation', async (...args: Parameters<typeof operation>) => {
+    const params = args[2] as Record<string, unknown>;
+    if (args[1] === 'scoreSourceView' && params.layoutId === 'wind-only') {
+      pendingProjection = params;
+      await finishView.promise;
+    }
+    return operation(...args);
+  });
+  const exportQueries: Record<string, unknown>[] = [], files: Buffer[] = [];
+  const exportState = fixture.state.scores.exportState.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'exportState', (...args: Parameters<typeof exportState>) => {
+    exportQueries.push(args[1] as Record<string, unknown>);
+    return exportState(...args);
+  });
+  Object.defineProperty(dom.window, 'webkit', { value: { messageHandlers: { scoreFile: { postMessage(value: { id: string; base64: string }) {
+    files.push(Buffer.from(value.base64, 'base64'));
+    (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
+  } } } } });
+  try {
+    pane.querySelector<HTMLButtonElement>('[data-layout-id=wind-only]')!.click();
+    await waitForCondition(() => Boolean(pendingProjection));
+    assert.equal(Object.hasOwn(pendingProjection!, 'pitchView'), false);
+    const file = pane.querySelector('[role=menu][aria-label=File]')!;
+    (file.previousElementSibling as HTMLButtonElement).click();
+    file.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
+    const formats = pane.querySelector('[role=menu][aria-label="Export score"]')!;
+    [...formats.querySelectorAll('button')].find(button => button.textContent === 'Current layout · MusicXML')!.click();
+    await waitForCondition(() => !pane.querySelector<HTMLButtonElement>('[data-label="Cancel export"]')!.hidden);
+  } finally { finishView.resolve(); }
+  await waitForCondition(() => files.length === 1);
+  const exported = importScoreFile(files[0]!, 'Wind.musicxml');
+  assert.equal(scoreOwnerView(exported).pitchView, 'concert');
+  assert.deepEqual(inspectScoreDocument(exported).parts.map(part => part.id), [hiddenPartId]);
+  assert.deepEqual(inspectScoreDocument(exported).notes.map(value => [value.pitch?.step, value.pitch?.octave, value.midiPitch]), [['C', 0, 12]]);
+  assert.deepEqual(exportQueries.map(params => [params.layoutId, Object.hasOwn(params, 'pitchView')]), [['wind-only', false], ['wind-only', false]]);
+});
+
 for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and component exports resolve explicit project layouts and keep the saved owner recoverable`, async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
-  const { createScoreDocument } = await import('../../../src/score/document.js');
+  const { importScoreDocument } = await import('../../../src/score/document.js');
   const { appendScoreSource, importPortableScore, scoreOwnerView } = await import('../../../src/score/project.js');
   const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
-  const leaf = createScoreDocument({ title: 'Duo', parts: [{ id: 'P', name: 'Strings', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const leaf = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
   const project = appendScoreSource(leaf, leaf), part = inspectScoreDocument(scoreOwnerView(project)).parts[1]!.id;
   const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'layout_export', document: project, projectKey: 'fixture' });
   const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
@@ -1397,21 +1623,33 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
     files.push(Buffer.from(value.base64, 'base64'));
     (dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: value.id, status: 'saved' });
   } } } } });
-  assert.equal(await editor.export(format, 1, { layoutId: 'solo' }), 'saved');
-  const exported = importPortableScore(importScoreFile(files[0]!, `score.${format}`));
+  const sdkChoice: { layoutId: string; pitchView: ScorePitchView } = { layoutId: 'solo', pitchView: 'concert' };
+  const sdkExport = editor.export(format, 1, sdkChoice);
+  sdkChoice.layoutId = 'full-score'; sdkChoice.pitchView = 'written';
+  assert.equal(await sdkExport, 'saved');
+  const soloFile = importScoreFile(files[0]!, `score.${format}`);
+  assert.deepEqual(inspectScoreDocument(soloFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60]]);
+  const exported = importPortableScore(soloFile);
   assert.equal(exported.version, 1); assert.deepEqual(inspectScoreDocument(scoreOwnerView(exported)).parts.map(row => row.id), [part]);
   assert.deepEqual(exported.layouts?.map(layout => layout.id), ['solo']);
   await assert.rejects(editor.export(format, 0, { layoutId: 'solo' }));
   await assert.rejects(editor.export(format, 1, { layoutId: 'missing' }));
   await assert.rejects(editor.export('midi', 1, { layoutId: 'solo' }));
+  await assert.rejects(editor.export('midi', 1, { pitchView: 'concert' }));
   const pane = scoreDoc(editor.element);
+  const concert = pane.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!;
+  (concert.closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click(); concert.click();
+  await waitForCondition(() => concert.getAttribute('aria-checked') === 'true');
   pane.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  await waitForCondition(() => pane.querySelector('[data-pitch-view=written]')?.getAttribute('aria-checked') === 'true');
   const file = [...pane.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('File'))!;
   file.click(); pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
   const menu = pane.querySelector('[role=menu][aria-label="Export score"]')!;
   [...menu.querySelectorAll('button')].find(button => button.textContent === `Full score · ${format === 'mxl' ? 'MXL' : 'MusicXML'}`)!.click();
   await waitForCondition(() => files.length === 2);
-  const full = importPortableScore(importScoreFile(files[1]!, `score.${format}`)); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
+  const fullFile = importScoreFile(files[1]!, `score.${format}`);
+  assert.deepEqual(inspectScoreDocument(fullFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60], ['C', 60]]);
+  const full = importPortableScore(fullFile); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
   await editor.save(1); editor.dispose();
   const reopened = sdk.ui.mountScoreEditor(root, { source }); const snapshot = await reopened.ready();
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{ id: 'solo', name: 'Solo', partIds: [part] }]);

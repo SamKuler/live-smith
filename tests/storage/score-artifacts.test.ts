@@ -15,8 +15,8 @@ import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { parseMidiPerformance } from '../../src/score/midi-performance.js';
 import { midiPerformance, noteValues, portSourceBytes } from '../score/support/port-source.js';
 import { createSession, deleteSession, setSessionArchived } from '../../src/storage/sessions.js';
-import { createScoreDraft, deleteScoreDraft, listScoreDrafts, readScoreOriginal, saveScoreDraft, SCORE_DRAFT_ROOT } from '../../src/storage/score-drafts.js';
-import { saveScoreArtifact, listScoreArtifacts, publishScoreDraftVersion, reconcileScoreDraftPublication, readScoreArtifactOriginal, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
+import { createScoreDraft, deleteScoreDraft, listScoreDrafts, readScoreDraft as readStoredScoreDraft, readScoreOriginal, saveScoreDraft, SCORE_DRAFT_ROOT } from '../../src/storage/score-drafts.js';
+import { saveScoreArtifact, listScoreArtifacts, publishScoreDraftVersion, readScoreArtifact as readStoredScoreArtifact, reconcileScoreDraftPublication, readScoreArtifactOriginal, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
 import { deleteStoredSessionArtifacts } from '../../src/storage/delete-artifacts.js';
 import { midiBytes, noteTrack } from '../attachments/support/midi-test-helpers.js';
 import { interceptStoredMutationSetup, interceptStoredWrites } from './support/sqlite-fault-test-helpers.js';
@@ -24,6 +24,7 @@ import { readSessionArtifactDeletions } from '../../src/storage/artifact-deletio
 import { listStoredEntries, readStoredBytes, writeStoredBytes } from '../../src/storage/sqlite.js';
 import { StorageCommitOutcomeUnknownError } from '../../src/storage/persistence.js';
 import { MEDIA_DIRECTORY_NAME } from '../../src/storage/media-files.js';
+import { historicalProjectFile, mixedPitchBoundaryProject } from '../app/score/support/transposing-score.js';
 
 async function setup(t: test.TestContext) {
   const directory = await fs.mkdtemp(join(tmpdir(), 'live-smith-score-artifacts-'));
@@ -33,6 +34,20 @@ async function setup(t: test.TestContext) {
 }
 const emptyScore = () => createScoreDocument({ title: 'Sketch', parts: [{ id: 'P1', name: 'Keys', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } });
 const editorSource = { kind: 'editor' } as const;
+
+test('draft and artifact storage preserve a native mixed project outside both full-score pitch ranges', async t => {
+  const h = await setup(t), owner = mixedPitchBoundaryProject();
+  const bytes = historicalProjectFile(owner);
+  const id = 'mixed-pitch-boundaries';
+  const draft = await createScoreDraft(h.directory, h.sessionId, { id, document: owner, original: { name: 'Wind.musicxml', mediaType: 'application/vnd.recordare.musicxml+xml', bytes } });
+  assert.equal(draft.title, 'Wind duet');
+  assert.deepEqual((await readStoredScoreDraft(h.directory, h.sessionId, id)).document, owner);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.sessionId, id))!.bytes, bytes);
+  const artifact = await publishScoreDraftVersion(h.directory, h.sessionId, id, { expectedRevision: owner.revision, label: 'Wind duet' });
+  assert.deepEqual([artifact.title, artifact.partCount, artifact.measureCount, artifact.noteCount], ['Wind duet', 2, 1, 2]);
+  assert.deepEqual((await readStoredScoreArtifact(h.directory, h.sessionId, artifact.id)).document, owner);
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory, h.sessionId, artifact.id))!.bytes, bytes);
+});
 
 test('versioned endpoint routes survive draft publication, artifact reopening and further edits while retaining original MIDI bytes', async t => {
   const h = await setup(t), bytes = portSourceBytes();

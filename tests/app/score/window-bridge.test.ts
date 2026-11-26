@@ -6,27 +6,178 @@ import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
+import { StatementSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
+import { URL } from 'node:url';
 import test from 'node:test';
 import { WebSocket } from 'ws';
 import { parseMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { importScoreFile } from '../../../src/score/files.js';
-import { importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
-import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { exportScoreOwnerXml, importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { parseMidiPerformance } from '../../../src/score/midi-performance.js';
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
-import { readScoreOriginal, listScoreDrafts } from '../../../src/storage/score-drafts.js';
+import { readScoreOriginal, listScoreDrafts, readScoreDraft as readStoredScoreDraft } from '../../../src/storage/score-drafts.js';
+import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { formatUiMessage } from '../../../src/i18n/ui-message.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { channelUrl, connectScoreWindow, scoreWindowFixture, waitForScore } from './support/window-fixture.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
+import { clarinetLayoutProject, clarinetScore, historicalProjectFile, mixedPitchBoundaryProject } from './support/transposing-score.js';
 
 const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, pitch: { step, octave: 4 } }];
 const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
 const firstNote = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => inspectScoreDocument(state.workspace.document).notes[0]!.id;
+
+test('portable score opening carries its file pitch representation in both HTTP and the first window broadcast', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const previous = await channel.call('state'); await h.bridge.ready;
+  const xml = exportScoreOwnerXml(importScoreDocument(clarinetScore), undefined, 'concert');
+  const url = new URL(h.bridge.url); url.pathname = '/import';
+  const response = await fetch(url, { method: 'POST', body: xml, headers: {
+    Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': 'Clarinet.musicxml',
+  } });
+  assert.equal(response.status, 200);
+  const imported = await response.json() as ReturnType<typeof h.state.snapshot>;
+  const newDraftBroadcast = () => channel.messages.find(message => !message.id && message.state?.draft.id === imported.draft.id)?.state;
+  await waitForScore(() => !!newDraftBroadcast());
+  const first = newDraftBroadcast()!;
+  assert.notEqual(imported.draft.id, previous.draft.id);
+  assert.equal(first.workspace.openingPitchView, 'concert');
+  assert.deepEqual(first, imported);
+  assert.equal(imported.workspace.document.pitchView, 'written');
+  const before = h.state.snapshot(), count = channel.messages.filter(message => !message.id).length;
+  const midiBefore = await h.state.exportMidi(selected(imported));
+  const requested = await channel.call('source_view', { ...selected(imported), pitchView: 'concert' });
+  assert.equal(requested.workspace.document.pitchView, 'concert');
+  assert.deepEqual(inspectScoreDocument(requested.workspace.document).notes[0]!.pitch, { step: 'C', octave: 4 });
+  await assert.rejects(channel.call('source_view', { ...selected(imported), pitchView: 'sounding' }));
+  for (const format of ['musicxml', 'mxl'] as const) {
+    url.pathname = `/export/${format}`;
+    const result = await fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...selected(imported), layoutId: 'full-score', pitchView: 'concert' }) });
+    assert.equal(result.status, 200);
+    const output = importScoreFile(new Uint8Array(await result.arrayBuffer()), `Clarinet.${format}`);
+    assert.deepEqual(inspectScoreDocument(output).notes[0]!.pitch, { step: 'C', octave: 4 });
+    assert.equal(inspectScoreDocument(scoreOwnerView(importPortableScore(output))).notes[0]!.pitch!.step, 'D');
+  }
+  assert.deepEqual(await h.state.exportMidi(selected(imported)), midiBefore);
+  await assert.rejects(h.state.exportMidi({ ...selected(imported), pitchView: 'concert' }));
+  assert.deepEqual((await h.state.exportOriginal(imported.draft.id)).bytes, Buffer.from(xml));
+  assert.deepEqual(h.state.snapshot(), before);
+  assert.equal(channel.messages.filter(message => !message.id).length, count);
+});
+
+test('opening a project outside both full-score pitch ranges preserves the current window and original', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  await channel.call('state'); await h.bridge.ready;
+  const original = Buffer.from(clarinetScore);
+  const initial = await h.state.importFile('Clarinet.musicxml', original);
+  const changed = await channel.call('edit', { ...selected(initial), edits: pitchEdit('clarinet', 'E') });
+  const draftIds = (await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id);
+  const owner = mixedPitchBoundaryProject(), bytes = historicalProjectFile(owner);
+  const url = new URL(h.bridge.url); url.pathname = '/import';
+  const response = await fetch(url, { method: 'POST', body: bytes, headers: {
+    Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': 'Wind.musicxml',
+  } });
+  assert.equal(response.status, 400);
+  const failure = await response.json() as { error: Parameters<typeof formatUiMessage>[0]; state: typeof changed };
+  const diagnostic = /Written: Note \S*concert-limit .*Concert: Note \S*written-limit /;
+  assert.match(formatUiMessage(failure.error), diagnostic);
+  assert.deepEqual(failure.state.draft, changed.draft);
+  assert.deepEqual(failure.state.workspace, changed.workspace);
+  const artifact = await saveScoreArtifact(h.directory, h.session.id, { document: owner, label: 'Wind duet', source: { kind: 'editor' } });
+  const denied = await channel.request('open_artifact', { artifactId: artifact.id });
+  assert.match(formatUiMessage(denied.error!), diagnostic);
+  assert.deepEqual(denied.state!.draft, changed.draft);
+  assert.deepEqual(denied.state!.workspace, changed.workspace);
+  assert.deepEqual((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id), draftIds);
+  assert.deepEqual((await h.state.exportOriginal(changed.draft.id)).bytes, original);
+  const undone = await channel.call('history', { ...selected(changed), direction: 'undo' });
+  assert.equal(undone.draft.id, changed.draft.id);
+  assert.equal(inspectScoreDocument(undone.workspace.document).notes[0]!.midiPitch, 60);
+});
+
+for (const scenario of ['unplaced', 'cropped'] as const) test(`the historical ${scenario} source file restores its source graph and original bytes`, async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  await channel.call('state'); await h.bridge.ready;
+  // These MusicXML files were exported by the original project implementation.
+  const file = `legacy-${scenario}-source.musicxml`;
+  const fixture = scenario === 'cropped' ? '../../score/fixtures/cropped-transposing-project-v3.musicxml' : `./support/fixtures/${file}`;
+  const bytes = await readFile(new URL(fixture, import.meta.url));
+  const url = new URL(h.bridge.url); url.pathname = '/import';
+  const response = await fetch(url, { method: 'POST', body: Uint8Array.from(bytes), headers: {
+    Origin: url.origin, 'Content-Type': 'application/octet-stream', 'X-Score-Filename': file,
+  } });
+  const received = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(received.error));
+  const imported = received as ReturnType<typeof h.state.snapshot>;
+  const expectedNotes = scenario === 'unplaced' ? [10] : [10, 62];
+  assert.equal(imported.workspace.document.pitchView, 'written');
+  assert.deepEqual(inspectScoreDocument(imported.workspace.document).notes.flatMap(note => note.pitch ? [note.midiPitch] : []), expectedNotes);
+  const { document } = await readStoredScoreDraft(h.directory, h.session.id, imported.draft.id);
+  assert.ok(document.version === 3);
+  assert.equal(document.sources.length, 2);
+  assert.equal(document.occurrences.length, scenario === 'unplaced' ? 1 : 2);
+  const retained = document.sources[1]!;
+  const occurrence = document.occurrences.find(item => item.sourceId === retained.id);
+  if (scenario === 'cropped') assert.deepEqual([occurrence?.sourceStart, occurrence?.sourceEnd], ['1', '2']);
+  else assert.equal(occurrence, undefined);
+  const source = await channel.call('source_view', { ...selected(imported), sourceId: retained.id });
+  assert.equal(inspectScoreDocument(source.workspace.document).notes.find(note => note.id === 'concert-limit')!.midiPitch, 12);
+  assert.deepEqual((await h.state.exportOriginal(imported.draft.id)).bytes, bytes);
+  const reexported = await h.state.exportFile(selected(imported), 'musicxml');
+  assert.deepEqual(importPortableScore(importScoreFile(reexported, file)), document);
+  const artifact = await saveScoreArtifact(h.directory, h.session.id, { document, label: 'Wind duet', source: { kind: 'editor' } });
+  const opened = await channel.call('open_artifact', { artifactId: artifact.id });
+  assert.deepEqual((await readStoredScoreDraft(h.directory, h.session.id, opened.draft.id)).document, document);
+  assert.equal(opened.workspace.document.pitchView, 'written');
+});
+
+test('a hidden out-of-range part leaves the selected layout readable, editable and exportable', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  await channel.call('state'); await h.bridge.ready;
+  const owner = clarinetLayoutProject(), layoutId = owner.layouts![0]!.id;
+  const artifact = await saveScoreArtifact(h.directory, h.session.id, { document: owner, label: 'Clarinet solo', source: { kind: 'editor' } });
+  const opened = await channel.call('open_artifact', { artifactId: artifact.id });
+  assert.equal(opened.workspace.document.pitchView, 'concert');
+  const base = h.state.snapshot(), broadcasts = channel.messages.filter(message => !message.id).length;
+  const notes = (document: { xml: string }) => inspectScoreDocument(document).notes.filter(note => note.pitch);
+  assert.equal(notes(base.workspace.document).length, 2);
+  const query = { ...selected(opened), layoutId };
+  const written = await channel.call('source_view', { ...query, pitchView: 'written' });
+  assert.equal(written.workspace.document.pitchView, 'written');
+  assert.deepEqual(notes(written.workspace.document).map(note => [note.pitch!.step, note.midiPitch]), [['D', 60]]);
+  assert.equal((await channel.call('source_view', query)).workspace.document.pitchView, 'written');
+  await assert.rejects(channel.call('source_view', { ...query, sourceId: owner.sources[0]!.id }));
+  await assert.rejects(channel.call('source_view', { ...query, layoutId: 'missing' }));
+  await assert.rejects(channel.call('source_view', { ...query, expectedRevision: query.expectedRevision + 1 }));
+  assert.deepEqual(h.state.snapshot(), base);
+  assert.equal(channel.messages.filter(message => !message.id).length, broadcasts);
+
+  const url = new URL(h.bridge.url); const headers = { Origin: url.origin, 'Content-Type': 'application/json' };
+  for (const route of ['view', 'musicxml', 'mxl']) {
+    url.pathname = `/export/${route}`;
+    const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...query, pitchView: 'written' }) });
+    assert.equal(response.status, 200);
+    const doc = importScoreFile(new Uint8Array(await response.arrayBuffer()), route === 'mxl' ? 'solo.mxl' : 'solo.musicxml');
+    assert.deepEqual(notes(doc).map(note => [note.pitch!.step, note.midiPitch]), [['D', 60]]);
+  }
+
+  const noteId = notes(written.workspace.document)[0]!.id, edits = pitchEdit(noteId, 'E');
+  await assert.rejects(channel.call('edit', { ...query, pitchView: 'written', edits }));
+  const after = await channel.call('edit', { ...selected(opened), pitchView: 'written', edits });
+  assert.equal(after.workspace.document.pitchView, 'concert');
+  assert.deepEqual(notes(after.workspace.document).map(note => note.midiPitch), [62, 12]);
+  const checked = await channel.call('source_view', { ...selected(after), layoutId });
+  assert.deepEqual(notes(checked.workspace.document).map(note => [note.pitch!.step, note.midiPitch]), [['E', 62]]);
+});
 
 test('real score socket correlates edits and history with persisted drafts and refresh retains its owner', async t => {
   const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
@@ -93,7 +244,7 @@ test('actual MIDI upload retains its original while invalid imports preserve the
   const original = await readScoreOriginal(h.directory, h.session.id, snapshot.draft.id);
   assert.deepEqual(original!.bytes, Buffer.from(bytes)); assert.equal(original!.metadata.name, 'Piano 🎵.mid');
   assert.equal(inspectScoreDocument(snapshot.workspace.document).notes.some(note => note.midiPitch === 60), true);
-  assert.deepEqual(Object.keys(snapshot.workspace.document).sort(), ['format', 'revision', 'version', 'xml']);
+  assert.deepEqual(Object.keys(snapshot.workspace.document).sort(), ['format', 'pitchView', 'revision', 'version', 'xml']);
   assert.equal(Object.hasOwn((await readScoreDraft(h.directory, h.session.id, snapshot.draft.id)).document, 'midi'), true);
   for (const [name, body] of [['empty.xml', Buffer.alloc(0)], ['invalid.xml', Buffer.from('<score-partwise/>')]] as const) {
     const invalid = await fetch(url, { method: 'POST', headers: { ...headers, 'X-Score-Filename': name }, body });
@@ -158,6 +309,107 @@ test('abandoning a MIDI download cancels its projection without closing the edit
     body: JSON.stringify(selected(h.state.snapshot())), signal: controller.signal }), { name: 'AbortError' });
   await entered.promise; controller.abort(); await rejected; await aborted.promise; hook.mock.restore();
   assert.equal((await fetch(h.bridge.url)).status, 200);
+});
+
+test('notation download selects the same layout and pitch view without packaging performance backing', async t => {
+  const h = await scoreWindowFixture(t);
+  const midi = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Rhythm', channel: 1, notes: [{ pitch: 72, startTime: 0.13, duration: 1.37, velocity: 77 }] }] });
+  const imported = await h.state.importFile('Rhythm.mid', midi);
+  const project = await h.state.importFile('Clarinet.musicxml', Buffer.from(clarinetScore), selected(imported));
+  const clarinet = inspectScoreDocument(project.workspace.document).parts.find(part => part.name === 'B-flat Clarinet')!;
+  const layoutId = 'clarinet-layout';
+  const current = await h.state.operate('edit', { ...selected(project), edits: [{ type: 'set-layout', layout: { id: layoutId, name: 'Clarinet', partIds: [clarinet.id] } }] });
+  const url = new URL(h.bridge.url), headers = { Origin: url.origin, 'Content-Type': 'application/json' };
+  const post = (route: string, params: unknown, origin = url.origin) => {
+    url.pathname = `/export/${route}`;
+    return fetch(url, { method: 'POST', headers: { ...headers, Origin: origin }, body: JSON.stringify(params) });
+  };
+  const read = async (route: string, layoutId: string) => {
+    const response = await post(route, { ...selected(current), layoutId, pitchView: 'concert' });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/vnd.recordare.musicxml+xml');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    assert.equal(bytes.byteLength, Number(response.headers.get('content-length')));
+    return importScoreFile(bytes, 'score.musicxml');
+  };
+  const part = await read('view', layoutId);
+  const partIndex = inspectScoreDocument(part);
+  assert.deepEqual(partIndex.parts.map(part => part.id), [clarinet.id]);
+  const note = partIndex.notes.find(note => note.kind === 'pitched')!;
+  assert.deepEqual([note.pitch, note.midiPitch], [{ step: 'C', octave: 4 }, 60]);
+
+  const view = await read('view', 'full-score'), portable = await read('musicxml', 'full-score');
+  const visibleNotes = (document: typeof view) => inspectScoreDocument(document).notes.map(({ pitch, midiPitch }) => [pitch, midiPitch]);
+  assert.deepEqual(visibleNotes(view), visibleNotes(portable));
+  const importedView = importPortableScore(view), importedPortable = importPortableScore(portable);
+  assert.ok(importedView.version === 1);
+  assert.ok(importedPortable.version === 3);
+  const performance = importedPortable.sources.flatMap(source => scorePerformanceView(source.document).groups).find(group => group.kind === 'midi');
+  assert.ok(performance);
+  assert.deepEqual(performance.performance, parseMidiPerformance(midi));
+
+  for (const params of [selected(project), { ...selected(current), layoutId: 'absent' }, { ...selected(current), pitchView: 'sounding' }]) {
+    assert.equal((await post('view', params)).status, 400);
+  }
+  assert.equal((await post('view', selected(current), 'https://foreign.example')).status, 403);
+  assert.deepEqual(h.state.snapshot(), current);
+});
+
+test('disconnecting a notation download cancels its wait behind an admitted edit', async t => {
+  const h = await scoreWindowFixture(t), before = h.state.snapshot();
+  const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), entered = Promise.withResolvers<void>();
+  const lock = withStorageTransaction(h.directory, async () => { locked.resolve(); await release.promise; });
+  await locked.promise;
+  const edit = h.state.operate('edit', { ...selected(before), edits: pitchEdit(firstNote(before)) });
+  const exportView = h.state.exportNotationView.bind(h.state);
+  let error: unknown;
+  const hook = t.mock.method(h.state, 'exportNotationView', async (...args: Parameters<typeof exportView>) => {
+    entered.resolve();
+    try { return await exportView(...args); }
+    catch (reason) { error = reason; throw reason; }
+  });
+  const url = new URL(h.bridge.url); url.pathname = '/export/view';
+  const controller = new AbortController();
+  try {
+    const disconnected = assert.rejects(fetch(url, { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...selected(before), pitchView: 'concert' }), signal: controller.signal }), { name: 'AbortError' });
+    await Promise.race([entered.promise, disconnected]); controller.abort(); await disconnected;
+    await waitForScore(() => error instanceof Error && error.name === 'AbortError', 'Notation export retained its wait after disconnect');
+  } finally { hook.mock.restore(); release.resolve(); await lock; }
+  assert.equal((await edit).draft.revision, before.draft.revision + 1);
+  assert.equal((await fetch(h.bridge.url)).status, 200);
+});
+
+test('accepted unsaved notation remains exportable when Session storage cannot be read', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state');
+  const restoreWrites = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.includes('/drafts/')) throw new Error('Draft write unavailable');
+  } });
+  let unsaved: ReturnType<typeof h.state.snapshot>;
+  try {
+    const failed = await channel.request('edit', { ...selected(initial), edits: pitchEdit(firstNote(initial)) });
+    assert.ok(failed.error); unsaved = failed.state!;
+  } finally { restoreWrites(); }
+  assert.equal(unsaved.saveState, 'unsaved');
+  assert.equal(unsaved.draft.revision, initial.draft.revision + 1);
+  const originalRead = StatementSync.prototype.get;
+  const unavailable = t.mock.method(StatementSync.prototype, 'get', function (this: StatementSync, ...args: Parameters<typeof originalRead>) {
+    if (args.some(arg => String(arg).endsWith('sessions.json'))) throw new Error('Session read unavailable');
+    return Reflect.apply(originalRead, this, args);
+  });
+  const url = new URL(h.bridge.url), headers = { Origin: url.origin, 'Content-Type': 'application/json' };
+  try {
+    for (const route of ['view', 'musicxml']) {
+      url.pathname = `/export/${route}`;
+      const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ ...selected(unsaved), layoutId: 'full-score', pitchView: 'concert' }) });
+      assert.equal(response.status, 200);
+      const document = importScoreFile(new Uint8Array(await response.arrayBuffer()), 'Recovered.musicxml');
+      assert.equal(inspectScoreDocument(document).notes[0]!.midiPitch, 65);
+    }
+  } finally { unavailable.mock.restore(); }
+  assert.deepEqual(h.state.snapshot(), unsaved);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, unsaved.draft.id)).document.revision, initial.draft.revision);
 });
 
 test('stale edits and concurrent owners preserve the stored winner and recover by reload', async t => {

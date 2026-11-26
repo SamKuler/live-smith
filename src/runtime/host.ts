@@ -1,6 +1,6 @@
 import { setImmediate as yieldImmediate } from "node:timers/promises";
 import { throwIfAborted } from './cancellation.js';
-export { throwIfAborted } from './cancellation.js';
+export { throwIfAborted, waitForPromiseWithSignal } from './cancellation.js';
 
 export function resolveFetchImplementation(
   injected?: typeof fetch,
@@ -40,46 +40,6 @@ export function combineHostAbortSignals(signals: AbortSignal[]): AbortSignal {
 export function fetchRequestSignal(input: Parameters<typeof fetch>[0], init?: RequestInit): AbortSignal | undefined {
   if (init?.signal === null) return undefined;
   return init?.signal ?? (typeof input === "object" && "signal" in input ? input.signal : undefined);
-}
-
-/** Cancels only this caller's wait; ownership of the operation stays unchanged. */
-export function waitForPromiseWithSignal<T>(
-  operation: Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  if (!signal) return operation;
-  if (signal.aborted) {
-    // The operation already exists even when this caller cannot wait for it.
-    // Own its rejection so a late failure cannot escape as an unhandled promise.
-    void operation.catch(() => undefined);
-    try {
-      throwIfAborted(signal);
-    } catch (error) {
-      return Promise.reject(error);
-    }
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = (): void => {
-      cleanup();
-      try {
-        throwIfAborted(signal);
-      } catch (error) {
-        reject(error);
-      }
-    };
-    const cleanup = (): void => signal.removeEventListener("abort", onAbort);
-    signal.addEventListener("abort", onAbort, { once: true });
-    operation.then(
-      (value) => {
-        cleanup();
-        resolve(value);
-      },
-      (error) => {
-        cleanup();
-        reject(error);
-      },
-    );
-  });
 }
 
 export async function yieldToHost(signal?: AbortSignal): Promise<void> {

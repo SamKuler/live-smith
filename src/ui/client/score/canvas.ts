@@ -1,7 +1,8 @@
 import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
-import { scorePartLabel, writtenPitchLabel } from './labels.js';
+import { displayedScorePitch } from './octave-context.js';
+import { scorePartLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
 import { declarationLabel } from './declaration-properties.js';
@@ -53,29 +54,49 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let suppressClick = false;
 
   function restorePaint() { for (const [shape, style] of painted) { if (style === null) shape.removeAttribute('style'); else shape.setAttribute('style', style); } painted.clear(); }
+  let labelLanguage: string | undefined;
+  function refreshAccessibleNames() {
+    const lang = document.documentElement.lang;
+    if (!source || labelLanguage === lang) return;
+    labelLanguage = lang;
+    element.setAttribute('aria-label', t('Score'));
+    for (const svg of canvas.querySelectorAll('svg[role=group]')) svg.setAttribute('aria-label', source.index.title || t('Score'));
+    if (onSelect) for (const binding of bindings) binding.element.setAttribute('aria-label', describe(binding.note));
+    const annotations = new Map(source.index.annotations.map(value => [value.id, value]));
+    for (const glyph of annotationBindings.glyphs) {
+      const labels = glyph.ids.map(id => annotations.get(id)).filter(value => value !== undefined).map(value => annotationLabel(value, source!.index));
+      glyph.element.setAttribute('aria-label', labels.join(' / '));
+    }
+    const declarations = new Map(source.index.declarations.map(value => [value.id, value]));
+    for (const glyph of declarationBindings.glyphs) {
+      const labels = glyph.ids.map(id => declarationLabel(declarations.get(id)!, source!.index));
+      glyph.element.setAttribute('aria-label', labels.join(' / '));
+    }
+    for (const target of focusTargets) {
+      if (target.tuplet) target.element.setAttribute('aria-label', t('Tuplet') + ' ' + target.tuplet.label);
+      else if (target.clef) target.element.setAttribute('aria-label', `${t('Edit clef')} · ${scorePartLabel(source.index.parts, target.clef.partId)} · ${t('Staff')} ${target.clef.staff}`);
+      else if (target.rest) target.element.setAttribute('aria-label', restLabel(target.rest));
+    }
+  }
   function paint() {
     restorePaint();
     const theme = getComputedStyle(element), root = getComputedStyle(document.documentElement);
     const accent = theme.getPropertyValue('--color-accent').trim() || root.getPropertyValue('--color-accent').trim();
-    element.setAttribute('aria-label', t('Score'));
-    if (onSelect) for (const binding of bindings) { binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id))); binding.element.setAttribute('aria-label', describe(binding.note)); }
+    refreshAccessibleNames();
+    if (onSelect) for (const binding of bindings) binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id)));
     const selectedAnnotations = new Set([...(decoration.annotationId ? [decoration.annotationId] : []), ...(decoration.projectSymbolIds ?? [])]);
     const direction = source?.index.directions.find(value => value.id === decoration.annotationId);
     if (direction) for (const annotation of source!.index.annotations) if (direction.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => direction.childIds.includes(endpoint.id))) selectedAnnotations.add(annotation.id);
-    for (const glyph of annotationBindings.glyphs) { glyph.element.setAttribute('aria-pressed', String(glyph.ids.some(id => selectedAnnotations.has(id)))); glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.annotations.find(value => value.id === id)).filter(value => value !== undefined).map(target => annotationLabel(target, source!.index)).join(' / ')); }
+    for (const glyph of annotationBindings.glyphs) glyph.element.setAttribute('aria-pressed', String(glyph.ids.some(id => selectedAnnotations.has(id))));
     for (const glyph of declarationBindings.glyphs) {
       const active = glyph.ids.some(id => id === decoration.declarationId || decoration.projectSymbolIds?.includes(id));
       glyph.element.setAttribute('aria-pressed', String(active));
-      glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.declarations.find(value => value.id === id)!).map(target => declarationLabel(target, source!.index)).join(' / '));
       if (accent && active) paintElement(glyph.element, accent);
     }
     for (const target of focusTargets) if (target.tuplet) {
-      target.element.setAttribute('aria-label',t('Tuplet')+' '+target.tuplet.label);
       target.element.setAttribute('aria-pressed',String(target.tuplet.id===decoration.tupletId));
       if (accent && target.tuplet.id===decoration.tupletId) paintElement(target.element,accent);
     }
-    for (const { element: glyph, clef } of focusTargets) if (clef) glyph.setAttribute('aria-label', `${t('Edit clef')} · ${scorePartLabel(source!.index.parts, clef.partId)} · ${t('Staff')} ${clef.staff}`);
-    for (const {element,rest} of focusTargets) if (rest) element.setAttribute('aria-label',restLabel(rest));
     if (!accent) return;
     const paintIds = new Set([...selected, ...(decoration.endpointNoteIds ?? [])]);
     for (const [part, { ids, all }] of paintOwners) {
@@ -104,7 +125,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     return scorePartLabel(source!.index.parts,range.partId)+' · '+t('Staff')+' '+range.staff+' · '+name;
   }
   function describe(note: ScoreNote) {
-    const pitch = note.pitch ? writtenPitchLabel(note.pitch) : t(note.kind === 'rest' ? 'Rest' : 'Unpitched');
+    const pitch = notePitchLabel(source!.index, note);
     const part = source!.index.parts.find(part => part.id === note.partId)!;
     const measure = part.measures[note.measureIndex]!, beat = new Fraction(note.at).sub(measure.at).add(1).toFraction();
     return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}${note.cue ? ' · '+t('Cue note') : ''}`;
@@ -131,7 +152,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     for (const binding of bindings) {
       const { element: head, graphical, note } = binding;
       head.dataset.noteId = note.id;
-      if (onSelect) { head.setAttribute('role', 'button'); head.setAttribute('aria-label', describe(note)); }
+      if (onSelect) head.setAttribute('role', 'button');
       addPaint(head, [note.id]);
       const members = byVex.get(graphical.vfnote[0])!;
       for (const part of [graphical.getStemSVG(), graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
@@ -165,7 +186,6 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       glyph.element.dataset.annotationIds = JSON.stringify(glyph.ids);
       if (glyph.ids.length === 1) glyph.element.dataset.annotationId = glyph.ids[0]!;
       glyph.element.setAttribute('role', 'button');
-      glyph.element.setAttribute('aria-label', glyph.ids.map(id => source!.index.annotations.find(value => value.id === id)).filter(value => value !== undefined).map(target => annotationLabel(target, source!.index)).join(' / '));
       const key = JSON.stringify(glyph.ids), segment = segments.get(key) ?? 0; segments.set(key, segment + 1);
       focusTargets.push({ key: `annotation:${key}:${segment}`, element: glyph.element, annotation: glyph });
     }
@@ -206,7 +226,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       focusTargets.push({ key: `clef:${JSON.stringify([partId, staff, measureIndex])}`, element: glyph, clef: { partId, staff } });
     }
     for (const target of focusTargets) focusByElement.set(target.element, target);
-    for (const svg of canvas.querySelectorAll('svg')) { svg.setAttribute('role', 'group'); svg.setAttribute('aria-label', source!.index.title || t('Score')); }
+    for (const svg of canvas.querySelectorAll('svg')) svg.setAttribute('role', 'group');
+    labelLanguage = undefined;
     setRoving(focusId ?? focusTargets.find(target => target.note && selected.has(target.note.note.id))?.key); paint(); options.onFallback?.(unresolved);
   }
   function matching(target: EventTarget | null): FocusTarget | undefined {
@@ -279,7 +300,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     geometry.paintTransformPreview(preview);
     const target = preview.target, part = source!.index.parts.find(value => value.id === target.partId)!;
     const anchor = preview.notes.find(note => note.sourceNoteId === current.ticket.anchorNoteId);
-    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? `${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}` : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : anchor?.pitch ? writtenPitchLabel(anchor.pitch) : ''}`;
+    const shownPitch = anchor?.pitch && ('measureIndex' in target ? displayedScorePitch(source!.index, target, anchor.pitch) : anchor.pitch);
+    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? `${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}` : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : shownPitch ? writtenPitchLabel(shownPitch) : ''}`;
   }
   const pointermove = (event: PointerEvent) => {
     if (options.entry?.active()) {

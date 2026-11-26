@@ -9,7 +9,7 @@ import { groups } from './part-groups.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
 import type { ScoreDocumentView, ScoreLayout, ScorePageSettings } from './types.js';
-import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, replaceText, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
 const defaultsOrder = ['scaling','concert-score','page-layout','system-layout','staff-layout','appearance','music-font','word-font','lyric-font','lyric-language'];
@@ -112,9 +112,9 @@ function writePage(root:Element,page:ScorePageSettings) {
 }
 
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
-export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string) {
+export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[]) {
   const layout=namedScoreLayout(layouts,layoutId);
-  return {...view,xml:layoutXml(view.xml,layout),layout,page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
+  return {...view,xml:layoutXml(view.xml,layout,restBaseline),layout,page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
 }
 
 /** Resolve breaks on the complete timeline before removing parts. Multiple marks can share one system. */
@@ -169,6 +169,7 @@ export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyl
   if (layout.id!==FULL_SCORE_LAYOUT_ID || layout.partIds) {
     takeScoreFields(root,SCORE_PROJECT_FIELD);
     takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
+    takeScoreFields(root,SCORE_NOTATION_FIELD);
     takeScoreFields(root,LAYOUT_FIELD);
   }
   const visible=layout.partIds && new Set(layout.partIds);

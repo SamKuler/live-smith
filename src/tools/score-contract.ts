@@ -1,5 +1,5 @@
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
-import type { ScoreOwnerEdit, ScoreEditFeedback } from '../score/types.js';
+import type { ScoreOwnerEdit, ScoreEditFeedback, ScorePitchView } from '../score/types.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 
 export type ToolMidiScoreSource = { kind: 'midi-input'; artifactRef: string } | { kind: 'midi-result'; resultId: string };
@@ -21,13 +21,14 @@ export interface ToolScoreEditor {
   ready(): Promise<ToolScoreState>;
   getState(): ToolScoreState;
   onStateChange(listener: (state: ToolScoreState) => void): () => void;
+  getView(expectedRevision: number, options?: { sourceId?: string; layoutId?: string; pitchView?: ScorePitchView }): Promise<ScoreWorkspaceState['document']>;
   getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
-  edit(edits: readonly ScoreOwnerEdit[], expectedRevision: number, sourceId?: string): Promise<ToolScoreUpdate>;
+  edit(edits: readonly ScoreOwnerEdit[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;
   saveVersion(expectedRevision: number): Promise<ToolScorePublication>;
-  export(format: ToolScoreFormat, expectedRevision: number, options?: { signal?: AbortSignal; layoutId?: string }): Promise<ToolScoreSaveResult>;
+  export(format: ToolScoreFormat, expectedRevision: number, options?: { signal?: AbortSignal; layoutId?: string; pitchView?: ScorePitchView }): Promise<ToolScoreSaveResult>;
   dispose(): void;
 }
 export interface ToolScoreMountOptions { source: ToolScoreSource; fresh?: boolean }

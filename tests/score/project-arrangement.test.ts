@@ -128,9 +128,10 @@ test('legacy V3 exports with independent meters and external pitched edits reope
   const { projectNotation } = await import('../../src/score/project-notation.js');
   const { child, serializeMusicXml } = await import('../../src/score/xml.js');
   const project = appendScoreSource(phrase(4,'C'), phrase(3,'G'));
-  const metadata = parseMusicXml(exportScoreOwnerXml(project)).getElementsByTagName('identification')[0]!;
+  const { writeScoreField } = await import('../../src/score/layout-xml.js');
+  const { SCORE_PROJECT_FIELD } = await import('../../src/score/xml.js');
   const legacy = parseMusicXml(projectNotation(project,'stable',true).view.xml);
-  legacy.documentElement!.insertBefore(legacy.importNode(metadata,true),legacy.getElementsByTagName('part-list')[0]!);
+  writeScoreField(legacy.documentElement!,SCORE_PROJECT_FIELD,JSON.stringify(project));
   assert.equal(importPortableScore(importScoreDocument(serializeMusicXml(legacy))).version,3);
   const note = legacy.getElementsByTagName('note')[1]!;
   child(child(note,'pitch')!,'step')!.textContent = 'A';

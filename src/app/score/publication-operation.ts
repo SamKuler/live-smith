@@ -8,10 +8,8 @@ import { captureScoreClip, type ScoreClipSnapshot } from '../../live/score-bindi
 import { scoreClipSnapshotMatches, sourcesFromScoreClipReadback } from '../../live/score-edit.js';
 import { executeAgentPlanWithProgress } from '../../live/executor.js';
 import type { LiveInteractionContext } from '../../live/context.js';
-import { indexMusicXml } from '../../score/index.js';
-import { parseMusicXml } from '../../score/xml.js';
 import { projectScoreNotes } from '../../score/note-performance.js';
-import { scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
 import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { throwIfAborted } from '../../runtime/host.js';
@@ -96,7 +94,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const songId=String(context.application.song.handle.id),options={projectKey,signal,assertCurrent};
   const selected=request.sourceId===undefined?document:document.version===3?document.sources.find(s=>s.id===request.sourceId)?.document:undefined;
   if(!selected)throw changed();
-  const parts=indexMusicXml(parseMusicXml(scoreOwnerView(selected).xml)).view.parts;
+  const {parts}=scoreOwnerStructure(selected);
   if(!request.partIds.length || new Set(request.partIds).size!==request.partIds.length || request.partIds.some(id=>!parts.some(p=>p.id===id)) ||
     !Number.isFinite(request.startBeat)||request.startBeat<0)throw changed();
   let retainedLeaf:ScoreLiveRecord|undefined;

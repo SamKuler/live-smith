@@ -3,7 +3,7 @@ import { repeatWrittenControls } from './project-written-controls.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
-import { declarationCopy, measureDeclarations, completeMeterDuration } from './measure-declarations.js';
+import { declarationCopy, measureDeclarations, completeMeterDuration, writeMeasureSetup } from './measure-declarations.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText } from './rhythm-time.js';
 import { movement, setInitialDivisions } from './rhythm-xml.js';
@@ -65,14 +65,14 @@ function suppressRepeatedMeter(measure: Element, initial: ReturnType<typeof meas
 }
 
 /** At a new take the source re-enters with its own initial staff and reading context. */
-function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[]) {
+function reenter(measure: Element, source: IndexedScoreMeasure[], previous: IndexedScoreMeasure[],historicAttributes:boolean) {
   const initial = measureDeclarations(source, 0, true), end = measureDeclarations(previous, previous.length);
   suppressRepeatedMeter(measure, initial, end);
   const attrs = measure.ownerDocument!.createElementNS(measure.namespaceURI, 'attributes');
   appendElement(attrs, 'divisions', decimalText(source[0]!.divisions));
   for (const key of new Set([...end.values.keys(), ...initial.values.keys()])) {
     const before = end.values.get(key), after = initial.values.get(key);
-    if (!before || after) continue;
+    if (!before || after || historicAttributes && before.localName==='for-part') continue;
     const kind = before.localName!, reset = appendElement(attrs, kind);
     if (before.hasAttribute('number')) reset.setAttribute('number', before.getAttribute('number')!);
     switch (kind) {
@@ -80,17 +80,17 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
       case 'time': appendElement(reset, 'senza-misura'); break;
       case 'staves': reset.textContent = '1'; break;
       case 'clef': appendElement(reset, 'sign', 'G'); appendElement(reset, 'line', '2'); break;
+      case 'for-part': appendElement(appendElement(reset,'part-transpose'),'chromatic','0'); break;
       case 'transpose': appendElement(reset, 'diatonic', '0'); appendElement(reset, 'chromatic', '0'); break;
       case 'staff-details': appendElement(reset, 'staff-type', 'regular'); appendElement(reset, 'staff-lines', '5'); break;
     }
   }
-  const order = ['divisions', 'key', 'time', 'staves', 'clef', 'staff-details', 'transpose'];
-  for (const value of childElements(attrs).sort((a,b) => order.indexOf(a.localName!) - order.indexOf(b.localName!))) attrs.appendChild(value);
   measure.insertBefore(attrs, childElements(measure).find(value => !['print', 'bookmark', 'link'].includes(value.localName!)) ?? null);
+  writeMeasureSetup(attrs,childElements(attrs));
 }
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
-export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline }) {
+export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline },historicAttributes=false) {
   const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
   const lanes = new Map<string, PlacedPart[]>();
@@ -171,7 +171,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
               }
             }
           }
-          if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures);
+          if (previous && !source.measureIndex) reenter(copy, part.measures, previous.measures,historicAttributes);
           if (column && !common.has(start.toFraction())) copy.setAttribute('non-controlling', 'yes');
           else if (!column) copy.removeAttribute('non-controlling');
           destination.appendChild(copy);

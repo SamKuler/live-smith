@@ -139,7 +139,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       return { ...(unresolvedRunId ? { unresolvedRunId } : {}), uiLanguage, state: snapshot(), html: instance.definition.html,
         inputKind: instance.definition.inputKind, ...(listing ?? { versions: [], inputs: [], presets: [], runs: [] }), toolAvailable };
     },
-    async operate(method: string, params: unknown): Promise<unknown> {
+    async operate(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
       if (method !== 'score' && Buffer.byteLength(toolOperationJson(method, params)) > TOOL_RPC_BYTES) throw new UiMessageError(uiMessage('The tool operation exceeds the 1 MiB request limit.'));
       if (method === 'scoreFrame') return scores.activate(scoreScope(params));
       if (method === 'score') {
@@ -155,7 +155,7 @@ export async function createInteractiveWindowState(options: InteractiveToolAutho
       if (method === 'scoreExportState') {
         if (!params || typeof params !== 'object' || Array.isArray(params) || !hasExactKeys(params as Record<string, unknown>, ['scope', 'params'])) throw new Error('Invalid score request.');
         const envelope = params as { scope: unknown; params: unknown };
-        return scores.exportState(scoreScope(envelope.scope), envelope.params);
+        return scores.exportState(scoreScope(envelope.scope), envelope.params, signal);
       }
       if (method === 'prepareClose') { if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Invalid close.'); await scores.close(); return null; }
       if (method === 'state') { if (!params || typeof params !== 'object' || Array.isArray(params) || Object.keys(params).length) throw new Error('Invalid operation.'); return this.page(); }

@@ -206,7 +206,7 @@ test('deleting one tied unison preserves every segment and source event of its p
 
 test('documentView exposes the renderer document without sharing performance state', async () => {
   const initial = await held(), editor = await createScoreEditor(initial);
-  assert.deepEqual(editor.documentView(), { format: initial.format, version: initial.version, revision: initial.revision, xml: initial.xml });
+  assert.deepEqual(editor.documentView(), { format: initial.format, version: initial.version, revision: initial.revision, xml: initial.xml, pitchView: 'written' });
   const view = editor.documentView(); view.xml = '';
   assert.equal(editor.documentView().xml, initial.xml);
 });
