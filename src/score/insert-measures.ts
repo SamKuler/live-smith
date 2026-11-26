@@ -4,7 +4,7 @@ import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { completeMeterDuration, declarationCopy, insertedMeasureDeclarations, measureDeclarations } from './measure-declarations.js';
-import { alignScoreBoundary, continuationPasses, continueSound } from './measure-structure.js';
+import { alignScoreBoundary, continuationPasses, continuesAcrossBoundary, continueSound } from './measure-structure.js';
 import { indexScoreTies, assertUnambiguousTie } from './ties.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
 import { globalControlsAt } from './global-controls.js';
@@ -62,7 +62,7 @@ export function insertScoreMeasures(document: Document, edit: InsertMeasures, bo
     if (first.view.grace || first.view.kind === 'rest' || globalAt(first).compare(boundary) >= 0 || globalAt(last).add(last.view.duration).compare(boundary) <= 0) return [];
     assertUnambiguousTie(tieIndex,first.view.id);
     const left = sorted.filter(note => globalAt(note).compare(boundary)<0).at(-1);
-    return left && (bound.has(left.view.id)||childElements(left.element,'tie').some(tie=>tie.getAttribute('type')==='start')&&continuationPasses(left)?.length!==0) ? [left] : [];
+    return left && (bound.has(left.view.id)||continuesAcrossBoundary(left)&&(left.view.cue||continuationPasses(left)?.length!==0)) ? [left] : [];
   });
   const newLabels = labels(index.measures,position,count);
   const byPart = new Map(index.view.parts.map(part => [part.id,index.measures.filter(measure=>measure.partId===part.id)]));

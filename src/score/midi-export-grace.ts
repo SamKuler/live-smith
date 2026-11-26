@@ -25,6 +25,7 @@ type GraceGroupNote = Pick<GraceTimingNote, 'source' | 'start' | 'part'>;
 function graceTimingLanes<T extends GraceGroupNote>(notes: readonly T[]): T[][] {
   const lanes = new Map<string, T[]>();
   for (const note of notes) {
+    if (note.source.view.grace && note.source.view.cue) continue;
     const key = JSON.stringify([note.part, note.source.view.voice, note.source.view.staff]);
     const lane = lanes.get(key) ?? []; lane.push(note); lanes.set(key, lane);
   }
@@ -66,7 +67,7 @@ export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source
   const result = new Map<string, Insertion>();
   for (const note of notes) {
     throwIfAborted(signal);
-    if (!note.source.view.grace) continue;
+    if (!note.source.view.grace || note.source.view.cue) continue;
     const grace = child(note.source.element, 'grace')!;
     if (!grace.hasAttribute('make-time')) continue;
     const duration = new Fraction(grace.getAttribute('make-time')!).div(note.source.divisions);
@@ -107,7 +108,7 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
       for (const note of [...previous, ...following]) if (note.end.compare(note.start) <= 0) fail('Grace borrowing leaves an adjacent note without positive duration.');
       const segments: GraceTimingNote[][] = [];
       for (const note of group) {
-        if (note.source.view.chord && segments.length) segments.at(-1)!.push(note);
+        if (segments.at(-1)?.[0]!.source.chordLeaderId === note.source.chordLeaderId) segments.at(-1)!.push(note);
         else segments.push([note]);
       }
       const weights = segments.map(segment => {

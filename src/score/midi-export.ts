@@ -27,6 +27,7 @@ import { applyGraceTiming, type PlayedNote } from './midi-export-grace.js';
 import { validatePlaybackMaps } from './midi-export-maps.js';
 import { resolveSourceTimeline, validateSharedChannels, midiStateField, type SourceTimeline } from './midi-export-state.js';
 import { exportMixedScoreMidi, exportProjectMidi, projectScorePerformance } from './midi-export-mixed.js';
+import { indexPlaybackBindings } from './playback-bindings.js';
 import { projectedMeterMaps } from './meter-projection.js';
 
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -193,8 +194,10 @@ export async function preparePlaybackMaps(document: ScoreDocument, index: Return
 export async function deriveXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed?: MixedXmlContext, projection = false) {
   const { signal } = options;
   const { index, instruments, events, eventsByPart, occupied, itinerary, clock, maps } = await prepareXmlPlayback(document, options, !!mixed, projection);
+  const bindings = indexPlaybackBindings(document.version === 2 ? document.bindings : [], index);
+  const playbackNotes = [...index.notes.values()].filter(note => !note.view.grace || !note.view.cue);
   const notesByPart = new Map<string, IndexedScoreNote[]>(index.view.parts.map(part => [part.id, []]));
-  for (const note of index.notes.values()) notesByPart.get(note.view.partId)!.push(note);
+  for (const note of playbackNotes) notesByPart.get(note.view.partId)!.push(note);
   const timelines = new Map<string, SourceTimeline>();
   let stateWork = 0;
   const atNote = (note: IndexedScoreNote) => { const measure = clock.measureMap.get(JSON.stringify([note.view.partId, note.view.measureIndex]))!; return itinerary.point(measure, clock.at(measure, new Fraction(note.view.at)), note.element); };
@@ -231,7 +234,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
     if (!sources) {
       tieWork += sourceNotes.length;
       if (tieWork > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.');
-      const complete = sourceNotes.map(source => {
+      const complete = sourceNotes.filter(source => !mixed?.excluded.has(source.view.id)).map(source => {
         const measure = clock.measureMap.get(JSON.stringify([source.view.partId, source.view.measureIndex]))!, start = clock.at(measure, new Fraction(source.view.at));
         return { ...context!.notes.get(source.view.id)!, start, end: start.add(source.view.duration) };
       });
@@ -264,7 +267,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   let cursor = new Fraction(0);
   const runs=playbackRuns(itinerary), fine=playbackFine(index,clock,itinerary,runs.at(-1));
   const occurrences=new Map<number,ReturnType<typeof playbackNoteOccurrences>>();
-  for(const note of playbackNoteOccurrences(index,clock,itinerary)){const values=occurrences.get(note.runIndex)??[];values.push(note);occurrences.set(note.runIndex,values);}
+  for(const note of playbackNoteOccurrences(index,clock,itinerary,playbackNotes)){const values=occurrences.get(note.runIndex)??[];values.push(note);occurrences.set(note.runIndex,values);}
   for (const [runIndex,run] of runs.entries()) {
     cursor=run.cursor;
     if(cursor.compare(100000)>0)fail('Expanded MIDI playback exceeds 100000 quarter notes.');
@@ -322,11 +325,12 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   }
   cursor = mapTime(fine?.terminal ?? itinerary.terminal.cursor, true);
   if (cursor.compare(100000) > 0) fail('Expanded MIDI playback exceeds 100000 quarter notes.');
-  const notes = mergeTies(played);
-  for (const note of notes) if (!mixed?.excluded.has(note.source.view.id) && (note.start.compare(0)<0 || note.end.compare(note.start)<=0)) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
+  // Recorded notes keep their own binding identities through simultaneous unisons.
+  const notes = mergeTies(played.filter(note => !mixed?.excluded.has(note.source.view.id)));
+  for (const note of notes) if (note.start.compare(0)<0 || note.end.compare(note.start)<=0) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
   if (notes.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
-  const boundGraceTiming=!!mixed && played.some(note=>note.source.view.grace) && played.some(note=>mixed.excluded.has(note.source.view.id));
-  return { notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
+  const boundGraceTiming=!!mixed && played.some(note=>note.source.view.grace) && played.some(note=>!note.source.view.cue && mixed.excluded.has(note.source.view.id));
+  return { bindings, notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
 }
 
 /** Generated XML voices for captured Clip writeback; bound grace donors require the complete forward projection. */

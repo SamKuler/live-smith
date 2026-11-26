@@ -8,6 +8,7 @@ import { appendElement, child, childElements, childText, replaceText } from './x
 import { notationContainer } from './note-symbols.js';
 import { placeBarChild, removeBarChild } from './navigation-symbols.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
+import { appendSoundTie, editableTieSound } from './note-ties.js';
 import { NOTE_VALUES } from './types.js';
 import { durationBeats } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
@@ -38,6 +39,8 @@ function notePair(document: Document, kind: NoteSpanKind, first: string, last: s
       (a.view.kind !== b.view.kind || JSON.stringify(tiePitchIdentity(a)) !== JSON.stringify(tiePitchIdentity(b)))
     )
       failAnnotation('A tie joins two notes with the same sounding pitch.');
+    if (kind === 'tie' && a.view.cue !== b.view.cue)
+      failAnnotation('Choose two cue notes or two ordinary notes to add a tie.');
     if (
       kind === 'paired-tremolo' &&
       (a.view.staff !== b.view.staff ||
@@ -105,10 +108,7 @@ function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 
       )
     )
       failAnnotation('This note already has a tie on that boundary.');
-    const sound = appendOrderedNoteChild(note.element, 'tie');
-    sound.setAttribute('type', type);
-    const start = childElements(note.element, 'tie').find((el) => el.getAttribute('type') === 'start');
-    if (type === 'stop' && start) note.element.insertBefore(sound, start);
+    appendSoundTie(note.element, type);
   }
   if (kind === 'paired-tremolo') {
     if (childElements(note.element, 'notations').some((n) => childElements(n, 'ornaments').some((o) => child(o, 'tremolo'))))
@@ -123,16 +123,9 @@ function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 
 }
 function detachNote(entry: IndexedAnnotation, kind: NoteSpanKind): void {
   if (kind === 'tie') {
-    const sound = childElements(entry.note!.element, 'tie').filter(
-      (el) => el.getAttribute('type') === entry.element.getAttribute('type')
-    );
-    if (
-      sound.length !== 1 ||
-      Array.from(sound[0]!.attributes).some((attr) => attr.name !== 'type') ||
-      childElements(sound[0]!).length
-    )
-      failAnnotation('This sounding tie has independent playback conditions.');
-    entry.note!.element.removeChild(sound[0]!);
+    const note = entry.note!.element, sound = editableTieSound(note, entry.element.getAttribute('type'));
+    if (sound === false) failAnnotation('This sounding tie has independent playback conditions.');
+    if (sound) note.removeChild(sound);
   } else if (kind === 'paired-tremolo') durationType(entry.note!, false);
   removeAnnotationElement(entry.element);
 }

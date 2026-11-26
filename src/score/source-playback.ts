@@ -6,10 +6,11 @@ import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { deriveXmlPlayback } from './midi-export.js';
+import { playbackBindingKey } from './playback-bindings.js';
 import type { PlayedNote } from './midi-export-grace.js';
 import { playbackContext, playbackHasTail } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, playbackPasses } from './global-controls.js';
-import { ScoreError, type ScoreDocumentV2 } from './types.js';
+import { ScoreError } from './types.js';
 
 export type XmlPlayback = Awaited<ReturnType<typeof deriveXmlPlayback>>;
 export interface PlaybackEvent {
@@ -71,17 +72,12 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
 }
 
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocumentV2, xml: Pick<XmlPlayback, 'index' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal, notesOnly = false): Promise<PlaybackTrack> {
+export async function projectSourceTrack(track: PlaybackTrack, xml: Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal, notesOnly = false): Promise<PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
   const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
   const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
-  const bindingNotes = new Map<string, typeof xml.expressions[number]['note'][]>();
-  for (const binding of score.bindings) {
-    const key = JSON.stringify([binding.source.groupId, binding.source.sourceId]), notes = bindingNotes.get(key) ?? [];
-    notes.push(xml.index.notes.get(binding.noteId)!); bindingNotes.set(key, notes);
-  }
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
   const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
@@ -119,7 +115,9 @@ export async function projectSourceTrack(track: PlaybackTrack, score: ScoreDocum
     }
     for (const note of track.notes) {
       await checkpoint();
-      const bindings = bindingNotes.get(JSON.stringify([note.groupId, note.sourceId])) ?? [];
+      const binding = xml.bindings.get(playbackBindingKey(note.groupId, note.sourceId));
+      if (binding?.cue) continue;
+      const bindings = binding?.notes ?? [];
       const active = bindings.filter(binding => { const measure = xml.clock.measureMap.get(JSON.stringify([binding.view.partId, binding.view.measureIndex]))!, point = xml.itinerary.point(measure, xml.clock.at(measure, new Fraction(binding.view.at)), binding.element); return xml.itinerary.applies(playbackPasses(binding.element.getAttribute('time-only')), point, playbackContext(run, point)); });
       if (bindings.length && !active.length) continue;
       if (note.off.at.compare(run.start) <= 0 || !final && note.on.at.compare(run.end) >= 0) continue;

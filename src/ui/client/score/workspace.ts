@@ -182,7 +182,22 @@ export function createScoreWorkspace(options: {
     control.dataset.scoreCommand = id; decorateScoreCommand(control, id);
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
-  const editMenu = createScoreActionMenu('Edit', [menuUndo, menuRedo, 'separator', cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, 'separator', move, copy, split]);
+  const cueNote = button('Cue note'), cueState = document.createElement('span');
+  cueNote.setAttribute('role', 'menuitemcheckbox');
+  cueNote.classList.add('score-cue-toggle');
+  cueState.setAttribute('aria-hidden', 'true');
+  const cueLabel = document.createElement('span');
+  cueLabel.dataset.label = cueNote.dataset.label;
+  cueLabel.textContent = cueNote.textContent;
+  delete cueNote.dataset.label;
+  cueNote.replaceChildren(cueLabel, cueState);
+  cueNote.addEventListener('click', () => {
+    if (cueNote.disabled) return;
+    const enabled = cueNote.getAttribute('aria-checked') !== 'true';
+    edit(selectedNotes().map(note => ({ type: 'set-cue', noteId: note.id, enabled })));
+    canvas.element.focus({ preventScroll: true });
+  });
+  const editMenu = createScoreActionMenu('Edit', [menuUndo, menuRedo, 'separator', cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, 'separator', cueNote, move, copy, split]);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
   newLayout.addEventListener('click', () => openLayout(true)); layoutSettings.addEventListener('click', () => openLayout(false));
   pageViewButton.setAttribute('role', 'menuitemcheckbox');
@@ -436,6 +451,11 @@ export function createScoreWorkspace(options: {
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
     const contextDraftActive = hasContextDraft();
+    cueNote.disabled = busy || readOnly || !!historyPending || contextDraftActive || !notes.length;
+    const cueFlags = [...selectedIds()].map(id => indexed.notes.get(id)!.view.cue);
+    const cueChecked = cueFlags.some(Boolean) ? cueFlags.every(Boolean) ? 'true' : 'mixed' : 'false';
+    cueNote.setAttribute('aria-checked', cueChecked);
+    cueState.textContent = cueChecked === 'true' ? '✓' : cueChecked === 'mixed' ? '−' : '';
     properties.hidden = !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
@@ -585,7 +605,7 @@ export function createScoreWorkspace(options: {
     sidebar.update(index.parts, cursor?.partId, !busy && !readOnly && !historyPending,
       projectTimingTargets(state.timing, state.timingGlyphs, index).map(target => ({ id: target.id, label: pickerLabel(target) })), selection.kind === 'symbol' ? selection.id : undefined, !!selectedSource);
     for (const [menu, items] of [
-      [editMenu, [menuUndo, menuRedo, cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, move, copy, split]],
+      [editMenu, [menuUndo, menuRedo, cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, cueNote, move, copy, split]],
       [scoreMenu, [newLayout, layoutSettings, pageViewButton, arrange, projectMeter, projectTempo, partsButton, addPartButton, deletePartButton, insertMeasuresButton, createTuplet, editTuplet, addAnnotation, chooseAnnotation]],
       [inputMenu, [menuInput, endInput, menuEnter, menuRest, addChord, menuInsert, ...menuVoices]],
     ] as const) {

@@ -55,8 +55,8 @@ export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreN
     while (next < applicable.length && (applicable[next]!.at.compare(at)<0||applicable[next]!.at.equals(at)&&(applicable[next]!.intervalIndex??0)<=intervalIndex)) {
       consume(applicable[next++]!); if (++work % 256 === 0) yield;
     }
-    const id = child(note.element, 'instrument')?.getAttribute('id');
-    if (!id && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
+    const id = !note.view.cue && child(note.element, 'instrument')?.getAttribute('id');
+    if (!id && !note.view.cue && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
     const value = id ? current.get(id) : current.values().next().value;
     if (!value) fail('A note references an unknown playback instrument.');
     const local = staffDynamics.get(note.view.staff), dynamic = local && local.sequence > globalDynamic.sequence ? local : globalDynamic;

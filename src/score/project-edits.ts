@@ -113,6 +113,7 @@ function assignedFields(command: ScoreEdit, node: ProjectNode): [string, unknown
       return [['sounding-pitch', sounding], command.type === 'set-tab' ? ['string', command.string]
         : ['spelling:' + node.pitchContext.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
     }
+    case 'set-cue': return [['cue', command.enabled]];
     case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
     case 'move-harmony': return [['position', command.position]];
     case 'update-annotation': {
@@ -292,8 +293,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       entries.set(lane, claims);
     }
     const operations = operationsFor(primary.sourceId);
-    // Written markings belong to a segment. Pitch, TAB and chord edits belong to the complete sustain.
-    const sustained = ['set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
+    // Written markings belong to a segment. Note properties and chord edits can own the complete sustain.
+    const sustained = ['set-cue', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
     const declarationKey = isDeclarationEdit(command) ? claimDeclaration(command, primary) : undefined;
     const targets = command.type==='set-time-signature' ? [declarationKey!] : refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);

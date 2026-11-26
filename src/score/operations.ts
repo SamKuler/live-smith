@@ -5,6 +5,8 @@ import { indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNo
 import { appendElement, child, childElements, ensureElement, setChildText } from './xml.js';
 import { ScoreError, type ScoreSourceEdit, type WrittenPitch } from './types.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
+import type { SoundTiePair } from './note-ties.js';
+import { setCue } from './cue-edit.js';
 import { notationChildren } from './notations.js';
 import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
 
@@ -66,7 +68,7 @@ function chordTabPosition(note: IndexedScoreNote, midi: number, notes: Iterable<
   return { string, fret };
 }
 
-export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[] }
+export interface NoteStructureEffect { removedNoteIds: string[]; insertedNoteIds: string[]; restoredSoundTies?: SoundTiePair[] }
 export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[]): NoteStructureEffect | void {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
@@ -78,6 +80,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       return peer;
     }) : tiedNotes(entry, index.notes.values());
   switch (edit.type) {
+    case 'set-cue': return { removedNoteIds: [], insertedNoteIds: [], restoredSoundTies: setCue(peers(), edit.enabled) };
     case 'add-chord-note': {
       const input = edit.input, insertedNoteIds: string[] = [];
       const midi = noteInputSoundingPitch(entry, input);

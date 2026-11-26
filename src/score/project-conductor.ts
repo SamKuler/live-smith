@@ -23,7 +23,7 @@ export async function retainedConductorTracks(document: ScoreDocumentV2, type: 0
     }
   }
   const { clock, maps, itinerary } = await preparePlaybackMaps(document, index, events, true, signal), runs = playbackRuns(itinerary);
-  const hasInsertions = [...index.notes.values()].some(note => child(note.element, 'grace')?.hasAttribute('make-time'));
+  const hasInsertions = [...index.notes.values()].some(note => !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'));
   const mapTime = makeTimeClock(hasInsertions ? makeTimeInsertions(playbackNoteOccurrences(index, clock, itinerary), signal) : []);
   const authored: PlaybackEvent[] = [], xmlEvents: TimedEvent[] = [];
   for (const [traversal, run] of runs.entries()) {
@@ -54,7 +54,7 @@ export async function retainedConductorTracks(document: ScoreDocumentV2, type: 0
     const points = track.events.flatMap((event, order) => event.kind === 'meta' && event.metaType === type ? [{
       event, order, at: new Fraction(event.tick, group.performance.ticksPerQuarterNote), source: group.id, exact: true, port: 0, traversal: 0, intervalIndex: 0,
     }] : []);
-    if (points.length && !(type===0x58 && document.meterPlayback)) tracks.push(await projectSourceTrack({ id, events: points, notes: [] }, document, { index, clock, runs, itinerary, expressions: [], mapTime }, signal));
+    if (points.length && !(type===0x58 && document.meterPlayback)) tracks.push(await projectSourceTrack({ id, events: points, notes: [] }, { bindings: new Map(), clock, runs, itinerary, expressions: [], mapTime }, signal));
   }
   return { tracks:fine ? tracks.map(track=>({...track,events:track.events.filter(event=>event.at.compare(end)<=0)})) : tracks, end };
 }

@@ -77,6 +77,8 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 明确配对和未解析端点删除用于修复有歧义的跨度。音符结构变化继续协调具体端点元素。
 纯标注批次保留 MIDI/Clip 演奏来源，来源事务在实际音符操作时创建。
 
+`cue-edit.ts` 通过记谱持续关系或演奏绑定身份切换完整提示音符。`note-ties.ts` 统一视觉延音与普通声音延音的结构；端点改动沿用路由等价检查。`playback-bindings.ts` 在输出时解析绑定来源的提示状态，保留原始 backing。提示倚音不参与播放借时与 make-time。MIDI 和新建 Live 音符投影省略提示音符的起止事件；关联 Clip 的派生候选保留音符身份和表达属性，使用 muted 静音。独立控制器事件继续走其实际路由。
+
 `annotation-time.ts` 统一记谱位置与播放、监听位置。direction offset 默认只影响记谱，
 显式 `sound="yes"` 才影响关联播放与监听；子 sound/listening 的 offset 各自优先。
 同小节移动保留已有 sound/listening 时点，精度变化同步换算相关字段。原生 XML 的数字速度

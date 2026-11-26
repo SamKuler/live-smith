@@ -179,7 +179,7 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
   for (const grace of graces) {
     const note = grace.note!.element;
     checkDiscardedContent(note);
-    if (child(note, 'grace')!.hasAttribute('make-time'))
+    if (!grace.note!.view.cue && child(note, 'grace')!.hasAttribute('make-time'))
       throw new ScoreError(
         'unsupported-musicxml',
         'Move the grace note with explicit playback time before overwriting its principal.'

@@ -4,7 +4,8 @@ import type { IndexedAnnotation } from './annotation-index.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 import type { SpanKind } from './symbol-types.js';
 import { barPosition } from './symbol-read.js';
-import { childElements, directText } from './xml.js';
+import { editableTieSound } from './note-ties.js';
+import { directText } from './xml.js';
 import { tiePitchIdentity } from './ties.js';
 
 export function spanKind(element: Element): SpanKind | undefined {
@@ -91,13 +92,11 @@ export function spanProperties(start: IndexedAnnotation, end: IndexedAnnotation)
       };
     }
     case 'tie': {
-      const normal = [start, end].every(
-        (e) =>
-          childElements(e.note!.element, 'tie').filter(
-            (sound) => sound.getAttribute('type') === e.element.getAttribute('type')
-          ).length === 1
-      );
-      return { editableFields: normal ? ['startNoteId', 'endNoteId'] : [] };
+      if (start.note!.view.cue !== end.note!.view.cue) return { editableFields: [] };
+      const editableFields: string[] = [];
+      if (editableTieSound(start.note!.element, 'start') !== false) editableFields.push('startNoteId');
+      if (editableTieSound(end.note!.element, 'stop') !== false) editableFields.push('endNoteId');
+      return { editableFields };
     }
     default:
       return { editableFields: ['startNoteId', 'endNoteId'] };

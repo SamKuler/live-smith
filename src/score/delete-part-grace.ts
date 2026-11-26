@@ -15,7 +15,7 @@ import { ScoreError } from './types.js';
 /** Check shared insertions against surviving playback and the complete score clock. */
 export function assertRetainedGraceTime(index: ReturnType<typeof indexMusicXml>, partId: string, excluded: ReadonlySet<string>, playedParts: ReadonlySet<string> | undefined): void {
   const notes = [...index.notes.values()].filter(note => !excluded.has(note.view.id) && (!playedParts || playedParts.has(note.view.partId)));
-  if (!notes.some(note => note.view.partId === partId && child(note.element, 'grace')?.hasAttribute('make-time'))) return;
+  if (!notes.some(note => note.view.partId === partId && !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'))) return;
   const clock=measureTimeline(index),itinerary=playbackItinerary(clock);
   const ids=new Set(notes.map(note=>note.view.id));
   const played=playbackNoteOccurrences(index,clock,itinerary).filter(note=>ids.has(note.source.view.id));
@@ -24,17 +24,17 @@ export function assertRetainedGraceTime(index: ReturnType<typeof indexMusicXml>,
   const insertions = makeTimeInsertions(played), retained = makeTimeInsertions(played.filter(note => note.part !== partId));
   const missing = insertions.filter(value => value.duration.compare(0) > 0 && !retained.some(other => other.at.equals(value.at) && other.duration.equals(value.duration)));
   const conflict = (at: Fraction): never => {
-    const origin = played.find(note => note.part === partId && note.start.equals(at) && child(note.source.element, 'grace')?.hasAttribute('make-time'))!;
+    const origin = played.find(note => note.part === partId && !note.source.view.cue && note.start.equals(at) && child(note.source.element, 'grace')?.hasAttribute('make-time'))!;
     throw new ScoreError('invalid-edit', uiMessage('The grace timing in part {part}, measure {measure} changes the score playback timeline and needs an independent time edit.', { part: partId, measure: origin.source.view.measureIndex + 1 }));
   };
   for (const value of missing) if (end.compare(value.at) > 0) conflict(value.at);
   if (!missing.length) return;
   const laneKey = (note: GraceTimingNote) => JSON.stringify([note.part, note.source.view.voice, note.source.view.staff]);
-  const affectedLanes = new Set(played.filter(note => note.part !== partId && note.source.view.grace && missing.some(value => value.at.equals(note.start))).map(laneKey));
+  const affectedLanes = new Set(played.filter(note => note.part !== partId && note.source.view.grace && !note.source.view.cue && missing.some(value => value.at.equals(note.start))).map(laneKey));
   const surviving = played.filter(note => note.part !== partId && affectedLanes.has(laneKey(note)));
   const { made } = prepareGraceTiming(surviving);
   for (const value of missing) for (const note of surviving) {
-    if (note.source.view.kind === 'rest' || child(note.source.element, 'cue')) continue;
+    if (note.source.view.kind === 'rest' || note.source.view.cue) continue;
     const madeAt = made.get(note);
     if (madeAt ? madeAt.compare(value.at) > 0 : note.start.compare(value.at) >= 0 || note.end.compare(value.at) > 0) conflict(value.at);
   }

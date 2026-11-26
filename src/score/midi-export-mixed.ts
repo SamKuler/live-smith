@@ -27,7 +27,8 @@ import { type ScoreProjectSource, type ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { measureTimeline } from './measure-timeline.js';
-import { indexMusicXml, type IndexedScoreNote } from './index.js';
+import { indexMusicXml } from './index.js';
+import { playbackBindingKey } from './playback-bindings.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2 } from './types.js';
@@ -37,6 +38,21 @@ const fail = (message: string): never => { throw new ScoreError('unsupported-mus
 type Route = { port: number; channel: number; track: string; owner: string };
 type MapValue = { source: string; stream: string; kind: 'tempo' | 'meter'; at: Fraction; value: string };
 
+function instrumentControlField(event: TimedEvent['event']): string | undefined {
+  if (event.type === 'programChange') return 'midi-program';
+  if (event.type !== 'controller') return undefined;
+  switch (event.controllerType) {
+    case 0: case 32: return 'midi-bank';
+    case 7: return 'volume';
+    case 10: return 'pan';
+  }
+}
+
+function projectsAuthoredPatch(value: TimedEvent): boolean {
+  const patch = value.sourceControl?.instrumentPatch, field = instrumentControlField(value.event);
+  return !patch || !field || !!child(patch, 'midi-channel') || !!child(patch, field);
+}
+
 /** All source backends enter this rational projection before MIDI encoding. */
 export async function projectScorePerformance(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' = 'midi') {
   const projection=output==='notes';
@@ -44,18 +60,17 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const xml = await deriveXmlPlayback(score, options, { excluded }, projection);
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
   const tracks = new Map<string, PlaybackTrack>(), used = new Set<string>(), clipRoutes = new Map<string, Route>();
-  const bindings = new Map<string, IndexedScoreNote[]>();
-  for (const binding of score.bindings) {
-    const key = JSON.stringify([binding.source.groupId, binding.source.sourceId]), values = bindings.get(key) ?? [];
-    values.push(xml.index.notes.get(binding.noteId)!); bindings.set(key, values);
-  }
+  const { bindings } = xml;
+  const isCue = (groupId: string, sourceId: string) => bindings.get(playbackBindingKey(groupId, sourceId))?.cue === true;
+  const clipSources = new Map(score.groups.flatMap(group => group.kind === 'clip'
+    ? [[group.id, group.sources.filter(source => !isCue(group.id, source.id))] as const] : []));
   const trackFor = (id: string) => { let track = tracks.get(id); if (!track) { track = { id, events: [], notes: [] }; tracks.set(id, track); } return track; };
   for (const group of score.groups) if (group.kind === 'midi' && !group.routing) {
     for (const track of rawPlaybackTracks(group.id, group.performance)) {
       if(score.meterPlayback)track.events=track.events.filter(point=>!isMapEvent(point,0x58));
       tracks.set(track.id, track);
       for (const value of track.events) if (value.event.kind === 'channel') used.add(`${value.port}:${value.event.status & 15}`);
-      for (const note of track.notes) note.partId = bindings.get(JSON.stringify([group.id, note.sourceId]))?.[0]?.view.partId ?? '';
+      for (const note of track.notes) note.partId = bindings.get(playbackBindingKey(group.id, note.sourceId))?.notes[0]?.view.partId ?? '';
     }
   }
   const rawRoutes = new Set(used), fixedRoutes = new Set(used);
@@ -68,7 +83,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     if (channel === undefined) return fail('Mixed MIDI export has exhausted available channels.');
     used.add(`${port}:${channel}`); if (explicit) fixedRoutes.add(`${port}:${channel}`); return channel;
   };
-  for (const group of score.groups) if (group.kind === 'clip' && !group.routing && group.sources.some(source => !source.muted)) {
+  for (const group of score.groups) if (group.kind === 'clip' && !group.routing && clipSources.get(group.id)!.some(source => !source.muted)) {
     clipRoutes.set(group.id, { port: 0, channel: allocate(0), track: `${group.id}:clip`, owner: group.id });
   }
   for (const note of xml.notes) if (note.instrument.explicit) used.add(`${note.port}:${note.channel}`);
@@ -79,10 +94,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     const port = midiTrackPortAt(track.events, at.mul(group.performance.ticksPerQuarterNote).floor().valueOf());
     return { port, channel: part.channel - 1, track: `${group.id}:${part.trackId}`, owner: group.id };
   };
-  const partRoute = (partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument): Route => {
-    const owner = score.groups.find(group => group.id === score.defaults.find(value => value.partId === partId)?.groupId);
-    if (owner?.kind === 'midi' && !owner.routing) { const route = midiRoute(owner, partId, at); if (route) return resolved?.explicit ? { ...route, channel: resolved.channel } : route; }
-    if (owner?.kind === 'clip' && !owner.routing && clipRoutes.has(owner.id)) return resolved?.explicit ? { ...clipRoutes.get(owner.id)!, channel: resolved.channel } : clipRoutes.get(owner.id)!;
+  const xmlRoute = (partId: string, instrumentId?: string, resolved?: Instrument): Route => {
     const values = xml.instruments.get(partId)!, instrument = resolved ?? (instrumentId ? values.find(value => value.id === instrumentId) : values.length === 1 ? values[0] : undefined);
     if (!instrument) return fail('Choose an unambiguous destination instrument for MIDI playback.');
     const key = JSON.stringify([partId, instrument.id, instrument.port, instrument.channel]);
@@ -93,8 +105,14 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     }
     return route;
   };
+  const partRoute = (partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument): Route => {
+    const owner = score.groups.find(group => group.id === score.defaults.find(value => value.partId === partId)?.groupId);
+    if (owner?.kind === 'midi' && !owner.routing) { const route = midiRoute(owner, partId, at); if (route) return resolved?.explicit ? { ...route, channel: resolved.channel } : route; }
+    if (owner?.kind === 'clip' && !owner.routing && clipRoutes.has(owner.id)) return resolved?.explicit ? { ...clipRoutes.get(owner.id)!, channel: resolved.channel } : clipRoutes.get(owner.id)!;
+    return xmlRoute(partId, instrumentId, resolved);
+  };
   const noteRoute = (groupId: string, sourceId: string, at: Fraction) => {
-    const notes = bindings.get(JSON.stringify([groupId, sourceId])) ?? [];
+    const notes = bindings.get(playbackBindingKey(groupId, sourceId))?.notes ?? [];
     const values = notes.map(note => partRoute(note.view.partId, at, child(note.element, 'instrument')?.getAttribute('id') ?? undefined));
     if (!values.length || new Set(values.map(value => JSON.stringify(value))).size !== 1) return fail('A sustained note needs one destination instrument.');
     return { route: values[0]!, partId: notes[0]!.view.partId };
@@ -104,13 +122,15 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     throwIfAborted(options.signal);
     if (group.kind === 'midi' && group.routing) {
       for (const source of rawPlaybackTracks(group.id, group.performance)) for (const note of source.notes) {
+        if (isCue(group.id, note.sourceId)) continue;
         const { route, partId } = noteRoute(group.id, note.sourceId, note.on.at), track = trackFor(route.track);
         const on = routeEvent(note.on, route), off = routeEvent(note.off, route);
         track.events.push(on, off); track.notes.push({ ...note, on, off, partId });
       }
     } else if (group.kind === 'clip') {
-      for (const note of clipPlaybackNotes(group)) {
-        const partId = bindings.get(JSON.stringify([group.id, note.source.id]))![0]!.view.partId;
+      const sources = clipSources.get(group.id)!;
+      for (const note of clipPlaybackNotes({ ...group, sources })) {
+        const partId = bindings.get(playbackBindingKey(group.id, note.source.id))!.notes[0]!.view.partId;
         const route = group.routing ? noteRoute(group.id, note.source.id, note.start).route : clipRoutes.get(group.id)!;
         const track = trackFor(route.track), order = track.events.length;
         const event = (at: Fraction, on: boolean): PlaybackEvent => ({ at, exact: false, port: route.port, order: order + (on ? 0 : 1), traversal: 0, intervalIndex: 0, source: group.id,
@@ -121,13 +141,9 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     }
   }
   // Preserve each raw stream's equal-tick sequence. Other sources are merged as independent streams.
-  for (const [id, track] of tracks) tracks.set(id, await projectSourceTrack(track, score, xml, options.signal, projection));
+  for (const [id, track] of tracks) tracks.set(id, await projectSourceTrack(track, xml, options.signal, projection));
   const emitAuthor = (value: TimedEvent, route: Route) => {
-    const patch = value.sourceControl?.instrumentPatch;
-    if (patch && !child(patch, 'midi-channel')) {
-      const field = value.event.type === 'programChange' ? 'midi-program' : value.event.type === 'controller' ? value.event.controllerType === 0 || value.event.controllerType === 32 ? 'midi-bank' : value.event.controllerType === 7 ? 'volume' : 'pan' : undefined;
-      if (field && !child(patch, field)) return;
-    }
+    if (!projectsAuthoredPatch(value)) return;
     const track = trackFor(route.track), event = authorMidiEvent('channel' in value.event ? { ...value.event, channel: route.channel } : value.event, `author:${track.events.length}`);
     const entry: PlaybackEvent = { event, at: value.at, exact: false, port: route.port, order: -1, traversal: value.traversal ?? 0, intervalIndex: value.intervalIndex ?? 0, source: `xml:${value.part}:${value.initial ? 'initial' : value.sourceControl?.nodeId ?? value.instrumentId ?? 'map'}`, controlOwner: JSON.stringify([value.part, value.instrumentId]) };
     const key = playbackStateKey(event, route.port);
@@ -138,8 +154,9 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
   const mappedAuthors: (TimedEvent & { route: Route })[] = [];
   const addAuthor = (value: TimedEvent, route: Route) => mappedAuthors.push({ ...value, port: route.port, event: 'channel' in value.event ? { ...value.event, channel: route.channel } : value.event, route });
   let routingWork = 0;
-  const sourceRoutes = (value: TimedEvent): Route[] => {
+  const sourceRoutes = (value: TimedEvent, keepIndependentControl: boolean): Route[] => {
     const routes = new Map<string, Route>();
+    let cueDestination = false;
     const at = value.sourceControl?.at ?? xml.runs[value.traversal ?? 0]?.start ?? new Fraction(0);
     for (const group of score.groups) {
       routingWork += score.bindings.length + (rawNotes.get(group.id)?.length ?? 0);
@@ -160,17 +177,31 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
         }
         if (!activeNotes.length) { const route = midiRoute(group, value.part, at); if (route) routes.set(JSON.stringify(route), route); }
       } else if (group.kind === 'clip' && !group.routing) {
-        const route = clipRoutes.get(group.id); if (route) routes.set(JSON.stringify(route), route);
-      } else for (const binding of selected) { const route = noteRoute(group.id, binding.source.sourceId, at).route; routes.set(JSON.stringify(route), route); }
-    }
-    if (xml.notes.some(note => note.part === value.part && !excluded.has(note.source.view.id))) {
-      const initial = xml.instruments.get(value.part)?.find(instrument => instrument.id === value.instrumentId);
-      const resolved = initial && 'channel' in value.event ? { ...initial, channel: value.event.channel, explicit: initial.explicit || value.event.channel !== initial.channel } : initial;
-      const route = partRoute(value.part, at, value.instrumentId, resolved); routes.set(JSON.stringify(route), route);
+        const route = clipRoutes.get(group.id);
+        if (route) routes.set(JSON.stringify(route), route);
+        else if (selected.some(binding => isCue(group.id, binding.source.sourceId))) cueDestination = true;
+      } else for (const binding of selected) {
+        if (isCue(group.id, binding.source.sourceId)) cueDestination = true;
+        else {
+          const route = noteRoute(group.id, binding.source.sourceId, at).route;
+          routes.set(JSON.stringify(route), route);
+        }
+      }
     }
     const initial = xml.instruments.get(value.part)?.find(instrument => instrument.id === value.instrumentId);
-    return [...routes.values()].map(route => 'channel' in value.event && initial && (initial.explicit || value.event.channel !== initial.channel) ? { ...route, channel: value.event.channel } : route);
+    const resolved = initial && 'channel' in value.event
+      ? { ...initial, channel: value.event.channel, explicit: initial.explicit || value.event.channel !== initial.channel }
+      : initial;
+    if (xml.notes.some(note => note.part === value.part)) {
+      const route = partRoute(value.part, at, value.instrumentId, resolved);
+      routes.set(JSON.stringify(route), route);
+    }
+    // Authored controls still belong to the written destination when all its notes are cue.
+    if (!routes.size && cueDestination && keepIndependentControl) return [xmlRoute(value.part, value.instrumentId, resolved)];
+    return [...routes.values()].map(route => resolved?.explicit ? { ...route, channel: resolved.channel } : route);
   };
+  const partList = child(xml.index.measures[0]!.element.ownerDocument!.documentElement!, 'part-list')!;
+  const declaredParts = new Map(childElements(partList, 'score-part').map(part => [part.getAttribute('id'), part]));
   for (const [controlIndex, value] of xml.timed.entries()) {
     if (controlIndex % 256 === 0) await yieldToHost(options.signal);
     if (value.event.type === 'setTempo' || value.event.type === 'timeSignature') {
@@ -178,19 +209,18 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     }
     if (projection) continue;
     if (value.event.type === 'portPrefix') continue;
-    for (const route of sourceRoutes(value)) {
-      if (value.initial && (!route.owner.startsWith('xml:') || rawRoutes.has(`${route.port}:${route.channel}`))) {
-        const root = xml.index.measures[0]!.element.ownerDocument!.documentElement!;
-        const declaration = childElements(child(root, 'part-list')!, 'score-part').find(part => part.getAttribute('id') === value.part);
-        const definition = declaration && childElements(declaration, 'midi-instrument').find(element => element.getAttribute('id') === value.instrumentId);
-        const field = value.event.type === 'programChange' ? 'midi-program' : value.event.type === 'controller' ? value.event.controllerType === 0 || value.event.controllerType === 32 ? 'midi-bank' : value.event.controllerType === 7 ? 'volume' : 'pan' : undefined;
-        if (!definition || !field || !child(definition, field)) continue;
-      }
+    const field = value.initial ? instrumentControlField(value.event) : undefined;
+    const declaration = field && declaredParts.get(value.part);
+    const definition = declaration && childElements(declaration, 'midi-instrument').find(element => element.getAttribute('id') === value.instrumentId);
+    const explicitInitial = !!(definition && field && child(definition, field));
+    const keepIndependentControl = explicitInitial || !!value.sourceControl && projectsAuthoredPatch(value);
+    for (const route of sourceRoutes(value, keepIndependentControl)) {
+      if (value.initial && (!route.owner.startsWith('xml:') || rawRoutes.has(`${route.port}:${route.channel}`)) && !explicitInitial) continue;
       addAuthor(value, route);
     }
   }
   const resolvedNotes: PlayedNote[] = [], noteRoutes = new Map<PlayedNote, Route>();
-  for (const note of xml.notes.filter(note => !excluded.has(note.source.view.id))) {
+  for (const note of xml.notes) {
     const route = partRoute(note.part, note.sourceAt, note.instrument.id, note.instrument);
     const resolved = { ...note, port: route.port, channel: route.channel };
     resolvedNotes.push(resolved); noteRoutes.set(resolved, route);
@@ -225,7 +255,7 @@ export async function projectScorePerformance(document: ScoreDocument, options: 
     let low = 0, high = values.length;
     while (low < high) { const middle = (low + high) >>> 1; if (values[middle]!.at.compare(note.on.at) <= 0) low = middle + 1; else high = middle; }
     const value = values[low - 1]; if (!value || note.on.event.kind !== 'channel') continue;
-    const bound = bindings.get(JSON.stringify([note.groupId, note.sourceId])) ?? [];
+    const bound = bindings.get(playbackBindingKey(note.groupId, note.sourceId))?.notes ?? [];
     if (!bound.some(source => (value.sourceControl?.staff === undefined || value.sourceControl.staff === source.view.staff) && (!value.instrumentId || !child(source.element, 'instrument') || child(source.element, 'instrument')!.getAttribute('id') === value.instrumentId))) continue;
     const route = { port: note.on.port, channel: note.on.event.status & 15, track: track.id, owner: note.groupId };
     const event = authorMidiEvent({ ...value.event, channel: route.channel } as typeof value.event, 'inherited'), key = playbackStateKey(event, route.port);

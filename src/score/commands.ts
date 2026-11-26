@@ -83,6 +83,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
     { type: 'object', additionalProperties: false, required: ['kind', 'notes'], properties: { kind: { const: 'chord' }, notes: { type: 'array', minItems: 1, maxItems: 128, items: input } } },
   ] } },
   'set-pitch': { noteId, pitch },
+  'set-cue': { noteId, enabled: { type: 'boolean', description: 'Set the complete sustained note to a silent MusicXML cue.' } },
   'add-chord-note': { noteId, input },
   'delete-note': { noteId },
   'set-tab': { noteId, string, fret },

@@ -4,7 +4,7 @@ import { captureOverwriteMarks } from './event-transform-xml.js';
 import { checkDiscardedContent } from './score-xml-structure.js';
 import { deleteSpan, spanEndpoints } from './annotation-spans.js';
 import { preserveOverwriteReferences, overwriteRhythm } from './overwrite-entry.js';
-import {validateTiePlaybackRoute} from './tie-playback-routes.js';
+import { validateRestoredSoundTies, validateTiePlaybackRoute } from './tie-playback-routes.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { reanchorProjectEdit } from './project-edits.js';
 import { applyMeterEdit } from './meter-edit.js';
@@ -49,11 +49,13 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
+  const cueSelection = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
   // Project commands in one revision were all routed against the same rendered score.
   let projectClock:MeasureTimeline|undefined;
   for (const [index, routed] of edits.entries()) {
     const edit = projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
+    if (edit.type !== 'set-cue') cueSelection.clear();
     if (isStructureEdit(edit)) {
       if (isDeclarationEdit(edit)) {
         let result: import('./types.js').ScoreEditFeedback | undefined;
@@ -141,6 +143,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     const noteSpans = edit.type === 'delete-note' || isTimeEdit(edit) || overwrite ? captureNoteSpans(next) : [];
     if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
     effect = isTimeEdit(edit) ? applyTimeEdit(next,edit,sourceTransaction) : sourceTransaction.apply(next, edit);
+    if (effect.restoredSoundTies) validateRestoredSoundTies(next, effect.restoredSoundTies, working.groups);
     if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
     if (overwrite) for (const endpoint of noteSpans) {
       if (!next.documentElement!.contains(endpoint.element)) checkDiscardedContent(endpoint.element);
@@ -149,6 +152,10 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     const overwriteMarkPositions = inspectMarks?.(indexMusicXml(next));
     feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}),
       ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}), ...(overwriteMarkPositions?.length ? {overwriteMarkPositions} : {}) });
+    if (edit.type === 'set-cue') {
+      for (const id of effect.selection) cueSelection.add(id);
+      effect.selection = [...cueSelection];
+    }
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
   indexMusicXml(next);

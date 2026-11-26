@@ -191,7 +191,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
         const stringValue = tabValue('string'), fretValue = tabValue('fret');
         const note: ScoreNote = { articulations: SCORE_ARTICULATIONS.filter(name => notationChildren(entry, 'articulations').some(container => child(container, name))), id: entry.getAttribute('id')!, partId: id, measureIndex,
           voice: childText(entry, 'voice') ?? '1', staff, kind: rest ? 'rest' : pitch ? 'pitched' : 'unpitched',
-          at: start.add(onset).toFraction(), duration: duration.toFraction(), chord, grace,
+          at: start.add(onset).toFraction(), duration: duration.toFraction(), chord, grace, cue: !!child(entry, 'cue'),
           ...(pitch ? { pitch } : {}),
           ...(stringValue !== undefined && fretValue !== undefined ? { tab: {
             string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),

@@ -30,7 +30,7 @@ export function playbackDynamics(value: string): number {
   return parsed;
 }
 export function hasPlaybackPitch(source: IndexedScoreNote): boolean {
-  return source.view.kind !== 'rest' && !child(source.element, 'cue');
+  return source.view.kind !== 'rest' && !source.view.cue;
 }
 /** Complete source relations retain effective pitch and audibility before navigation. */
 export function playbackNoteContext(source: IndexedScoreNote, state: SourceNoteState): PlaybackNoteContext {
@@ -44,6 +44,7 @@ export function playbackNoteContext(source: IndexedScoreNote, state: SourceNoteS
 /** Validate MIDI expression when the note has an occurrence on the selected path. */
 export function resolvePlaybackNote(context: PlaybackNoteContext): ResolvedPlaybackNote {
   const { source, pitch, velocity } = context, element = source.element;
+  if (source.view.cue) return { ...context, velocity: 0, release: 64 };
   if (child(element, 'play') || element.getAttribute('pizzicato') === 'yes') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret explicit note playback techniques.');
   if (hasPlaybackPitch(source)) {
     if (source.view.kind === 'unpitched') {

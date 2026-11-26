@@ -455,3 +455,19 @@ test('legacy unpublished reservation clears against verified old body without ch
   assert.deepEqual(await readStoredBytes(h.directory,`${h.root}/documents/legacy.json`),h.bytes);assert.equal((await readScoreArtifact(h.directory,h.sessionId,'legacy')).artifact.sha256,h.artifact.sha256);
   assert.deepEqual((await readScoreArtifactOriginal(h.directory,h.sessionId,'legacy'))!.bytes,h.original);
 });
+
+test('published cue edits preserve original MIDI attachment bytes and the restorable performance backing', async t => {
+  const h = await setup(t), bytes = portSourceBytes();
+  const initial = (await importMidiScore(bytes, { title: 'Original take', grid: '1/16' })).document;
+  const id = inspectScoreDocument(initial).notes.find(note => note.midiPitch === 60)!.id;
+  const editor = await createScoreEditor(initial);
+  await createScoreDraft(h.directory, h.sessionId, { id: 'cue-take', document: initial, original: { name: 'take.mid', mediaType: 'audio/midi', bytes } });
+  const cue = (await editor.apply([{ type: 'set-cue', noteId: id, enabled: true }], 0)).document;
+  await saveScoreDraft(h.directory, h.sessionId, 'cue-take', { expectedRevision: 0, document: cue });
+  const published = await publishScoreDraftVersion(h.directory, h.sessionId, 'cue-take', { expectedRevision: 1, label: 'Cued take' });
+  const material = await readScoreArtifact(h.directory, h.sessionId, published.id);
+  assert.equal(inspectScoreDocument(material.document).notes.find(note => note.id === id)!.cue, true);
+  assert.deepEqual(midiPerformance(material.document), midiPerformance(initial));
+  assert.deepEqual((await readScoreArtifactOriginal(h.directory, h.sessionId, published.id))!.bytes, Buffer.from(bytes));
+  assert.deepEqual(noteValues(parseMidiPerformance(await exportScoreMidi(material.document))).map(note => note.pitch), [67]);
+});

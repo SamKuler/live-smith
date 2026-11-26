@@ -2419,3 +2419,51 @@ for (const command of ['Copy to…', 'Insert measures…'] as const) {
     assert.deepEqual(h.reveals, []);
   });
 }
+
+test('the Edit cue checkbox reflects mixed notes, mutates the selection once, returns focus and reads undo', async t => {
+  const h = await harness(t, importScoreDocument(annotatedScore), undefined, { locale: 'zh-CN' });
+  await h.view.whenIdle();
+  const menu = h.view.element.querySelector<HTMLElement>('[role=menu][aria-label="编辑"]')!;
+  const trigger = menu.previousElementSibling as HTMLButtonElement;
+  const cue = h.control('Cue note');
+  const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!;
+  assert.equal(cue.getAttribute('role'), 'menuitemcheckbox');
+  assert.equal(cue.disabled, true);
+  assert.equal(cue.textContent, '提示音符');
+
+  await h.clickNote('melody');
+  trigger.click();
+  assert.equal(menu.hidden, false);
+  assert.equal(cue.getAttribute('aria-checked'), 'false');
+  cue.click();
+  await h.view.whenIdle();
+  assert.equal(h.dom.window.document.activeElement, canvas);
+  assert.equal(menu.hidden, true);
+  assert.equal(cue.getAttribute('aria-checked'), 'true');
+  await h.clickNote('chord', { ctrlKey: true });
+  assert.equal(cue.getAttribute('aria-checked'), 'mixed');
+
+  let finish!: () => void;
+  h.setGate(new Promise<void>(resolve => { finish = resolve; }));
+  trigger.click();
+  cue.click();
+  assert.equal(cue.disabled, true);
+  assert.equal(trigger.getAttribute('aria-busy'), 'true');
+  finish();
+  await h.view.whenIdle();
+  assert.equal(cue.disabled, false);
+  assert.equal(cue.getAttribute('aria-checked'), 'true');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls[1])), { revision: 1, edits: [
+    { type: 'set-cue', noteId: 'melody', enabled: true }, { type: 'set-cue', noteId: 'chord', enabled: true },
+  ] });
+  assert.deepEqual([...h.view.selection()], ['melody', 'chord']);
+  assert.deepEqual(inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.cue).map(note => note.id), ['melody', 'chord']);
+
+  h.control('Undo').click();
+  await h.view.whenIdle();
+  assert.equal(cue.getAttribute('aria-checked'), 'mixed');
+  h.view.setReadOnly(true);
+  assert.equal(cue.disabled, true);
+  cue.click();
+  assert.equal(h.calls.length, 2);
+});

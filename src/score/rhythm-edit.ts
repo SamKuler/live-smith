@@ -2,6 +2,7 @@ import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteVoice } fro
 import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
 import { planTupletEdit } from './rhythm-tuplet-edit.js';
 import Fraction from 'fraction.js';
+import { appendSoundTie, appendVisualTie, isEmptyScoreMark, isPlainSoundTie, visualTies, type SoundTiePair, type TieEdge } from './note-ties.js';
 import { materializePartTime, setSplitDuration, type MeasureSegment } from './measure-structure.js';
 import { measureTimeline } from './measure-timeline.js';
 import { insertScoreMeasures } from './insert-measures.js';
@@ -33,7 +34,7 @@ export type LeafEditFeedback = ScoreEditFeedback & {
   byOriginalNote?: ReadonlyMap<string, ScoreEditFeedback>;
   overwriteMarkPositions?: OverwriteMarkPosition[];
 };
-export interface RhythmEffect { byOriginalNote?: ReadonlyMap<string, ScoreEditFeedback>; sourceSegments?: import('./measure-structure.js').MeasureSegment[]; removedNoteIds: string[]; sustains: SustainEffect[]; selection: string[]; cursor?: ScorePosition; tupletSelection?: string }
+export interface RhythmEffect { restoredSoundTies?: SoundTiePair[]; byOriginalNote?: ReadonlyMap<string, ScoreEditFeedback>; sourceSegments?: import('./measure-structure.js').MeasureSegment[]; removedNoteIds: string[]; sustains: SustainEffect[]; selection: string[]; cursor?: ScorePosition; tupletSelection?: string }
 export interface PlannedNote {
   element: Element; measure: IndexedScoreMeasure; at: Fraction; duration: Fraction; written?: WrittenDuration;
   group: string; voice: string; staff: number; leader: boolean; writtenFrom?: Element; transform?: Change; anchor?: Node;
@@ -72,9 +73,10 @@ function updateWritten(plan: PlannedNote, divisions: Fraction): void {
   if (rest) { rest.removeAttribute('measure'); if (plan.at.equals(plan.measure.start) && plan.duration.equals(plan.measure.span)) rest.setAttribute('measure', 'yes'); }
 }
 function checkRemovable(note: Element): void {
-  const allowed = new Set(['chord', 'pitch', 'rest', 'duration', 'tie', 'voice', 'type', 'dot', 'time-modification', 'staff', 'instrument', 'notations']);
+  const allowed = new Set(['cue', 'chord', 'pitch', 'rest', 'duration', 'tie', 'voice', 'type', 'dot', 'time-modification', 'staff', 'instrument', 'notations']);
   for (const element of childElements(note)) {
     if (element.namespaceURI !== note.namespaceURI || !allowed.has(element.localName!)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
+    if (element.localName === 'cue' && (element.attributes.length || !isEmptyScoreMark(element))) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
     if (element.localName === 'notations') for (const mark of childElements(element)) {
       if (mark.namespaceURI !== note.namespaceURI || !['tied', 'technical'].includes(mark.localName!)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
       if (mark.localName === 'tied' && !['start', 'stop'].includes(mark.getAttribute('type') ?? '')) throw new ScoreError('unsupported-musicxml', 'An ending segment carries a tie annotation that needs an explicit destination.');
@@ -369,13 +371,19 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     const tieNumber = originals.flatMap(note => childElements(note.element, 'notations').flatMap(container => childElements(container, 'tied'))).find(mark => ['start', 'stop'].includes(mark.getAttribute('type') ?? ''))?.getAttribute('number');
     for (const [i, plan] of output.entries()) {
       if (!child(plan.element, 'pitch') && !child(plan.element, 'unpitched')) continue;
-      const sound = childElements(plan.element, 'tie'), visual = childElements(plan.element, 'notations').flatMap(container => childElements(container, 'tied'));
-      const types = [...(i > 0 ? ['stop'] : []), ...(i + 1 < output.length ? ['start'] : [])];
-      for (const node of [...sound, ...visual]) if (['start', 'stop'].includes(node.getAttribute('type') ?? '') && !types.includes(node.getAttribute('type') ?? '')) node.parentNode!.removeChild(node);
+      const sound = childElements(plan.element, 'tie'), visual = visualTies(plan.element);
+      const types: TieEdge[] = [];
+      if (i > 0) types.push('stop');
+      if (i + 1 < output.length) types.push('start');
+      if (child(plan.element, 'cue')) for (const tie of sound) {
+        if (!isPlainSoundTie(tie)) throw new ScoreError('invalid-edit', 'This sounding tie has independent playback conditions.');
+        plan.element.removeChild(tie);
+      }
+      for (const node of [...sound, ...visual]) if (node.parentNode && ['start', 'stop'].includes(node.getAttribute('type') ?? '') && !types.some(type => type === node.getAttribute('type'))) node.parentNode.removeChild(node);
       for (const type of types) {
-        if (!sound.some(node => node.parentNode && node.getAttribute('type') === type)) appendOrderedNoteChild(plan.element, 'tie').setAttribute('type', type);
+        if (!sound.some(node => node.parentNode && node.getAttribute('type') === type)) appendSoundTie(plan.element, type);
         if (!visual.some(node => node.parentNode && node.getAttribute('type') === type)) {
-          const mark = appendElement(child(plan.element, 'notations') ?? appendOrderedNoteChild(plan.element, 'notations'), 'tied'); mark.setAttribute('type', type);
+          const mark = appendVisualTie(plan.element, type);
           const neighbour = output[i + (type === 'start' ? 1 : -1)];
           const number = neighbour && childElements(neighbour.element, 'notations').flatMap(container => childElements(container, 'tied')).find(mark => mark.getAttribute('type') === (type === 'start' ? 'stop' : 'start'))?.getAttribute('number');
           if (number ?? tieNumber) mark.setAttribute('number', (number ?? tieNumber)!);

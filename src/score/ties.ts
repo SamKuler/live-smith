@@ -3,7 +3,7 @@ import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
-import { ScoreError } from './types.js';
+import { ScoreError, type ScoreDocumentV2 } from './types.js';
 
 function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
   const explicit = childElements(note.element, 'instrument').map(element => element.getAttribute('id')!);
@@ -63,6 +63,14 @@ export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex
   const groups = new Map(connections.groups);
   for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);
   return { groups, ambiguous: connections.ambiguous };
+}
+
+/** Renditions keep recorded unisons independent, even when their written tie endpoints share a number. */
+export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings']): Map<string, string> {
+  const bound = new Map(bindings.map(({ noteId, source }) => [noteId, JSON.stringify(['binding', source.groupId, source.sourceId])]));
+  const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)));
+  for (const [id, group] of written.groups) bound.set(id, JSON.stringify(['note', group[0]!.view.id]));
+  return bound;
 }
 
 export interface PlaybackTieIndex {

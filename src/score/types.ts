@@ -88,6 +88,7 @@ export interface ScoreNote {
   articulations: ScoreArticulation[];
   chord: boolean;
   grace: boolean;
+  cue: boolean;
   pitch?: WrittenPitch;
   midiPitch?: number;
   tab?: { string: number; fret: number };
@@ -142,6 +143,7 @@ export type ScoreEdit = ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | { type: 'insert-event'; insertion?: ScoreInsertion; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
+  | { type: 'set-cue'; noteId: string; enabled: boolean }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }
   | { type: 'delete-note'; noteId: string }
   | { type: 'set-tab'; noteId: string; string: number; fret: number }

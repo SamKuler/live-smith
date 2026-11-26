@@ -16,7 +16,7 @@ import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText,rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
-import { indexScoreTies } from './ties.js';
+import { scoreSustainKeys } from './ties.js';
 import type { ScoreProjectV3 } from './project.js';
 import { ScoreError, type ScoreDocumentView, type ScoreTransformTarget } from './types.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
@@ -46,12 +46,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const root = parseMusicXml(notation).documentElement!;
     const index = indexMusicXml(root.ownerDocument!), { notes, view, annotations } = index;
     const clock = measureTimeline(index);
-    const boundIds = new Set(source.document.bindings.map(binding => binding.noteId));
-    const ties = indexScoreTies([...notes.values()].filter(note => !boundIds.has(note.view.id)));
-    const sustains = new Map([...ties.groups].map(([id, group]) => [id, JSON.stringify(['note', group[0]!.view.id])]));
-    for (const { noteId, source: binding } of source.document.bindings) {
-      sustains.set(noteId, JSON.stringify(['binding', binding.groupId, binding.sourceId]));
-    }
+    const sustains = scoreSustainKeys(notes, source.document.bindings);
     const navigation = new Map(annotations.annotations.flatMap(({view})=>view.kind==='navigation'?[[view.id,view] as const]:[]));
     const markingSustains = new Map<string, Set<string>>();
     for (const { view: marking, note } of [...annotations.endpoints, ...annotations.annotations]) {

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, contextAt, type IndexedScoreNote } from './index.js';
 import { markedTuplets, timeModificationRatio, writeGroupCounts } from './rhythm-tuplets.js';
+import { structuralTies } from './note-ties.js';
 import { indexScoreTies } from './ties.js';
 import { measureTimeline, measureKey } from './measure-timeline.js';
 import {
@@ -131,7 +132,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
     const at = new Fraction(view.at), oldEnd = at.add(view.duration);
     const start = fixedStarts.has(view.id) ? at : mappedBeat(change, at);
     const stop = fixedStops.has(view.id) ? oldEnd : mappedBeat(change, oldEnd, !view.grace && !movingJunctions.has(view.id));
-    if (change.scope === 'voice' && ties.ambiguous.has(view.id) && child(element,'tie') && (!start.equals(at) || !stop.equals(oldEnd)))
+    if (change.scope === 'voice' && ties.ambiguous.has(view.id) && structuralTies(element).length && (!start.equals(at) || !stop.equals(oldEnd)))
       throw located(view.partId, view.measureIndex, 'The shifted tie shares its boundary with another tie in this voice.');
     if (stop.compare(start) < 0 || stop.equals(start) && !removing && !view.grace)
       throw located(view.partId, view.measureIndex, 'The cross-staff tie needs more time on the selected staff.');
@@ -290,7 +291,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
         change.at.equals(n.view.at)
     )) {
       const template = child(n.element, 'time-modification');
-      if (!template || childElements(n.element, 'tie').some((t) => t.getAttribute('type') === 'stop')) continue;
+      if (!template || structuralTies(n.element).some(tie => tie.getAttribute('type') === 'stop')) continue;
       const ratio = timeModificationRatio(template);
       let root: Element | undefined;
       for (const m of index.measures.filter(
@@ -426,7 +427,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
       notes
     );
   if (change.scope === 'voice') {
-    const writtenTies = plans.filter(plan => child(plan.element,'tie'));
+    const writtenTies = plans.filter(plan => structuralTies(plan.element).length);
     if (writtenTies.length) {
       const updated = indexScoreTies(indexMusicXml(document).notes.values());
       for (const plan of writtenTies) {

@@ -39,10 +39,17 @@ export function captureInsertGrace(index:Index,boundary:Fraction) {
   for(const note of played)if(!note.source.view.grace)for(const [map,at]of [[starts,note.start],[ends,note.end]]as const) {
     const id=key(note,at),values=map.get(id)??[];values.push(note);map.set(id,values);
   }
+  const chordKey = (note: typeof played[number]) => JSON.stringify([note.runIndex, note.source.chordLeaderId]);
+  const silentChordMembers = new Map<string, typeof played>();
+  for (const note of played) if (note.source.view.grace && note.source.view.cue) {
+    const key = chordKey(note), members = silentChordMembers.get(key) ?? [];
+    members.push(note); silentChordMembers.set(key, members);
+  }
   const groups=graceTimingGroups(played).filter(group=>group.some(note=>boundaryIds.has(note.source.view.id))).map(notes=>{
     const timing=graceGroupTiming(notes),previous=!!timing.before&&!timing.after&&!timing.make;
     const anchor=(previous?ends:starts).get(key(notes[0]!,notes[0]!.start))?.[0];
-    return {notes,previous,anchor};
+    const silent = [...new Set(notes.map(chordKey))].flatMap(key => silentChordMembers.get(key) ?? []);
+    return { notes: [...notes, ...silent], previous, anchor };
   });
   const involved=new Set(groups.flatMap(group=>group.notes.map(note=>note.source.view.id))),handled=new Set(groups.flatMap(group=>group.notes.map(identity)));
   const unchanged=played.filter(note=>involved.has(note.source.view.id)&&!handled.has(identity(note)));

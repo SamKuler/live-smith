@@ -6,6 +6,7 @@ import { measureTimeline } from './measure-timeline.js';
 import { appendOrderedNoteChild, continuation, migrateEnd } from './score-xml-structure.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendElement, child, childElements, childText, replaceText } from './xml.js';
+import { appendSoundTie, appendVisualTie, isPlainSoundTie, structuralTies, TIE_EDGES, visualTies } from './note-ties.js';
 import { playbackPasses } from './global-controls.js';
 import { NOTE_VALUES, ScoreError } from './types.js';
 import { decimalText, durationBeats } from './rhythm-time.js';
@@ -39,11 +40,18 @@ export function setSplitDuration(note:Element,value:Fraction,divisions:Fraction)
 }
 export function connectSplitNote(left:Element,right:Element) {
   if(child(left,'rest'))return;
-  for(const tie of childElements(left,'tie').filter(value=>value.getAttribute('type')==='start'))right.replaceChild(tie,appendOrderedNoteChild(right,'tie'));
-  for(const container of childElements(left,'notations'))for(const tie of childElements(container,'tied').filter(value=>value.getAttribute('type')==='start'))(child(right,'notations')??appendOrderedNoteChild(right,'notations')).appendChild(tie);
-  appendOrderedNoteChild(left,'tie').setAttribute('type','start');appendOrderedNoteChild(right,'tie').setAttribute('type','stop');
-  appendElement(child(left,'notations')??appendOrderedNoteChild(left,'notations'),'tied').setAttribute('type','start');
-  appendElement(child(right,'notations')??appendOrderedNoteChild(right,'notations'),'tied').setAttribute('type','stop');
+  const sound = childElements(left, 'tie'), visual = visualTies(left);
+  if (child(left, 'cue')) for (const tie of sound) {
+    if (!isPlainSoundTie(tie)) throw new ScoreError('invalid-edit', 'This sounding tie has independent playback conditions.');
+    left.removeChild(tie);
+  }
+  for (const tie of sound) if (tie.parentNode && tie.getAttribute('type') === 'start') right.replaceChild(tie, appendOrderedNoteChild(right, 'tie'));
+  const outgoing = visual.filter(tie => tie.getAttribute('type') === 'start');
+  const number = (outgoing[0] ?? visual.find(tie => tie.getAttribute('type') === 'stop'))?.getAttribute('number');
+  for (const tie of outgoing) (child(right, 'notations') ?? appendOrderedNoteChild(right, 'notations')).appendChild(tie);
+  appendSoundTie(left, 'start');
+  appendSoundTie(right, 'stop');
+  for (const mark of [appendVisualTie(left, 'start'), appendVisualTie(right, 'stop')]) if (number !== null && number !== undefined) mark.setAttribute('number', number);
 }
 
 /** Split a bar at ordered local boundaries, retaining source and continuation identities. */
@@ -135,6 +143,10 @@ function splitMeasure(newId:()=>string,document:Document,measure:IndexedScoreMea
   return splitMeasureAtCuts(newId,document,measure,[cut],notes,index.measures.find(value=>value.partId===measure.partId&&value.measureIndex===measure.measureIndex+1));
 }
 
+export function continuesAcrossBoundary(source: IndexedScoreNote): boolean {
+  return structuralTies(source.element).some(tie => tie.getAttribute('type') === 'start');
+}
+
 export function continuationPasses(source: IndexedScoreNote): number[] | undefined {
   const note = playbackPasses(source.element.getAttribute('time-only'));
   const outgoing = childElements(source.element,'tie').filter(value=>value.getAttribute('type')==='start');
@@ -150,10 +162,16 @@ export function continueSound(newId:()=>string,source: IndexedScoreNote,length: 
   const passes=continuationPasses(source);
   if(passes?.length) note.setAttribute('time-only',passes.join(','));
   else if(passes) note.setAttribute('dynamics','0');
-  for(const type of ['stop','start']) {
-    for(const original of outgoing) {const tie=appendOrderedNoteChild(note,'tie');tie.setAttribute('type',type);if(original.hasAttribute('time-only'))tie.setAttribute('time-only',original.getAttribute('time-only')!);}
-    const marks=childElements(source.element,'notations').flatMap(value=>childElements(value,'tied')).filter(value=>value.getAttribute('type')==='start');
-    for(const original of marks) { const tied=appendElement(child(note,'notations')??appendOrderedNoteChild(note,'notations'),'tied');tied.setAttribute('type',type);if(original.hasAttribute('number'))tied.setAttribute('number',original.getAttribute('number')!); }
+  const marks = visualTies(source.element).filter(tie => tie.getAttribute('type') === 'start');
+  for (const type of TIE_EDGES) {
+    for (const original of outgoing) {
+      const tie = appendSoundTie(note, type);
+      if (original.hasAttribute('time-only')) tie?.setAttribute('time-only', original.getAttribute('time-only')!);
+    }
+    for (const original of marks) {
+      const tied = appendVisualTie(note, type);
+      if (original.hasAttribute('number')) tied.setAttribute('number', original.getAttribute('number')!);
+    }
   }
   return note;
 }
@@ -183,7 +201,7 @@ export function materializePartTime(newId:(()=>string)|undefined,document:Docume
     const next=measures[measure.measureIndex+1];if(next)restoreInheritedDivisions(next);normalizeMeasureDivisions(measure,divisions);
     const bar=childElements(measure.element,'barline').find(value=>(value.getAttribute('location')??'right')==='right');
     let cursor=measure.entries.at(-1)?.after??new Fraction(0);
-    for(const note of notesByMeasure.get(measure.measureIndex)??[])if(new Fraction(note.view.at).add(note.view.duration).equals(measure.start.add(measure.span))&&childElements(note.element,'tie').some(value=>value.getAttribute('type')==='start')) {
+    for(const note of notesByMeasure.get(measure.measureIndex)??[])if(new Fraction(note.view.at).add(note.view.duration).equals(measure.start.add(measure.span))&&continuesAcrossBoundary(note)) {
       const tail=continueSound(newId!,note,span.sub(measure.span),divisions);
       movement(measure.element,bar??null,cursor,measure.span,divisions);measure.element.insertBefore(tail,bar??null);cursor=span;
       segments.push({noteId:tail.getAttribute('id')!,originalId:note.view.id});

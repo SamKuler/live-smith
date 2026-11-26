@@ -5,6 +5,7 @@ import { indexMusicXml, midiToPitch } from './index.js';
 import { appendElement, child, childElements, parseMusicXml } from './xml.js';
 import { decimalText, rational } from './rhythm-time.js';
 import { movement } from './rhythm-xml.js';
+import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { ScoreError } from './types.js';
 import type { RhythmTuplet } from './rhythm-tuplets.js';
 
@@ -60,7 +61,7 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
         const attr = appendElement(measure, 'attributes'); appendElement(attr, 'divisions', decimalText(sourceDivisions)); divisions = sourceDivisions;
         const note = importElement(segment.xml), chord = child(note, 'chord');
         if (chord) note.removeChild(chord);
-        if (i) { const marker = document.createElement('chord'); note.insertBefore(marker, note.firstChild); }
+        if (i) appendOrderedNoteChild(note, 'chord');
         measure.appendChild(note);
         if (!i) cursor = cursor.add(segment.duration);
       }

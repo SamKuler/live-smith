@@ -16,7 +16,8 @@ import { playbackContains, playbackItinerary } from './playback-itinerary.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild, continuation } from './score-xml-structure.js';
-import { indexScoreTies } from './ties.js';
+import { structuralTies } from './note-ties.js';
+import { scoreSustainKeys, tieNumber } from './ties.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
 import { appendElement, child, childElements, parseMusicXml } from './xml.js';
 
@@ -154,7 +155,8 @@ function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock,
       if (!applies(note,note.element.getAttribute('time-only'))) return false;
       if (note.view.grace) {
         const span = grace.get(JSON.stringify([traversal,note.view.id]));
-        return !!span && span.start.compare(right) < 0 && span.end.compare(left) > 0;
+        return !!span && span.start.compare(right) < 0 &&
+          (note.view.cue ? span.start.compare(left) >= 0 : span.end.compare(left) > 0);
       }
       const bound = bindings.get(note.view.id);
       const fineEnd = traversal===runs.length-1 ? fine?.ends.get(note.view.id) : undefined;
@@ -233,7 +235,7 @@ function detachNavigation(measure: Element) {
   for (const sound of Array.from(measure.getElementsByTagName('sound'))) for (const name of ['forward-repeat','segno','coda','dacapo','dalsegno','tocoda','fine']) sound.removeAttribute(name);
 }
 
-function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice) {
+function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>) {
   const doc = parseMusicXml(xml), index = indexMusicXml(doc), clock = measureTimeline(index);
   const owners = new Map<string,string>();
   const controls = new Map<string, Parameters<typeof prepareWrittenWindowControls>[0]>();
@@ -263,7 +265,6 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
   const nativeMeasures = new Map(index.measures.map(measure=>[measure.element,measure]));
   const aligned = indexMusicXml(doc), layout = measureTimeline(aligned), visible = new Map<Element,WrittenWindowMeasure>();
   const routes = new Map<string,WindowNote>();
-  const ties = indexScoreTies(source.notes.values());
   const notes = new Map<string,IndexedScoreNote[]>();
   for (const note of aligned.notes.values()) {
     const key = measureKey(note.view.partId,note.view.measureIndex), list = notes.get(key) ?? [];
@@ -314,7 +315,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
           }
           if (marks.length && marks.every(mark=>!mark.parentNode)) stripTie(note.element,type);
         }
-        const group = ties.groups.get(localId)?.[0]?.view.id ?? localId, groupNotes = real.get(group) ?? [];
+        const group = sustains.get(localId)!, groupNotes = real.get(group) ?? [];
         groupNotes.push({ note, at }); real.set(group,groupNotes);
       }
       retainChordMembers(ownNotes,removed,uniform);
@@ -382,8 +383,10 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       stripTie(members[0]!.note.element,'stop');
       for (let i=1; i<members.length; i++) {
         const prior=members[i-1]!, next=members[i]!;
-        const has = (note:IndexedScoreNote, type:string) => childElements(note.element,'tie').some(mark=>mark.getAttribute('type')===type);
-        if (prior.at.add(prior.note.view.duration).equals(next.at) && has(prior.note,'start') && has(next.note,'stop')) continue;
+        const starts = structuralTies(prior.note.element).some(mark => mark.getAttribute('type') === 'start');
+        const stops = structuralTies(next.note.element).some(mark => mark.getAttribute('type') === 'stop');
+        if (prior.at.add(prior.note.view.duration).equals(next.at) && starts && stops &&
+          tieNumber(prior.note, 'start') === tieNumber(next.note, 'stop')) continue;
         stripTie(prior.note.element,'start'); stripTie(next.note.element,'stop');
       }
       stripTie(members.at(-1)!.note.element,'start');
@@ -397,7 +400,8 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
   const path = silent ? { slices:[],end:start } : windowSlices(score,source,sourceClock,start,end);
   const slices = path.slices;
   const notes = new Map<string,WindowNote>(), positions = new Map<Element,WrittenWindowMeasure>();
-  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml,source,sourceClock,slice) }));
+  const sustains = scoreSustainKeys(source.notes, score.bindings);
+  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains) }));
   const leading = start.compare(0) < 0 ? (end.compare(0) <= 0 ? end.sub(start) : start.neg()) : new Fraction(0);
   const first = start.add(leading);
   const stop = path.end.compare(end) < 0 ? path.end : end;

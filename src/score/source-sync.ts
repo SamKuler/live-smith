@@ -71,7 +71,8 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
-  let pitchIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
+  // Keep logical peers stable across a batch of property edits, even at a temporary unison.
+  let sustainIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
   const peersFor = (id: string): string[] | undefined => {
     const selected = bindings.get(id);
     return selected ? [...bindings].filter(([, source]) => source === selected).map(([noteId]) => noteId) : undefined;
@@ -109,7 +110,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
   }
   return {
     ties<T>(document:Document, touched:readonly string[], mutate:()=>T):T {
-      pitchIdentity=undefined;
+      sustainIdentity=undefined;
       if (!bindings.size) return mutate();
       const before=indexMusicXml(document);
       const bySource=new Map<SourceHandle,string[]>();
@@ -171,7 +172,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         byGroup.get(source.groupId)!.shiftEndpoints(source,{start:new Fraction(span.start).compare(boundary)>=0?effect.durationBeats:'0',end:new Fraction(span.end).compare(boundary)>0||new Fraction(span.start).compare(boundary)>=0?effect.durationBeats:'0'},before.get(id)!,after.get(id)!);
       }
       for(const backend of backends)backend.insertTime(effect);
-      pitchIdentity=undefined;return effect;
+      sustainIdentity=undefined;return effect;
     },
     peers: peersFor,
     mapTime(document:Document, change:TimeChange) {
@@ -194,7 +195,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         projection.changes=projection.changes.filter(value=>authored.has(JSON.stringify(value))).map(value=>({...value,at:value.at==='0'?'0':mappedBeat(change,new Fraction(value.at)).toFraction()}));
       }
       for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
-      const after=reconcile(document);prune();pitchIdentity=undefined;
+      const after=reconcile(document);prune();sustainIdentity=undefined;
       for(const [source,current] of capture(after,measureTimeline(after))){
         const old=previous.get(source)!;
         const delta={start:new Fraction(current.shared.start).sub(old.shared.start).toFraction(),end:new Fraction(current.shared.end).sub(old.shared.end).toFraction()};
@@ -205,7 +206,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     },
     apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>): RhythmEffect {
       if (edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
-        pitchIdentity = undefined;
+        sustainIdentity = undefined;
         const index = indexMusicXml(document);
         const ties = indexScoreTies([...index.notes.values()].filter(note => !bindings.has(note.view.id)));
         const allPeers = (id: string) => {
@@ -272,15 +273,15 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
       const source = bindings.get(edit.noteId);
       let peers = peersFor(edit.noteId);
-      if (!source && (edit.type === 'set-pitch' || edit.type === 'set-tab')) {
-        if (!pitchIdentity) {
+      if (!source && (edit.type === 'set-pitch' || edit.type === 'set-tab' || edit.type === 'set-cue')) {
+        if (!sustainIdentity) {
           const ties = indexScoreTies([...before.notes.values()].filter(note => !bindings.has(note.view.id)));
           const identities = new Map([...new Set(ties.groups.values())].map(group => [group, group.map(note => note.view.id)]));
-          pitchIdentity = { groups: new Map([...ties.groups].map(([id, group]) => [id, identities.get(group)!])), ambiguous: ties.ambiguous };
+          sustainIdentity = { groups: new Map([...ties.groups].map(([id, group]) => [id, identities.get(group)!])), ambiguous: ties.ambiguous };
         }
-        assertUnambiguousTie(pitchIdentity, edit.noteId); const group = pitchIdentity.groups.get(edit.noteId); peers = group ? [...group] : undefined;
+        assertUnambiguousTie(sustainIdentity, edit.noteId); const group = sustainIdentity.groups.get(edit.noteId); peers = group ? [...group] : undefined;
       } else if (edit.type === 'add-chord-note' || edit.type === 'delete-note') {
-        pitchIdentity = undefined;
+        sustainIdentity = undefined;
         if (!source && selected.view.kind !== 'rest') {
           const ties = indexScoreTies([...before.notes.values()].filter(note => !bindings.has(note.view.id)));
           assertUnambiguousTie(ties, edit.noteId); peers = ties.groups.get(edit.noteId)?.map(note => note.view.id);
@@ -288,6 +289,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       }
       const result = applyScoreEdit(document, edit, peers), after = reconcile(document);
       const effect: RhythmEffect = { removedNoteIds: result?.removedNoteIds ?? [], sustains: [], selection: result?.insertedNoteIds.length ? result.insertedNoteIds : after.notes.has(edit.noteId) ? [edit.noteId] : [] };
+      if (result?.restoredSoundTies?.length) effect.restoredSoundTies = result.restoredSoundTies;
       if (edit.type === 'add-chord-note') {
         const inserted = result!.insertedNoteIds;
         const created = createFromNotation(after,inserted,source);
@@ -308,7 +310,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       const before = sourceSpans(sourceBindings(), beforeIndex);
       const segments=mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])));
       for(const segment of segments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
-      const afterIndex = reconcile(document); prune(); pitchIdentity = undefined;
+      const afterIndex = reconcile(document); prune(); sustainIdentity = undefined;
       const after = sourceSpans(sourceBindings(), afterIndex);
       for (const source of active) {
         const id = ids.get(source)!;
