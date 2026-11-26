@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
 import { materialIdentity } from '../../storage/material-reference.js';
 import { isDeepStrictEqual } from 'node:util';
+import { isUint8Array } from 'node:util/types';
 import type { MidiClip } from '@ableton-extensions/sdk';
 import { captureWindowScoreClip, createScoreLiveWindow, type ScoreClipCapture, type ScoreLiveDependencies, type ScoreLiveWindow } from './live-window.js';
 import { withProjectClipLedger, prepareProjectClipRefresh, prepareProjectClipCapture, readProjectClipLedger } from '../../storage/score-live-project.js';
@@ -617,7 +618,7 @@ export async function createScoreWindowState(options: {
     operate(method: string, value: unknown, assertConnection?: () => void) { return operate(method, value, undefined, assertConnection); },
     clipboardOperate(method: string, value: unknown, assertConnection: () => void) { return operate(method, value, undefined, assertConnection); },
     importFile(name: string, input: Uint8Array, appendTo?: { draftId: string; expectedRevision: number }, assertConnection?: () => void): Promise<ScoreWindowSnapshot> {
-      if (typeof name !== 'string' || !name || !(input instanceof Uint8Array) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
+      if (typeof name !== 'string' || !name || !isUint8Array(input) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
       const bytes = Buffer.from(input);
       return run(async () => {
         await ensureOwner(); await save();

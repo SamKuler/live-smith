@@ -5,6 +5,7 @@ import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execPath } from 'node:process';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createSessionLifecycle } from '../../src/app/session/session-lifecycle.js';
@@ -54,6 +55,13 @@ test('repeated project reads revalidate changed content and summary at the same 
   await assert.rejects(read, /overlap/);
   await write(summary, project);
   assert.deepEqual((await read()).document, project);
+});
+
+test('original score storage accepts byte views from the extension host realm', async t => {
+  const h = await setup(t), document = createScoreDocument({title:'Host',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const bytes = Buffer.from(document.xml), hostBytes = runInNewContext('Uint8Array.from(bytes)', {bytes:[...bytes]}) as Uint8Array;
+  const saved = await createScoreDraft(h.directory,h.session.id,{id:'host-original',document,original:{name:'Host.musicxml',mediaType:'application/xml',bytes:hostBytes},projectKey:'set'});
+  assert.deepEqual((await readScoreOriginal(h.directory,h.session.id,saved.id))!.bytes,bytes);
 });
 
 test('a draft owns exact XML and complete MIDI backing across reopen while preserving original bytes', async t => {

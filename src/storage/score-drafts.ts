@@ -5,6 +5,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { isUint8Array } from 'node:util/types';
 import { throwIfAborted } from '../runtime/host.js';
 import { inspectScoreDocument } from '../score/document.js';
 import { snapshotScoreOwner, scoreOwnerView, type ScoreOwnerDocument } from '../score/project.js';
@@ -372,7 +373,7 @@ export function isScoreOriginalMetadata(value: unknown): value is ScoreOriginalM
 }
 export function snapshotScoreOriginal(value: CreateScoreDraftInput['original']): { metadata: ScoreOriginalMetadata; bytes: Buffer } | undefined {
   if (value === undefined) return undefined;
-  if (!(value.bytes instanceof Uint8Array)) throw new ScoreDraftStorageError('The original score file is invalid.');
+  if (!isUint8Array(value.bytes)) throw new ScoreDraftStorageError('The original score file is invalid.');
   const bytes = Buffer.from(value.bytes);
   const metadata = { name: value.name, mediaType: value.mediaType, sha256: hash(bytes), byteLength: bytes.length };
   if (!isScoreOriginalMetadata(metadata)) throw new ScoreDraftStorageError('The original score file is invalid.');

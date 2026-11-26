@@ -6,6 +6,7 @@ import { MessagePort } from "node:worker_threads";
 import { clearImmediate, setImmediate, clearTimeout, setTimeout } from "node:timers";
 import { URL, URLSearchParams } from "node:url";
 import { TextDecoder, TextEncoder } from "node:util";
+export { Uint8Array } from "./node-byte-globals.js";
 
 // Bundled network libraries expect these Node globals, but Ableton's
 // extension VM intentionally exposes only a small runtime surface.

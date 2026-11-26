@@ -1052,8 +1052,8 @@ controllers use their own `window.AbortController`. Provider HTTP traffic uses
 that host Fetch with the pinned, lazily loaded Undici dispatcher graph in
 `runtime/undici-network-fetch.ts`. Provider WSS traffic uses the bundled `ws`
 client with explicit HTTP(S) or SOCKS proxy agents. Bundle-time Node bindings
-cover only globals omitted by the restricted Extension Host VM; the Undici Web
-Fetch entrypoint is not used. The host evaluates the extension bundle as a
+provide the Node facilities expected by bundled dependencies; host Fetch remains
+the network entrypoint. The host evaluates the extension bundle as a
 script, so the CommonJS output is wrapped in a function to keep third-party
 top-level declarations out of the host's global object. Route selection
 remains in `runtime/proxy-fetch.ts` and is consumed by both network paths, so
@@ -1068,6 +1068,11 @@ proof of Extension Host compatibility. Byte-input boundaries use
 host-returned byte arrays may have a different intrinsic prototype in the
 isolated VM. Genuine byte views retain the same size, format, ownership and
 integrity checks; other views and prototype/tag lookalikes are not accepted.
+`runtime/node-byte-globals.ts` binds bundled libraries' byte constructor to the
+intrinsic used by Node Buffer. The lexical build injection keeps archive decoding
+and integrity validation compatible with host-owned bytes while preserving the
+VM's global constructor. The MXL runtime suite executes the bundled parser in a
+separate VM against stored and compressed entries.
 Direct `node:child_process` imports in project source are limited to
 `runtime/system-open.ts`, `runtime/system-proxy.ts`,
 `runtime/suno-human-verification.ts`, and `runtime/native-chat-window.ts`. These

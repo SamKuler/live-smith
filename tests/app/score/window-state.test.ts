@@ -6,6 +6,7 @@ import { Buffer } from 'node:buffer';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
@@ -42,6 +43,14 @@ test('a new piano draft has two staves and completed edits and history survive r
   await h.state.operate('history', { ...h.input(), direction: 'redo' });
   const reopened = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: next.draft.id } }); t.after(() => reopened.close());
   assert.equal(inspectScoreDocument(reopened.snapshot().workspace.document).notes[0]!.midiPitch, 60);
+});
+
+test('score import accepts host-realm byte views and preserves their exact original bytes', async t => {
+  const h = await harness(t), bytes = Buffer.from(h.state.snapshot().workspace.document.xml);
+  const hostBytes = runInNewContext('Uint8Array.from(bytes)', { bytes: [...bytes] }) as Uint8Array;
+  const imported = await h.state.importFile('Host.musicxml', hostBytes);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, imported.draft.id))!.bytes, bytes);
+  assert.deepEqual(inspectScoreDocument(imported.workspace.document).parts.map(part => part.name), ['钢琴']);
 });
 
 test('MIDI import owns the supplied bytes and saves source events without exposing them to the browser', async t => {

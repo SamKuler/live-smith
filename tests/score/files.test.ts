@@ -2,16 +2,13 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
-import { zipSync, strToU8 } from 'fflate/browser';
+import { strToU8 } from 'fflate/browser';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../src/score/files.js';
 import { inspectScoreDocument } from '../../src/score/document.js';
 import { ScoreError } from '../../src/score/types.js';
 import { annotatedScore } from './support/musicxml.js';
+import { scoreXml, container, archive, mxl, changeZipHeaders } from './support/mxl.js';
 
-const scoreXml = annotatedScore.replace('<text>été</text>', '<text>春のété ♯ 🎵</text>');
-const container = (path = 'scores/main.musicxml') => `<?xml version="1.0"?><container><rootfiles><rootfile full-path="${path}" media-type="application/vnd.recordare.musicxml+xml"/></rootfiles></container>`;
-const archive = (files: Record<string, string | Uint8Array>) => zipSync(Object.fromEntries(Object.entries(files).map(([name, value]) => [name, typeof value === 'string' ? strToU8(value) : value])));
-const mxl = (manifest = container(), extra: Record<string, string | Uint8Array> = {}) => archive({ 'META-INF/container.xml': manifest, 'scores/main.musicxml': scoreXml, ...extra });
 const invalid = (run: () => unknown, code: ScoreError['code'] = 'invalid-musicxml') => assert.throws(run, (error: unknown) => error instanceof ScoreError && error.code === code);
 const parse = (xml: string) => new DOMParser().parseFromString(xml, 'application/xml');
 
@@ -19,21 +16,6 @@ function utf16(xml: string, endian: 'le' | 'be'): Uint8Array {
   const bytes = Buffer.from(xml, 'utf16le');
   if (endian === 'be') bytes.swap16();
   return Buffer.concat([Buffer.from(endian === 'le' ? [0xff, 0xfe] : [0xfe, 0xff]), bytes]);
-}
-
-// Test fixture changes target ZIP header metadata; production parsing remains library-owned.
-function changeZipHeaders(bytes: Uint8Array, name: string, change: (view: DataView, offset: number, central: boolean) => void): Uint8Array {
-  const result = new Uint8Array(bytes);
-  const view = new DataView(result.buffer);
-  for (let offset = 0; offset <= result.length - 30; offset++) {
-    const signature = view.getUint32(offset, true);
-    const central = signature === 0x02014b50;
-    if (signature !== 0x04034b50 && !central) continue;
-    const headerLength = central ? 46 : 30;
-    const length = view.getUint16(offset + (central ? 28 : 26), true);
-    if (Buffer.from(result.subarray(offset + headerLength, offset + headerLength + length)).toString('utf8') === name) change(view, offset, central);
-  }
-  return result;
 }
 
 test('plain UTF-8 import preserves lyrics, pitches, TAB, unknown metadata and original bytes', () => {
