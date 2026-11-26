@@ -47,8 +47,11 @@ export interface ScoreLiveClipChoice {
     { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
 }
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
+export type ScoreLivePlanAction = ScoreSetAction | Extract<import('../agent/action-schema.js').AgentAction,{type:'create_midi_track'|'create_midi_clip'}>;
 export type ScoreLiveSourceContext = Omit<import('../live/score-binding.js').ScoreClipSnapshot, 'notes' | 'trackName' | 'clipName' | 'location' | 'duration'>;
 export interface ScoreLiveView {
+  canPublish?: boolean;
+  canCaptureSource?: boolean;
   canSetTempo?: boolean;
   setTempo?: number;
   canSyncLocators?: boolean;
@@ -59,9 +62,9 @@ export interface ScoreLiveView {
   canLink?: boolean;
   canReadSource?: boolean;
   canRecheck?: boolean;
-  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { sourceId: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
-  sources?: { sourceId: string; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
+  lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId?: string; sourceId?: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
+  sources?: { targetId?: string; sourceId?: string; partId?: string; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
   source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
-  preview?: { purpose?: 'tempo' | 'locators' | 'notes'; actions?: ScoreSetAction[]; token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
+  preview?: { purpose?: 'tempo' | 'locators' | 'notes' | 'publish'; actions?: ScoreLivePlanAction[]; token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
 }

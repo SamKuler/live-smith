@@ -67,6 +67,10 @@ import {
 
 type Api = ExtensionContext<"1.0.0">;
 
+export interface MidiCreationHooks {
+  before(actionIndex: number, kind: 'track'|'clip'): Promise<void>;
+  created(actionIndex: number, object: MidiTrack<'1.0.0'>|MidiClip<'1.0.0'>): Promise<void>;
+}
 export interface AgentPlanExecutionOutcome {
   results: string[];
   mutationCount: number;
@@ -104,6 +108,7 @@ export async function executeAgentPlanWithProgress(
   beforeAction?: (actionIndex: number, action: AgentAction) => void,
   parameterWrites?: ParameterWriteHooks,
   createdCue?: (id: bigint) => Promise<void>,
+  midiCreation?: MidiCreationHooks,
 ): Promise<AgentPlanExecutionOutcome> {
   const bindings = initialBindings ?? bindAgentPlanTargets(context, plan, target);
   const results: string[] = [];
@@ -156,6 +161,7 @@ export async function executeAgentPlanWithProgress(
         parameterWrites,
         writtenParameterValues,
         createdCue,
+        midiCreation,
       );
       results.push(typeof result === "string" ? result : result.result);
       if (typeof result !== "string" && "scoreEdit" in result) scoreEdits.push(result.scoreEdit);
@@ -394,6 +400,7 @@ async function executeAction(
   parameterWrites?: ParameterWriteHooks,
   writtenParameterValues?: Map<string, number>,
   createdCue?: (id: bigint) => Promise<void>,
+  midiCreation?: MidiCreationHooks,
 ): Promise<string | NoMutationActionOutcome | ScoreEditActionOutcome> {
   const bound = actionObjects.get(actionIndex);
   switch (action.type) {
@@ -402,7 +409,9 @@ async function executeAction(
       return { result: `${scoreEdit.mutated ? "Edited" : "Kept"} MIDI Clip "${scoreEdit.snapshot.clipName}" on track "${scoreEdit.snapshot.trackName}" (${action.changes.length} note changes).`, mutated: scoreEdit.mutated, scoreEdit };
     }
     case "create_midi_track": {
+      if (midiCreation) { await midiCreation.before(actionIndex, "track"); throwIfAborted(signal); assertActionCurrent?.(); }
       const track = await context.application.song.createMidiTrack();
+      if (midiCreation) { await midiCreation.created(actionIndex, track); throwIfAborted(signal); assertActionCurrent?.(); }
       if (action.ref) tracks.set(action.ref, track);
       const createdName = safeObjectName(track, "unnamed MIDI track");
       if (action.name) {
@@ -565,10 +574,12 @@ async function executeAction(
           return `Updated existing MIDI clip "${existing.name}" ${location} with ${action.notes.length} notes.`;
         }
       }
+      if (midiCreation) { await midiCreation.before(actionIndex, "clip"); throwIfAborted(signal); assertActionCurrent?.(); }
       const clip = await (lane ?? track).createMidiClip(
         action.startBeat,
         action.durationBeats,
       );
+      if (midiCreation) { await midiCreation.created(actionIndex, clip); throwIfAborted(signal); assertActionCurrent?.(); }
       const createdName = safeObjectName(clip, "unnamed MIDI clip");
       if (action.name) {
         try {

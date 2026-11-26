@@ -560,6 +560,72 @@ test('Set tempo and locator review use their own confirmation and cancellation w
   assert.equal(h.requests.some(request => request.method === 'live_confirm' || request.method === 'live_off'), false);
 });
 
+test('Live publication uses the visible part layout and the shared project review', async t => {
+  const h = await harness(t), editor = await createScoreOwnerEditor(createScoreDocument({title:'Duo',parts:[{id:'A',name:'Violin',clef:'treble'},{id:'B',name:'Cello',clef:'bass'}],measures:2,meter:{beats:4,beatType:4}}));
+  await editor.apply([{type:'set-layout',layout:{id:'cello',name:'Cello',partIds:['B']}}],0);
+  const live = {status:'offline' as const,linked:false,canChoose:true,canPublish:true,canSetTempo:true,setTempo:120};
+  const state = h.state({workspace:scoreWorkspaceState(editor),live,uiLanguage:'zh-CN'}); state.draft.revision=1;
+  h.socket.receive({state});
+  await wait(()=>!!h.dom.window.document.querySelector('[data-layout-id="cello"]'));
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id="cello"]')!.click();
+  h.button('Send to Live…').click();
+  await wait(()=>!!h.field('publish-start-beat') && !h.field('publish-start-beat').closest('[hidden]'));
+  const checks=[...h.dom.window.document.querySelectorAll<HTMLInputElement>('[name=publish-part]')];
+  assert.deepEqual(checks.map(input=>input.value),['B']);
+  h.field<HTMLInputElement>('publish-start-beat').value='16'; h.field<HTMLInputElement>('publish-tempo').click();
+  h.button('Create MIDI tracks').click();
+  const prepare=await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params,{draftId:'first',expectedRevision:1,partIds:['B'],startBeat:16,syncTempo:true});
+  const review=h.state({...state,sequence:state.sequence+1,live:{...live,status:'review',preview:{purpose:'publish',token:'publish-review',revision:1,previews:[],actions:[{type:'create_midi_track',name:'Cello',ref:'cello'},{type:'create_midi_clip',trackRef:'cello',name:'Duo',startBeat:16,durationBeats:8,notes:[]}]}}});
+  h.reply(prepare,review);
+  await wait(()=>!h.button('Apply to Live').disabled && !h.button('Apply to Live').closest('[hidden]'));
+  assert.equal(h.button('Apply to Live').textContent,'应用到 Live');
+  h.button('Apply to Live').click(); const confirm=await h.next('live_confirm_project');
+  assert.deepEqual(confirm.params,{draftId:'first',expectedRevision:1,token:'publish-review'});
+  h.reply(confirm,h.state({...state,sequence:review.sequence+1,live:{...live,canCaptureSource:true,canReadSource:false,canLink:true,sources:[{targetId:'published-B',partId:'B',trackName:'Cello',clipName:'Duo',projectBeat:16,available:true,canRefresh:false}]}}));
+  await wait(()=>!h.button('Live').disabled);
+  assert.equal(h.button('Read Clip again').hidden,true); assert.equal(h.button('Capture as new score').hidden,false);
+  assert.equal(h.button('Linked editing').disabled,false);
+  h.button('Capture as new score').click(); const capture=await h.next('live_capture_new');
+  assert.deepEqual(capture.params,{draftId:'first',expectedRevision:1,targetId:'published-B'}); h.reply(capture);
+});
+
+test('Live publication freezes the source view and cancels without a creation command',async t=>{
+  const h=await harness(t), source=importScoreDocument(annotatedScore);
+  const initial=h.state({live:{status:'offline',linked:false,canChoose:true,canPublish:true},workspace:{...h.state().workspace,sources:[{id:'source-one',title:'Original'}]}});
+  h.socket.receive({state:initial});
+  const picker=h.field<HTMLSelectElement>('score-source'); picker.value='source-one';picker.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  const fetch=await h.next('source_view'); h.reply(fetch,h.state({workspace:{document:source,canUndo:false,canRedo:false,sourceId:'source-one'}}));
+  await wait(()=>!h.button('Note input').disabled);
+  h.button('Send to Live…').click(); await wait(()=>!h.field('publish-start-beat').closest('[hidden]'));
+  const form=h.field('publish-start-beat').closest('form')!;
+  const choices=[...form.querySelectorAll<HTMLInputElement>('[name=publish-part]')];
+  choices.forEach(choice=>choice.click()); assert.equal(h.button('Create MIDI tracks').disabled,true);
+  choices[0]!.click(); h.button('Create MIDI tracks').click();
+  const prepare=await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params,{draftId:'first',expectedRevision:0,sourceId:'source-one',partIds:[choices[0]!.value],startBeat:0,syncTempo:false});
+  h.reply(prepare,h.state({live:{status:'review',linked:false,canChoose:true,canPublish:true,preview:{purpose:'publish',token:'cancel-publication',revision:0,previews:[],actions:[]}}}));
+  await wait(()=>!h.button('Cancel').closest('[hidden]')); h.button('Cancel').click();
+  const cancel=await h.next('live_cancel_project');assert.deepEqual(cancel.params,{draftId:'first',expectedRevision:0,token:'cancel-publication'});h.reply(cancel);
+  assert.equal(h.requests.some(request=>request.method==='live_confirm_project'),false);
+});
+
+test('Live source commands distinguish several targets from the same document',async t=>{
+  const h=await harness(t);
+  const live={status:'offline' as const,linked:false,canChoose:true,canReadSource:true,canCaptureSource:true,sources:[
+    {targetId:'captured',sourceId:'shared',partId:'P1',trackName:'Original',clipName:'Captured',projectBeat:0,available:true,canRefresh:true},
+    {targetId:'published',sourceId:'shared',partId:'P2',trackName:'Copy',clipName:'Published',projectBeat:0,available:true,canRefresh:false},
+  ]};
+  h.socket.receive({state:h.state({live})});
+  h.button('Read Clip again').click(); const reload=await h.next('live_reload');
+  assert.deepEqual(reload.params,{draftId:'first',expectedRevision:0,targetId:'captured'});h.reply(reload,h.state({live}));
+  await wait(()=>!h.button('Live').disabled); h.button('Capture as new score').click();
+  await wait(()=>!h.field('live-source').closest('[hidden]'));
+  const picker=h.field<HTMLSelectElement>('live-source'); assert.deepEqual([...picker.options].map(option=>option.value),['captured','published']);
+  picker.value='published';picker.closest('form')!.dispatchEvent(new h.dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  const capture=await h.next('live_capture_new');assert.deepEqual(capture.params,{draftId:'first',expectedRevision:0,targetId:'published'});h.reply(capture);
+});
+
 test('multi-source refresh and new capture keep the chosen source and exact draft revision', async t => {
   const h = await harness(t);
   const live = { status: 'offline' as const, linked: false, canChoose: true, canReadSource: true, sources: ['one', 'two'].map((sourceId, i) => ({ sourceId, trackName: `Track ${i + 1}`, clipName: `Clip ${i + 1}`, projectBeat: i * 4, available: true })) };

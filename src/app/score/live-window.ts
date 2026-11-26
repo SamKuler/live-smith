@@ -1,3 +1,5 @@
+import { prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
+import { liveTargetAvailable } from './live-target.js';
 import { prepareScoreSet, recheckScoreSet } from './set-operation.js';
 import type { ScoreCueBinding, ScoreSetLedger } from '../../storage/score-live-project.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
@@ -18,7 +20,7 @@ import { importClipScore } from '../../score/clip-source.js';
 import { captureLiveActionPreflightObservation } from '../../live/preflight.js';
 import { prepareProjectClipPlan, applyProjectClipGesture, recheckProjectClipOperation } from './project-live-operation.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
-import { capturedClipPlacement, projectFrontExtension, readProjectClipLedger, unresolvedProjectOperation, type ProjectClipLedger } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, capturedClipPlacement, projectFrontExtension, readProjectClipLedger, projectTargetId, unresolvedProjectOperation, type ProjectClipLedger } from '../../storage/score-live-project.js';
 import type { ScoreDocument } from '../../score/types.js';
 import { projectLinkedClip, resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { createHostAbortController, throwIfAborted } from '../../runtime/host.js';
@@ -74,9 +76,10 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   let lastResult: ScoreLiveView['lastResult'];
   function rememberResult(op: ProjectClipLedger['operations'][number] | undefined) {
     lastResult = op && { revision: op.revision, status: op.status, targets: op.changes.map(change => ({
-      sourceId: change.sourceId, ...(change.result ? { outcome: change.result } : {}),
+      targetId: projectTargetId(change), ...(change.sourceId ? {sourceId:change.sourceId} : {}), ...(change.result ? { outcome: change.result } : {}),
     })) };
   }
+  let publicationState: ProjectClipLedger | undefined;
   let setLedger: ScoreSetLedger | undefined;
   let setController: AbortController | undefined;
   let setReview: { view:NonNullable<ScoreLiveView['preview']>; apply(confirmingAuthority:()=>void):Promise<void> } | undefined;
@@ -129,7 +132,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     const targets = project?.targets ?? (record ? [{ sourceId:'', baseline:record.baseline, projectBeat:0 }] : []);
     const shift = clipNumberFraction(projectFrontExtension(targets));
     const references = targets.filter(t=>t.baseline.snapshot.location.kind !== 'session').map(t=>({
-      baseline:t.baseline, bound:project ? projectBindings.get(t.sourceId) : binding,
+      baseline:t.baseline, bound:project ? projectBindings.get(projectTargetId(t)) : binding,
       origin:clipNumberFraction(t.baseline.snapshot.startTime).sub(clipNumberFraction(t.projectBeat).add(shift)),
     }));
     const first = references.find(t=>t.bound);
@@ -163,32 +166,31 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     const current = input.current();
     const setTempo = closed || setRetired ? undefined : observedSetTempo(context.application.song);
     const shownPreview = setReview?.view ?? (preview ? {purpose:'notes' as const,token:preview.token,revision:preview.revision,previews:preview.previews} : undefined);
-    const capabilities = { ...(shownPreview ? {preview:shownPreview} : {}), ...(setLedger?.operation ? {canRecheck:true} : {}), canSetTempo: setTempo !== undefined, ...(setTempo === undefined ? {} : {setTempo}), canSyncLocators: !!locatorReference() && !!project && !project.leaf };
+    const capabilities = { canPublish: !closed && !setRetired && !(publicationState && publicationPending(publicationState)) && status!=='unconfirmed', ...(shownPreview ? {preview:shownPreview} : {}), ...(setLedger?.operation ? {canRecheck:true} : {}), canSetTempo: setTempo !== undefined, ...(setTempo === undefined ? {} : {setTempo}), canSyncLocators: !!locatorReference() && !!project && !project.leaf };
     const readable = Boolean(binding && !closed && !setRetired && draftId === current.draftId);
     if (project) {
       const shift = clipNumberFraction(projectFrontExtension(project.targets));
-      const sources = project.targets.map(({ sourceId, baseline, projectBeat }) => ({ sourceId, ...sourceView(baseline.snapshot), projectBeat: clipFractionNumber(clipNumberFraction(projectBeat).add(shift)), available: !closed && !setRetired && projectBindings.has(sourceId) }));
+      const sources = project.targets.map(target => ({targetId:projectTargetId(target),...(target.sourceId?{sourceId:target.sourceId}:{}),partId:target.partId,canRefresh:target.projection!=='notes', ...sourceView(target.baseline.snapshot), projectBeat:clipFractionNumber(clipNumberFraction(target.projectBeat).add(shift)), available:!closed&&!setRetired&&projectBindings.has(projectTargetId(target))}));
       const allAvailable = sources.length > 0 && sources.every(source => source.available);
       if (allAvailable && projectAvailability?.revision !== current.revision) {
         const doc = input.ownerDocument?.();
         const available = !!doc && project.targets.every(t => {
-          const leaf = doc.version === 3 ? doc.sources.find(s => s.id === t.sourceId)?.document : t.sourceId === project?.leafSourceId ? doc : undefined;
-          try { return !!leaf && resolveLinkedPart(leaf, t.groupId, t.partId) === t.partId; } catch { return false; }
+          return liveTargetAvailable(doc,t,project?.leafSourceId);
         });
         projectAvailability = { revision: current.revision, available };
       }
       const leaf = project.leaf && project.targets.find(t => t.sourceId === project?.leafSourceId)?.baseline.snapshot;
-      return { ...capabilities, status, canImportLocators:!!locatorReference(), ...(leaf ? { source: sourceView(leaf) } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canRecheck: !!setLedger?.operation || status === 'unconfirmed', sources,
+      return { ...capabilities, status, canImportLocators:!!locatorReference(), ...(leaf ? { source: sourceView(leaf) } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available && s.canRefresh), canCaptureSource:sources.some(s=>s.available), canRecheck: !!setLedger?.operation || !!publicationState && publicationPending(publicationState) || status === 'unconfirmed', sources,
         ...(error ? { error } : {}) };
     }
     const waitingForSave = readable && grant && status === 'synced' && !current.saved;
     return { ...capabilities, canImportLocators:!!locatorReference(), status: waitingForSave ? 'pending' : status, linked: Boolean(grant), canChoose: !closed && !setRetired,
-      ...(record ? { source: sourceView(record.baseline.snapshot), canLink: readable && targetAvailable(current), canReadSource: readable } : {}),
+      ...(record ? { source: sourceView(record.baseline.snapshot), canLink: readable && targetAvailable(current), canReadSource: readable, canCaptureSource:readable } : {}),
       ...(error ? { error } : {}) };
   }
   async function attach(id: string, saved: ScoreLiveRecord | undefined, capture?: ScoreClipCapture, observedSet?: ScoreSetLedger) {
     stop(); project = undefined; lastResult = undefined; projectAvailability = undefined; projectBindings = new Map(); draftId = id; record = saved; binding = undefined; error = undefined; targetPartId = undefined; targetAvailability = undefined;
-    setLedger = observedSet;
+    setLedger = observedSet; publicationState=undefined;
     if (saved) {
       if (!targets.has(id)) {
         let target = saved.targetPartId;
@@ -218,15 +220,18 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     const pending = ledger && unresolvedProjectOperation(ledger);
     if (!ledger) return false;
     const document = readOwner();
-    if (document.version !== 3 && !pending && !ledger.leafSourceId) return false;
+    if (document.version !== 3 && !pending && !ledger.leafSourceId && !ledger.targets.some(t=>t.projection==='notes') && !publicationPending(ledger)) return false;
     await attach(id, undefined,undefined,ledger.set);
-    const visible = new Set(document.version === 3 ? document.sources.map(source => source.id) : ledger.leafSourceId ? [ledger.leafSourceId] : []);
-    pending?.changes.forEach(change => visible.add(change.sourceId));
-    project = { leaf: document.version !== 3, targets: ledger.targets.filter(target => visible.has(target.sourceId)), ...(ledger.leafSourceId ? { leafSourceId: ledger.leafSourceId } : {}) };
+    const visible = new Set(activeProjectClipTargets(document,ledger).map(projectTargetId));
+    pending?.changes.forEach(change=>visible.add(projectTargetId(change)));
+    project = { leaf: document.version !== 3, targets: ledger.targets.filter(target => !target.retired && visible.has(projectTargetId(target))), ...(ledger.leafSourceId ? { leafSourceId: ledger.leafSourceId } : {}) };
+    publicationState=ledger;
     rememberResult(pending ?? ledger.operations.at(-1));
-    if (!project.targets.length) { project = undefined; return false; }
+    const published=ledger.publicationReceipts?.at(-1);
+    if(published && (!lastResult || published.revision>=lastResult.revision))lastResult={revision:published.revision,status:published.status,targets:published.targetIds.map(targetId=>({targetId,outcome:'candidate'}))};
+    if (!project.targets.length && !publicationPending(ledger)) { project = undefined; return false; }
     if (!setRetired) refreshBindings(project.targets, projectBindings);
-    status = setLedger?.operation || pending ? 'unconfirmed' : 'offline'; notify(); return true;
+    status = setLedger?.operation || pending || publicationPending(ledger) ? 'unconfirmed' : 'offline'; notify(); return true;
   }
   function currentClips() {
     assertSet();
@@ -253,7 +258,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       try {
         const { binding } = captureScoreClip(context, exact.clip);
         if (String(binding.track.handle.id) === identity.track && String(binding.clip.parent!.handle.id) === identity.parent && String(binding.clip.handle.id) === identity.clip)
-          bindings.set(target.sourceId, binding);
+          bindings.set(projectTargetId(target), binding);
       } catch { /* The selected Clip may disappear during re-observation. */ }
     }
   }
@@ -457,7 +462,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   async function enable(authority: () => void) {
     authority();
-    if (setLedger?.operation) throw problem('Check the previous Live score operation before syncing again.');
+    if (setLedger?.operation || publicationState && publicationPending(publicationState)) throw problem('Check the previous Live score operation before syncing again.');
     if (setReview) { setController?.abort(); setReview=undefined; }
     if (active) throw problem('Wait for the current Live score operation to finish.');
     const current = input.current();
@@ -548,6 +553,18 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     authority(); stop();
     const previous = active?.work;
     const id = draftId, ownedBinding = binding, ownedProject = project && projectBindings;
+    if(id && publicationState && publicationPending(publicationState) && !closed) {
+      const operationId=publicationState.publication?.id ?? publicationState.publicationReceipts?.find(r=>!r.eventRecorded)?.id;
+      const controller=createHostAbortController();setController=controller;
+      const check=()=>{authority();assertSet();throwIfAborted(controller.signal);if(draftId!==id)throw problem('Choose a current Live Clip.');};
+      try {
+        await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,async()=>{
+          await recoveryAvailable(operationId);
+          await input.mutationQueue.run(controller.signal,()=>recheckScorePublication({storageDirectory,sessionId,projectKey,draftId:id},context,check));
+        });
+        await attachProject(id,input.ownerDocument!,(await readProjectClipLedger(storageDirectory,sessionId,id,storageOptions))!);error=undefined;notify();return;
+      } finally {if(setController===controller)setController=undefined;}
+    }
     if (id && setLedger?.operation && !closed) {
       const check=()=>{authority(); assertSet(); if (draftId!==id) throw problem('Choose a current Live Clip.');};
       const op=setLedger.operation, controller=createHostAbortController(); setController=controller;
@@ -612,7 +629,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   }
   async function prepareSet(kind:'tempo'|'locators',bpm:number | undefined,authority:()=>void) {
     authority(); assertSet();
-    if (active || preparing || status==='unconfirmed' || setLedger?.operation) throw problem('Check the previous Live score operation before syncing again.');
+    if (active || preparing || status==='unconfirmed' || setLedger?.operation || publicationState && publicationPending(publicationState)) throw problem('Check the previous Live score operation before syncing again.');
     setController?.abort(); setReview=undefined; preview=undefined;
     const current=input.current(), document=input.ownerDocument!();
     const controller=createHostAbortController(); setController=controller;
@@ -647,6 +664,35 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       status='review';notify();
     } else await apply(false);
   }
+  async function preparePublication(request:ScorePublicationRequest,authority:()=>void) {
+    authority();assertSet();
+    if(active||preparing||status==='unconfirmed'||setLedger?.operation||publicationState&&publicationPending(publicationState))throw problem('Check the previous Live score operation before syncing again.');
+    stop();
+    const current=input.current(),document=input.ownerDocument!(),controller=createHostAbortController();setController=controller;
+    let confirmingAuthority:(()=>void)|undefined;
+    const check=()=>{authority();confirmingAuthority?.();assertSet();throwIfAborted(controller.signal);
+      if(!current.saved||!input.current().saved||current.draftId!==input.current().draftId||current.revision!==input.current().revision)throw problem('The score changed. Review its current changes.');};
+    const owner={storageDirectory,sessionId,projectKey,draftId:current.draftId};
+    const prepared=await prepareScorePublication(owner,input,await session(),document,request,controller.signal,check,recoveryAvailable);check();
+    async function apply(confirmed:boolean) {
+      try {
+        check();setReview=undefined;
+        await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,()=>prepared.execute(confirmed));
+        error=undefined;
+      } catch(reason) {
+        error=reason instanceof UiMessageError?reason.displayMessage:uiMessage('The score could not be confirmed in Live. Check the created MIDI tracks before continuing.');throw reason;
+      } finally {
+        const ledger=await readProjectClipLedger(storageDirectory,sessionId,current.draftId,storageOptions);
+        const resultError=error;
+        if(!await attachProject(current.draftId,input.ownerDocument!,ledger)) status=resultError?'conflict':'offline';
+        error=resultError;
+        if(setController===controller)setController=undefined;
+        invalidateSessionState(storageDirectory,{sessionId,source:eventSource});notify();
+      }
+    }
+    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
+    else await apply(false);
+  }
   function reviewedSet(token:string,authority:()=>void) {
     authority();
     if (!setReview || setReview.view.token!==token || setReview.view.revision!==input.current().revision) throw problem('The score changed. Review its current changes.');
@@ -658,20 +704,21 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     setController?.abort(); setController=undefined; setReview=undefined;
     status=grant ? 'synced' : 'offline'; error=undefined; notify();
   }
-  async function sourceTarget(sourceId?: string) {
+  async function sourceTarget(sourceId?: string,targetId?:string) {
     assertSet();
     if (project) {
       const id = sourceId ?? (project.leaf ? project.leafSourceId : undefined);
       const saved = await readProjectClipLedger(storageDirectory,sessionId,input.current().draftId,storageOptions);
-      const target = saved?.targets.find(t=>t.sourceId===id);
-      const bound = id && projectBindings.get(id);
+      const candidates=saved?activeProjectClipTargets(input.ownerDocument!(),saved).filter(t=>targetId?projectTargetId(t)===targetId:t.sourceId===id):[];
+      const target=candidates.length===1?candidates[0]:undefined;
+      const bound=target&&projectBindings.get(projectTargetId(target));
       if (target && bound) return { ...target, binding:bound };
     } else if (sourceId === undefined && binding && record) {
       return { baseline:record.baseline, binding, groupId:record.targetGroupId ?? 'legacy-clip', partId:targetPartId, sourceId:undefined };
     }
     throw problem('Choose a current Live Clip.');
   }
-  return { view, readLocators, sourceTarget, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectBeat);

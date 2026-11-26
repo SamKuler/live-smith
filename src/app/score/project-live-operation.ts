@@ -6,11 +6,11 @@ import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../li
 import type { LiveInteractionContext } from '../../live/context.js';
 import { readBoundScoreClip, type ScoreClipBinding } from '../../live/score-binding.js';
 import { deriveScoreClipEditAction, executeScoreClipEdit, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditContext } from '../../live/score-edit.js';
-import { projectLinkedClip } from '../../score/linked-clip-projection.js';
+import { projectLiveTarget, liveTargetAvailable } from './live-target.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
 import { createStorageId } from '../../storage/id.js';
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
-import { finishProjectClipIntent, projectIntentDigest, readProjectClipLedger, unresolvedProjectOperation, withProjectClipLedger, type ProjectClipLedger, type ProjectClipIntent, type ProjectClipReceipt } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, finishProjectClipIntent, projectIntentDigest, projectTargetId, scorePublicationPending, readProjectClipLedger, unresolvedProjectOperation, withProjectClipLedger, type ProjectClipLedger, type ProjectClipIntent, type ProjectClipReceipt } from '../../storage/score-live-project.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
 import type { AgentSession } from '../../storage/sessions.js';
 import { createToolScope } from '../tools/tool-scope.js';
@@ -22,23 +22,24 @@ type Owner = { storageDirectory: string; sessionId: string; projectKey: string; 
 export type ProjectBindings = ReadonlyMap<string, ScoreClipBinding>;
 
 export async function prepareProjectClipPlan(context: Api, document: ScoreOwnerDocument, ledger: ProjectClipLedger, bindings: ProjectBindings, assertCurrent: () => void, signal?: AbortSignal) {
-  if (unresolvedProjectOperation(ledger)) throw new ScoreDraftRevisionError();
+  if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
   const entries = new Map<string, ScoreClipEditContext>();
   const actions = [];
-  const sources = document.version === 3 ? document.sources : ledger.leafSourceId ? [{ id: ledger.leafSourceId, document }] : [];
-  for (const source of sources) {
-    const target = ledger.targets.find(target => target.sourceId === source.id);
-    if (!target) continue;
-    const binding = bindings.get(source.id);
+  const activeTargets=activeProjectClipTargets(document,ledger);
+  for (const target of activeTargets) {
+    if(!liveTargetAvailable(document,target,ledger.leafSourceId)) continue;
+    const targetId=projectTargetId(target);
+    const binding = bindings.get(targetId);
     if (!binding) throw new ScoreClipEditError('binding-unavailable');
     const before = target.baseline;
-    const candidateSources = await projectLinkedClip(source.document, target.groupId, target.partId, signal);
+    const availableLanes=new Set(activeTargets.filter(item=>item.projection==='notes'&&item.sourceId===target.sourceId&&item.partId===target.partId).map(item=>item.laneIndex??0));
+    const candidateSources = await projectLiveTarget(document, target, ledger.leafSourceId, signal,availableLanes);
     assertCurrent();
     const observed = readBoundScoreClip(context, binding);
     if (!scoreClipSnapshotMatches(observed, before.snapshot, before.sources)) throw new ScoreClipEditError('source-conflict', false, observed);
-    const action = deriveScoreClipEditAction(source.id, before.sourceRevision, before.sources, candidateSources);
+    const action = deriveScoreClipEditAction(targetId, before.sourceRevision, before.sources, candidateSources);
     if (action.changes.length) actions.push(action);
-    entries.set(source.id, { binding, baseline: before.snapshot, sources: before.sources, candidateSources, sourceRevision: before.sourceRevision, assertCurrent });
+    entries.set(targetId, { binding, baseline: before.snapshot, sources: before.sources, candidateSources, sourceRevision: before.sourceRevision, assertCurrent });
   }
   if (!entries.size) throw new ScoreClipEditError('binding-unavailable');
   return { actions, resolver: (id: string) => entries.get(id), plan: actions.length ? validateAgentPlan({ message: 'Edit linked score', actions }) : undefined,
@@ -55,7 +56,7 @@ export async function prepareProjectClipPlan(context: Api, document: ScoreOwnerD
 function observe(context: Api, bindings: ProjectBindings, operation: ProjectClipIntent) {
   for (const change of operation.changes) {
     try {
-      const binding = bindings.get(change.sourceId);
+      const binding = bindings.get(projectTargetId(change));
       if (!binding) throw new ScoreClipEditError('binding-unavailable');
       const snapshot = readBoundScoreClip(context, binding);
       change.observed = snapshot;
@@ -104,7 +105,7 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
   const plan = batch.plan;
   if (!plan) {
     await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head) => {
-      check(head, ledger); if (unresolvedProjectOperation(ledger)) throw new ScoreDraftRevisionError(); batch.assertBaselines();
+      check(head, ledger); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError(); batch.assertBaselines();
     }); return;
   }
   const scope = createToolScope({ storageDirectory: dir, projectKey, session, signal }); scope.subscribe();
@@ -116,11 +117,11 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
     return await input.mutationQueue.run(signal, async () => {
       const locked = await guard();
       const request = { id: createStorageId('score-apply'), revision: document.revision,
-        changes: batch.actions.map(action => ({ sourceId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => t.sourceId === action.bindingId)!.baseline,
+        changes: batch.actions.map(action => ({ targetId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => projectTargetId(t) === action.bindingId)!.baseline,
           after: [...batch.resolver(action.bindingId)!.candidateSources] })) };
       const operation: ProjectClipIntent = { ...request, digest: projectIntentDigest(request), status: 'pending', eventRecorded: false };
       await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, _tx, persist) => {
-        check(head, ledger); if (unresolvedProjectOperation(ledger)) throw new ScoreDraftRevisionError();
+        check(head, ledger); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
         batch.assertBaselines(); ledger.operations.push(operation); job.uncertain = true; await persist();
       });
       await appendSessionEvent(dir, sessionId, { kind: 'apply_requested', content: 'Sync score notes to Live.', applyOperation: { id: operation.id, status: 'proposed' } });

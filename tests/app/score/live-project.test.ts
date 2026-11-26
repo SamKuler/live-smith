@@ -14,7 +14,7 @@ import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
 import { updateSession, createSession } from '../../../src/storage/sessions.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
-import { readProjectClipLedger } from '../../../src/storage/score-live-project.js';
+import { readProjectClipLedger, withProjectClipLedger, projectIntentDigest } from '../../../src/storage/score-live-project.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 
 async function fixture(t: test.TestContext, notes?: NoteDescription[], clipRange?: { startMarker: number; endMarker: number; loopStart: number; loopEnd: number; looping: boolean }) {
@@ -394,5 +394,22 @@ test('lost write evidence keeps setter attempts unknown after recheck settles ex
   const receipt = (await h.ledger())!.operations[0]!;
   assert.equal(receipt.status,'partial');
   assert.deepEqual(receipt.changes.map(change => [change.result,change.write]),[['candidate','unknown'],['baseline','unknown']]);
+  assert.deepEqual([h.host.writes(),h.writes()],[1,1]);
+});
+
+test('a legacy source-keyed pending project digest survives reopen and settles without replay',async t=>{
+  const h=await fixture(t);h.setWrite(()=>{throw new Error('second setter failed');});
+  await h.window.trustedOperate('live_enable',h.params());await update(h,['D','A']);await status(h,'unconfirmed');
+  let digest='';
+  await withProjectClipLedger(h.options.storageDirectory,h.options.sessionId,h.params().draftId,{projectKey:'score'},async(ledger,_head,_tx,persist)=>{
+    const pending=ledger.operations[0]!;assert.equal(pending.status,'pending');if(pending.status!=='pending')throw new Error('expected pending');
+    digest=pending.digest;
+    for(const change of pending.changes){change.sourceId=change.targetId!;delete change.targetId;}
+    assert.equal(projectIntentDigest(pending),digest);await persist();
+  });
+  await h.window.close();const reopened=await createScoreWindowState(h.options);t.after(()=>reopened.close());
+  assert.equal((await h.ledger())!.operations[0]!.digest,digest);
+  await reopened.trustedOperate('live_recheck',{draftId:h.params().draftId});
+  assert.equal((await h.ledger())!.operations[0]!.digest,digest);assert.equal((await h.ledger())!.operations[0]!.status,'partial');
   assert.deepEqual([h.host.writes(),h.writes()],[1,1]);
 });

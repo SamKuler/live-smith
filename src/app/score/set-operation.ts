@@ -13,7 +13,7 @@ import { throwIfAborted } from '../../runtime/host.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
 import { createStorageId } from '../../storage/id.js';
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
-import { unresolvedProjectOperation, withProjectClipLedger, type ScoreSetLedger, type ScoreSetStep, type ScoreSetOperation } from '../../storage/score-live-project.js';
+import { unresolvedProjectOperation, scorePublicationPending, withProjectClipLedger, type ScoreSetLedger, type ScoreSetStep, type ScoreSetOperation } from '../../storage/score-live-project.js';
 import type { AgentSession } from '../../storage/sessions.js';
 import { listSessionsInTransaction } from '../../storage/sessions.js';
 import { preflightAgentPlan } from '../agent-request.js';
@@ -131,7 +131,7 @@ export async function prepareScoreSet(owner: Owner, host: Host, session: AgentSe
     if (!isDeepStrictEqual(head, document)) throw new ScoreDraftRevisionError();
     return saved;
   }, true);
-  if (unresolvedProjectOperation(ledger) || ledger.set?.operation) throw unresolved();
+  if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger) || ledger.set?.operation) throw unresolved();
   if (ledger.set && ledger.set.songId !== songId) throw drift();
   await recoveryAvailable(); assertCurrent();
   const steps = propose(context, request, document, ledger.set);
@@ -165,7 +165,7 @@ export async function prepareScoreSet(owner: Owner, host: Host, session: AgentSe
           const op: ScoreSetOperation = { id: createStorageId('score-set'), revision: document.revision, total: steps.length, applied: 0, observations: [] };
           await withProjectClipLedger(dir, sessionId, draftId, options, async (saved, head, _tx, persist) => {
             check();
-            if (!isDeepStrictEqual(head, document) || !isDeepStrictEqual(saved.set, ledger.set) || unresolvedProjectOperation(saved) ||
+            if (!isDeepStrictEqual(head, document) || !isDeepStrictEqual(saved.set, ledger.set) || unresolvedProjectOperation(saved) || scorePublicationPending(saved) ||
               !isDeepStrictEqual(propose(context, request, document, saved.set), steps)) throw new ScoreDraftRevisionError();
             saved.set ??= { songId, cues: [] }; saved.set.operation = op; await persist();
           }, true);

@@ -66,6 +66,7 @@ form.append(field('Title', title), field('Instrument', kind), field('Measures', 
 panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
 const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators');
 const captureNew = button('Capture as new score'), setTempo = button('Set Live tempo…'), syncLocators = button('Sync sections to Live');
+const sendLive = button('Send to Live…');
 const reviewLive = button('Review changes');
 const liveChoices = document.createElement('select'); liveChoices.name = 'live-clip';
 const liveChoiceField = field('Live Clip', liveChoices); liveChoiceField.hidden = true;
@@ -93,7 +94,14 @@ tempoForm.append(field('Tempo (BPM)', liveTempo), applyTempo);
 const sourceForm = document.createElement('form'); sourceForm.className = 'score-new-form'; sourceForm.hidden = true;
 const sourceChoice = document.createElement('select'); sourceChoice.name = 'live-source';
 const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
-panel.append(tempoForm, sourceForm);
+const publishForm = document.createElement('form'); publishForm.className = 'score-new-form score-live-publish'; publishForm.hidden = true;
+const publishParts = document.createElement('fieldset'), publishLegend = document.createElement('legend'); publishLegend.dataset.text = 'Visible parts'; publishParts.append(publishLegend);
+const publishStart = numberInput('publish-start-beat', '0', 0, Number.MAX_SAFE_INTEGER); publishStart.step = 'any';
+const publishTempo = document.createElement('input'); publishTempo.type = 'checkbox'; publishTempo.name = 'publish-tempo';
+const createTracks = button('Create MIDI tracks'); createTracks.type = 'submit'; createTracks.className = 'primary';
+publishForm.append(publishParts, field('Project beat', publishStart), field('Sync starting tempo', publishTempo), createTracks);
+panel.append(tempoForm, sourceForm, publishForm);
+let publishTarget: { draftId: string; expectedRevision: number; sourceId?: string } | undefined;
 let sourceRead: { method: 'live_reload' | 'live_capture_new'; draftId: string; expectedRevision: number } | undefined;
 const liveContext = createScoreLiveContext(sourceId => {
   const target = snapshot?.workspace.sources?.some(source => source.id === sourceId) ? sourceId : undefined;
@@ -114,10 +122,10 @@ const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
 fileMenu.setItems([newButton, openSaved, importButton, appendButton, 'separator', publishButton, favoriteButton, exportButton, 'separator', reload, retry]);
 fileControl.append(exportMenu.element);
-const liveMenu = createScoreActionMenu('Live', [chooseLive, rereadLive, captureNew, 'separator', importLocators, syncLocators, setTempo, 'separator', linkLive, reviewLive, checkLive]);
+const liveMenu = createScoreActionMenu('Live', [sendLive, chooseLive, rereadLive, captureNew, 'separator', importLocators, syncLocators, setTempo, 'separator', linkLive, reviewLive, checkLive]);
 liveMenu.button.dataset.text = 'Live';
 controls.append(cancelExport, saveState, published, liveState);
-let panelMode: 'new' | 'saved' | 'clips' | 'review' | 'tempo' | 'source' | undefined;
+let panelMode: 'new' | 'saved' | 'clips' | 'review' | 'tempo' | 'source' | 'publish' | undefined;
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -148,9 +156,11 @@ function updateControls() {
   published.hidden = !version || version.documentRevision !== snapshot?.workspace.document.revision;
   published.textContent = published.hidden ? '' : `v${version!.version.number}${favorite?.draftId === snapshot?.draft.id && favorite?.revision === snapshot?.workspace.document.revision ? ` · ${t('Saved to Library')}` : ''}`;
   const live = snapshot?.live;
-  liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length && !live?.canSetTempo;
+  liveMenu.element.hidden = !live?.canChoose && !live?.canReadSource && !live?.sources?.length && !live?.canSetTempo && !live?.canPublish;
   importLocators.hidden = !live?.canImportLocators;
-  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = captureNew.hidden = !live?.canReadSource;
+  chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource; captureNew.hidden = !(live?.canCaptureSource ?? live?.canReadSource);
+  sendLive.hidden = !live?.canPublish;
+  createTracks.disabled = fileBusy || closing || !connected || !publishParts.querySelector('input:checked');
   setTempo.hidden = !live?.canSetTempo; syncLocators.hidden = !live?.canSyncLocators;
   reviewLive.hidden = !live?.preview;
   linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
@@ -162,7 +172,7 @@ function updateControls() {
     const checked = live.lastResult, summary = live.status === 'offline' && checked?.status === 'partial' ? t('Partially synced') : t(labels[live.status]);
     liveState.textContent = localization.format({ source: '{count} Live Clips', values: { count: live.sources.length } }) + ' · ' + summary;
     const targets = live.sources.map(source => {
-      const result = checked?.targets.find(target => target.sourceId === source.sourceId)?.outcome;
+      const result = checked?.targets.find(target => source.targetId ? target.targetId === source.targetId : target.sourceId === source.sourceId)?.outcome;
       return [source.trackName, source.clipName, result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
     });
     if (live.error) targets.push(localization.format(live.error));
@@ -173,7 +183,7 @@ function updateControls() {
   }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
   liveReview.hidden = !live?.preview;
-  const projectReview = live?.preview?.purpose === 'tempo' || live?.preview?.purpose === 'locators';
+  const projectReview = !!live?.preview?.purpose && live.preview.purpose !== 'notes';
   syncLive.dataset.text = projectReview ? 'Apply to Live' : 'Sync current changes';
   keepOffline.dataset.text = projectReview ? 'Cancel' : 'Continue offline';
   syncLive.textContent = t(syncLive.dataset.text); keepOffline.textContent = t(keepOffline.dataset.text);
@@ -269,7 +279,7 @@ function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
   const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
-  tempoForm.hidden = sourceForm.hidden = true; sourceRead = undefined;
+  tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined; publishTarget = undefined;
   if (focus) anchor.focus();
 }
 function openPanel(mode: NonNullable<typeof panelMode>) {
@@ -278,8 +288,8 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
   const generation = ++panelGeneration;
   panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips'; liveReview.hidden = mode !== 'review';
-  tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source';
-  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : 'Review changes';
+  tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source'; publishForm.hidden = mode !== 'publish';
+  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : mode === 'publish' ? 'Send to Live…' : 'Review changes';
   panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
   const anchor = mode === 'new' || mode === 'saved' ? fileButton : liveMenu.button;
   stopPanelPositioning = autoUpdate(anchor, panel, () => {
@@ -387,13 +397,18 @@ async function readBoundSource(method: 'live_reload' | 'live_capture_new') {
   await workspace?.whenIdle();
   if (!snapshot || !connected || fileBusy || closing) return;
   const input = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision };
-  const choices = snapshot.live?.sources?.filter(source => source.available) ?? [];
-  const selected = choices.find(source => source.sourceId === workspace?.sourceId) ?? (choices.length === 1 ? choices[0] : undefined);
+  const choices = snapshot.live?.sources?.filter(source => source.available && (method !== 'live_reload' || source.canRefresh !== false)) ?? [];
+  const matches = choices.filter(source => source.sourceId === workspace?.sourceId);
+  const selected = matches.length === 1 ? matches[0] : choices.length === 1 ? choices[0] : undefined;
   if (selected || !choices.length) {
-    await fileOperation(() => request(method, { ...input, ...(selected ? { sourceId: selected.sourceId } : {}) }), true); return;
+    await fileOperation(() => request(method, { ...input, ...(selected?.targetId ? { targetId: selected.targetId } : selected ? { sourceId: selected.sourceId } : {}) }), true); return;
   }
   sourceRead = { method, ...input };
-  sourceChoice.replaceChildren(...choices.map(source => { const option = document.createElement('option'); option.value = source.sourceId; option.textContent = `${source.trackName} · ${source.clipName}`; return option; }));
+  sourceChoice.replaceChildren(...choices.map(source => {
+    const option = document.createElement('option'); option.value = source.targetId ?? source.sourceId!;
+    if (source.targetId) option.dataset.targetId = source.targetId;
+    option.textContent = `${source.trackName} · ${source.clipName}`; return option;
+  }));
   readSource.dataset.text = method === 'live_reload' ? 'Read Clip again' : 'Capture as new score'; readSource.textContent = t(readSource.dataset.text);
   openPanel('source'); sourceChoice.focus();
 }
@@ -401,8 +416,27 @@ rereadLive.addEventListener('click', () => { void readBoundSource('live_reload')
 captureNew.addEventListener('click', () => { void readBoundSource('live_capture_new').catch(showError); });
 sourceForm.addEventListener('submit', event => {
   event.preventDefault(); if (!sourceRead || !sourceChoice.value) return;
-  const { method, ...input } = sourceRead, sourceId = sourceChoice.value;
-  void fileOperation(() => request(method, { ...input, sourceId }), true);
+  const { method, ...input } = sourceRead, targetId = sourceChoice.selectedOptions[0]?.dataset.targetId;
+  const target = targetId ? { targetId } : { sourceId: sourceChoice.value };
+  void fileOperation(() => request(method, { ...input, ...target }), true);
+});
+sendLive.addEventListener('click', () => { void (async () => {
+  await workspace?.whenIdle();
+  if (!snapshot?.live?.canPublish || !workspace || fileBusy || closing || !connected) return;
+  publishTarget = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(workspace.sourceId ? { sourceId: workspace.sourceId } : {}) };
+  publishParts.replaceChildren(publishLegend, ...workspace.visibleParts().map(part => {
+    const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-part'; check.value = part.id; check.checked = true;
+    const label = document.createElement('label'); label.append(check, document.createTextNode(part.name)); return label;
+  }));
+  publishLegend.textContent = t('Visible parts'); publishStart.value = '0'; publishTempo.checked = false;
+  openPanel('publish'); updateControls(); publishStart.focus();
+})().catch(showError); });
+publishParts.addEventListener('change', updateControls);
+publishForm.addEventListener('submit', event => {
+  event.preventDefault(); if (!publishTarget || !publishForm.reportValidity()) return;
+  const partIds = [...publishParts.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value); if (!partIds.length) return;
+  const params = { ...publishTarget, partIds, startBeat: publishStart.valueAsNumber, syncTempo: publishTempo.checked };
+  void fileOperation(() => request('live_publish_prepare', params));
 });
 setTempo.addEventListener('click', () => {
   if (!snapshot?.live?.canSetTempo) return;

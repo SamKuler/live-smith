@@ -1883,6 +1883,7 @@ export function createScoreWorkspace(options: {
   return {
     get layoutId() { return layoutId; },
     get sourceId() { return selectedSource; },
+    visibleParts: () => index.parts.map(part => ({ id: part.id, name: part.name })),
     element, update, showError, clearError,
     async editSourceMeter(id?: string) {
       await whenIdle();

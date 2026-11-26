@@ -29,6 +29,10 @@
 .score-file-panel .score-form-actions button { width: auto; }
 .score-form-actions { justify-content: flex-end; margin-top: var(--spacing-3); }
 .score-new-form { display: grid; gap: var(--spacing-3); }
+.score-live-publish fieldset { display: grid; gap: var(--spacing-2); min-width: 0; padding: 0; border: 0; margin: 0; }
+.score-live-publish legend { padding: 0; margin-bottom: var(--spacing-2); color: var(--color-muted); font-size: var(--text-label); }
+.score-live-publish label:has(input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: var(--spacing-2); overflow-wrap: anywhere; }
+.score-live-publish input[type="checkbox"] { order: -1; flex: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
 .score-meter { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-2); }
 .score-save-state { display: inline-flex; align-items: center; min-height: var(--spacing-control); }
 .score-publication-state { color: var(--color-muted); font-size: var(--text-label); white-space: nowrap; }

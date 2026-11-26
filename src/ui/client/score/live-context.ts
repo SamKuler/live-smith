@@ -38,9 +38,12 @@ export function createScoreLiveContext(onMeter: (sourceId: string | undefined) =
             detail('Live scale', `${names[context.scale.rootNote]} · ${context.scale.name}`);
           }
         }
-        const meter = document.createElement('button'); meter.type = 'button'; meter.className = 'secondary'; meter.dataset.sourceMeter = source.sourceId ?? '';
-        meter.textContent = t('Source time signature…'); meter.addEventListener('click', () => onMeter(source.sourceId));
-        row.append(title, values, meter); element.append(row);
+        row.append(title, values);
+        if (!('canRefresh' in source) || source.canRefresh !== false) {
+          const meter = document.createElement('button'); meter.type = 'button'; meter.className = 'secondary'; meter.dataset.sourceMeter = source.sourceId ?? '';
+          meter.textContent = t('Source time signature…'); meter.addEventListener('click', () => onMeter(source.sourceId)); row.append(meter);
+        }
+        element.append(row);
       }
     }
     for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.disabled = disabled;
