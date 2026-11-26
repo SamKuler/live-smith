@@ -1,6 +1,8 @@
 import { playbackPasses } from './global-controls.js';
 import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
+import type { Element } from '@xmldom/xmldom';
+import { TIE_EDGES, visualTies, type TieEdge } from './note-ties.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
@@ -52,13 +54,46 @@ export interface ScoreTieIndex {
   ambiguous: ReadonlySet<string>;
 }
 
+function writtenBoundary(note: IndexedScoreNote, edge: TieEdge) {
+  const time = edge === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
+  return [note.view.partId, note.view.voice, note.view.kind, tiePitchIdentity(note), time];
+}
+
+/** Reserve the written and sounding ties already present before numbering newly spelled connections. */
+export function numberGeneratedTies(notes: ReadonlyMap<string, IndexedScoreNote>, pairs: readonly [Element, Element][]) {
+  if (!pairs.length) return;
+  const generated = { start: new Set(pairs.map(([start]) => start)), stop: new Set(pairs.map(([, stop]) => stop)) };
+  const boundaries = new Map<string, { pairs: [Element, Element][]; used: Set<number> }>();
+  for (const pair of pairs) {
+    const note = notes.get(pair[0].getAttribute('id')!)!;
+    const key = JSON.stringify(writtenBoundary(note, 'start'));
+    const boundary = boundaries.get(key) ?? { pairs: [], used: new Set<number>() };
+    boundary.pairs.push(pair);
+    boundaries.set(key, boundary);
+  }
+  for (const note of notes.values()) for (const edge of TIE_EDGES) {
+    if (generated[edge].has(note.element)) continue;
+    const number = tieNumber(note, edge);
+    if (number !== undefined) boundaries.get(JSON.stringify(writtenBoundary(note, edge)))?.used.add(Number(number));
+  }
+  for (const { pairs, used } of boundaries.values()) for (const [start, stop] of pairs) {
+    const head = visualTies(start).find(mark => mark.getAttribute('type') === 'start')!;
+    const preferred = Number(head.getAttribute('number') ?? 1);
+    if (!used.has(preferred)) { used.add(preferred); continue; }
+    const number = Array.from({ length: 16 }, (_, i) => i + 1).find(value => !used.has(value));
+    if (number === undefined) throw new ScoreError('invalid-edit', 'All tie numbers are occupied at this boundary.');
+    head.setAttribute('number', String(number));
+    visualTies(stop).find(mark => mark.getAttribute('type') === 'stop')!.setAttribute('number', String(number));
+    used.add(number);
+  }
+}
+
 /** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
 export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex {
   const entries = [...notes];
   const connections = indexTieConnections(entries, (note, type) => {
     const number = tieNumber(note, type); if (number === undefined || note.view.kind === 'rest') return undefined;
-    const time = type === 'start' ? new Fraction(note.view.at).add(note.view.duration).toFraction() : note.view.at;
-    return JSON.stringify([note.view.partId, note.view.voice, note.view.kind, tiePitchIdentity(note), time, number]);
+    return JSON.stringify([...writtenBoundary(note, type), number]);
   });
   const groups = new Map(connections.groups);
   for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);

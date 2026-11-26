@@ -1,4 +1,4 @@
-import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteVoice } from './overwrite-entry.js';
+import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals } from './overwrite-entry.js';
 import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
 import { planTupletEdit } from './rhythm-tuplet-edit.js';
 import Fraction from 'fraction.js';
@@ -15,7 +15,7 @@ import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
 import { noteInputSoundingPitch } from './note-input-pitch.js';
 import { cloneStructure, transferRhythmMarks } from './note-structure.js';
-import { tiedNotes } from './ties.js';
+import { numberGeneratedTies, tiedNotes } from './ties.js';
 import { decimalText, durationBeats, onWrittenGrid, rational, spellDuration } from './rhythm-time.js';
 import { movement, measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { resolveEventTransform, transformedSource, writeTransformTarget, transformError, assignTransformTabs } from './event-transform.js';
@@ -27,7 +27,7 @@ import { ScoreError, type ScoreEdit, type ScoreEditFeedback, type ScoreEventLane
 export type RhythmEdit = Extract<ScoreEdit, { type: 'edit-tuplet' | 'create-tuplet' | 'set-duration' | 'insert-event' | 'split-event' | 'transform-events' }>;
 export type SustainEffect = { segmentIds: string[]; after: { start: string; end: string } } & (
   | { source: { kind: 'create' } }
-  | { source: { kind: 'fragment'; segmentIds: string[]; retain: boolean; edge: 'attack' | 'release' } }
+  | { source: { kind: 'fragment'; segmentIds: string[]; retain: boolean; edge: 'attack' | 'release' | 'interior' } }
   | { source: { kind: 'retain' | 'copy'; segmentIds: string[] }; before: { start: string; end: string } }
 );
 export type LeafEditFeedback = ScoreEditFeedback & {
@@ -233,11 +233,11 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     if (split && (split.compare(start) <= 0 || split.compare(end) >= 0)) throw new ScoreError('invalid-edit', 'Choose a split point strictly inside the sustained event.');
     changes.push({ originals: peers, source: 'retain', before: { start, end: beforeEnd }, after: { start, end }, ...(split ? { split } : {}), ...(edit.type === 'set-duration' ? { written: edit.duration } : {}), partId: root.view.partId, voice: root.view.voice, staff: root.view.staff, kind: root.view.kind as 'pitched' | 'rest', ratio, ...(tuplet ? { tuplet } : {}) });
   }
-  const exactStaff=edit.type==='transform-events' || edit.type==='create-tuplet' || edit.type==='edit-tuplet' ||
+  const overwrite = edit.type === 'insert-event' && edit.placement === 'overwrite' ? changes[0] : undefined;
+  const exactStaff=!!overwrite || edit.type==='transform-events' || edit.type==='create-tuplet' || edit.type==='edit-tuplet' ||
     ('insertion' in edit && !!edit.insertion) || changes.some(change=>change.tuplet || notes.some(n=>
       n.view.partId===change.partId && n.view.voice===change.voice && n.view.staff!==change.staff && child(n.element,'time-modification') &&
       overlaps(change.after.start,change.after.end,new Fraction(n.view.at),endOf(n))));
-  const overwrite = edit.type === 'insert-event' && edit.placement === 'overwrite' ? changes[0] : undefined;
   const overwritten = new Set<string>();
   if (!changes.length) throw new ScoreError('invalid-edit', 'Choose notes before changing their duration.');
   const destinationTuplet=edit.type==='transform-events'?memberTuplets(notes,undefined,'outer'):undefined;
@@ -261,12 +261,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
       if (!change.tuplet || !group || !group.start.equals(change.tuplet.start) || !group.end.equals(change.tuplet.end)) throw new ScoreError('unsupported-musicxml', 'Keep this input inside one existing tuplet group.');
     }
   }
-  if (overwrite) for (const note of notes) {
-    if (!note.view.grace && note.view.partId === overwrite.partId && note.view.voice === overwrite.voice && (!exactStaff || note.view.staff === overwrite.staff) &&
-        overlaps(overwrite.after.start, overwrite.after.end, new Fraction(note.view.at), endOf(note))) overwritten.add(note.view.id);
-  }
   if (overwrite) {
-    const attacks = new Set([...overwritten].filter(id => new Fraction(index.notes.get(id)!.view.at).compare(overwrite.after.start) >= 0));
+    const attacks = new Set(notes.filter(({view}) => !view.grace && view.partId === overwrite.partId &&
+      view.voice === overwrite.voice && view.staff === overwrite.staff &&
+      overwrite.after.start.compare(view.at) <= 0 && overwrite.after.end.compare(view.at) > 0).map(note => note.view.id));
     if (removeOverwrittenGraces(index,attacks)) {
       index = indexMusicXml(document);
       notes = [...index.notes.values()];
@@ -299,6 +297,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
   const removed = new Set(reshape?.retired.map(note=>note.view.id)), plans: PlannedNote[] = [], effects: SustainEffect[] = [], selection: string[] = [];
   const durationSelections = new Map<Change, string[]>();
   const touched = new Set<IndexedScoreMeasure>(reshape?.retired.map(note=>index.measures.find(measure=>measure.partId===note.view.partId&&measure.measureIndex===note.view.measureIndex)!));
+  const generatedTies: [Element, Element][] = [];
   let segmentWork = 0;
   const makePlans = (change: Change, start: Fraction, end: Fraction, originals: IndexedScoreNote[], template: Element, group: string, explicit = change.written): PlannedNote[] => {
     const output: PlannedNote[] = [], preserved = new Set<string>();
@@ -384,6 +383,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     const tieNumber = originals.flatMap(note => childElements(note.element, 'notations').flatMap(container => childElements(container, 'tied'))).find(mark => ['start', 'stop'].includes(mark.getAttribute('type') ?? ''))?.getAttribute('number');
     for (const [i, plan] of output.entries()) {
       if (!child(plan.element, 'pitch') && !child(plan.element, 'unpitched')) continue;
+      if (overwrite && i > 0) generatedTies.push([output[i - 1]!.element, plan.element]);
       const sound = childElements(plan.element, 'tie'), visual = visualTies(plan.element);
       const types: TieEdge[] = [];
       if (i > 0) types.push('stop');
@@ -406,11 +406,8 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     return output;
   };
   const overwrittenAttacks: Element[] = [];
-  const attackMarks = new Set([...index.annotations.annotations, ...index.annotations.endpoints].filter(entry =>
-    entry.note && overwritten.has(entry.note.view.id) && (entry.view.kind === 'lyric' || entry.view.kind === 'note-mark' && entry.view.mark || entry.view.kind === 'endpoint' && entry.view.spanId)
-  ).map(entry => entry.element));
-  if (overwrite && overwritten.size) {
-    const fragments = overwriteVoice(index, overwrite.after, overwritten, sourcePeers, (note, start, end, keepAttack) => {
+  if (overwrite) {
+    const fragments = overwriteIntervals(index, [{ ...overwrite, ...overwrite.after }], sourcePeers, (note, start, end, keepAttack) => {
       const change: Change = { ...overwrite, kind: note.view.kind, originals: [note], staff: note.view.staff, after: { start, end }, written: undefined };
       const template = keepAttack ? note.element : continuation(note.element);
       const result = makePlans(change, start, end, keepAttack ? [note] : [], template, note.chordLeaderId);
@@ -423,12 +420,15 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
     plans.push(...fragments.plans);
     effects.push(...fragments.effects);
     overwrittenAttacks.push(...fragments.retired);
-    for (const id of overwritten) {
-      removed.add(id);
-      const note = index.notes.get(id)!;
+    for (const note of fragments.rewritten) {
+      removed.add(note.view.id);
+      overwritten.add(note.view.id);
       touched.add(index.measures.find(m => m.partId === note.view.partId && m.measureIndex === note.view.measureIndex)!);
     }
   }
+  const attackMarks = new Set([...index.annotations.annotations, ...index.annotations.endpoints].filter(entry =>
+    entry.note && overwritten.has(entry.note.view.id) && (entry.view.kind === 'lyric' || entry.view.kind === 'note-mark' && entry.view.mark || entry.view.kind === 'endpoint' && entry.view.spanId)
+  ).map(entry => entry.element));
   const replacementCarriers: PlannedNote[] = [];
   // A sustain may change staff at any written segment. Coalesce only consecutive plans on the same lane.
   const destinations: (ScoreEventLane & { start: Fraction; end: Fraction; group: string; change: Change; ratio:Fraction })[] = [];
@@ -685,6 +685,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, sourcePeer
   for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes);
   transformXml?.finish();
   const after = indexMusicXml(document);
+  numberGeneratedTies(after.notes, generatedTies);
   if (edit.type === 'transform-events') {
     const anchorChange = changes.find(change => change.originals.some(note => note.view.id === edit.anchorNoteId))!;
     const anchorOriginal = anchorChange.originals.find(note => note.view.id === edit.anchorNoteId)!;
@@ -721,7 +722,7 @@ export function rewriteMeasure(measure: IndexedScoreMeasure, plans: PlannedNote[
     const anchor = carrier?.anchor ?? following;
     if (anchor) { const list = anchored.get(anchor) ?? []; list.push(ordered); anchored.set(anchor, list); } else trailing.push(ordered);
     const priorLeader = group.find(plan => plan.leader);
-    if (priorLeader && priorLeader !== ordered[0]) transferRhythmMarks(priorLeader.element, ordered[0]!.element);
+    if (priorLeader && priorLeader !== ordered[0]) transferRhythmMarks(priorLeader.element, ordered[0]!.element, 'retained');
   }
   const retained = [...measure.entries];
   // The leading divisions declaration may have been added during normalization.

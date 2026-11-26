@@ -4,8 +4,7 @@ import type { ScorePitchView } from './types.js';
 import { projectMeterBars } from './meter-edit.js';
 import { effectiveMeters } from './project-timing.js';
 import { writeProjectTempo } from './project-tempo-notation.js';
-import { overwriteRhythm } from './overwrite-entry.js';
-import { entryRhythm } from './rhythm-tuplets.js';
+import { inspectEntryWindow } from './overwrite-entry.js';
 import type { ScorePosition, WrittenDuration } from './types.js';
 import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
@@ -431,12 +430,9 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     throw new ScoreError('invalid-edit', 'Choose a written beat in the full score or open the source to edit a gap.');
   }
   function entrySpan(sourceId: string, position: ScorePosition, duration: WrittenDuration, overwrite: boolean) {
-    const source = inputs.get(sourceId)!, measure = source.clock.measureMap.get(JSON.stringify([position.partId, position.measureIndex]))!;
-    const start = measure.start.add(rational(position.offset));
-    const notes = [...source.notes.values()];
-    const { end } = overwrite ? overwriteRhythm(source.index,position,start,duration) : entryRhythm(notes, position.partId, position.voice, start, duration,position.staff);
-    const sustains = new Set(notes.filter(({view}) => view.partId === position.partId && view.voice === position.voice && !view.grace &&
-      new Fraction(view.at).compare(end) < 0 && new Fraction(view.at).add(view.duration).compare(start) > 0).map(n => source.sustains.get(n.view.id)!));
+    const source = inputs.get(sourceId)!;
+    const { start, end, noteIds } = inspectEntryWindow(source.index, position, duration, overwrite);
+    const sustains = new Set(noteIds.map(id => source.sustains.get(id)!));
     return { start, end, sustains };
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));

@@ -108,7 +108,7 @@ function replaceWithRest(note: Element): void {
 }
 
 /** Beam and tuplet boundaries belong to the rhythmic event carried by its leading note. */
-export function transferRhythmMarks(source: Element, successor: Element): void {
+export function transferRhythmMarks(source: Element, successor: Element, sourceDisposition: 'retained' | 'deleted'): void {
   for (const beam of childElements(source, 'beam')) {
     for (const existing of childElements(successor, 'beam')) {
       if ((existing.getAttribute('number') ?? '1') === (beam.getAttribute('number') ?? '1')) successor.removeChild(existing);
@@ -118,11 +118,19 @@ export function transferRhythmMarks(source: Element, successor: Element): void {
   }
   const containers = childElements(source, 'notations').filter(container => child(container, 'tuplet'));
   for (const container of containers) {
-    for (const entry of childElements(container)) {
-      if (entry.namespaceURI !== container.namespaceURI || !['footnote', 'level', 'tuplet'].includes(entry.localName!)) container.removeChild(entry);
+    const others = childElements(container).filter(entry =>
+      entry.namespaceURI !== container.namespaceURI || !['footnote', 'level', 'tuplet'].includes(entry.localName!));
+    let layer = container;
+    if (sourceDisposition === 'retained' && others.length) {
+      // The original editorial layer and its note-owned marks stay on the surviving attack.
+      layer = container.ownerDocument!.createElementNS(container.namespaceURI, container.tagName);
+      if (container.hasAttribute('print-object')) layer.setAttribute('print-object', container.getAttribute('print-object')!);
+      for (const tuplet of childElements(container, 'tuplet')) layer.appendChild(tuplet);
+    } else if (sourceDisposition === 'deleted') {
+      for (const entry of others) container.removeChild(entry);
     }
     const before = childElements(successor).find(entry => entry.namespaceURI === successor.namespaceURI && ['lyric', 'play', 'listen'].includes(entry.localName!));
-    successor.insertBefore(container, before ?? null);
+    successor.insertBefore(layer, before ?? null);
   }
 }
 
@@ -153,7 +161,7 @@ export function deleteNote(source: IndexedScoreNote, notes: Iterable<IndexedScor
       note.parentNode!.insertBefore(successor, group[1]!);
     }
     successor.removeChild(chord);
-    transferRhythmMarks(note, successor);
+    transferRhythmMarks(note, successor, 'deleted');
     if (!source.view.grace) {
       const active = indexed.find(entry => entry.element === group[group.length - 1])!;
       const offset = new Fraction(source.view.duration).sub(promoted.view.duration).mul(active.divisions);

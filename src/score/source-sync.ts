@@ -238,10 +238,10 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
             if (!inherited) continue;
             const source = sustain.source.retain ? inherited : create(note, inherited)!;
             const backend = byGroup.get(source.groupId)!, original = endpoints.get(inherited)!, before = beforeSpans.get(inherited)!.local;
+            const attack = sustain.source.edge === 'attack' ? new Fraction(before.start).add(original.startResidual) : new Fraction(shared.start);
+            const release = sustain.source.edge === 'release' ? new Fraction(before.end).add(original.endResidual) : new Fraction(shared.end);
             backend.rearticulate(source, sustain.after, {
-              ...original,
-              startResidual: (sustain.source.edge === 'attack' ? new Fraction(before.start).add(original.startResidual) : new Fraction(shared.start)).sub(sustain.after.start),
-              endResidual: (sustain.source.edge === 'release' ? new Fraction(before.end).add(original.endResidual) : new Fraction(shared.end)).sub(sustain.after.end),
+              ...original, startResidual: attack.sub(sustain.after.start), endResidual: release.sub(sustain.after.end),
             });
             for (const id of sustain.segmentIds) bindings.set(id,source);
             reshaped.add(source);

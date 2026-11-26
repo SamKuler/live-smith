@@ -5,7 +5,7 @@ import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
 import { checkDiscardedContent } from './score-xml-structure.js';
 import { deleteSpan, spanEndpoints } from './annotation-spans.js';
-import { preserveOverwriteReferences, overwriteRhythm } from './overwrite-entry.js';
+import { preserveOverwriteReferences, inspectEntryWindow } from './overwrite-entry.js';
 import { validateRestoredSoundTies, validateTiePlaybackRoute } from './tie-playback-routes.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { reanchorProjectEdit } from './project-edits.js';
@@ -140,8 +140,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       const notation = beforeOverwrite;
       const measure = notation.measures.find(m => m.partId === edit.position.partId && m.measureIndex === edit.position.measureIndex);
       if (measure && notation.annotations.annotations.some(a => a.view.kind === 'paired-tremolo')) {
-        const start = measure.start.add(edit.position.offset);
-        const { tremolos } = overwriteRhythm(notation,edit.position,start,edit.duration);
+        const { tremolos } = inspectEntryWindow(notation, edit.position, edit.duration, true);
         for (const pair of tremolos) {
           for (const endpoint of spanEndpoints(next,pair)) checkDiscardedContent(endpoint.element);
           deleteSpan(next,pair);

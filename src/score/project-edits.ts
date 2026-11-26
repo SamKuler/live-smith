@@ -243,7 +243,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     return declarationKey;
   }
   const pitchRequests: { operation: RoutedEdit; node: ProjectNode }[] = [];
-  const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; command: Extract<ScoreEdit,{type:'insert-event'}> }[]>();
+  const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; sustains: ReadonlySet<string>; command: Extract<ScoreEdit,{type:'insert-event'}> }[]>();
   const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
   function route(edit: ScoreEdit, order: number) {
     if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
@@ -269,7 +269,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       const pos = command.position, offset = rational(pos.offset);
       const clock = projection.sourceClock(primary.sourceId);
       const measure = clock.measureMap.get(measureKey(pos.partId, pos.measureIndex))!;
-      const next = offset.equals(measure.span) && clock.measureMap.get(measureKey(pos.partId, pos.measureIndex + 1));
+      const following = clock.measureMap.get(measureKey(pos.partId, pos.measureIndex + 1));
+      const next = offset.equals(measure.span) && following && clock.start(following).equals(clock.start(measure).add(offset)) ? following : undefined;
       command = { ...command, placement: command.placement ?? 'empty', position: { partId: pos.partId, staff: pos.staff, voice: pos.voice,
         measureIndex: next ? next.measureIndex : pos.measureIndex, offset: next ? '0' : offset.toFraction() } };
       const { start, end, sustains } = projection.entrySpan(primary.sourceId, command.position, command.duration,command.placement === 'overwrite');
@@ -290,8 +291,10 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       const lane = JSON.stringify([primary.sourceId, pos.partId, pos.voice]);
       const claims = entries.get(lane) ?? [];
       for (const prior of claims) if (prior.visit !== visit && (prior.command.placement === 'overwrite' || command.placement === 'overwrite') &&
-          start.compare(prior.end) < 0 && end.compare(prior.start) > 0 && !isDeepStrictEqual(prior.command, command)) conflict();
-      claims.push({ visit,start,end,command });
+          start.compare(prior.end) < 0 && end.compare(prior.start) > 0 &&
+          (pos.staff === prior.command.position.staff || [...sustains].some(id => prior.sustains.has(id))) &&
+          !isDeepStrictEqual(prior.command, command)) conflict();
+      claims.push({ visit,start,end,sustains,command });
       entries.set(lane, claims);
     }
     const {document:sourceDocument,index:nativeIndex}=projection.sourceNativeIndex(primary.sourceId);

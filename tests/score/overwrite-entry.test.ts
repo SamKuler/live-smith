@@ -3,7 +3,12 @@ import assert from 'node:assert/strict';
 import { parseMidi, writeMidi } from 'midi-file';
 import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
-import { parseMusicXml } from '../../src/score/xml.js';
+import { child, childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
+import { indexMusicXml } from '../../src/score/index.js';
+import { createSourceScoreTransaction } from '../../src/score/source-sync.js';
+import { overwriteIntervals } from '../../src/score/overwrite-entry.js';
+import { continuation } from '../../src/score/rhythm-edit.js';
+import Fraction from 'fraction.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { performanceNotes } from '../../src/score/midi-performance.js';
@@ -99,15 +104,15 @@ test('overwriting a middle beam slot with a chord keeps the beam on its rhythmic
     ['C', 'E'].map((id) => xml.getElementById(id)!.getElementsByTagName('beam')[0]!.getAttribute('color')),
     ['#665544', '#665544']
   );
-  assert.deepEqual(
-    inspectScoreDocument(document)
-      .notes.filter((n) => n.pitch && n.staff === 2)
-      .map((n) => [n.id, n.at, xml.getElementById(n.id)!.getElementsByTagName('beam').length]),
-    [
-      ['G', '0', 0],
-      ['B', '1', 0],
-    ]
-  );
+  const lower = inspectScoreDocument(document).notes.filter(n => n.pitch && n.staff === 2);
+  assert.deepEqual(new Map(lower.map(n => {
+    const beam = child(xml.getElementById(n.id)!, 'beam')!;
+    return [n.id, [n.at, beam.textContent, beam.getAttribute('color')]];
+  })), new Map([
+    ['G', ['0', 'begin', '#665544']],
+    ['A', ['1/2', 'continue', '#665544']],
+    ['B', ['1', 'end', '#665544']],
+  ]));
 });
 
 test('entry overwrites one named voice, retaining held chord members, attack metadata and other voices in one undo step', async () => {
@@ -338,6 +343,59 @@ test('equivalent occurrence writes share one source edit while conflicting range
     );
 });
 
+test('overwrite in a shared bar gap preserves the later tremolo and keeps occurrence claims on shared beats', async () => {
+  const first = held('first', 'F').replace('<duration>4','<duration>2').replace('whole','half');
+  const quarter = (id: string, step: string) => held(id,step).replace('<duration>4','<duration>1').replace('whole','quarter');
+  const leaf = score(first, quarter('later','D') + quarter('end','E'));
+  leaf.xml = leaf.xml.replace('<beats>4','<beats>2')
+    .replace('</part-list>', '<score-part id="Q"><part-name>Q</part-name></score-part></part-list>')
+    .replace('</score-partwise>', '<part id="Q"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>' +
+      held('q1','B') + '</measure><measure number="2">' + held('q2','B') + '</measure></part></score-partwise>');
+  const editor = await createScoreEditor(leaf);
+  const marked = await editor.apply([{ type: 'insert-annotation', annotation: {
+    kind: 'paired-tremolo', startNoteId: 'later', endNoteId: 'end', strokes: 3,
+  } }], 0);
+  const entry = { ...insert(position, { kind: 'rest' }), duration: { value: 'half' as const, dots: 0 } };
+  const result = await editor.apply([entry], 1);
+  for (const id of ['later','end']) assert.equal(parseMusicXml(result.document.xml).getElementById(id)!.toString(),
+    parseMusicXml(marked.document.xml).getElementById(id)!.toString());
+  assert.equal(inspectScoreDocument(result.document).annotations.find(mark => mark.kind === 'paired-tremolo')!.id, marked.annotationSelection);
+  const project = appendScoreSource(leaf,leaf);
+  project.occurrences[1]!.sourceId = project.occurrences[0]!.sourceId;
+  const owner = await createScoreOwnerEditor(project), before = owner.snapshot(), notes = inspectScoreDocument(owner.documentView()).notes;
+  const firstPart = notes.find(n => n.midiPitch === 65)!.partId, later = notes.filter(n => n.midiPitch === 62).at(-1)!;
+  const pitch: ScoreEdit = { type:'set-pitch', noteId:later.id, pitch:{step:'A',octave:4} };
+  const write = (offset: string) => ({ ...entry, position: { ...position, partId:firstPart, offset } });
+  const next = await owner.apply([write('1'),pitch],0);
+  assert.ok(next.document.version === 3);
+  assert.equal(inspectScoreDocument(next.document.sources[0]!.document).notes.find(n => n.id === 'later')!.midiPitch, 69);
+  assert.deepEqual(await owner.undo(1), { ...before, revision:2 });
+  const overlapping = { ...entry, position: { ...position, partId:firstPart, measureIndex:1, offset:'0' } };
+  await assert.rejects(owner.apply([overlapping,pitch],2), /same source item/);
+  assert.equal(owner.canUndo,false);
+});
+
+test('different staves accept simultaneous source edits through repeated occurrences', async () => {
+  const leaf = score(held('lower', 'C', '<staff>2</staff>'));
+  leaf.xml = leaf.xml.replace('</time>', '</time><staves>2</staves>');
+  const project = appendScoreSource(leaf, leaf);
+  project.occurrences[1]!.sourceId = project.occurrences[0]!.sourceId;
+  const editor = await createScoreOwnerEditor(project);
+  const [first, repeat] = inspectScoreDocument(editor.documentView()).notes;
+  const upper = insert({ ...position, partId: first!.partId });
+  const pitch: ScoreEdit = { type: 'set-pitch', noteId: repeat!.id, pitch: { step: 'D', octave: 4 } };
+  const lower = insert({ ...position, partId: repeat!.partId, staff: 2 }, { kind: 'rest' });
+  for (const [revision, other] of [pitch, lower].entries()) {
+    const result = await editor.apply([upper, other], revision * 2);
+    assert.ok(result.document.version === 3);
+    const notes = inspectScoreDocument(result.document.sources[0]!.document).notes;
+    assert.deepEqual(notes.filter(n => n.staff === 1 && n.pitch).map(n => [n.at, n.duration, n.midiPitch]), [['1', '1', 67]]);
+    assert.deepEqual(notes.filter(n => n.staff === 2 && n.pitch).map(n => [n.at, n.duration, n.midiPitch]), other === pitch
+      ? [['0', '4', 62]] : [['0', '1', 60], ['2', '2', 60]]);
+    assert.deepEqual(await editor.undo(result.document.revision), { ...project, revision: revision * 2 + 2 });
+  }
+});
+
 test('a surviving technical stop follows the release fragment; an overwritten grace, lyric and articulation leave with their attack', async () => {
   const original = score(
     held('a', 'C', '<notations><technical><hammer-on type="start">H</hammer-on></technical></notations>'),
@@ -470,14 +528,33 @@ test('an alias cannot change the pitch of a sustain overwritten in the same revi
   assert.deepEqual(editor.snapshot(), project);
 });
 
+test('two aliases cannot overwrite the same cross-staff sustain through overlapping windows', async () => {
+  const segment = (id: string, staff: number, type: string) => held(id)
+    .replace('<voice>', '<tie type="' + type + '"/><voice>').replace('</note>', '<staff>' + staff + '</staff></note>');
+  const leaf = score(segment('first', 1, 'start'), segment('last', 2, 'stop'));
+  leaf.xml = leaf.xml.replace('</time>', '</time><staves>2</staves>');
+  const project = appendScoreSource(leaf, leaf);
+  project.occurrences[1]!.sourceId = project.occurrences[0]!.sourceId;
+  const editor = await createScoreOwnerEditor(project);
+  const parts = inspectScoreDocument(editor.documentView()).parts;
+  const writes = parts.map((part, i) => ({
+    ...insert({ ...position, partId: part.id, offset: '3', staff: i + 1 }), duration: { value: 'half' as const, dots: 0 },
+  }));
+  assert.equal(writes.length, 2);
+  await assert.rejects(editor.apply(writes, 0), /same source item/);
+  assert.deepEqual(editor.snapshot(), project);
+  assert.equal(editor.canUndo, false);
+});
+
 test('overwriting one double-note tremolo endpoint restores its partner to its independent written duration', async () => {
   const leaf = score(
     held('a').replace('<duration>4', '<duration>1').replace('whole', 'quarter') +
       held('b', 'D').replace('<duration>4', '<duration>1').replace('whole', 'quarter') +
       '<forward><duration>2</duration></forward>'
   );
+  leaf.xml = leaf.xml.replace('</time>', '</time><staves>2</staves>');
   const editor = await createScoreEditor(leaf);
-  await editor.apply(
+  const marked = await editor.apply(
     [
       {
         type: 'insert-annotation',
@@ -486,7 +563,11 @@ test('overwriting one double-note tremolo endpoint restores its partner to its i
     ],
     0
   );
-  const result = await editor.apply([insert({ ...position, offset: '0' })], 1),
+  const lower = await editor.apply([insert({ ...position, offset: '0', staff: 2 })], 1);
+  const before = parseMusicXml(marked.document.xml), after = parseMusicXml(lower.document.xml);
+  for (const id of ['a', 'b']) assert.equal(after.getElementById(id)!.toString(), before.getElementById(id)!.toString());
+  assert.equal(inspectScoreDocument(lower.document).annotations.find(a => a.kind === 'paired-tremolo')!.id, marked.annotationSelection);
+  const result = await editor.apply([insert({ ...position, offset: '0' })], 2),
     xml = parseMusicXml(result.document.xml);
   assert.equal(xml.getElementsByTagName('tremolo').length, 0);
   assert.equal(xml.getElementById('b')!.getElementsByTagName('type')[0]!.textContent, 'quarter');
@@ -541,18 +622,181 @@ test('a single voice crossing staves keeps its surviving staff identities while 
   const editor = await createScoreEditor(original),
     r = await editor.apply([insert({ ...position, offset: '3', staff: 2 })], 0);
   const view = inspectScoreDocument(r.document);
-  assert.deepEqual(
-    view.notes.map((n) => [n.midiPitch, n.at, n.duration, n.staff]),
-    [
-      [60, '0', '3', 1],
-      [67, '3', '1', 2],
-      [60, '4', '4', 2],
-    ]
+  assert.deepEqual(new Map(view.notes.filter(n => n.pitch).map(n => [n.id, [n.midiPitch, n.at, n.duration, n.staff]])), new Map([
+    ['a', [60, '0', '4', 1]],
+    [r.selection[0]!, [67, '3', '1', 2]],
+    ['b', [60, '4', '4', 2]],
+  ]));
+  const tie = view.annotations.find(a => a.kind === 'tie');
+  assert.ok(tie?.kind === 'tie');
+  assert.deepEqual(tie.endpoints.map(endpoint => endpoint.noteId), ['a', 'b']);
+});
+
+test('changing a cross-staff tuplet chord carrier leaves its mixed editorial layer on the surviving attack', async () => {
+  const slot = (id: string, pitch: string, staff: number, marks = '', chord = false) =>
+    `<note id="${id}">${chord ? '<chord/>' : ''}<pitch><step>${pitch}</step><octave>4</octave></pitch><duration>4</duration><voice>upper</voice><type>half</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification><staff>${staff}</staff>${marks}</note>`;
+  const mixed = '<notations id="editorial" print-object="no" x:edition="one"><footnote xml:lang="fr">texte</footnote><level reference="yes">A</level>' +
+    '<tuplet type="start" id="bracket" bracket="yes"/><articulations><accent id="accent"/></articulations><x:engraving/></notations>';
+  const original = score('<attributes><divisions>3</divisions><staves>2</staves></attributes>' +
+    slot('upper','C',1,mixed) + slot('lower','E',2,'',true) + slot('middle','F',1) +
+    slot('end','G',1,'<notations><tuplet type="stop"/></notations>'));
+  const editor = await createScoreEditor(original);
+  const result = await editor.apply([insert({ ...position, offset: '2/3' }, { kind: 'rest' })], 0);
+  const index = indexMusicXml(parseMusicXml(result.document.xml));
+  const upper = index.notes.get('upper')!, lower = index.notes.get('lower')!;
+  assert.deepEqual([upper.view.duration, upper.view.chord, upper.view.articulations, lower.view.duration, lower.view.chord],
+    ['2/3', true, ['accent'], '4/3', false]);
+  const sourceLayer = child(upper.element, 'notations')!, targetLayer = child(lower.element, 'notations')!;
+  assert.equal(sourceLayer.getAttribute('id'), 'editorial');
+  assert.equal(sourceLayer.getAttributeNS('urn:test','edition'), 'one');
+  assert.equal(sourceLayer.getAttribute('print-object'), 'no');
+  assert.equal(child(sourceLayer,'footnote')!.textContent, 'texte');
+  assert.equal(child(sourceLayer,'level')!.getAttribute('reference'), 'yes');
+  assert.equal(sourceLayer.getElementsByTagNameNS('urn:test','engraving').length, 1);
+  assert.equal(sourceLayer.getElementsByTagName('accent')[0]!.getAttribute('id'), 'accent');
+  assert.equal(targetLayer.getAttribute('print-object'), 'no');
+  assert.equal(child(targetLayer,'tuplet')!.getAttribute('id'), 'bracket');
+  const edited = await editor.apply([{ type:'edit-tuplet', tupletId:'bracket', change:{kind:'bracket',visible:false} }], 1);
+  assert.equal(parseMusicXml(edited.document.xml).getElementById('bracket')!.getAttribute('bracket'), 'no');
+  assert.deepEqual(await editor.undo(2), { ...result.document, revision:3 });
+});
+
+test('insertion window cleanup clips the targeted segment once while its cross-staff tail keeps its original onset', () => {
+  const original = score(
+    held('upper').replace('<voice>', '<tie type="start"/><voice>').replace('</note>', '<staff>1</staff></note>'),
+    held('lower').replace('<voice>', '<tie type="stop"/><voice>').replace('</note>', '<staff>2</staff></note>')
   );
-  assert.equal(
-    view.annotations.some((a) => a.kind === 'tie' || a.kind === 'endpoint'),
-    false
-  );
+  const xml = parseMusicXml(original.xml.replace('</time>', '</time><staves>2</staves>'));
+  createSourceScoreTransaction([], new Map()).apply(xml, {
+    ...insert({ ...position, offset: '3' }, { kind: 'rest' }),
+    duration: { value: 'half', dots: 0 }, insertion: { scope: 'voice' },
+  });
+  const pitched = [...indexMusicXml(xml).notes.values()].filter(n => n.view.pitch);
+  assert.deepEqual(new Map(pitched.map(({ view }) => [view.id, [view.staff, view.at, view.duration]])), new Map([
+    ['upper', [1, '0', '3']], ['lower', [2, '4', '4']],
+  ]));
+  for (const note of pitched) assert.deepEqual(childElements(note.element, 'tie'), []);
+});
+
+test('newly written unison ties remain independently editable alongside a sound-only tie on the other staff', async () => {
+  const segment = (id: string, type: string) => held(id)
+    .replace('<voice>', '<tie type="' + type + '"/><voice>').replace('</note>', '<staff>2</staff></note>');
+  const original = score(segment('a', 'start'), segment('b', 'stop'));
+  original.xml = original.xml.replace('</time>', '</time><staves>2</staves>');
+  const editor = await createScoreEditor(original);
+  const chord: Entry['content'] = { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }] };
+  const result = await editor.apply([{
+    ...insert({ ...position, offset: '3' }, chord), duration: { value: 'half', dots: 0 },
+  }], 0);
+  const written = parseMusicXml(result.document.xml);
+  for (const id of ['a', 'b']) assert.equal(written.getElementById(id)!.getElementsByTagName('tied').length, 0);
+  assert.equal(result.selection.length, 2);
+  const changed = await editor.apply([{ type: 'set-pitch', noteId: result.selection[1]!, pitch: { step: 'D', octave: 4 } }], 1);
+  assert.deepEqual(new Map(inspectScoreDocument(changed.document).notes.filter(n => n.pitch).map(n => [n.id, n.midiPitch])),
+    new Map([['a', 60], ['b', 60], ...result.selection.map(id => [id, 62] as const)]));
+  assert.deepEqual(await editor.undo(2), { ...result.document, revision: 3 });
+});
+
+test('overwritten unison chord members have separately editable tied tails on the same staff', async () => {
+  const editor = await createScoreEditor(score(held('first') + held('second', 'C', '', true)));
+  const entry = insert({ ...position, offset: '0' }, { kind: 'rest' });
+  const result = await editor.apply([entry], 0);
+  const notes = inspectScoreDocument(result.document).notes.filter(n => n.pitch);
+  const target = notes.find(n => n.at === '2' && n.chord)!;
+  const changed = await editor.apply([{ type: 'set-pitch', noteId: target.id, pitch: { step: 'D', octave: 4 } }], 1);
+  const pitches = inspectScoreDocument(changed.document).notes.filter(n => n.pitch);
+  assert.deepEqual(pitches.map(n => [n.at, n.duration, n.midiPitch]).sort(), [
+    ['1', '1', 60], ['1', '1', 62], ['2', '2', 60], ['2', '2', 62],
+  ]);
+  assert.deepEqual(await editor.undo(2), { ...result.document, revision: 3 });
+});
+
+test('a divisi unison uses the last available tie number and rolls back an exhausted boundary', async () => {
+  for (const count of [15, 16]) {
+    const staffNotes = (edge: 'start' | 'stop') => Array.from({ length: count }, (_, i) => {
+      const number = i + 1, staff = i + 2;
+      return held(edge + staff).replace('<voice>', '<tie type="' + edge + '"/><voice>')
+        .replace('</note>', '<staff>' + staff + '</staff><notations><tied type="' + edge + '" number="' + number + '"/></notations></note>');
+    }).join('<backup><duration>4</duration></backup>');
+    const original = score(staffNotes('start'), staffNotes('stop'));
+    original.xml = original.xml.replace('</time>', '</time><staves>' + (count + 1) + '</staves>');
+    const editor = await createScoreEditor(original);
+    const entry = { ...insert({ ...position, offset: '3' }, {
+      kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }],
+    }), duration: { value: 'half' as const, dots: 0 } };
+    if (count === 16) {
+      await assert.rejects(editor.apply([entry], 0), /All tie numbers are occupied/);
+      assert.deepEqual(editor.snapshot(), original);
+      assert.equal(editor.canUndo, false);
+    } else {
+      const result = await editor.apply([entry], 0), xml = parseMusicXml(result.document.xml);
+      for (const id of result.selection) assert.equal(xml.getElementById(id)!.getElementsByTagName('tied')[0]!.getAttribute('number'), '16');
+      for (let number = 1; number <= count; number++) for (const edge of ['start', 'stop']) {
+        const mark = xml.getElementById(edge + (number + 1))!.getElementsByTagName('tied')[0]!;
+        assert.equal(mark.getAttribute('number'), String(number));
+      }
+      assert.deepEqual(await editor.undo(1), { ...original, revision: 2 });
+    }
+  }
+});
+
+test('disjoint and adjoining overwrite intervals split one written segment into independent performances', () => {
+  const xml = parseMusicXml(score(held('c'), held('d', 'D')).xml);
+  const index = indexMusicXml(xml);
+  const cut = (start: string, end: string) => ({ ...position, start: new Fraction(start), end: new Fraction(end) });
+  const cuts = [cut('5/2','3'), cut('1','3/2'), cut('2','5/2'), cut('2','9/4')];
+  const { effects, plans, rewritten } = overwriteIntervals(index, cuts, undefined, (note, at, end, keepAttack) => [{
+    element: keepAttack ? note.element : continuation(note.element), measure: index.measures[0]!,
+    at, duration: end.sub(at), group: note.chordLeaderId, staff: note.view.staff, voice: note.view.voice, leader: true,
+  }]);
+  assert.deepEqual(rewritten.map(n => n.view.id), ['c']);
+  assert.deepEqual(effects.map(effect => {
+    assert.ok(effect.source.kind === 'fragment');
+    const written = plans.find(plan => plan.element.getAttribute('id') === effect.segmentIds[0])!;
+    assert.equal(written.at.toFraction(), effect.after.start);
+    assert.equal(written.at.add(written.duration).toFraction(), effect.after.end);
+    return [effect.after.start, effect.after.end, effect.source.edge, effect.source.retain];
+  }), [
+    ['0', '1', 'attack', true],
+    ['3/2', '2', 'interior', false],
+    ['3', '4', 'release', false],
+  ]);
+});
+
+test('Clip entry on alternating staves rearticulates the untouched middle segment on its written beats', async () => {
+  const record = { pitch: 60, startTime: 0.0625, duration: 7.875, velocity: 91, releaseVelocity: 44, probability: 0.75, muted: true };
+  const { document } = await importClipScore([record], { title: 'Piano', meter: { beats: 2, beatType: 4 }, grid: '1/16' });
+  const oldNotes = inspectScoreDocument(document).notes.filter(n => n.pitch);
+  const xml = parseMusicXml(document.xml);
+  const staves = xml.createElement('staves');
+  staves.textContent = '2';
+  child(xml.getElementsByTagName('measure')[0]!, 'attributes')!.appendChild(staves);
+  for (const n of oldNotes.filter(n => n.measureIndex % 2 === 1)) {
+    const note = xml.getElementById(n.id)!;
+    const staff = child(note, 'staff') ?? xml.createElement('staff');
+    note.insertBefore(staff, child(note, 'notations') ?? null);
+    staff.textContent = '2';
+    note.setAttribute('color', '#345678');
+  }
+  const editor = await createScoreEditor({ ...document, xml: serializeMusicXml(xml) });
+  const before = editor.snapshot(), root = oldNotes[0]!;
+  const result = await editor.apply([{
+    ...insert({ ...position, partId: root.partId, voice: root.voice }, { kind: 'rest' }),
+    duration: { value: 'whole', dots: 0 },
+  }], 0);
+  const backing = clipBacking(result.document), printed = parseMusicXml(result.document.xml);
+  const played = [...backing.sources].sort((a,b) => a.startTime - b.startTime);
+  assert.deepEqual(played.map(({ id, ...source }) => source), [
+    { ...record, duration: 0.9375 }, { ...record, startTime: 2, duration: 2 }, { ...record, startTime: 5, duration: 2.9375 },
+  ]);
+  assert.equal(played[0]!.id, clipBacking(before).sources[0]!.id);
+  assert.equal(new Set(played.map(source => source.id)).size, 3);
+  for (const [index, segment] of [[1, oldNotes[1]!], [2, oldNotes[3]!]] as const) {
+    const binding = backing.bindings.find(b => b.noteId === segment.id)!;
+    assert.deepEqual(binding.sourceIds, [played[index]!.id]);
+    assert.equal(printed.getElementById(segment.id)!.getAttribute('color'), '#345678');
+  }
+  assert.deepEqual(await editor.undo(1), { ...before, revision: 2 });
 });
 
 test('retained tails are respelled for their onset transposition and still export the original sounding pitch', async () => {

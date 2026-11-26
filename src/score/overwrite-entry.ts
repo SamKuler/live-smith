@@ -1,14 +1,18 @@
 import type { Document, Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
+import { randomUUID } from 'node:crypto';
+import { measureKey, measureTimeline } from './measure-timeline.js';
+import { materializePartTime } from './measure-structure.js';
+import { durationBeats, rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import type { PlannedNote, SustainEffect } from './rhythm-edit.js';
 import { deleteSpan } from './annotation-spans.js';
 import type { SpanAnnotation } from './annotation-types.js';
 import { entryRhythm } from './rhythm-tuplets.js';
-import type { ScorePosition, WrittenDuration } from './types.js';
+import type { ScoreEventLane, ScorePosition, WrittenDuration } from './types.js';
 import { removeGrace } from './note-symbols.js';
 import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd } from './score-xml-structure.js';
-import { assertCompleteSourceTies, tiedNotes } from './ties.js';
+import { assertCompleteSourceTies, indexScoreTies, requireTiedNotes } from './ties.js';
 import { SCORE_ARTICULATIONS, ScoreError } from './types.js';
 import { child, childElements } from './xml.js';
 
@@ -26,121 +30,177 @@ function moveTie(mark: Element, target: Element) {
   else (child(target, 'notations') ?? appendOrderedNoteChild(target, 'notations')).appendChild(mark);
 }
 
-/** A double-note tremolo uses time-modification for its paired note values. Calculate input on the underlying rhythm. */
-export function overwriteRhythm(
-  index: ReturnType<typeof indexMusicXml>,
+/** Resolve a written entry on the shared clock, including sustained continuations across implicit gaps. */
+export function inspectEntryWindow(
+  original: ReturnType<typeof indexMusicXml>,
   position: ScorePosition,
-  start: Fraction,
-  duration: WrittenDuration
+  duration: WrittenDuration,
+  overwrite: boolean
 ) {
-  const paired = index.annotations.annotations
-    .map((entry) => entry.view)
-    .filter(
-      (a): a is SpanAnnotation =>
-        a.kind === 'paired-tremolo' && a.position.partId === position.partId && a.position.voice === position.voice
-    );
+  const clock = measureTimeline(original);
+  const measure = clock.measureMap.get(measureKey(position.partId, position.measureIndex))!;
+  const start = clock.start(measure).add(rational(position.offset)), through = start.add(durationBeats(duration));
+  const sourceIds = new Map<string, string>();
+  let index = original;
+  const needsGap = original.measures.some(m => {
+    if (m.partId !== position.partId) return false;
+    const end = clock.start(m).add(m.span);
+    return end.compare(through) <= 0 && end.compare(clock.rightBoundary(m)) < 0;
+  });
+  if (needsGap) {
+    const scratch = measure.element.ownerDocument!.cloneNode(true) as Document;
+    for (const segment of materializePartTime(() => `ls-note-${randomUUID()}`, scratch, position.partId, through))
+      sourceIds.set(segment.noteId, segment.originalId);
+    index = indexMusicXml(scratch);
+  }
+
+  const aligned = index === original ? clock : measureTimeline(index);
+  const sharedStart = (note: IndexedScoreNote) => aligned.at(
+    aligned.measureMap.get(measureKey(note.view.partId, note.view.measureIndex))!, new Fraction(note.view.at));
+  const lane = (note: IndexedScoreNote) => note.view.partId === position.partId &&
+    note.view.staff === position.staff && note.view.voice === position.voice && !note.view.grace;
+  const paired = overwrite ? index.annotations.annotations.map(entry => entry.view).filter(
+    (a): a is SpanAnnotation => a.kind === 'paired-tremolo' && a.position.partId === position.partId && a.position.voice === position.voice
+  ) : [];
+  const hits = (pair: SpanAnnotation, before: (at: Fraction) => boolean) => pair.endpoints.some(endpoint => {
+    const note = index.notes.get(endpoint.noteId!)!;
+    const at = sharedStart(note);
+    return lane(note) && before(at) && at.add(note.view.duration).compare(start) > 0;
+  });
+  const atStart = paired.filter(pair => hits(pair, at => at.compare(start) <= 0));
   let timing = index;
-  const atStart = paired.filter((pair) =>
-    pair.endpoints.some((endpoint) => {
-      const note = index.notes.get(endpoint.noteId!)!;
-      return new Fraction(note.view.at).compare(start) <= 0 && endOf(note).compare(start) > 0;
-    })
-  );
   if (atStart.length) {
     const scratch = index.measures[0]!.element.ownerDocument!.cloneNode(true) as Document;
     for (const pair of atStart) deleteSpan(scratch, pair);
     timing = indexMusicXml(scratch);
   }
-  const { end } = entryRhythm([...timing.notes.values()], position.partId, position.voice, start, duration,position.staff);
-  const tremolos = paired.filter((pair) =>
-    pair.endpoints.some((endpoint) => {
-      const note = index.notes.get(endpoint.noteId!)!;
-      return new Fraction(note.view.at).compare(end) < 0 && endOf(note).compare(start) > 0;
-    })
-  );
-  return { end, tremolos };
+  const { end } = entryRhythm([...timing.notes.values()], position.partId, position.voice, start, duration, position.staff);
+  const tremolos = paired.filter(pair => hits(pair, at => at.compare(end) < 0));
+  const noteIds: string[] = [];
+  for (const note of index.notes.values()) {
+    if (!lane(note)) continue;
+    const at = sharedStart(note);
+    if (at.compare(end) < 0 && at.add(note.view.duration).compare(start) > 0)
+      noteIds.push(sourceIds.get(note.view.id) ?? note.view.id);
+  }
+  return { start, end, tremolos, noteIds };
 }
 
-/** A cut preserves both exterior ties and performances, with an independent attack after the gap. */
-export function overwriteVoice(
+interface Span { start: Fraction; end: Fraction }
+export type OverwriteInterval = ScoreEventLane & Span;
+
+function survivingSpans(original: Span, cuts: readonly Span[]): Span[] {
+  const kept: Span[] = [];
+  let cursor = original.start;
+  for (const cut of cuts) {
+    if (cut.start.compare(original.end) >= 0) break;
+    if (cut.end.compare(cursor) <= 0) continue;
+    if (cut.start.compare(cursor) > 0) kept.push({ start: cursor, end: cut.start });
+    cursor = cut.end;
+    if (cursor.compare(original.end) >= 0) break;
+  }
+  if (cursor.compare(original.end) < 0) kept.push({ start: cursor, end: original.end });
+  return kept;
+}
+
+/** Remove the original tie across a boundary whose two written segments are now separated. */
+function discardTies(note: IndexedScoreNote, type: 'start' | 'stop') {
+  for (const mark of tieMarks(note.element, type)) {
+    checkDiscardedContent(mark);
+    mark.parentNode!.removeChild(mark);
+  }
+}
+
+export function overwriteIntervals(
   index: ReturnType<typeof indexMusicXml>,
-  cut: { start: Fraction; end: Fraction },
-  intersecting: ReadonlySet<string>,
+  cuts: readonly OverwriteInterval[],
   peersFor: ((id: string) => readonly string[] | undefined) | undefined,
   render: RenderFragment
 ) {
-  const seen = new Set<string>(),
-    effects: SustainEffect[] = [],
-    plans: PlannedNote[] = [];
-  const retired: Element[] = [];
-  for (const id of intersecting) {
-    if (seen.has(id)) continue;
-    const note = index.notes.get(id)!;
-    const peers = (
-      note.view.kind === 'rest'
-        ? [note]
-        : (peersFor?.(id)?.map((peer) => index.notes.get(peer)!) ?? tiedNotes(note, [...index.notes.values()]))
-    ).sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
+  const laneKey = ({ partId, staff, voice }: ScoreEventLane) => JSON.stringify([partId, staff, voice]);
+  const lanes = new Map<string, Span[]>();
+  for (const cut of cuts) {
+    const key = laneKey(cut), lane = lanes.get(key) ?? [];
+    lane.push(cut);
+    lanes.set(key, lane);
+  }
+  for (const lane of lanes.values()) lane.sort((a, b) => a.start.compare(b.start));
+
+  const clipped = new Map<IndexedScoreNote, Span[]>();
+  for (const note of index.notes.values()) {
+    const lane = lanes.get(laneKey(note.view));
+    if (!lane || note.view.grace) continue;
+    const original = { start: new Fraction(note.view.at), end: endOf(note) };
+    const kept = survivingSpans(original, lane);
+    if (kept.length !== 1 || !kept[0]!.start.equals(original.start) || !kept[0]!.end.equals(original.end))
+      clipped.set(note, kept);
+  }
+
+  const plans: PlannedNote[] = [], effects: SustainEffect[] = [], retired: Element[] = [];
+  const seen = new Set<IndexedScoreNote>();
+  let ties: ReturnType<typeof indexScoreTies> | undefined;
+  for (const note of clipped.keys()) {
+    if (seen.has(note)) continue;
+    const peers = note.view.kind === 'rest' ? [note] : peersFor?.(note.view.id)?.map(id => index.notes.get(id)!)
+      ?? [...requireTiedNotes(ties ??= indexScoreTies(index.notes.values()), note.view.id)];
+    peers.sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
     assertCompleteSourceTies(peers);
-    const left: string[] = [],
-      right: string[] = [];
-    for (const member of peers) {
-      seen.add(member.view.id);
-      const start = new Fraction(member.view.at),
-        end = endOf(member);
-      const sound = member.element;
-      if (end.compare(cut.start) <= 0 || start.compare(cut.end) >= 0) {
-        if (end.equals(cut.start) || start.equals(cut.end)) {
-          for (const mark of tieMarks(sound, end.equals(cut.start) ? 'start' : 'stop')) {
-            checkDiscardedContent(mark);
-            mark.parentNode!.removeChild(mark);
+    const members = peers.map(peer => {
+      seen.add(peer);
+      const original = { start: new Fraction(peer.view.at), end: endOf(peer) };
+      return { peer, original, kept: clipped.get(peer) ?? [original] };
+    });
+    for (let i = 1; i < members.length; i++) {
+      const left = members[i - 1]!, right = members[i]!;
+      if (left.kept.at(-1)?.end.equals(left.original.end) && right.kept[0]?.start.equals(right.original.start)) continue;
+      discardTies(left.peer, 'start');
+      discardTies(right.peer, 'stop');
+    }
+
+    const runs: (Span & { ids: string[] })[] = [];
+    for (const { peer, original, kept } of members) {
+      const sound = peer.element;
+      const pieces = kept.map(span => ({ ...span, ids: [peer.view.id] }));
+      if (clipped.has(peer)) {
+        const incoming = tieMarks(sound, 'stop'), outgoing = tieMarks(sound, 'start');
+        for (const mark of [...incoming, ...outgoing]) mark.parentNode!.removeChild(mark);
+        if (!kept.at(-1)?.end.equals(original.end)) sound.removeAttribute('release');
+        if (!kept[0]?.start.equals(original.start)) retired.push(sound);
+        // Move the original release to its surviving tail before rendering the head on the authored XML.
+        for (const piece of [...pieces].reverse()) {
+          const keepAttack = piece.start.equals(original.start);
+          const written = render(peer, piece.start, piece.end, keepAttack);
+          if (piece.end.equals(original.end)) {
+            const last = written.at(-1)!.element;
+            migrateEnd(sound, last);
+            for (const mark of outgoing) moveTie(mark, last);
           }
+          if (keepAttack) for (const mark of incoming) moveTie(mark, written[0]!.element);
+          plans.push(...written);
+          piece.ids = written.map(plan => plan.element.getAttribute('id')!);
         }
-        (end.compare(cut.start) <= 0 ? left : right).push(member.view.id);
-        continue;
       }
-      const keepsStart = start.compare(cut.start) < 0,
-        keepsEnd = end.compare(cut.end) > 0;
-      const incoming = tieMarks(sound, 'stop'),
-        outgoing = tieMarks(sound, 'start');
-      for (const mark of [...incoming, ...outgoing]) {
-        if (!(incoming.includes(mark) ? keepsStart : keepsEnd)) checkDiscardedContent(mark);
-        mark.parentNode!.removeChild(mark);
+      for (const piece of pieces) {
+        const run = runs.at(-1);
+        if (run?.end.equals(piece.start)) {
+          run.ids.push(...piece.ids);
+          run.end = piece.end;
+        } else runs.push(piece);
       }
-      // Move the original release before rendering the earlier fragment on the attack's XML element.
-      if (keepsEnd) {
-        const tail = render(member, cut.end, end, false);
-        const last = tail.at(-1)!.element;
-        migrateEnd(sound, last);
-        for (const mark of outgoing) moveTie(mark, last);
-        plans.push(...tail);
-        right.push(...tail.map((p) => p.element.getAttribute('id')!));
-      } else sound.removeAttribute('release');
-      if (keepsStart) {
-        const head = render(member, start, cut.start, true);
-        for (const mark of incoming) moveTie(mark, head[0]!.element);
-        plans.push(...head);
-        left.push(...head.map((p) => p.element.getAttribute('id')!));
-      } else retired.push(sound);
     }
     if (note.view.kind !== 'pitched') continue;
-    const start = new Fraction(peers[0]!.view.at),
-      end = endOf(peers.at(-1)!);
-    const segmentIds = peers.map((n) => n.view.id);
-    if (left.length)
+    const segmentIds = peers.map(peer => peer.view.id);
+    for (const [i, run] of runs.entries()) {
+      const edge = run.start.equals(members[0]!.original.start) ? 'attack'
+        : run.end.equals(members.at(-1)!.original.end) ? 'release' : 'interior';
       effects.push({
-        source: { kind: 'fragment', segmentIds, retain: true, edge: 'attack' },
-        segmentIds: left,
-        after: { start: start.toFraction(), end: cut.start.toFraction() },
+        source: { kind: 'fragment', segmentIds, retain: i === 0, edge },
+        segmentIds: run.ids,
+        after: { start: run.start.toFraction(), end: run.end.toFraction() },
       });
-    if (right.length)
-      effects.push({
-        source: { kind: 'fragment', segmentIds, retain: !left.length, edge: 'release' },
-        segmentIds: right,
-        after: { start: cut.end.toFraction(), end: end.toFraction() },
-      });
+    }
   }
-  return { effects, plans, retired };
+  return { effects, plans, retired, rewritten: [...clipped.keys()] };
 }
 
 /** Remove the indexed attack-owned marks before checking the remaining unassigned XML. */
