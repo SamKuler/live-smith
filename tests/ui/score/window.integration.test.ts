@@ -99,6 +99,21 @@ test('system-language instrumentation keeps row focus and saves the ordered part
   assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), [...names, names[0]]);
 });
 
+test('standalone tuning reads preserve the current score and selection', async t => {
+  const { h, doc, dom, field } = await renderedScoreWindow(t);
+  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(annotatedScore));
+  const note = () => doc.querySelector<SVGElement>('[data-note-id="melody"]');
+  await waitForScore(() => Boolean(note()));
+  note()!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  await waitForScore(() => note()?.getAttribute('aria-pressed') === 'true');
+  const score = [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Score'))!;
+  score.click(); doc.querySelector<HTMLButtonElement>('button:has([data-label="Tuning and capo…"])')!.click();
+  await waitForScore(() => field<HTMLInputElement>('tuning-string-1')?.value === 'E4');
+  assert.equal(field<HTMLInputElement>('tuning-capo').value, '0');
+  assert.equal(note()?.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(h.state.snapshot(), before);
+});
+
 test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
   const { h, dom, doc, button, field } = await renderedScoreWindow(t);
   const file = new dom.window.File([annotatedScore], 'Theme.musicxml', { type: 'application/vnd.recordare.musicxml+xml' });

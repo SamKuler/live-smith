@@ -1,15 +1,20 @@
 import type { Element, Node, ProcessingInstruction } from '@xmldom/xmldom';
 import { childElements, directText } from './xml.js';
 
+export function capoValue(element:Element):number | null {
+  const literal = directText(element).replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, '');
+  if (!/^[+-]?[0-9]+$/u.test(literal)) return null;
+  const value = Number(literal);
+  return Number.isSafeInteger(value) && value >= 0 ? value || 0 : null;
+}
+
 /** An absent capo inherits the prior value. An unreadable declaration makes it unknown. */
 export function readStaffCapo(details: Element): number | null | undefined {
   let capo: number | undefined;
   for (const element of childElements(details, 'capo')) {
-    const literal = directText(element).replace(/^[ \t\r\n]+|[ \t\r\n]+$/gu, '');
-    if (!/^[+-]?[0-9]+$/u.test(literal)) return null;
-    const value = Number(literal);
-    if (!Number.isSafeInteger(value) || value < 0 || capo !== undefined && value !== capo) return null;
-    capo = value === 0 ? 0 : value;
+    const value = capoValue(element);
+    if (value === null || capo !== undefined && value !== capo) return null;
+    capo = value;
   }
   return capo;
 }

@@ -36,6 +36,7 @@ import { generationJobCases } from "../../storage/support/audio-storage-test-hel
 import { connectPluginMcpServer } from "../../../src/plugins/mcp/client.js";
 import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/score-artifacts.js";
 import { scoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
+import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
 import { annotatedScore } from "../../score/support/musicxml.js";
 
 async function setup(t: import("node:test").TestContext) {
@@ -100,10 +101,21 @@ test("actual MCP service authors, inspects and revises immutable scores under it
   const inspected = await h.result("inspect_score_artifact", { artifactRef: first, section: "notes", limit: 1 });
   assert.equal(inspected.status, "completed", JSON.stringify(inspected));
   const page = inspected.result as { documentRevision: number; notes: { id: string }[] };
-  const revised = await h.result("save_score_artifact", { revisionOf: first, expectedRevision: page.documentRevision,
-    edits: [{ type: "set-pitch", noteId: page.notes[0]!.id, pitch: { step: "G", octave: 4 } }] });
+  const position = { partId: "P1", measureIndex: 1, offset: "0", staff: 1 };
+  const tuning = async (artifactRef: string) => {
+    const result = await h.result("inspect_score_artifact", { artifactRef, section: "staff-tuning", position });
+    assert.equal(result.status, "completed", JSON.stringify(result));
+    return (result.result as { tuning: ScoreStaffTuningInspection }).tuning;
+  };
+  const before = await tuning(first);
+  assert.equal(before.documentRevision, page.documentRevision);
+  const revised = await h.result("save_score_artifact", { revisionOf: first, expectedRevision: before.documentRevision,
+    edits: [{ type: "set-pitch", noteId: page.notes[0]!.id, pitch: { step: "G", octave: 4 } },
+      { type: "set-staff-tuning", position: before.source.position, capo: 2 }] });
   assert.equal(revised.status, "completed", JSON.stringify(revised));
   const second = (revised.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  assert.deepEqual((await tuning(second)).capo, { value: 2, declaredHere: true });
+  assert.deepEqual(await tuning(first), before);
   const artifact = (await readScoreArtifact(h.directory, h.grant.client.sessionId, second)).artifact;
   assert.deepEqual(artifact.source, { kind: "mcp", clientId: h.grant.client.id, clientName: h.grant.client.name });
   assert.deepEqual(artifact.version, { groupId: first, number: 2, derivedFromId: first });

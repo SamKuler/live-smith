@@ -144,7 +144,8 @@ export async function startScoreWindowBridge(options: {
             if (client.readyState === 1) client.send(serialized);
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
-            if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error), state: options.state.snapshot() }));
+            if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
+              ...(request.method === 'staff_tuning' ? {} : { state: options.state.snapshot() }) }));
           } finally { inFlight.delete(id); }
         })());
       });

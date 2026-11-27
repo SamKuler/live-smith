@@ -5,11 +5,13 @@ import type { ToolActor } from '../../agent/tool-actor.js';
 import type { ModelTool } from '../../model/provider.js';
 import type { Toolset } from '../../plugins/registry.js';
 import { throwIfAborted } from '../../runtime/host.js';
-import { SCORE_EDITS_SCHEMA } from '../../score/commands.js';
+import { SCORE_EDITS_SCHEMA, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
 import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
 import { exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
+import { inspectScoreStaffTuning } from '../../score/staff-tuning-inspect.js';
+import type { ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../../score/staff-tuning-types.js';
 import { SCORE_PITCH_VIEWS, ScoreError, type ScorePitchView } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
@@ -29,9 +31,13 @@ const saveSchema = {
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
-  allOf: [{ if: { required: ['layoutId'] }, then: { properties: { section: { const: 'xml' } }, not: { required: ['sourceId'] } } }],
-  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'xml'] },
-    pitchView: { enum: [...SCORE_PITCH_VIEWS] },
+  allOf: [
+    { if: { required: ['layoutId'] }, then: { properties: { section: { enum: ['xml', 'staff-tuning'] } }, not: { required: ['sourceId'] } } },
+    { if: { properties: { section: { const: 'staff-tuning' } } }, then: { required: ['position'], properties: { limit: { maximum: 256 } } },
+      else: { not: { required: ['position'] } } },
+  ],
+  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'staff-tuning', 'xml'] },
+    pitchView: { enum: [...SCORE_PITCH_VIEWS] }, position: SCORE_STAFF_TUNING_POSITION_SCHEMA,
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
 const saveValidator = new Validator(saveSchema), inspectValidator = new Validator(inspectSchema);
@@ -42,7 +48,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Parts, notes, annotations and directions use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation and direction pages can contain fewer items than the requested limit and also share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts include ordinary names, abbreviations and global display overrides. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Pass sourceId or layoutId for a specific view. To edit, use set-staff-tuning with the returned native source position and its sourceId when present. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }] satisfies ModelTool[];
 
@@ -84,7 +90,9 @@ export function createScoreArtifactToolset(input: {
           const content = inspectPage(artifact, document, args);
           current();
           const pitchView = 'pitchView' in content ? content.pitchView : undefined;
-          return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, args.sourceId, args.layoutId, pitchView, content.offset, content.limit]) };
+          const position = 'tuning' in content ? content.tuning?.position : undefined;
+          return { content: JSON.stringify(content), progressKey: JSON.stringify([artifact.id, artifact.sha256, args.section, args.sourceId, args.layoutId, pitchView, content.offset, content.limit,
+            ...(position ? [position.partId, position.measureIndex, position.offset, position.staff] : [])]) };
         }
         const revisionOf = input.revisionOf ?? args.revisionOf as string | undefined;
         let document: ScoreOwnerDocument, label: string, revisionSource: ScoreArtifact | undefined;
@@ -134,6 +142,29 @@ function savedResult(artifact: ScoreArtifact, unchanged = false,projectTimingSel
 function invalid(error: unknown) {
   return { content: error instanceof ScoreError ? error.message : 'Provide valid score tool arguments.', failed: true, invalidArguments: true };
 }
+
+function boundedScoreItems<T>(values: readonly T[], offset: number, limit: number, artifactRef: string, scope: ScoreStaffTuningScope) {
+  const total = values.length;
+  if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
+  const omitted = (itemOffset: number) => ({ itemOffset, contentOmitted: true as const,
+    reason: 'This item exceeds the inspection page budget. Read its complete content through XML pages.',
+    read: { artifactRef, ...scope, section: 'xml', offset: 0, limit: 16384 } });
+  const entries: (T | ReturnType<typeof omitted>)[] = [];
+  let remaining = 16384 - 2;
+  for (const value of values.slice(offset, offset + limit)) {
+    let length = entries.length ? 1 : 0;
+    for (const _character of JSON.stringify(value)) { if (++length > remaining) break; }
+    if (length > remaining) {
+      if (!entries.length) entries.push(omitted(offset));
+      break;
+    }
+    entries.push(value);
+    remaining -= length;
+  }
+  const nextOffset = offset + entries.length;
+  return { entries, total, ...(nextOffset < total ? { nextOffset } : {}) };
+}
+
 function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: Record<string, unknown>) {
   const section = args.section as string, offset = args.offset as number ?? 0;
   const limit = args.limit as number ?? (section === 'xml' ? 8192 : section === 'summary' ? 1 : 64);
@@ -190,30 +221,23 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
   }
   if (limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
+  if (section === 'staff-tuning') {
+    const view = { ...(sourceId ? { sourceId } : {}), ...(layoutId ? { layoutId } : {}) };
+    const { strings, ...tuning } = inspectScoreStaffTuning(owner, args.position as ScoreStaffTuningPosition, { ...view, ...(pitchView ? { pitchView } : {}) });
+    const scope = { ...view, pitchView: tuning.pitchView };
+    const { entries, nextOffset } = boundedScoreItems(strings, offset, limit, artifact.id, scope);
+    return { ...scoreArtifactView(artifact), ...scope, section, offset, limit, total: tuning.lines, paginationUnit: 'items',
+      tuning: { ...tuning, strings: entries }, ...(nextOffset !== undefined ? { nextOffset } : {}) };
+  }
   const document = scoreOwnerView(owner, sourceId, pitchView);
   const scope = { pitchView: document.pitchView, ...(sourceId ? { sourceId } : {}) };
   const indexed = indexScoreView(document, true), index = indexed.view;
   if (section === 'annotations' || section === 'directions' || section === 'declarations' || section==='tuplets') {
     const values = section==='tuplets' ? [...markedTuplets(indexed.notes.values()).values()].map(group=>group.view) : index[section];
-    const total = values.length;
-    if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');
-    const entries: unknown[] = [];
-    let consumed = 0, remaining = 16384 - 2;
-    for (const value of values.slice(offset, offset + limit)) {
-      let length = entries.length ? 1 : 0;
-      for (const _character of JSON.stringify(value)) { if (++length > remaining) break; }
-      if (length > remaining && entries.length) break;
-      if (length > remaining) {
-        entries.push({ itemOffset: offset + consumed, contentOmitted: true,
-          reason: 'This item exceeds the inspection page budget. Read its complete content through XML pages.',
-          read: { artifactRef: artifact.id, ...scope, section: 'xml', offset: 0, limit: 16384 } });
-        consumed++; break;
-      }
-      entries.push(value); remaining -= length; consumed++;
-    }
+    const { entries, total, nextOffset } = boundedScoreItems<unknown>(values, offset, limit, artifact.id, scope);
     return { ...scoreArtifactView(artifact), ...scope, section, offset, limit, total, paginationUnit: 'items',
       timing: { unit: 'quarter-note-beats', encoding: 'fraction', at: 'score-start', offset: 'measure-start', measureIndex: 'zero-based' },
-      [section]: entries, ...(offset + consumed < total ? { nextOffset: offset + consumed } : {}) };
+      [section]: entries, ...(nextOffset !== undefined ? { nextOffset } : {}) };
   }
   const total = section === 'parts' ? index.parts.length : index.notes.length;
   if (offset > total) throw new ScoreError('invalid-edit', 'Score page is out of range.');

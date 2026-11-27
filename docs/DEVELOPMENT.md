@@ -194,12 +194,17 @@ await editor.saveVersion(state.workspace.document.revision);
 多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
 
 `editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式；用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView)` 提交基于该视图的编辑。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
+
+`editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })` 读取指定谱表拍位的调弦。`position` 包含 `partId`、零基 `measureIndex`、精确四分音符分数 `offset` 和一基 `staff`。结果包含实际 `documentRevision`、`pitchView`、原生 `source.position`、弦数、各弦的裸弦音名、有效空弦音高与 `declaredHere`，以及变调夹值。弦号从谱面最上方的 `1` 开始；未知值为 `null`。该读取保持组件当前视图和草稿内容。
+
+调弦写入使用 `set-staff-tuning`，字段为 `position`、可选 `strings: [{ string, pitch }]` 和可选 `capo`。`pitch` 沿用 `WrittenPitch`，表示加变调夹前的实际空弦音；两种音高视图使用相同值。省略字段保留现状，`null` 撤去本拍局部声明，`capo: 0` 明确关闭变调夹。写入叶谱或明确的工程 `sourceId`；工程显示坐标先由查询结果映射到原生位置。命令保留音符实音与 MIDI/Clip 来源，在同一事务内计算弦品。聊天及 MCP 使用 `inspect_score_artifact` 的 `staff-tuning` 分页读取同一信息，再通过 `save_score_artifact` 保存新版本。
+
 工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 
 `state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
 
 调用方在挂载前检查来源是否可用。返回 handle 提供 `ready`、`getState`、`onStateChange`、
-`getView`、`getSourceView`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
+`getView`、`getSourceView`、`getStaffTuning`、`edit`、`history`、`save`、`reload`、`saveVersion`、`export` 和幂等 `dispose`。
 编辑采用 `ScoreOwnerEdit[]` 与 `expectedRevision`，整批原子提交；`history` 接受 `undo` 或
 `redo`。状态中的文档提供可编辑的 MusicXML 视图，宿主持有完整演奏来源。
 `set-cue` 使用 `noteId` 与 `enabled` 修改完整逻辑持续音；多选作为同一批命令提交。`ScoreNote.cue` 从规范 XML 派生，播放投影保留独立控制事件，来源 backing 和原件保持完整。

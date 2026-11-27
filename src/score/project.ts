@@ -240,18 +240,18 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
 }
 
 /** Engrave the visible parts after the arrangement and print layout have established the target. */
-function projectOwnerLayout(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 2) {
+export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 2) {
   const project=owner.version===3?projectNotation(owner,'stable','native-pitch',undefined,version):undefined;
   const base=project?.view??scoreOwnerView(owner);
   const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline);
   const nativeFull=!project && layout.layout.id===FULL_SCORE_LAYOUT_ID;
   const requested=pitchView??(nativeFull?base.pitchView:undefined);
   const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested,version);
-  return {...layout,...visible};
+  return {project,view:{...layout,...visible}};
 }
 
 export function scoreLayoutView(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView) {
-  return projectOwnerLayout(owner,layoutId,pitchView);
+  return scoreLayoutContext(owner,layoutId,pitchView).view;
 }
 
 export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView {
@@ -281,7 +281,7 @@ function readPortableData(raw: string,pitchView:ScorePitchView) {
 export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string, pitchView?:ScorePitchView): string {
   const layout=namedScoreLayout(owner.layouts,layoutId), full=layout.id===FULL_SCORE_LAYOUT_ID;
   const restBaseline:RestStyleBaseline[]=[];
-  const view=projectOwnerLayout(owner,layout.id,pitchView,restBaseline);
+  const view=scoreLayoutContext(owner,layout.id,pitchView,restBaseline).view;
   const transformed=full && owner.version!==3 && view.pitchView!==nativePitchView(parseMusicXml(owner.xml,true).documentElement!);
   const performance = owner.version !== 3 && full && (owner.version === 2 || owner.midi || owner.clipSource) ? scorePerformanceView(owner) : undefined;
   if (owner.version!==3 && !owner.layouts?.length && !performance && !transformed) {
@@ -360,7 +360,7 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       const {owner, version} = readPortableData((notationFields[0] ?? performanceFields[0])!, pitchView);
       const source = snapshotScoreDocument(owner);
       if (notationFields.length ? source.version !== 1 || source.midi || source.clipSource : source.version !== 2) return visible;
-      const expected = projectOwnerLayout(source, undefined, pitchView, undefined, version);
+      const expected = scoreLayoutContext(source, undefined, pitchView, undefined, version).view;
       if (notationTree(standard).isEqualNode(notationTree(expected.xml))) return {...source, revision: 0};
     } catch { /* Keep external notation when its embedded source cannot reproduce it. */ }
     return visible;

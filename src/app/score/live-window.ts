@@ -109,12 +109,17 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     return available;
   }
   const notify = () => input.changed();
-  function stop() {
+  function revokeWork() {
+    const previousStatus = status;
+    const hadLinkOrReview = Boolean(grant || preview || setReview);
     setController?.abort(); setReview=undefined;
     choices.clear(); grant = undefined; queued.length = 0; preview = undefined; preparing?.abort();
     if (active && !active.started) active.controller.abort();
     if (status !== 'unconfirmed' && status !== 'conflict') status = 'offline';
-    notify();
+    return hadLinkOrReview || status !== previousStatus;
+  }
+  function stop() {
+    if (revokeWork()) notify();
   }
   function retireSet() {
     setRetired = true; stop(); projectBindings.clear(); binding = undefined; capturedDrafts.clear(); targets.clear(); targetPartId = undefined; status = 'conflict';
@@ -783,7 +788,12 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage('The source Clip could not be read. Try again or import the Clip again.');
       notify();
     },
-    async close() { closed = true; stop(); await active?.work.catch(() => {}); },
+    async close() {
+      const wasOpen = !closed;
+      closed = true;
+      if (revokeWork() || wasOpen) notify();
+      await active?.work.catch(() => {});
+    },
     reopen() { closed = false; },
   };
 }

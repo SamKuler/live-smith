@@ -6,7 +6,7 @@ import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { applyScoreEdit } from './operations.js';
 import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
-import { assertUnambiguousTie, indexScoreTies } from './ties.js';
+import { assertUnambiguousTie, indexScoreTies, scoreSustainKeys } from './ties.js';
 import { sourceSpans, type SourceSpan } from './source-spans.js';
 import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNote } from './types.js';
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
@@ -174,6 +174,10 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
   }
   return {
     rhythm,
+    sustainKeys(notes:ReturnType<typeof indexMusicXml>['notes']) {
+      const ids = new Map([...active].map((source,i)=>[source,String(i)]));
+      return scoreSustainKeys(notes,new Map([...bindings].map(([noteId,source])=>[noteId,ids.get(source)!])));
+    },
     ties<T>(document:Document, touched:readonly string[], mutate:()=>T):T {
       sustainIdentity=undefined;
       if (!bindings.size) return mutate();

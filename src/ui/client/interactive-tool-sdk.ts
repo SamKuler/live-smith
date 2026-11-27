@@ -87,12 +87,15 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     } catch (reason) { if (!disposed) handle.dispose(); throw reason; }
     finally { openingScores--; releaseScores(); }
   })();
-  async function command(method: string, params: Record<string, unknown>) {
+  async function callBound(method: string, params: Record<string, unknown>) {
     const requested = current;
     await ready;
     if (disposed) throw new Error('The score editor has been disposed.');
     const { editorId, draftId } = requested ?? current!;
-    const result = await call(method, { editorId, draftId, ...params }) as ToolScoreState;
+    return call(method, { ...params, editorId, draftId });
+  }
+  async function command(method: string, params: Record<string, unknown>) {
+    const result = await callBound(method, params) as ToolScoreState;
     if (method !== 'scoreSourceView') apply(result);
     return clone(result);
   }
@@ -106,6 +109,7 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     onStateChange(fn) { subscribers.add(fn); return () => { subscribers.delete(fn); }; },
     getView,
     getSourceView: (sourceId, expectedRevision) => getView(expectedRevision, { sourceId }),
+    getStaffTuning: (position, expectedRevision, scope) => callBound('scoreStaffTuning', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffTuning']>,
     edit: (edits, expectedRevision, sourceId, pitchView) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) }),
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },

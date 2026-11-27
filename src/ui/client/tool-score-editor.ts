@@ -4,6 +4,7 @@ import { createScoreCanvas } from './score/canvas.js';
 import { createScoreExportMenu, editorExportChoices, editorExportLabel, editorExportTarget, type EditorExportChoice } from './notation/export-menu.js';
 import type { ToolScoreEditor, ToolScoreMountOptions, ToolScoreSaveResult, ToolScoreState, ToolScoreUpdate } from '../../tools/score-contract.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
+import type { ScoreStaffTuningInspection } from '../../score/staff-tuning-types.js';
 import { waitForPromiseWithSignal } from '../../runtime/cancellation.js';
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -38,6 +39,10 @@ export function createToolScoreEditor(options: {
   const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
   fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
   function sourceParams() { return workspace?.sourceId ? { sourceId: workspace.sourceId } : {}; }
+  function staffTuningFor({ editorId, draftId }: ToolScoreState): ToolScoreEditor['getStaffTuning'] {
+    return async (position, expectedRevision, scope) =>
+      await options.call('scoreStaffTuning', { ...scope, editorId, draftId, expectedRevision, position }) as ScoreStaffTuningInspection;
+  }
   function translate() {
     for (const node of controls.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
     exportButton.textContent = t('Export score');
@@ -70,6 +75,7 @@ export function createToolScoreEditor(options: {
             }) as ToolScoreState;
             return result.workspace;
           },
+          inspectStaffTuning: staffTuningFor(state),
           async edit(edits, revision, pitchView) { const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}) }); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace),
             ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
           async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
@@ -144,6 +150,13 @@ export function createToolScoreEditor(options: {
     onStateChange(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
     getView,
     getSourceView(sourceId, expectedRevision) { return getView(expectedRevision, { sourceId }); },
+    async getStaffTuning(position, expectedRevision, scope) {
+      const requested = state;
+      await ready;
+      if (disposed) throw new Error('The score editor has been disposed.');
+      if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
+      return staffTuningFor(requested ?? state!)(position, expectedRevision, scope);
+    },
     async edit(edits, expectedRevision, sourceId, pitchView) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) });
       if (!disposed && workspace?.sourceId === sourceId && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...next.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),

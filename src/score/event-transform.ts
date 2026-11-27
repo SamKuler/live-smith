@@ -1,3 +1,4 @@
+import { assignStrings } from './string-assignment.js';
 import { contextViewInterval, mapViewPitch, nativePitchView, viewTransposition, fragmentViewInterval } from './layout-pitch-interval.js';
 import { fretForPitch } from './note-input-pitch.js';
 import Fraction from 'fraction.js';
@@ -91,33 +92,9 @@ export function assignTransformTabs(plans: PlannedNote[], notes: IndexedScoreNot
   const intersects = (left: PlannedNote, right: PlannedNote) => left.measure.partId === right.measure.partId && left.staff === right.staff && left.at.compare(right.at.add(right.duration)) < 0 && left.at.add(left.duration).compare(right.at) > 0;
   for (const assignment of assignments) assignment.candidates = assignment.candidates.filter(string => assignment.relevant.every(plan => !intervals.some(other => other.partId === plan.measure.partId && other.staff === plan.staff && other.string === string && plan.at.compare(other.end) < 0 && plan.at.add(plan.duration).compare(other.start) > 0)));
   const neighbors = assignments.map(a => assignments.flatMap((b, i) => a !== b && a.candidates.some(s => b.candidates.includes(s)) && a.relevant.some(left => b.relevant.some(right => intersects(left, right))) ? [i] : []));
-  const chosen = new Map<number, number>(), visited = new Set<number>();
-  for (let root = 0; root < assignments.length; root++) {
-    if (visited.has(root)) continue;
-    const component = [root]; visited.add(root);
-    for (let i = 0; i < component.length; i++) for (const next of neighbors[component[i]!]!) if (!visited.has(next)) { visited.add(next); component.push(next); }
-    component.sort((a, b) => assignments[a]!.candidates.length - assignments[b]!.candidates.length || neighbors[b]!.length - neighbors[a]!.length);
-    const cursor = component.map(() => 0);
-    const available = (id: number, string: number) => neighbors[id]!.every(peer => chosen.get(peer) !== string);
-    let depth = 0;
-    while (depth < component.length) {
-      const id = component[depth]!, assignment = assignments[id]!;
-      let found = false;
-      while (cursor[depth]! < assignment.candidates.length) {
-        const string = assignment.candidates[cursor[depth]!]!; cursor[depth]!++;
-        if (!available(id, string)) continue;
-        chosen.set(id, string);
-        if (component.slice(depth + 1).every(next => assignments[next]!.candidates.some(option => available(next, option)))) { found = true; break; }
-        chosen.delete(id);
-      }
-      if (found) { depth++; if (depth < component.length) cursor[depth] = 0; }
-      else {
-        chosen.delete(id); cursor[depth] = 0; depth--;
-        if (depth < 0) transformError('These notes need a free playable string. Choose another staff, position or pitch interval.');
-        chosen.delete(component[depth]!);
-      }
-    }
-  }
+  const result = assignStrings(assignments.map(a => a.candidates), neighbors);
+  if ('blocked' in result) transformError('These notes need a free playable string. Choose another staff, position or pitch interval.');
+  const {chosen} = result;
   assignments.forEach((assignment, id) => assignment.relevant.forEach((plan, i) => {
     const string = chosen.get(id)!;
     setTab(plan.element, string, assignment.positions[i]![string - 1]!);

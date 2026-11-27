@@ -25,6 +25,7 @@ import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { installNotationDom } from './support/notation-dom.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
+import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 
 const waitForCondition = (condition: () => boolean) => wait(condition, 'Tool state did not update');
 
@@ -1512,6 +1513,36 @@ test('two authored score mounts inspect and edit a project source through the pu
   assert.deepEqual(inspectScoreDocument(b.getState().workspace.document).notes.map(n => n.midiPitch), [60, 65]);
   await assert.rejects(a.getSourceView(right!.id, 0));
   a.dispose(); b.dispose();
+});
+
+test('authored SDK and the embedded workspace read tuning without publishing component state', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { owner, sourceId } = fragmentTuningProject();
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'embedded-tuning', document: owner, projectKey: 'fixture' });
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
+  const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  const before = await handle.ready(); t.after(() => handle.dispose());
+  let notifications = 0;
+  handle.onStateChange(() => { notifications++; });
+  const position = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 }, revision = before.workspace.document.revision;
+  const read = await handle.getStaffTuning(position, revision, { sourceId });
+  assert.deepEqual(JSON.parse(JSON.stringify(read.source)), { sourceId, position });
+  assert.equal(read.capo.value, 5);
+  await assert.rejects(handle.getStaffTuning(position, revision + 1, { sourceId }));
+
+  const pane = scoreDoc(handle.element), noteId = inspectScoreDocument(before.workspace.document).notes[0]!.id;
+  await waitForCondition(() => Boolean(pane.querySelector(`[data-note-id="${noteId}"]`)));
+  const note = pane.querySelector<SVGElement>(`[data-note-id="${noteId}"]`)!;
+  note.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const score = [...pane.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Score'))!;
+  score.click(); pane.querySelector<HTMLButtonElement>('button:has([data-label="Tuning and capo…"])')!.click();
+  const capo = () => pane.querySelector<HTMLInputElement>('.score-tuning-properties [name="tuning-capo"]');
+  await waitForCondition(() => capo()?.value === '5');
+  assert.equal(capo()?.readOnly, true);
+  assert.equal(note.getAttribute('aria-pressed'), 'true');
+  assert.deepEqual(handle.getState(), before);
+  assert.equal(notifications, 0);
 });
 
 test('authored SDK pitch reads stay private and edits use the requested representation', async t => {

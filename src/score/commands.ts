@@ -31,10 +31,19 @@ export function parseScoreInsertion(value:unknown):import('./types.js').ScoreIns
 }
 const noteIds: Schema = { type:'array', minItems:1, maxItems:MAX_SCORE_EDIT_COMMANDS, uniqueItems:true, items:noteId };
 const declarationPosition = { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, staff: { type: ['integer', 'null'], minimum: 1 } } satisfies Record<string, Schema>;
+export const SCORE_STAFF_TUNING_POSITION_SCHEMA: Schema = {type:'object', additionalProperties:false,
+  required:['partId','measureIndex','offset','staff'], properties:{...declarationPosition,staff:string}};
+const staffTuningEdit: Schema = {
+  type:'object', additionalProperties:false, required:['type','position'], anyOf:[{required:['strings']},{required:['capo']}],
+  properties:{type:{const:'set-staff-tuning'},position:SCORE_STAFF_TUNING_POSITION_SCHEMA,
+    strings:{type:'array',minItems:1,description:'Each string number occurs once. A null pitch clears the local declaration.',items:{type:'object',additionalProperties:false,required:['string','pitch'],
+      properties:{string,pitch:{anyOf:[pitch,{type:'null'}]}}}},
+    capo:{type:['integer','null'],minimum:0,maximum:Number.MAX_SAFE_INTEGER}},
+};
 const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type:'integer',minimum:1,maximum:32};
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
-const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Record<string, Schema>> = {
+const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning'>, Record<string, Schema>> = {
   'set-layout': {layout:SCORE_LAYOUT_SCHEMA},
   'remove-layout': {layoutId:noteId},
   'set-project-meter': {eventId:noteId,at:rational,groups:meterGroups,symbol:{enum:['normal','common','cut']},pickup:{anyOf:[rational,{type:'null'}]},firstBarLength:{anyOf:[rational,{type:'null'}]}},
@@ -96,7 +105,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type']>, Re
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   description: 'Submit layout edits together in their own owner-level batch. Use a separate batch for musical notation or project arrangement.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, {
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
@@ -115,7 +124,11 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
   try { captured = cloneJsonValue(value); }
   catch { throw new ScoreError('invalid-edit', 'Choose a valid score edit.'); }
   if (!validator.validate(captured).valid) throw new ScoreError('invalid-edit', 'Choose a valid score edit.');
-  return captured as ScoreOwnerEdit[];
+  const commands = captured as ScoreOwnerEdit[];
+  for (const edit of commands) if (edit.type === 'set-staff-tuning' && edit.strings &&
+      new Set(edit.strings.map(value => value.string)).size !== edit.strings.length)
+    throw new ScoreError('invalid-edit','Choose each tuning string once.');
+  return commands;
 }
 
 export function parseScoreEdits(value: unknown): ScoreEdit[] {

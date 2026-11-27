@@ -176,20 +176,22 @@ export function createInteractiveScores(options: {
           try { await admit(scope, incarnation); } catch (error) { current(scope, incarnation); if (!owners.size) throw error; await session(); offline = true; }
           const result = await draftList(); current(scope, incarnation); return offline ? result.filter(item => owners.has(item.draftId)) : result;
         }
+        const staffTuning = method === 'scoreStaffTuning';
+        const readView = staffTuning || method === 'scoreSourceView';
         const keys = method === 'scoreState' || method === 'scoreDetach' ? ['editorId'] : method === 'scoreReload' ? ['editorId', 'draftId']
-          : ['editorId', 'draftId', 'expectedRevision', ...(method === 'scoreEdit' ? ['edits'] : method === 'scoreHistory' ? ['direction'] : [])];
-        const optional = method === 'scoreSourceView' ? ['sourceId', 'pitchView', 'layoutId']
+          : ['editorId', 'draftId', 'expectedRevision', ...(staffTuning ? ['position'] : method === 'scoreEdit' ? ['edits'] : method === 'scoreHistory' ? ['direction'] : [])];
+        const optional = readView ? ['sourceId', 'pitchView', 'layoutId']
           : method === 'scoreEdit' ? ['sourceId', 'pitchView'] : method === 'scoreHistory' ? ['sourceId'] : [];
         const p = record(params, keys, optional), owner = bound(scope, p.editorId, incarnation);
         const assertBound = () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); };
         if (method === 'scoreDetach') { bindings.delete(owner.id); return null; }
         try {
           await session(); current(scope, incarnation);
-          if (method === 'scoreSourceView') {
+          if (readView) {
             const { editorId: _editor, ...target } = p;
-            const snapshot = await owner.state.operate('source_view', target, assertBound);
+            const result = await owner.state.operate(staffTuning ? 'staff_tuning' : 'source_view', target, assertBound);
             assertBound();
-            return view(owner, snapshot);
+            return staffTuning ? result.staffTuning : view(owner, result);
           }
           if (method === 'scoreState') return view(owner, await owner.state.operate('state', {}));
           const operation = { scoreEdit: 'edit', scoreHistory: 'history', scoreSave: 'save', scoreReload: 'reload', scoreSaveVersion: 'publish' }[method];
@@ -199,7 +201,7 @@ export function createInteractiveScores(options: {
           const result: ScoreWindowCommandResult = await owner.state.operate(operation, input, assertBound);
           const update: ToolScoreUpdate = { ...view(owner, result), ...(result.edit ? { edit: result.edit } : {}) };
           return update;
-        } catch (reason) { throw new ToolScoreOperationError(reason, view(owner)); }
+        } catch (reason) { throw new ToolScoreOperationError(reason, staffTuning ? undefined : view(owner)); }
       })());
     },
     clipboardOperation(scope: ToolScoreScope, method: string, value: unknown): Promise<unknown> {

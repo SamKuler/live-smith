@@ -22,6 +22,17 @@ interface RoutedEdit {
   feedback?: LeafEditFeedback;
 }
 
+export function projectDeclarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(display: T, measures: ProjectNotation['measures'], local: (id: string, occurrence?: string, traversal?: number) => string): T {
+  const value=measures.originalPosition(display);
+  if (value.measureIndex === undefined || value.offset === undefined) return { ...value, partId: local(value.partId) };
+  const origin = measures.local(value.partId,value.measureIndex), offset = rational(value.offset);
+  const right = offset.compare(origin.span);
+  if (offset.compare(0) < 0 || right > 0 || right === 0 && !origin.includesMeasureEnd)
+    throw new ScoreError('invalid-edit','Choose a declaration position within the measure.');
+  return { ...value, partId: local(value.partId,origin.occurrence,origin.window?.traversal), measureIndex: origin.index,
+    offset: offset.add(origin.window?.offset ?? 0).toFraction() };
+}
+
 /** Translate a displayed position back to its source measure. A dragged crop anchor also has a source offset. */
 function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, traversal?: number) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
   const position = <T extends { partId: string }>(display: T): T => {
@@ -36,26 +47,16 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
     return { ...value, partId: local(value.partId, origin?.occurrence,origin?.window?.traversal), ...(origin ? { measureIndex: origin.index } : {}),
       ...(origin?.window && 'offset' in value ? { offset:origin.window.offset.add(value.offset as string).toFraction() } : {}) };
   };
-  function declarationPosition<T extends { partId: string; measureIndex?: number; offset?: string }>(display: T): T {
-    const value=measures.originalPosition(display);
-    if (value.measureIndex === undefined || value.offset === undefined) return { ...value, partId: local(value.partId) };
-    const origin = measures.local(value.partId,value.measureIndex), offset = rational(value.offset);
-    const right = offset.compare(origin.span);
-    if (offset.compare(0) < 0 || right > 0 || right === 0 && !origin.includesMeasureEnd)
-      throw new ScoreError('invalid-edit','Choose a declaration position within the measure.');
-    return { ...value, partId: local(value.partId,origin.occurrence,origin.window?.traversal), measureIndex: origin.index,
-      offset: offset.add(origin.window?.offset ?? 0).toFraction() };
-  }
   switch (edit.type) {
-    case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
+    case 'set-staff-tuning': case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
     case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-time-signature':
       if(edit.scope==='score')throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
-      return { ...declarationPosition(edit), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
-    case 'set-clef': case 'set-key-signature': return { ...declarationPosition(edit), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
+      return { ...projectDeclarationPosition(edit,measures,local), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
+    case 'set-clef': case 'set-key-signature': return { ...projectDeclarationPosition(edit,measures,local), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };
     case 'delete-declaration': return { ...edit, declarationId:local(edit.declarationId) };
-    case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:declarationPosition(edit.position) };
+    case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:projectDeclarationPosition(edit.position,measures,local) };
     case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'create-tuplet': case 'insert-event': return { ...edit, position: position(edit.position) };

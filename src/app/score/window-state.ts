@@ -1,5 +1,6 @@
 import { activeProjectClipTargets, projectTargetId } from '../../storage/score-live-project.js';
-import { parseScoreInsertion } from '../../score/commands.js';
+import { Validator } from '@cfworker/json-schema';
+import { parseScoreInsertion, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
 import { capturedOccurrencePlayback } from '../../score/occurrence-playback.js';
 import { createHash } from 'node:crypto';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
@@ -26,6 +27,7 @@ import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScorePasteTarget } from '../../score/types.js';
+import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
@@ -46,6 +48,7 @@ import type { NewScoreOptions, ScorePublicationInput, ScoreWindowCommandResult, 
 import { createWindowScoreDocument, parseNewScoreOptions } from './new-score.js';
 
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
+const staffTuningPositionValidator = new Validator(SCORE_STAFF_TUNING_POSITION_SCHEMA);
 function record(value: unknown, keys: string[], optional: string[] = []): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
   const allowed = [...keys, ...optional.filter(key => Object.hasOwn(value, key))];
@@ -308,19 +311,25 @@ export async function createScoreWindowState(options: {
     }
   }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
-      if (method === 'source_view') {
+      if (method === 'source_view' || method === 'staff_tuning') {
         return (async () => {
-          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision'], ['sourceId', 'pitchView', 'layoutId']);
-          const { sourceId, pitchView, layoutId } = input;
+          const tuning = method === 'staff_tuning';
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...(tuning ? ['position'] : [])], ['sourceId', 'pitchView', 'layoutId']);
+          const { sourceId, pitchView, layoutId, position } = input;
           if (Object.hasOwn(input, 'sourceId') && !isSafeStorageId(sourceId) ||
               Object.hasOwn(input, 'pitchView') && !isScorePitchView(pitchView) ||
               Object.hasOwn(input, 'layoutId') && !isSafeStorageId(layoutId) ||
-              sourceId !== undefined && layoutId !== undefined) throw invalid();
+              sourceId !== undefined && layoutId !== undefined ||
+              tuning && !staffTuningPositionValidator.validate(position).valid) throw invalid();
           await tail; await ensureOwner(); assertConnection?.();
           if (closing) throw new UiMessageError(uiMessage('This score window has closed. Reopen it to continue.'));
           selected(input);
           if (sourceId !== undefined && !editor.isProject) throw invalid();
-          return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
+          if (!tuning) return snapshot(sourceId as string | undefined, pitchView as ScorePitchView | undefined, layoutId as string | undefined);
+          const scope = { ...(typeof sourceId === 'string' ? { sourceId } : {}), ...(typeof layoutId === 'string' ? { layoutId } : {}),
+            ...(isScorePitchView(pitchView) ? { pitchView } : {}) };
+          const staffTuning = editor.staffTuningAt(position as ScoreStaffTuningPosition, scope);
+          return { ...snapshot(), staffTuning };
         })();
       }
       let params: unknown;

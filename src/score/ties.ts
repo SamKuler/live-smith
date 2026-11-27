@@ -101,8 +101,8 @@ export function indexScoreTies(notes: Iterable<IndexedScoreNote>, distinguishAlt
 }
 
 /** Renditions keep recorded unisons independent, even when their written tie endpoints share a number. */
-export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings'], distinguishAlternate = true): Map<string, string> {
-  const bound = new Map(bindings.map(({ noteId, source }) => [noteId, JSON.stringify(['binding', source.groupId, source.sourceId])]));
+export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings'] | Map<string,string>, distinguishAlternate = true): Map<string, string> {
+  const bound = bindings instanceof Map ? new Map(bindings) : new Map(bindings.map(({ noteId, source }) => [noteId, JSON.stringify(['binding', source.groupId, source.sourceId])]));
   const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)), distinguishAlternate);
   for (const [id, group] of written.groups) bound.set(id, JSON.stringify(['note', group[0]!.view.id]));
   return bound;

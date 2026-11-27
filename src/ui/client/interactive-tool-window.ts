@@ -64,6 +64,7 @@ window.addEventListener('message', event => {
     if (view.closed || view.generation !== frameGeneration || !message || !Number.isSafeInteger(message.id) || typeof message.method !== 'string') return;
     const reply = (result?: unknown, reason?: unknown) => { if (!view.closed || view.exports.get(message.id)?.handedOff) port.postMessage(reason ? { id: message.id, error: reason instanceof Error ? reason.message : 'The score operation could not finish.' } : { id: message.id, result }); };
     const scope = scoreScope(), generation = view.generation;
+    const readView = message.method === 'scoreSourceView' || message.method === 'scoreStaffTuning';
     const params = { ...message.params, editorId: view.editorId };
     const operation = (method: string, input: unknown) => {
       const envelope = { scope, method, params: input };
@@ -83,7 +84,7 @@ window.addEventListener('message', event => {
       });
     } else if (message.method === 'clipboard_read') task = readScoreClipboard();
     else if (['clipboard_inspect', 'clipboard_paste'].includes(message.method)) task = operation(message.method, params).then(result => { if (message.method === 'clipboard_paste') publishScore(result as ToolScoreState); return result; });
-    else if (message.method === 'scoreSourceView') task = call('score', { scope, method: message.method, params });
+    else if (readView) task = call('score', { scope, method: message.method, params });
     else if (['scoreEdit', 'scoreHistory', 'scoreSave', 'scoreReload', 'scoreSaveVersion'].includes(message.method)) task = call('score', { scope, method: message.method, params }).then(result => { publishScore(result as ToolScoreState); return result; });
     else if (message.method === 'scoreExport' && isToolEditorExportRequest(params)) {
       const controller = new window.AbortController();
@@ -94,7 +95,7 @@ window.addEventListener('message', event => {
       });
     }
     else { reply(undefined, new Error('Unknown score operation.')); return; }
-    void task.then(value => reply(value), reason => { const failed = reason as Error & { scoreState?: ToolScoreState }; if (failed.scoreState && !view.closed && message.method !== 'scoreSourceView') publishScore(failed.scoreState); reply(undefined, reason); }).finally(() => {
+    void task.then(value => reply(value), reason => { const failed = reason as Error & { scoreState?: ToolScoreState }; if (failed.scoreState && !view.closed && !readView) publishScore(failed.scoreState); reply(undefined, reason); }).finally(() => {
       view.exports.delete(message.id);
       if (view.closed && ![...view.exports.values()].some(value => value.handedOff)) port.close();
     });
@@ -350,14 +351,14 @@ window.addEventListener('message', event => {
     return;
   }
   if ((toolScoreMethods as readonly string[]).includes(method)) {
-    const scope = scoreScope();
+    const scope = scoreScope(), readView = method === 'scoreSourceView' || method === 'scoreStaffTuning';
     void frameReady.then(() => { if (generation !== frameGeneration) throw new Error('The score editor has disconnected. Reopen it to continue.'); return call('score', { scope, method, params: message.params }); }).then(result => {
       if (generation !== frameGeneration) return;
       if (method === 'scoreDetach') scoreBindings.delete(message.params.editorId);
-      else if (method !== 'scoreDrafts' && method !== 'scoreSourceView') { const next = result as ToolScoreState; const previous = scoreBindings.get(next.editorId); if (!next.workspace.sourceId && (!previous || previous.sequence < next.sequence)) scoreBindings.set(next.editorId, next); }
+      else if (method !== 'scoreDrafts' && !readView) { const next = result as ToolScoreState; const previous = scoreBindings.get(next.editorId); if (!next.workspace.sourceId && (!previous || previous.sequence < next.sequence)) scoreBindings.set(next.editorId, next); }
       post({ jsonrpc: '2.0', id: message.id, result });
     }, reason => { if (generation === frameGeneration) post({ jsonrpc: '2.0', id: message.id, error: { code: -32000, message: reason.message,
-      ...(reason.scoreState && method !== 'scoreSourceView' ? { data: { scoreState: reason.scoreState } } : {}) } }); });
+      ...(reason.scoreState && !readView ? { data: { scoreState: reason.scoreState } } : {}) } }); });
     return;
   }
   if (method === 'scoreExport') {

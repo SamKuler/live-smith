@@ -12,7 +12,7 @@ import { startScoreWindowBridge } from '../../../../src/app/score/window-bridge.
 import { createSession } from '../../../../src/storage/sessions.js';
 import { formatUiMessage, type UiMessage } from '../../../../src/i18n/ui-message.js';
 import type { renderScoreDocument } from '../../../../src/ui/score-document.js';
-import type { ScoreDocumentConfiguration, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
+import type { ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../../src/ui/score-state.js';
 
 let shell: Promise<Uint8Array> | undefined;
 export async function scoreDocumentFixture(directory: string) {
@@ -50,7 +50,7 @@ export async function scoreWindowFixture(t: Pick<TestContext, 'after'>, initial:
   return { directory, session, state, bridge, options, html, configuration, setAuthorityCheck(check: () => void) { assertCurrent = check; } };
 }
 
-export interface ScoreReply { id?: string; result?: ScoreWindowSnapshot; error?: UiMessage; state?: ScoreWindowSnapshot }
+export interface ScoreReply { id?: string; result?: ScoreWindowCommandResult; error?: UiMessage; state?: ScoreWindowSnapshot }
 export function channelUrl(url: string): URL { const endpoint = new URL(url); endpoint.pathname = '/channel'; endpoint.protocol = 'ws:'; return endpoint; }
 export async function connectScoreWindow(url: string, instanceId: string) {
   const socket = new WebSocket(channelUrl(url), { origin: new URL(url).origin });

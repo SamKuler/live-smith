@@ -1,3 +1,5 @@
+import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
+import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
 import { editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
@@ -44,6 +46,7 @@ function comparable(document: ScoreDocument): string {
 
 interface Editor<D extends ScoreOwnerDocument> {
   snapshot(): D;
+  staffTuningAt(position:ScoreStaffTuningPosition, scope?:ScoreStaffTuningScope):ScoreStaffTuningInspection;
   documentView(sourceId?: string,pitchView?:ScorePitchView,layoutId?:string): ScoreDocumentView;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
@@ -232,6 +235,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   }
   return {
     snapshot, apply, leaf,
+    staffTuningAt:(position:ScoreStaffTuningPosition,scope?:ScoreStaffTuningScope)=>inspectScoreStaffTuning(score,position,scope),
     get layouts() { return score.layouts ? cloneJsonValue(score.layouts) : undefined; },
     get projectSources() {
       return 'sources' in prepared ? prepared.sources.map(source => ({ ...source })) : undefined;

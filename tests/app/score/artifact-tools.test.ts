@@ -17,6 +17,7 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
+import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
 import type { ScoreEdit, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
 import { listScoreArtifacts, readScoreArtifactOriginal, saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
@@ -24,6 +25,7 @@ import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-draf
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
+import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { clarinetScore } from './support/transposing-score.js';
 import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
@@ -44,6 +46,111 @@ async function setup(t: test.TestContext) {
   return { input, tools, call, save, inspect, controller, invalidate: () => { current = false; } };
 }
 const pitchEdit = (step: WrittenPitch['step'] = 'G', noteId = 'melody'): ScoreEdit => ({ type: 'set-pitch', noteId, pitch: { step, octave: 4 } });
+
+test('model tuning reads expose native positions and respect layout and Session ownership', async t => {
+  const h = await setup(t), { owner, sourceId } = fragmentTuningProject();
+  const project = appendScoreSource(owner, importScoreDocument(clarinetScore), { placement: { at: 0, shift: 0 } });
+  const [guitar, wind] = scoreOwnerStructure(project).parts;
+  project.layouts = [{ id: 'guitar-layout', name: 'Guitar', partIds: [guitar!.id] }, { id: 'wind-layout', name: 'Wind', partIds: [wind!.id] }];
+  const { storageDirectory, sessionId } = h.input;
+  const artifact = await saveScoreArtifact(storageDirectory, sessionId, { document: project, label: 'Tuning in a project', source: { kind: 'editor' } });
+  const id = artifact.id, position = { partId: guitar!.id, measureIndex: 0, offset: '0', staff: 1 };
+  const args = { position, layoutId: 'guitar-layout', pitchView: 'concert', limit: 2 };
+  const result = await h.inspect(id, 'staff-tuning', args);
+  assert.equal(result.failed, undefined, result.content);
+  const page = JSON.parse(result.content), native = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 };
+  assert.deepEqual(page.tuning.source, { sourceId, position: native });
+  assert.deepEqual(page.tuning.position, position);
+  assert.equal(page.tuning.documentRevision, project.revision);
+  assert.equal(page.tuning.pitchView, 'concert');
+  assert.equal(page.total, 6);
+  assert.equal(page.nextOffset, 2);
+  assert.deepEqual(page.tuning.capo, { value: 5, declaredHere: true });
+  const source = JSON.parse((await h.inspect(id, 'staff-tuning', { position: native, sourceId })).content);
+  assert.deepEqual(source.tuning.source, page.tuning.source);
+  assert.deepEqual(source.tuning.strings.slice(0, 2), page.tuning.strings);
+  const alternate = await h.inspect(id, 'staff-tuning', { ...args, position: { ...position, offset: '1/2' } });
+  assert.equal(alternate.failed, undefined, alternate.content);
+  assert.notEqual(alternate.progressKey, result.progressKey);
+  const equivalent = await h.inspect(id, 'staff-tuning', { ...args, position: { staff: 1, offset: '0/3', measureIndex: 0, partId: guitar!.id } });
+  assert.equal(equivalent.progressKey, result.progressKey);
+  const inspection = new Validator(scoreArtifactTools[1]!.function.parameters as Schema);
+  assert.equal(inspection.validate({ artifactRef: id, section: 'staff-tuning', ...args }).valid, true);
+  for (const invalid of [
+    { layoutId: args.layoutId }, { ...args, sourceId }, { ...args, limit: 257 },
+    { ...args, position: { ...position, voice: '1' } }, { ...args, position: { ...position, offset: 0 } },
+  ]) {
+    assert.equal(inspection.validate({ artifactRef: id, section: 'staff-tuning', ...invalid }).valid, false);
+    assert.equal((await h.inspect(id, 'staff-tuning', invalid)).invalidArguments, true);
+  }
+  for (const invalid of [{ ...args, layoutId: 'wind-layout' }, { position: native, sourceId: 'foreign' }]) {
+    assert.equal((await h.inspect(id, 'staff-tuning', invalid)).invalidArguments, true);
+  }
+  assert.equal((await h.inspect(id, 'notes', { position })).invalidArguments, true);
+  const other = await createSession(storageDirectory, { title: 'Other', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const foreign = createScoreArtifactToolset({ ...h.input, sessionId: other.id });
+  assert.equal((await foreign.callTool({ id: 'read', name: 'inspect_score_artifact', arguments: JSON.stringify({ artifactRef: id, section: 'staff-tuning', ...args }) })).failed, true);
+  const edit = { type: 'set-staff-tuning', position: native, capo: 0 };
+  const save = (edits: typeof edit[], view = {}) => h.save({ revisionOf: id, expectedRevision: project.revision, edits, ...view });
+  assert.equal((await save([{ ...edit, position }])).invalidArguments, true);
+  assert.equal((await save([edit], { sourceId: 'foreign' })).invalidArguments, true);
+  const unchanged = await save([{ ...edit, capo: 5 }], { sourceId });
+  assert.equal(unchanged.failed, undefined, unchanged.content);
+  assert.equal(JSON.parse(unchanged.content).unchanged, true);
+  const revised = await save([edit], { sourceId });
+  assert.equal(revised.failed, undefined, revised.content);
+  const next = JSON.parse((await h.inspect(revised.artifacts![0]!.id, 'staff-tuning', { position: native, sourceId })).content);
+  assert.deepEqual(next.tuning.capo, { value: 0, declaredHere: true });
+  assert.deepEqual(JSON.parse((await h.inspect(id, 'staff-tuning', { position: native, sourceId })).content).tuning, source.tuning);
+});
+
+test('model tuning pages enumerate a wide imported staff within the item budget', async t => {
+  const h = await setup(t), lines = 256;
+  const strings = Array.from({ length: lines }, (_, index) => `<staff-tuning line="${index + 1}"><tuning-step>E</tuning-step><tuning-alter>0.125</tuning-alter><tuning-octave>4</tuning-octave></staff-tuning>`).join('');
+  const xml = `<score-partwise><part-list><score-part id="P"><part-name>Wide TAB</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>${lines}</staff-lines>${strings}</staff-details></attributes></measure></part></score-partwise>`;
+  const id = (await h.save({ label: 'Wide TAB', xml })).artifacts![0]!.id;
+  const position = { partId: 'P', measureIndex: 0, offset: '0', staff: 1 };
+  const items = [], pages = [];
+  let offset: number | undefined = 0;
+  do {
+    const result = await h.inspect(id, 'staff-tuning', { position, limit: lines, offset });
+    assert.equal(result.failed, undefined, result.content);
+    const page = JSON.parse(result.content);
+    pages.push(page); items.push(...page.tuning.strings);
+    assert.equal(page.total, lines);
+    assert.equal(page.paginationUnit, 'items');
+    assert.deepEqual(page.tuning.source, { position });
+    assert.ok(Array.from(JSON.stringify(page.tuning.strings)).length <= 16384);
+    if (page.nextOffset !== undefined) assert.ok(page.nextOffset > offset!);
+    offset = page.nextOffset;
+  } while (offset !== undefined);
+  assert.ok(pages.length > 1);
+  assert.deepEqual(items, Array.from({ length: lines }, (_, index) => ({ string: index + 1, pitch: { step: 'E', octave: 4, alter: 0.125 }, effectiveOpen: 64.125, declaredHere: true })));
+  assert.equal((await h.inspect(id, 'staff-tuning', { position, offset: lines + 1 })).invalidArguments, true);
+});
+
+test('model tuning edits save a new immutable artifact and retain the exact original file', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const bytes = Buffer.from(annotatedScore), document = importScoreFile(bytes, 'Guitar.musicxml');
+  const first = await saveScoreArtifact(storageDirectory, sessionId, { document, label: 'Guitar', source: { kind: 'editor' },
+    original: { name: 'Guitar.musicxml', mediaType: 'application/vnd.recordare.musicxml+xml', bytes } });
+  const position = { partId: 'P1', measureIndex: 1, offset: '0', staff: 1 };
+  const before = JSON.parse((await h.inspect(first.id, 'staff-tuning', { position })).content).tuning;
+  const edits = [{ type: 'set-staff-tuning', position, strings: [{ string: 1, pitch: { step: 'E', alter: -1, octave: 4 } }], capo: 0 }];
+  const save = (args = {}) => h.save({ revisionOf: first.id, expectedRevision: before.documentRevision, edits, ...args });
+  assert.equal((await save({ expectedRevision: before.documentRevision + 1 })).invalidArguments, true);
+  const result = await save();
+  assert.equal(result.failed, undefined, result.content);
+  const id = result.artifacts![0]!.id;
+  assert.notEqual(id, first.id);
+  const after = JSON.parse((await h.inspect(id, 'staff-tuning', { position })).content).tuning;
+  assert.equal(after.documentRevision, before.documentRevision + 1);
+  assert.deepEqual(after.strings[0], { string: 1, pitch: { step: 'E', octave: 4, alter: -1 }, effectiveOpen: 63, declaredHere: true });
+  assert.deepEqual(after.capo, { value: 0, declaredHere: true });
+  assert.deepEqual(JSON.parse((await h.inspect(first.id, 'staff-tuning', { position })).content).tuning, before);
+  assert.equal((await readScoreArtifact(storageDirectory, sessionId, id)).artifact.version.derivedFromId, first.id);
+  assert.deepEqual(await readScoreArtifactOriginal(storageDirectory, sessionId, id), { metadata: first.original, bytes });
+});
 
 test('model notation pages and revision edits agree on explicit and default pitch views', async t => {
   const h = await setup(t), created = await h.save({ label: 'Clarinet', xml: clarinetScore });

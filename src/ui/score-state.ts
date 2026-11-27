@@ -3,6 +3,7 @@ import type { ScoreInstrumentPresetId } from '../score/instrument-presets.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
+import type { ScoreStaffTuningInspection } from '../score/staff-tuning-types.js';
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
 
 export type ScoreWindowDraft = Pick<ScoreDraftSummary, 'id' | 'sessionId' | 'title' | 'revision' | 'updatedAt' | 'original'> & {
@@ -25,6 +26,7 @@ export interface ScoreWindowSnapshot {
 /** Selection belongs to its command reply; background snapshots do not move a view's caret. */
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
+  staffTuning?: ScoreStaffTuningInspection;
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
   favoriteId?: string;
   liveClips?: ScoreLiveClipChoice[];

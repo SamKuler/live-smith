@@ -261,6 +261,10 @@ function apply(next: ScoreWindowSnapshot) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
           return result.workspace;
         },
+        async inspectStaffTuning(position, expectedRevision, scope) {
+          const result = await request('staff_tuning', { ...scope, draftId: next.draft.id, expectedRevision, position });
+          return result.staffTuning!;
+        },
         async edit(edits, expectedRevision, pitchView) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
         clipboard: {
@@ -638,7 +642,7 @@ socket.addEventListener('message', event => {
     const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result && waiter && !reply.result.workspace?.sourceId && waiter.method !== 'source_view' && waiter.method !== 'live_publish_slots' &&
+    if (reply.result && waiter && !reply.result.workspace?.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);

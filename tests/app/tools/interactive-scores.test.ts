@@ -22,6 +22,8 @@ import { saveMidiArtifact, readMidiArtifact } from '../../../src/storage/midi-ar
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import type { InteractiveAlgorithmRunner } from '../../../src/app/tools/interactive-runner.js';
 import { clarinetLayoutProject, clarinetScore } from '../score/support/transposing-score.js';
+import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
+import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
 
 async function setup(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tool-score-'));
@@ -48,6 +50,29 @@ async function setup(t: test.TestContext) {
 }
 const selected = (state: ToolScoreState) => ({ editorId: state.editorId, draftId: state.draftId, expectedRevision: state.workspace.document.revision });
 const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteId: inspectScoreDocument(state.workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }];
+
+test('component tuning reads stay bound to the admitted frame and draft after switching Sets', async t => {
+  const h = await setup(t), { owner, sourceId } = fragmentTuningProject();
+  const draft = await createScoreDraft(h.directory, h.session.id, { id: 'component-tuning', document: owner });
+  const before = await h.call('scoreOpen', { source: { kind: 'score-draft', draftId: draft.id } }) as ToolScoreState;
+  const position = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 };
+  const request = { ...selected(before), position, sourceId };
+  const read = (changes = {}) => h.call('scoreStaffTuning', { ...request, ...changes }) as Promise<ScoreStaffTuningInspection>;
+  const result = await read();
+  assert.deepEqual(result.source, { sourceId, position });
+  assert.deepEqual(result.capo, { value: 5, declaredHere: true });
+  assert.equal(result.documentRevision, request.expectedRevision);
+  for (const invalid of [{ editorId: 'foreign-editor' }, { draftId: '' }, { expectedRevision: result.documentRevision + 1 },
+    { position: { ...position, staff: 0 } }, { edit: true }]) await assert.rejects(read(invalid));
+  await assert.rejects(h.state.operate('score', { scope: { ...h.scope, generation: 2 }, method: 'scoreStaffTuning', params: request }));
+  assert.equal(h.changes.length, 0);
+  h.switchSet();
+  assert.deepEqual(await read(), result);
+  await assert.rejects(h.call('scoreEdit', { ...selected(before), sourceId, edits: [{ type: 'set-staff-tuning', position, capo: 0 }] }), ToolScoreOperationError);
+  await h.call('scoreDetach', { editorId: before.editorId });
+  await assert.rejects(read());
+  assert.equal(h.changes.length, 0);
+});
 
 test('SDK operations read, edit and export exact pitch views without publishing a selected view', async t => {
   const h = await setup(t);

@@ -6,6 +6,7 @@ import { importClipScore } from '../../src/score/clip-source.js';
 import { clipboardSourceDocument } from '../../src/score/clipboard-source.js';
 import { parseScoreClipboard } from '../../src/score/clipboard-validation.js';
 import { exportScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
+import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { contextAt, indexScoreView } from '../../src/score/index.js';
 import { importMidiScore } from '../../src/score/midi.js';
@@ -325,4 +326,33 @@ test('a pasted decimal pitch requires an exact fret on the destination tuning', 
   await assert.rejects(incompatible.pasteClipboard(clipboard.text, position, undefined, 0), /playable string/u);
   assert.equal(incompatible.snapshot().revision, 0);
   assert.equal(incompatible.canUndo, false);
+});
+
+test('retuning preserves complete Clip and SMF backing, exported bytes and note endpoints', async () => {
+  const clip = await importClipScore([{ pitch:66,startTime:0.03,duration:1.013,velocity:91.5,releaseVelocity:42.5,
+    probability:0.61,velocityDeviation:-3.25,muted:false,selected:true }], {title:'Clip',grid:'1/16',sourceEndBeat:4});
+  const smf = await importMidiScore(Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
+    {type:'controller',deltaTime:0,channel:0,controllerType:1,value:17},
+    {type:'noteOn',deltaTime:17,channel:0,noteNumber:66,velocity:83},
+    {type:'noteOff',deltaTime:486,channel:0,noteNumber:66,velocity:27},
+    {type:'endOfTrack',deltaTime:1417,meta:true},
+  ]]})),{title:'SMF',grid:'1/16'});
+  for (const input of [clip,smf]) {
+    const {document,noteId}=backedTab(input.document,2);
+    const editor=await createScoreEditor(document), before=scorePerformanceView(editor.snapshot());
+    const recorded=await exportScoreMidi(before), playback=await projectScoreNotes(before);
+    const partId=pitched(document)[0]!.partId;
+    const edited=scorePerformanceView((await editor.apply([{type:'set-staff-tuning',position:{partId,staff:1,measureIndex:0,offset:'0'},capo:0}],0)).document);
+    assert.equal(pitched(edited).find(n=>n.id===noteId)?.tab?.fret,2);
+    assert.deepEqual(edited,{...before,xml:edited.xml,revision:1});
+    assert.deepEqual(await exportScoreMidi(edited),recorded);
+    assert.deepEqual(await projectScoreNotes(edited),playback);
+    if (input===clip) {
+      const groupId=before.groups[0]!.id;
+      assert.deepEqual(await projectLinkedClip(edited,groupId,partId),await projectLinkedClip(before,groupId,partId));
+    }
+    assert.deepEqual(await midiEndpoints(edited),input===clip
+      ? [['noteOn',66,'3/100',92],['noteOff',66,'1043/1000',43]]
+      : [['noteOn',66,'17/480',83],['noteOff',66,'503/480',27]]);
+  }
 });

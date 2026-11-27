@@ -1,3 +1,5 @@
+import { writeStaffTuning } from './staff-tuning-write.js';
+import { refingerStaff } from './staff-tuning-fingering.js';
 import { nativePitchEdit, staffKeyEdits } from './layout-pitch-edits.js';
 import type { ScorePitchView } from './types.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
@@ -58,6 +60,14 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     const edit=nativePitchEdit(next,visible,pitchView);
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
+      if (edit.type === 'set-staff-tuning') {
+        const before = indexMusicXml(next);
+        if (writeStaffTuning(before,edit)) refingerStaff(before,indexMusicXml(next),edit.position,sourceTransaction.sustainKeys);
+        hasFeedback = true;
+        annotationSelection = undefined; declarationSelection = undefined;
+        effect = {removedNoteIds:[],sustains:[],selection:[]};
+        continue;
+      }
       if (isDeclarationEdit(edit)) {
         let result: import('./types.js').ScoreEditFeedback | undefined;
         if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') &&

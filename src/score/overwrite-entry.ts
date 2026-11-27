@@ -1,3 +1,5 @@
+import { bookmarkTarget } from './xml-bookmarks.js';
+export { bookmarkTarget } from './xml-bookmarks.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
@@ -213,18 +215,6 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
     removeGrace(note.ownerDocument!, grace);
   }
   return graces.length > 0;
-}
-
-function bookmarkTarget(bookmark: Element) {
-  for (let next = bookmark.nextSibling; next; next = next.nextSibling) {
-    if (next.nodeType !== 1) continue;
-    const owner = next as Element;
-    if (owner.namespaceURI === bookmark.namespaceURI && ['link','bookmark'].includes(owner.localName!)) continue;
-    const name = bookmark.getAttribute('element');
-    if (!name) return owner;
-    const position = Number(bookmark.getAttribute('position') ?? 1);
-    return owner.getElementsByTagNameNS(bookmark.namespaceURI, name)[position - 1];
-  }
 }
 
 export function preserveOverwriteReferences(doc: Document) {

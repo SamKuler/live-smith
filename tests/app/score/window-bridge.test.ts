@@ -24,16 +24,126 @@ import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { readScoreOriginal, listScoreDrafts, readScoreDraft as readStoredScoreDraft } from '../../../src/storage/score-drafts.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { setSessionArchived } from '../../../src/storage/sessions.js';
 import { formatUiMessage } from '../../../src/i18n/ui-message.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { channelUrl, connectScoreWindow, scoreWindowFixture, waitForScore } from './support/window-fixture.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
+import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { clarinetLayoutProject, clarinetScore, historicalProjectFile, mixedPitchBoundaryProject } from './support/transposing-score.js';
 
 const pitchEdit = (noteId: string, step = 'F') => [{ type: 'set-pitch', noteId, pitch: { step, octave: 4 } }];
 const selected = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => ({ draftId: state.draft.id, expectedRevision: state.workspace.document.revision });
 const firstNote = (state: ReturnType<Awaited<ReturnType<typeof createScoreWindowState>>['snapshot']>) => inspectScoreDocument(state.workspace.document).notes[0]!.id;
+
+test('staff tuning RPC resolves the native position without updating or broadcasting window state', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const previous = await channel.call('state'); await h.bridge.ready;
+  const { owner, sourceId } = fragmentTuningProject();
+  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(exportScoreOwnerXml(owner)));
+  await waitForScore(() => channel.messages.some(message => !message.id && message.state?.draft.id === before.draft.id));
+  const broadcasts = channel.messages.filter(message => !message.id).length;
+  const position = { partId: inspectScoreDocument(before.workspace.document).parts[0]!.id, measureIndex: 0, offset: '0', staff: 1 };
+  const request = { ...selected(before), position, pitchView: 'concert' };
+  const projected = (await channel.call('staff_tuning', request)).staffTuning!;
+  const nativePosition = { ...position, partId: 'P', offset: '1' };
+  assert.deepEqual(projected.position, position);
+  assert.deepEqual(projected.source, { sourceId, position: nativePosition });
+  assert.deepEqual(projected.capo, { value: 5, declaredHere: true });
+  assert.deepEqual(projected.strings[1], { string: 2, pitch: { step: 'B', octave: 3 }, effectiveOpen: 64, declaredHere: false });
+  assert.equal(projected.pitchView, 'concert');
+  assert.equal(projected.documentRevision, before.workspace.document.revision);
+  const direct = (await channel.call('staff_tuning', { ...request, sourceId, position: nativePosition })).staffTuning!;
+  assert.deepEqual(direct.strings, projected.strings);
+  for (const invalid of [
+    { ...request, draftId: previous.draft.id }, { ...request, expectedRevision: request.expectedRevision + 1 },
+    { ...request, sourceId: 'foreign' }, { ...request, sourceId, layoutId: 'full-score' },
+    { ...request, position: { ...position, voice: '1' } }, { ...request, select: true },
+  ]) {
+    const reply = await channel.request('staff_tuning', invalid);
+    assert.ok(reply.error);
+    assert.equal(reply.state, undefined);
+  }
+  h.setAuthorityCheck(() => { throw new Error('Set changed'); });
+  await assert.rejects(channel.call('staff_tuning', request));
+  h.setAuthorityCheck(() => {});
+  assert.deepEqual(h.state.snapshot(), before);
+  assert.equal(channel.messages.filter(message => !message.id).length, broadcasts);
+});
+
+test('staff tuning RPC reads the accepted unsaved revision without retrying its save', async t => {
+  const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  await channel.call('state'); await h.bridge.ready;
+  const before = await h.state.importFile('Guitar.musicxml', Buffer.from(annotatedScore));
+  const position = { partId: 'P1', measureIndex: 1, offset: '0', staff: 1 };
+  let writes = 0;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.endsWith(`${before.draft.id}.jsonl`)) { writes++; throw new Error('Temporary draft storage failure'); }
+  } });
+  try {
+    const edited = channel.request('edit', { ...selected(before), edits: [{ type: 'set-staff-tuning', position, capo: 2 }] });
+    const read = channel.request('staff_tuning', { ...selected(before), expectedRevision: before.draft.revision + 1, position });
+    const [failure, reply] = await Promise.all([edited, read]);
+    assert.equal(failure.state?.saveState, 'unsaved');
+    assert.equal(reply.error, undefined);
+    assert.equal(reply.result?.saveState, 'unsaved');
+    assert.deepEqual(reply.result?.staffTuning?.capo, { value: 2, declaredHere: true });
+    assert.deepEqual(h.state.snapshot(), failure.state);
+    assert.equal(writes, 1);
+    assert.equal((await readScoreDraft(h.directory, h.session.id, before.draft.id)).document.revision, before.draft.revision);
+  } finally { restore(); }
+});
+
+test('archived score reads revoke Live once and repeat refusals without broadcasting the score', async t => {
+  const source = scoreEditFixture('arrangement', [{ pitch: 60, startTime: 0, duration: 1 }]);
+  const h = await scoreWindowFixture(t, { initialClip: await captureWindowScoreClip(source.context, source.clip),
+    live: { context: source.context, mutationQueue: new LiveMutationQueue(), interaction: { target: {} } as never, track: source.track } });
+  const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);
+  const initial = await channel.call('state'); await h.bridge.ready;
+  const enabled = await channel.call('live_enable', selected(initial));
+  assert.equal(enabled.live?.linked, true);
+  const note = inspectScoreDocument(initial.workspace.document).notes.find(note => note.kind === 'pitched')!;
+  const edited = await channel.call('edit', { ...selected(enabled), edits: pitchEdit(note.id, 'D') });
+  await waitForScore(() => channel.messages.some(message => !message.id && message.state?.draft.revision === edited.draft.revision && message.state.live?.status === 'synced'));
+  assert.equal(source.writes(), 1);
+  assert.equal(source.clipData.notes[0]!.pitch, 62);
+
+  await setSessionArchived(h.directory, h.session.id, true);
+  const before = h.state.snapshot();
+  const target = selected(before), position = { partId: note.partId, measureIndex: 0, offset: '0', staff: note.staff };
+  const request = { ...target, position }, firstStart = channel.messages.length;
+  const first = await channel.request('staff_tuning', request);
+  const revoked = h.state.snapshot();
+  assert.ok(first.error);
+  assert.equal(first.state, undefined);
+  assert.equal(revoked.sequence, before.sequence + 1);
+  assert.equal(revoked.live?.linked, false);
+  assert.equal(revoked.live?.status, 'offline');
+  assert.deepEqual(channel.messages.slice(firstStart), [{ state: revoked }, first]);
+
+  // The owner makes the same state request when reconciling a Session change.
+  await assert.rejects(h.state.operate('state', {}), /owning Session is unavailable/);
+  const offline = h.state.snapshot();
+  await waitForScore(() => channel.messages.some(message => !message.id && message.state?.sequence === offline.sequence));
+  const repeatStart = channel.messages.length;
+  const repeated = [await channel.request('staff_tuning', request), await channel.request('staff_tuning', request)];
+  const sourceRead = await channel.request('source_view', target);
+  assert.ok(sourceRead.error);
+  for (const reply of repeated) {
+    assert.deepEqual(reply.error, first.error);
+    assert.equal(reply.state, undefined);
+    assert.equal(reply.result, undefined);
+  }
+  assert.deepEqual(channel.messages.slice(repeatStart), [...repeated, sourceRead]);
+  assert.deepEqual(h.state.snapshot(), offline);
+
+  await assert.rejects(channel.call('edit', { ...target, edits: pitchEdit(note.id, 'E') }), /owning Session is unavailable/);
+  const stored = await readScoreDraft(h.directory, h.session.id, target.draftId);
+  assert.equal(stored.document.revision, edited.draft.revision);
+  assert.equal(inspectScoreDocument(stored.document).notes.find(value => value.id === note.id)!.midiPitch, 62);
+  assert.equal(source.writes(), 1);
+});
 
 test('portable score opening carries its file pitch representation in both HTTP and the first window broadcast', async t => {
   const h = await scoreWindowFixture(t), channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId);

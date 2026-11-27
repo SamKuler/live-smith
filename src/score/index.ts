@@ -28,6 +28,7 @@ export interface IndexedScoreNote {
   clef: string | undefined;
   divisions: string;
   chordLeaderId: string;
+  declaredString?: number;
 }
 
 export interface ScoreStreamAnchor { node: Node; before: Fraction; after: Fraction; divisions: Fraction }
@@ -38,6 +39,8 @@ type OpenStrings = readonly (number | undefined)[];
 export interface StaffSetup {
   readonly alternate: boolean;
   readonly raw: OpenStrings;
+  readonly pitches?: readonly (WrittenPitch | undefined)[];
+  readonly capoDeclared?: boolean;
   readonly capo: number | null;
   readonly effective: OpenStrings;
 }
@@ -118,21 +121,24 @@ export function staffSetupAfter(details: Element, prior?: StaffSetup, snapshot?:
   if (snapshot) {
     return { alternate, raw: snapshot, capo: 0, effective: snapshot };
   }
-  const raw: (number | undefined)[] = prior?.raw.length === lines && !resetsStaffTuning(details)
-    ? [...prior.raw] : Array.from({ length: lines });
+  const inherit = prior?.raw.length === lines && !resetsStaffTuning(details);
+  const raw: (number | undefined)[] = inherit ? [...prior.raw] : Array.from({length:lines});
+  const pitches: (WrittenPitch | undefined)[] = inherit && prior.pitches ? [...prior.pitches] : Array.from({length:lines});
   const assigned = new Set<number>();
   for (const tuning of childElements(details, 'staff-tuning')) {
     const line = integer(tuning.getAttribute('line') ?? undefined, 1, 'tuning line');
     if (line > lines || assigned.has(line)) throw new ScoreError('invalid-musicxml', 'MusicXML tuning lines must be distinct and within the staff.');
     assigned.add(line);
-    raw[lines - line] = pitchToMidi(readPitch(tuning, 'tuning-'));
+    const pitch = readPitch(tuning, 'tuning-');
+    raw[lines - line] = pitchToMidi(pitch);
+    pitches[lines - line] = pitch;
   }
   const declaredCapo = readStaffCapo(details);
   const capo = declaredCapo === undefined ? (prior ? prior.capo : 0) : declaredCapo;
   const effective = Object.freeze(capo === 0 ? raw : raw.map(open =>
     open === undefined || capo === null ? undefined : shiftedPitch(open, capo),
   ));
-  return { alternate, raw, capo, effective };
+  return { alternate, raw, pitches, capoDeclared: declaredCapo !== undefined || !!prior?.capoDeclared, capo, effective };
 }
 
 function applyStaffAttributes(
@@ -264,6 +270,8 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
         };
         if (!chord) chordLeaderId = note.id;
         const indexedNote: IndexedScoreNote = { view: note, element: entry, alternate: false, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction(), chordLeaderId };
+        const declaredString = Number(stringValue);
+        if (Number.isSafeInteger(declaredString) && declaredString > 0) indexedNote.declaredString = declaredString;
         view.notes.push(note); indexed.set(note.id, indexedNote);
         contextEvents.push({ at: onset, note: indexedNote });
       }
