@@ -1672,7 +1672,8 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   assert.deepEqual(exported.layouts?.map(layout => layout.id), ['solo']);
   await assert.rejects(editor.export(format, 0, { layoutId: 'solo' }));
   await assert.rejects(editor.export(format, 1, { layoutId: 'missing' }));
-  await assert.rejects(editor.export('midi', 1, { layoutId: 'solo' }));
+  await assert.rejects(editor.export('midi', 1, { layoutId: 'missing' }));
+  // @ts-expect-error Exercise an untyped SDK caller at the RPC boundary.
   await assert.rejects(editor.export('midi', 1, { pitchView: 'concert' }));
   const pane = scoreDoc(editor.element);
   const concert = pane.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!;
@@ -1688,6 +1689,20 @@ for (const format of ['musicxml', 'mxl'] as const) test(`${format} SDK and compo
   const fullFile = importScoreFile(files[1]!, `score.${format}`);
   assert.deepEqual(inspectScoreDocument(fullFile).notes.map(note => [note.pitch?.step, note.midiPitch]), [['C', 60], ['C', 60]]);
   const full = importPortableScore(fullFile); assert.equal(full.version, 3); assert.equal(full.layouts![0]!.id, 'solo');
+  if (format === 'musicxml') {
+    const { parseMidi } = await import('midi-file');
+    assert.equal(await editor.export('midi', 1, {layoutId:'solo'}), 'saved');
+    const pitches = (index:number) => parseMidi(files[index]!).tracks.flat().flatMap(e => e.type === 'noteOn' ? [e.noteNumber] : []);
+    assert.deepEqual(pitches(2), [60]);
+    for (const [label, expected] of [['Current layout · MIDI', [60]], ['Full score · MIDI', [60,60]]] as const) {
+      const index = files.length;
+      file.click(); pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.click();
+      [...menu.querySelectorAll('button')].find(button => button.textContent === label)!.click();
+      await waitForCondition(() => files.length > index);
+      assert.deepEqual(pitches(index),expected);
+      await waitForCondition(() => !pane.querySelector<HTMLButtonElement>('[data-label="Export score"]')!.disabled);
+    }
+  }
   await editor.save(1); editor.dispose();
   const reopened = sdk.ui.mountScoreEditor(root, { source }); const snapshot = await reopened.ready();
   assert.deepEqual(JSON.parse(JSON.stringify(snapshot.workspace.layouts)), [{ id: 'solo', name: 'Solo', partIds: [part] }]);

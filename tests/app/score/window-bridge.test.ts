@@ -13,7 +13,7 @@ import { setImmediate } from 'node:timers/promises';
 import { URL } from 'node:url';
 import test from 'node:test';
 import { WebSocket } from 'ws';
-import { parseMidi } from 'midi-file';
+import { parseMidi, writeMidi } from 'midi-file';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { importScoreFile } from '../../../src/score/files.js';
@@ -708,4 +708,27 @@ test('MXL download binds the selected revision and layout while preserving the i
   assert.equal((await fetch(wrongToken, { method: 'POST', headers, body: JSON.stringify(selected(before)) })).status, 403);
   assert.deepEqual(h.state.snapshot(), before);
   assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, before.draft.id))!.bytes, original);
+});
+
+test('the window downloads a named MIDI part at the admitted revision and preserves the source and history', async t => {
+  const h = await scoreWindowFixture(t);
+  const bytes = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
+    {type:'noteOn',deltaTime:11,channel:2,noteNumber:62,velocity:81},{type:'noteOn',deltaTime:1,channel:3,noteNumber:71,velocity:98},
+    {type:'noteOff',deltaTime:449,channel:2,noteNumber:62,velocity:21},{type:'noteOff',deltaTime:1,channel:3,noteNumber:71,velocity:12},{type:'endOfTrack',deltaTime:18},
+  ]]}));
+  const opened = await h.state.importFile('Duet.mid',bytes);
+  const before = await h.state.operate('edit',{...selected(opened),edits:[{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:['P2']}}]});
+  const url = new URL(h.bridge.url); url.pathname='/export/midi';
+  const fetchPart = (params:Record<string,unknown>) => fetch(url,{method:'POST',headers:{Origin:url.origin,'Content-Type':'application/json'},body:JSON.stringify({...selected(before),...params})});
+  const response = await fetchPart({layoutId:'solo'});
+  assert.equal(response.status,200);
+  const output = parseMidi(new Uint8Array(await response.arrayBuffer()));
+  assert.deepEqual(output.tracks.flat().flatMap(e=>e.type==='noteOn'?[[e.noteNumber,e.velocity,e.channel]]:[]),[[71,98,3]]);
+  for (const invalid of [{layoutId:'missing'}, {layoutId:'solo',pitchView:'written'}, {layoutId:'solo',expectedRevision:0}]) {
+    assert.equal((await fetchPart(invalid)).status,400);
+  }
+  const cancel = new AbortController(); cancel.abort();
+  await assert.rejects(h.state.exportMidi({...selected(before),layoutId:'solo'}, cancel.signal),{name:'AbortError'});
+  assert.deepEqual(h.state.snapshot(),before);
+  assert.deepEqual((await h.state.exportOriginal(before.draft.id)).bytes,Buffer.from(bytes));
 });

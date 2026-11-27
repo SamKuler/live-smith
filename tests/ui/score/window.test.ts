@@ -1457,6 +1457,13 @@ test('the standalone export menu sends the selected layout or the full score to 
     (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: file.id, status: 'saved' });
     await wait(() => !h.button('Export score').disabled);
   }
+  for (const [label,layoutId] of [['Current layout · MIDI','viola-layout'],['Full score · MIDI','full-score']]) {
+    const before = h.files.length; h.chooseExport(label!);
+    await wait(() => h.files.length > before);
+    assert.deepEqual(JSON.parse(String(h.uploadCall()!.options.body)),{draftId:'first',expectedRevision:2,layoutId});
+    (h.dom.window as unknown as { LiveSmithScoreFiles: {receive(value:unknown):void} }).LiveSmithScoreFiles.receive({id:h.files.at(-1)!.id,status:'saved'});
+    await wait(() => !h.button('Export score').disabled);
+  }
 });
 
 test('standalone notation export keeps the clicked pitch and layout across delayed reads and source changes', async t => {

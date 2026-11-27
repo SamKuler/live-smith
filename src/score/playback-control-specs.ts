@@ -1,5 +1,5 @@
 import type { Element } from '@xmldom/xmldom';
-import { childElements } from './xml.js';
+import { child, childElements } from './xml.js';
 
 export interface PedalControlSpec { controller: number; value: string | number }
 /** Source controls that produce timed MIDI events; dynamics only affect notes. */
@@ -24,4 +24,10 @@ export function localPlaybackControlSpecs(direction: Element | undefined, sound:
     instruments: sound ? childElements(sound).filter(value => value.localName === 'midi-instrument') : [],
     invalidPedal,
   };
+}
+
+/** Only an authored instrument field or a channel change projects that field onto a backing route. */
+export function projectsInstrumentField(patch: Element, field?: string): boolean {
+  if (child(patch, 'midi-channel')) return true;
+  return field ? !!child(patch, field) : ['midi-bank','midi-program','volume','pan'].some(key => !!child(patch,key));
 }

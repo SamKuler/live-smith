@@ -298,3 +298,78 @@ test('pre-marker cropped navigation reopens its editable portable source but con
   const external=write('visible');assert.ok(external.version===1);
   assert.equal(parseMusicXml(external.xml).getElementsByTagName('segno')[0]!.getAttribute('color'),'#156789');
 });
+
+test('named project parts follow lanes across a cropped repeat and retain captured Clip timing and the hidden project tail', async () => {
+  const take = await exact(), clip = await importClipScore([{pitch:72,startTime:0.0375,duration:0.4625,velocity:89,releaseVelocity:32}],{title:'Clip',sourceStartBeat:0,sourceEndBeat:2});
+  const owner = project(take.document,
+    {id:'loop',laneId:'lead-lane',sourceId:'take',at:'2',sourceStart:'4',sourceEnd:'6',playLength:'4',repeatFrom:'4'},
+    {id:'second',laneId:'second-lane',sourceId:'clip',at:'3'},
+    {id:'tail',sourceId:'take',at:'10'});
+  owner.sources.push({id:'clip',document:scorePerformanceView(clip.document)});
+  owner.layouts=[{id:'lead',name:'Lead',partIds:['lead.lane-P1']},{id:'pair',name:'Pair',partIds:['lead.lane-P1','second.lane-P1']}];
+  owner.timing={tempo:[{id:'tempo',at:'0',bpm:120}],meter:[{id:'meter',at:'0',groups:[{beats:4,beatType:4}]}]};
+  owner.sections=[{id:'ending',at:'12',text:'Ending'}];
+  const initial=JSON.stringify(owner);
+  const result=decode(await exportScoreMidi(owner,{layoutId:'pair'})), notes=result.tracks.flat().filter(e=>e.type==='noteOn' || e.type==='noteOff').sort((a,b)=>a.at-b.at);
+  assert.deepEqual(notes.map(e=>[e.type,e.at,e.velocity]),[['noteOn',2,83],['noteOff',3,27],['noteOn',3.0375,89],['noteOff',3.5,32],['noteOn',4,83],['noteOff',5,27]]);
+  const lead=decode(await exportScoreMidi(owner,{layoutId:'lead'}));
+  assert.deepEqual(lead.tracks.flat().filter(e=>e.type==='noteOn').map(e=>[e.at,e.noteNumber,e.channel]),[[2,60,5],[4,60,5]]);
+  assert.deepEqual(lead.tracks.flat().filter(e=>e.type==='programChange' && e.programNumber===3).map(e=>e.at),[2,4]);
+  assert.deepEqual(lead.tracks.flat().filter(e=>e.type==='marker').map(e=>[e.at,e.text]),[[12,'Ending']]);
+  assert.equal(lead.end,18);assert.equal(result.end,18);assert.equal(JSON.stringify(owner),initial);
+});
+
+test('cropping resolves metadata associations on the retained track and reports conflicts only for delivered events', async () => {
+  const {document,midi} = await importMidiScore(smf([
+    {type:'portPrefix',deltaTime:0,port:5}, {type:'channelPrefix',deltaTime:0,channel:3},
+    {type:'lyrics',deltaTime:0,text:'Before'}, {type:'noteOn',deltaTime:0,channel:7,noteNumber:67,velocity:72},
+    {type:'text',deltaTime:12,text:'Shared before'}, {type:'noteOff',deltaTime:88,channel:7,noteNumber:67,velocity:41},
+    {type:'channelPrefix',deltaTime:10,channel:3}, {type:'lyrics',deltaTime:480,text:'Soprano'},
+    {type:'noteOn',deltaTime:30,channel:3,noteNumber:60,velocity:82}, {type:'text',deltaTime:10,text:'Shared after'},
+    {type:'noteOff',deltaTime:270,channel:3,noteNumber:60,velocity:27}, {type:'endOfTrack',deltaTime:80},
+  ]),{title:'Voices'});
+  const part=midi.parts.find(p=>p.channel===4)!.partId;
+  const owner=project(document);
+  owner.layouts=[{id:'solo',name:'Solo',partIds:['crop-'+part]}];
+  const metadata = (bytes:Uint8Array) => decode(bytes).tracks.flatMap(track => {
+    let prefix:number|null=null, port=0;
+    return track.flatMap(e=>{
+      if (e.type==='channelPrefix') prefix=e.channel;
+      else if ('channel' in e) prefix=null;
+      if (e.type==='portPrefix') port=e.port;
+      return e.type==='lyrics'||e.type==='text' ? [[e.text,Math.round(e.at*480),prefix,port]] : [];
+    });
+  });
+  assert.deepEqual(metadata(await exportScoreMidi(owner)),[['Before',0,3,5],['Shared before',12,null,5],['Soprano',590,3,5],['Shared after',630,null,5]]);
+  await assert.rejects(exportScoreMidi(owner,{layoutId:'solo'}),/tick 12:.*channel prefix/u);
+  Object.assign(owner.occurrences[0]!,{sourceStart:'1',sourceEnd:'2'});
+  for (const options of [{},{layoutId:'solo'}]) {
+    const bytes=await exportScoreMidi(owner,options);
+    assert.deepEqual(metadata(bytes),[['Soprano',110,3,5],['Shared after',150,null,5]]);
+    assert.deepEqual(decode(bytes).tracks.flat().flatMap(e=>e.type==='noteOn'?[[e.noteNumber,e.channel,e.velocity]]:[]),[[60,3,82]]);
+  }
+});
+
+test('a hidden recorded grace donor retains its native release residual after borrowing', async () => {
+  const {document,midi}=await importMidiScore(smf([
+    {type:'noteOn',deltaTime:0,channel:0,noteNumber:64,velocity:80},{type:'noteOn',deltaTime:0,channel:1,noteNumber:60,velocity:82},
+    {type:'noteOff',deltaTime:1431,channel:1,noteNumber:60,velocity:25},{type:'noteOn',deltaTime:9,channel:1,noteNumber:67,velocity:80},
+    {type:'noteOff',deltaTime:480,channel:1,noteNumber:67,velocity:29},{type:'noteOff',deltaTime:0,channel:0,noteNumber:64,velocity:33},
+    {type:'endOfTrack',deltaTime:0},
+  ]),{title:'Duet',grid:'1/16'});
+  const score=scorePerformanceView(document), xml=parseMusicXml(score.xml), notes=[...indexMusicXml(xml).notes.values()];
+  const donor=notes.find(n=>n.view.midiPitch===60)!, following=notes.find(n=>n.view.midiPitch===67)!;
+  donor.element.setAttribute('release',new Fraction(donor.divisions).mul(4).toFraction());
+  const {appendElement}=await import('../../src/score/xml.js');
+  const graceNote=xml.createElement('note');graceNote.setAttribute('id','g');
+  appendElement(graceNote,'grace').setAttribute('steal-time-previous','25');
+  const pitch=appendElement(graceNote,'pitch');appendElement(pitch,'step','D');appendElement(pitch,'octave','4');
+  appendElement(graceNote,'voice','1');appendElement(graceNote,'type','eighth');
+  following.element.parentNode!.insertBefore(graceNote,following.element);
+  score.xml=serializeMusicXml(xml);score.layouts=[{id:'solo',name:'Solo',partIds:[midi.parts.find(p=>p.channel===1)!.partId]}];
+  const full=decode(await exportScoreMidi(score)), solo=decode(await exportScoreMidi(score,{layoutId:'solo'}));
+  assert.equal(full.end*480,2991);
+  assert.equal(full.tracks.flat().find(e=>e.type==='noteOff' && e.noteNumber===60)!.at*480,2991);
+  assert.equal(solo.end*480,2991);
+  assert.deepEqual(solo.tracks.flat().flatMap(e=>e.type==='noteOn'?[e.noteNumber]:[]),[64]);
+});

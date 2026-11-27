@@ -64,8 +64,8 @@ function publicationInput(value: unknown): ScorePublicationInput {
   } else if (typeof input.startBeat !== 'number' || typeof input.syncTempo !== 'boolean') throw invalid();
   return input as ScorePublicationInput;
 }
-function notationExportInput(value: unknown) {
-  const input = record(value, ['draftId', 'expectedRevision'], ['layoutId', 'pitchView']);
+function scoreExportInput(value: unknown, format: 'midi' | 'musicxml' | 'mxl' | 'view') {
+  const input = record(value, ['draftId', 'expectedRevision'], format === 'midi' ? ['layoutId'] : ['layoutId', 'pitchView']);
   if (Object.hasOwn(input, 'layoutId') && !isSafeStorageId(input.layoutId) ||
       Object.hasOwn(input, 'pitchView') && !isScorePitchView(input.pitchView)) throw invalid();
   return input as { draftId: unknown; expectedRevision: unknown; layoutId?: string; pitchView?: ScorePitchView };
@@ -682,17 +682,17 @@ export async function createScoreWindowState(options: {
     async exportFile(value: unknown, format: 'midi' | 'musicxml' | 'mxl', callerSignal?: AbortSignal): Promise<Uint8Array> {
       let params: unknown;
       try { params = cloneJsonValue(value); } catch { throw invalid(); }
-      const input = format === 'midi' ? record(params, ['draftId', 'expectedRevision']) : notationExportInput(params);
+      const input = scoreExportInput(params, format);
       return readExport(input, signal => {
         // The admitted in-memory document remains exportable when its storage needs recovery.
         const document = editor.snapshot();
-        if (format === 'midi') return exportScoreMidi(document, { signal });
+        if (format === 'midi') return exportScoreMidi(document, { signal, ...(input.layoutId ? { layoutId: input.layoutId } : {}) });
         const xml = Buffer.from(exportScoreOwnerXml(document, input.layoutId as string | undefined, input.pitchView as ScorePitchView | undefined));
         return format === 'mxl' ? compressMusicXml(xml) : xml;
       }, callerSignal);
     },
     async exportNotationView(value: unknown, portable: boolean, assertConnection?: () => void, callerSignal?: AbortSignal): Promise<ScoreWindowSnapshot> {
-      const input = notationExportInput(cloneJsonValue(value));
+      const input = scoreExportInput(cloneJsonValue(value), 'view');
       return readExport(input, () => {
         const state = snapshot();
         if (!portable && input.layoutId === undefined && input.pitchView === undefined && !state.workspace.layouts?.length) return state;

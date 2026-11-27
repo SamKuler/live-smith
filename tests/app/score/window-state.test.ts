@@ -623,5 +623,9 @@ test('MusicXML export projects a saved layout at its exact draft revision',async
   assert.deepEqual(inspectScoreDocument({xml:Buffer.from(file).toString()}).parts.map(p=>p.id),['cello']);
   await assert.rejects(h.state.exportFile({...old,layoutId:layout.id},'musicxml'));
   await assert.rejects(h.state.exportFile({...h.input(),layoutId:'missing'},'musicxml'));
-  await assert.rejects(h.state.exportMidi({...h.input(),layoutId:layout.id}));
+  const empty = parseMidiPerformance(await h.state.exportMidi({...h.input(),layoutId:layout.id}));
+  const full = parseMidiPerformance(await h.state.exportMidi(h.input()));
+  const length = (midi: typeof full) => Math.max(...midi.tracks.map(track => track.events.at(-1)!.tick)) / midi.ticksPerQuarterNote;
+  assert.deepEqual(performanceNotes(empty),[]);
+  assert.equal(length(empty),length(full));
 });

@@ -366,7 +366,7 @@ async function exportScore(choice: EditorExportChoice | OriginalChoice) {
   try {
     await waitForPromiseWithSignal(workspace.whenIdle(), controller.signal);
     if (controller.signal.aborted) return;
-    const current = target && target.format !== 'midi' ? clicked : snapshot;
+    const current = target ? clicked : snapshot;
     let file: ScoreFile;
     if (!target) {
       const fileId = originalChoiceId(choice);

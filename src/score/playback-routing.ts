@@ -7,8 +7,8 @@ import { ScoreError } from './types.js';
 import { comparePlaybackEvents, type PlaybackTrack } from './source-playback.js';
 
 /** Reserve explicit channels before assigning the remaining MusicXML instrument declarations. */
-export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true) {
-  const parts = childElements(list, 'score-part'), occupied = new Set<string>();
+export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true, visible?: ReadonlySet<string>) {
+  const parts = childElements(list, 'score-part').filter(part => !visible || visible.has(part.getAttribute('id')!)), occupied = new Set<string>();
   const bodies=new Map(childElements(list.parentNode as Element,'part').map(part=>[part.getAttribute('id'),part]));
   for (const part of parts) {
     const body=bodies.get(part.getAttribute('id'));

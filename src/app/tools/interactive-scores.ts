@@ -236,9 +236,10 @@ export function createInteractiveScores(options: {
     },
     async exportMidi(scope: ToolScoreScope, value: unknown, signal: AbortSignal) {
       const incarnation = frame;
-      const p = record(value, ['editorId', 'draftId', 'expectedRevision']); const owner = bound(scope, p.editorId, incarnation);
+      const { editorId, ...target } = record(value, ['editorId', 'draftId', 'expectedRevision'], ['layoutId']);
+      const owner = bound(scope, editorId, incarnation);
       await session(); current(scope, incarnation);
-      return owner.state.exportMidi({ draftId: p.draftId, expectedRevision: p.expectedRevision }, signal);
+      return owner.state.exportMidi(target, signal);
     },
     updateLanguage(language: UiLanguage) { for (const owner of owners.values()) owner.state.updateLanguage(language); },
     async refresh() { for (const owner of owners.values()) await owner.state.operate('state', {}); },

@@ -4,7 +4,8 @@ import type { MidiEvent } from 'midi-file';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { carriesChannelAssociation, eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import type { IndexedScoreNote } from './index.js';
 import type { deriveXmlPlayback } from './midi-export.js';
 import { playbackBindingKey } from './playback-bindings.js';
 import type { PlayedNote } from './midi-export-grace.js';
@@ -23,6 +24,8 @@ export interface PlaybackEvent {
   intervalIndex: number;
   source: string;
   controlOwner?: string;
+  /** Original FF20 association of a metadata or device event, before tracks are sliced and merged. */
+  association?: { channel: number | null; track: string; tick: number };
 }
 export interface PlaybackNote {
   on: PlaybackEvent;
@@ -71,16 +74,47 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
   return data ? { ...value, event: { ...event, data } } : undefined;
 }
 
+type SourcePlaybackContext = Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>;
+
+/** Resolve a bound source note against the same traversal and expression as its emitted endpoints. */
+export function sourceNoteProjector(xml: SourcePlaybackContext) {
+  const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
+  const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
+  function sourcePosition(note: IndexedScoreNote) {
+    const measure = xml.clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!;
+    return xml.itinerary.point(measure,xml.clock.at(measure,new Fraction(note.view.at)),note.element);
+  }
+  return (groupId: string, sourceId: string, sourceStart: Fraction, sourceEnd: Fraction, traversal: number) => {
+    const run = xml.runs[traversal]!, final = playbackHasTail(xml.itinerary, run);
+    if (sourceEnd.compare(run.start) <= 0 || sourceStart.compare(run.end) >= 0 && (!final || !identity)) return;
+    const start = sourceStart.compare(run.start) < 0 ? run.start : sourceStart;
+    const end = !final && sourceEnd.compare(run.end) > 0 ? run.end : sourceEnd;
+    if (end.compare(start) <= 0) return;
+    const binding = xml.bindings.get(playbackBindingKey(groupId,sourceId));
+    if (binding?.cue) return;
+    const active = (binding?.notes ?? []).flatMap(note => {
+      const point = sourcePosition(note);
+      return xml.itinerary.applies(playbackPasses(note.element.getAttribute('time-only')),point,playbackContext(run,point))
+        ? [{at:point.at, expression:expressions.get(JSON.stringify([note.view.id,traversal]))}] : [];
+    });
+    if (binding?.notes.length && !active.length) return;
+    const applicable = active.filter(entry => entry.expression !== undefined).sort((a,b) => a.at.compare(b.at));
+    const expression = (applicable.findLast(entry => entry.at.compare(start)<=0) ?? applicable[0])?.expression;
+    const terminal = applicable.findLast(entry => entry.at.compare(end)<0)?.expression;
+    const on = xml.mapTime(run.cursor.add(start.sub(run.start))).add(expression?.startOffset ?? 0);
+    const off = xml.mapTime(run.cursor.add(end.sub(run.start)), true).add(terminal?.endOffset ?? 0);
+    return {on, off, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release};
+  };
+}
+
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export async function projectSourceTrack(track: PlaybackTrack, xml: Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>, signal?: AbortSignal, notesOnly = false): Promise<PlaybackTrack> {
+export async function projectSourceTrack(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml)): Promise<PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
   const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
-  const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
-  const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
   let count = 0;
   const checkpoint = async () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); if (count % 256 === 0) await yieldToHost(signal); };
   for (const [traversal, run] of xml.runs.entries()) {
@@ -115,33 +149,16 @@ export async function projectSourceTrack(track: PlaybackTrack, xml: Pick<XmlPlay
     }
     for (const note of track.notes) {
       await checkpoint();
-      const binding = xml.bindings.get(playbackBindingKey(note.groupId, note.sourceId));
-      if (binding?.cue) continue;
-      const bindings = binding?.notes ?? [];
-      const active = bindings.filter(binding => { const measure = xml.clock.measureMap.get(JSON.stringify([binding.view.partId, binding.view.measureIndex]))!, point = xml.itinerary.point(measure, xml.clock.at(measure, new Fraction(binding.view.at)), binding.element); return xml.itinerary.applies(playbackPasses(binding.element.getAttribute('time-only')), point, playbackContext(run, point)); });
-      if (bindings.length && !active.length) continue;
-      if (note.off.at.compare(run.start) <= 0 || !final && note.on.at.compare(run.end) >= 0) continue;
-      if (final && note.on.at.compare(run.end) >= 0 && !identity) continue;
-      const start = note.on.at.compare(run.start) < 0 ? run.start : note.on.at;
-      const end = !final && note.off.at.compare(run.end) > 0 ? run.end : note.off.at;
-      if (end.compare(start) <= 0) continue;
-      const applicable = active.map(binding => expressions.get(JSON.stringify([binding.view.id, traversal]))).filter(value => value !== undefined).sort((a, b) => {
-        const position = (value: typeof a) => xml.clock.at(xml.clock.measureMap.get(JSON.stringify([value.note.view.partId, value.note.view.measureIndex]))!, new Fraction(value.note.view.at));
-        return position(a).compare(position(b));
-      });
-      const at = (value: typeof applicable[number]) => xml.clock.at(xml.clock.measureMap.get(JSON.stringify([value.note.view.partId, value.note.view.measureIndex]))!, new Fraction(value.note.view.at));
-      const expression = applicable.filter(value => at(value).compare(start) <= 0).at(-1) ?? applicable[0];
-      const terminal = applicable.filter(value => at(value).compare(end) < 0).at(-1), release = terminal?.release;
-      const on = copy(note.on, start), off = copy(note.off, end);
-      on.at = xml.mapTime(run.cursor.add(start.sub(run.start)));
-      if (expression?.startOffset) on.at = on.at.add(expression.startOffset);
-      if (terminal?.endOffset) off.at = off.at.add(terminal.endOffset);
+      const visit = projectNote(note.groupId, note.sourceId, note.on.at, note.off.at, traversal);
+      if (!visit) continue;
+      const {channel, velocity, release} = visit, on = copy(note.on), off = copy(note.off);
+      on.at = visit.on; off.at = visit.off;
       if (on.at.compare(0) < 0 || off.at.compare(on.at) <= 0) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
-      if (expression?.channel !== undefined) {
-        if (on.event.kind === 'channel') on.event = { ...on.event, status: (on.event.status & 0xf0) | expression.channel };
-        if (off.event.kind === 'channel') off.event = { ...off.event, status: (off.event.status & 0xf0) | expression.channel };
+      if (channel !== undefined) {
+        if (on.event.kind === 'channel') on.event = { ...on.event, status: (on.event.status & 0xf0) | channel };
+        if (off.event.kind === 'channel') off.event = { ...off.event, status: (off.event.status & 0xf0) | channel };
       }
-      if (on.event.kind === 'channel' && expression?.velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, expression.velocity] };
+      if (on.event.kind === 'channel' && velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
       result.events.push(on, off); result.notes.push({ ...note, on, off, releaseVelocity:release ?? note.releaseVelocity });
@@ -165,7 +182,15 @@ export function rawPlaybackTracks(groupId: string, state: MidiPerformanceState):
   const notes = performanceNotes(state);
   return state.tracks.map(track => {
     const ports = eventPorts(track.events);
-    const events = track.events.map((event, order): PlaybackEvent => ({ event, at: new Fraction(event.tick, state.ticksPerQuarterNote), exact: true, port: ports.get(event.id)!, order, traversal: 0, intervalIndex: 0, source: groupId }));
+    let channel: number | null = null;
+    const id = groupId + ':' + track.id;
+    const events = track.events.map((event, order): PlaybackEvent => {
+      const point = { event, at:new Fraction(event.tick,state.ticksPerQuarterNote), exact:true, port:ports.get(event.id)!, order, traversal:0, intervalIndex:0, source:groupId };
+      if (event.kind === 'channel') channel = null;
+      else if (event.kind === 'meta' && event.metaType === 0x20) channel = Buffer.from(event.dataBase64, 'base64')[0]!;
+      else if (carriesChannelAssociation(event)) return {...point, association:{track:id,tick:event.tick,channel}};
+      return point;
+    });
     const byId = new Map(events.map(value => [value.event.id, value]));
     return { id: `${groupId}:${track.id}`, events, notes: notes.filter(note => note.trackId === track.id).map(note => ({ on: byId.get(note.onEventId)!, off: byId.get(note.offEventId)!, groupId, sourceId: note.id, partId: '', releaseVelocity:note.releaseVelocity })) };
   });

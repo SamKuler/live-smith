@@ -79,8 +79,8 @@ export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source
   return [...result.values()].sort((a, b) => a.at.compare(b.at));
 }
 /** Resolve borrowing and grace durations before applying the shared make-time clock. */
-export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal) {
-  const insertions = makeTimeInsertions(notes, signal), made = new Map<GraceTimingNote, Fraction>();
+export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal, clockNotes: readonly GraceGroupNote[] = notes) {
+  const insertions = makeTimeInsertions(clockNotes, signal), made = new Map<GraceTimingNote, Fraction>();
   for (const lane of graceTimingLanes(notes)) {
     const starts = new Map<string, GraceTimingNote[]>(), ends = new Map<string, GraceTimingNote[]>();
     for (const note of lane) if (!note.source.view.grace) for (const [map, at] of [[starts, note.start], [ends, note.end]] as const) {
@@ -128,8 +128,8 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
 }
 
 /** Grace timing works in score beats before one shared make-time transformation. */
-export function applyGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal): (at: Fraction, endpoint?: boolean) => Fraction {
-  const { insertions, made } = prepareGraceTiming(notes, signal);
+export function applyGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal, clockNotes?: readonly GraceGroupNote[]): (at: Fraction, endpoint?: boolean) => Fraction {
+  const { insertions, made } = prepareGraceTiming(notes, signal, clockNotes);
   const map = makeTimeClock(insertions);
   for (const note of notes) {
     if (made.has(note)) {

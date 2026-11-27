@@ -74,6 +74,10 @@ export function eventPorts(events: readonly MidiPerformanceEvent[]): Map<string,
   }));
 }
 
+export function carriesChannelAssociation(event: MidiPerformanceEvent): boolean {
+  return event.kind === 'sysex' || event.kind === 'meta' && ![0x20,0x21,0x2f,0x51,0x54,0x58].includes(event.metaType);
+}
+
 /** Materialize one ordered output stream; temporary routes end with the event that consumes them. */
 export function materializeMidiPorts(values: readonly { event: MidiPerformanceEvent; port: number }[]): MidiPerformanceEvent[] {
   const events: MidiPerformanceEvent[] = [];
@@ -87,7 +91,7 @@ export function materializeMidiPorts(values: readonly { event: MidiPerformanceEv
     if (event.kind === 'meta' && event.metaType === 0x21) {
       originalPort = Buffer.from(event.dataBase64, 'base64')[0]!;
       sentPort = originalPort;
-    } else route(event.kind === 'channel' || event.kind === 'sysex' ? port : originalPort, event.tick);
+    } else route(event.kind === 'channel' || carriesChannelAssociation(event) || event.kind === 'meta' && event.metaType === 0x20 ? port : originalPort, event.tick);
     if (event.kind === 'channel') {
       const { notePort: _notePort, ...raw } = event;
       events.push(raw);

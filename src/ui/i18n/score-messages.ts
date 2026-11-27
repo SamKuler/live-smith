@@ -1,4 +1,5 @@
 export const scoreMessages: Readonly<Record<string, string>> = {
+  'Track {track}, tick {tick}: this layout cannot preserve the channel prefix of a shared MIDI event.': '轨道 {track}，第 {tick} tick：此布局无法保留共享 MIDI 事件的通道前缀。',
   'Source fingering · string {string}, fret {fret}': '来源指法 · {string} 弦 {fret} 品',
   'Source fingerings: {count}': '{count} 个来源指法',
   'Go to source note': '查看来源音符',

@@ -117,7 +117,7 @@ export function createToolScoreEditor(options: {
     const { editorId, draftId } = clicked ?? state!;
     refresh();
     try {
-      if (format !== 'midi' && clickedWorkspace) {
+      if (clickedWorkspace) {
         try { await waitForPromiseWithSignal(clickedWorkspace.whenIdle(), controller.signal); }
         catch (reason) { if (!controller.signal.aborted) throw reason; }
         if (controller.signal.aborted) return 'cancelled';
