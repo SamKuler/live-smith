@@ -62,12 +62,17 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
       decoration = JSON.parse(JSON.stringify(nextDecoration));
       if (xml !== document.xml) {
         xml = document.xml; element.replaceChildren();
-        for (const note of inspectScoreDocument(document).notes) {
+        const score = inspectScoreDocument(document);
+        for (const note of score.notes) {
           const button = dom.window.document.createElement('button'); button.textContent = note.id; button.dataset.noteId = note.id;
           button.addEventListener('click', event => onSelect({ noteId: note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey })); element.append(button);
         }
+        for (const declaration of score.declarations) {
+          const button = dom.window.document.createElement('button'); button.textContent = declaration.id; button.dataset.declarationId = declaration.id;
+          button.addEventListener('click', () => onSelect({ declarationIds: [declaration.id] })); element.append(button);
+        }
       }
-      for (const button of element.querySelectorAll<HTMLButtonElement>('button')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
+      for (const button of element.querySelectorAll<HTMLButtonElement>('[data-note-id]')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
     }, unfoldPosition() { onUnfold?.(); return unfoldGate; }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return xml ? inspectScoreDocument({xml}).notes.filter(note => unresolved.includes(note.id)) : []; }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
   } });
   dom.window.document.body.append(view.element);

@@ -15,6 +15,7 @@ import { createTransformProperties, createScoreSnap } from './transform-properti
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
 import { noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel } from './labels.js';
 import { createSymbolProperties, isDeclaration, isNoteOwnedSymbol, symbolLabel, symbolPosition, type ScoreSymbolCategory, type ScoreSymbolTarget, type ScoreSymbolProperties, type ScoreSymbolPreset } from './symbol-properties.js';
+import { isStaffSpecificTimeSignature } from './declaration-properties.js';
 import { createNoteInputTools } from './note-input-tools.js';
 import { createScoreSidebar } from './sidebar.js';
 import type { ScoreSymbolCatalogChoice } from './symbol-catalog.js';
@@ -755,7 +756,11 @@ export function createScoreWorkspace(options: {
     position.hidden = !cursor;
     const annotation = selectedTarget();
     deleteLabel.dataset.label = annotation ? isDeclaration(annotation) || isProjectTiming(annotation) ? 'Delete symbol' : !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; deleteLabel.textContent = t(deleteLabel.dataset.label);
-    remove.disabled = busy || readOnly || !!historyPending || (selection.kind === 'symbol' ? !selectedTarget() || (() => { const target = selectedTarget()!; return isProjectTiming(target) ? false : isDeclaration(target) ? target.generated === true || target.value === null : target.diagnostics.some(value => value.code === 'duplicate-id'); })() : !deletableNotes(notes).length);
+    const canDeleteSymbol = annotation && (isProjectTiming(annotation) || (isDeclaration(annotation)
+      ? !annotation.generated && annotation.value !== null && !isStaffSpecificTimeSignature(annotation)
+      : !annotation.diagnostics.some(value => value.code === 'duplicate-id')));
+    remove.disabled = busy || readOnly || !!historyPending
+      || (selection.kind === 'symbol' ? !canDeleteSymbol : !deletableNotes(notes).length);
     selectedLabel.textContent = clipboardFeedback ? t(clipboardFeedback) : notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
     refreshFingering(notes);
     const locked = !!historyPending || readOnly || (entering ? !cursor : !notes.length || notes.some(note => note.kind === 'unpitched'));

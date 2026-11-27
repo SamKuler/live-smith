@@ -17,6 +17,10 @@ const majorKeys = ['C♭', 'G♭', 'D♭', 'A♭', 'E♭', 'B♭', 'F', 'C', 'G'
 const minorKeys = ['A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯', 'G♯', 'D♯', 'A♯'];
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
+export function isStaffSpecificTimeSignature(target: ScoreDeclaration): boolean {
+  return target.kind === 'time-signature' && target.staff !== null;
+}
+
 export function declarationLabel(target: ScoreDeclaration, index?: ScoreIndex): string {
   const value = target.kind === 'clef' ? target.value && t(CLEF_LABELS[target.value.clef])
     : target.kind === 'key-signature' ? target.value && `${(target.value.mode === 'minor' ? minorKeys : majorKeys)[target.value.fifths + 7]} ${t(target.value.mode === 'minor' ? 'Minor key' : 'Major key')}`
@@ -43,7 +47,9 @@ export function createDeclarationProperties(options: {
   const { controls, input, select, button } = fields;
   const translations: (() => void)[] = [];
   const target = options.target, kind = target?.kind ?? options.category;
-  const readonly = !!target && (target.generated === true || target.value === null || target.kind === 'clef' && target.additional === true);
+  const readonly = !!target && (target.generated === true || target.value === null
+    || isStaffSpecificTimeSignature(target) || target.kind === 'clef' && target.additional === true);
+  const draftPreset = readonly ? undefined : options.preset;
   let busy = false, stale = false, generation = 0;
   const where: ScoreDeclarationPosition = target ?? { ...options.position, staff: kind === 'clef' ? options.position.staff : null };
   const title = document.createElement('output'); group.append(title);
@@ -75,13 +81,13 @@ export function createDeclarationProperties(options: {
         ? [] : [{ type: 'move-declaration', declarationId: target.id, position: next }];
     };
   } else if (kind === 'clef') {
-    const preset = options.preset?.kind === kind ? options.preset : undefined;
+    const preset = draftPreset?.kind === kind ? draftPreset : undefined;
     const value = target?.kind === kind ? target.value : undefined;
     const clef = select('clef', SCORE_CLEFS.map(value => [value, CLEF_LABELS[value]]), preset?.clef ?? value?.clef ?? 'treble', 'Clef');
     const octave = select('octave', [['-2', 'Two octaves down'], ['-1', 'One octave down'], ['0', 'As written'], ['1', 'One octave up'], ['2', 'Two octaves up']], String(preset?.octaveChange ?? value?.octaveChange ?? 0), 'Octave');
     read = () => value?.clef === clef.value && value.octaveChange === Number(octave.value) ? [] : [{ type: 'set-clef', ...position(), staff: Number(staff.value), clef: clef.value as ScoreClef, octaveChange: Number(octave.value), ...(target ? { declarationId: target.id } : {}) }];
   } else if (kind === 'key-signature') {
-    const preset = options.preset?.kind === kind ? options.preset : undefined;
+    const preset = draftPreset?.kind === kind ? draftPreset : undefined;
     const value = target?.kind === kind ? target.value : undefined;
     const mode = select('mode', [['major', 'Major key'], ['minor', 'Minor key']], preset?.mode ?? value?.mode ?? 'major', 'Key mode');
     const key = select('fifths', majorKeys.map((name, index) => [String(index - 7), name]), String(preset?.fifths ?? value?.fifths ?? 0), 'Key');
@@ -89,7 +95,7 @@ export function createDeclarationProperties(options: {
     mode.addEventListener('change', updateKeyLabels); updateKeyLabels();
     read = () => value?.fifths === Number(key.value) && value.mode === mode.value ? [] : [{ type: 'set-key-signature', ...position(), fifths: Number(key.value), mode: mode.value as 'major' | 'minor', ...(target ? { declarationId: target.id } : {}) }];
   } else {
-    const preset = options.preset?.kind === kind ? options.preset : undefined;
+    const preset = draftPreset?.kind === kind ? draftPreset : undefined;
     const value = target?.kind === kind ? target.value : undefined;
     const meter = createMeterFields({ parent: group, fields, value: { groups: preset?.groups ?? value?.groups ?? [{ beats: 4, beatType: 4 }],
       ...(preset?.symbol || value?.symbol ? { symbol: preset?.symbol ?? value!.symbol! } : {}), ...(value?.pickup ? { pickup: value.pickup } : {}) }, onChange: () => { generation++; } });
