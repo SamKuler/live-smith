@@ -1,3 +1,4 @@
+import { authorCrossStaffCues } from './support/cross-staff-cues.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { writeMidi, type MidiEvent } from 'midi-file';
@@ -63,7 +64,7 @@ test('writes hooks from written durations across dotted and tuplet positions and
   assert.deepEqual(after.at(-1),[]); assert.deepEqual(after[2],[[1,'end'],[2,'end']]);
 });
 test('edits one source through a repeated project occurrence and rejects a selection across visits',async()=>{
-  const original=score(...ids.map(id=>note(id)));
+  const original=score(...ids.map((id,i)=>note(id,'16th',3,{staff:i%2+1})));
   const project=projectFromLeaf(original), owner=await createScoreOwnerEditor(project);
   await owner.apply([{type:'place-occurrence',sourceId:project.sources[0]!.id,laneId:project.occurrences[0]!.id,at:'4'}],0);
   const displayed=inspectScoreDocument(owner.documentView()).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
@@ -103,7 +104,7 @@ test('type-omitted eighth- and sixteenth-note events derive their beam levels fr
 });
 
 test('a conflicting repeated-source request and an edit through an incomplete cross-staff beam leave the source intact',async()=>{
-  const original=score(...ids.map(id=>note(id))), project=projectFromLeaf(original), owner=await createScoreOwnerEditor(project);
+  const original=score(...ids.map((id,i)=>note(id,'16th',3,{staff:i%2+1}))), project=projectFromLeaf(original), owner=await createScoreOwnerEditor(project);
   await owner.apply([{type:'place-occurrence',sourceId:project.sources[0]!.id,laneId:project.occurrences[0]!.id,at:'4'}],0);
   const displayed=inspectScoreDocument(owner.documentView()).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
   await assert.rejects(owner.apply([
@@ -112,7 +113,7 @@ test('a conflicting repeated-source request and an edit through an incomplete cr
   ],1),/different edits/);
   assert.equal(owner.snapshot().revision,1);
   const cross=score(note('a','16th',3,{body:'<beam>begin</beam>'}),note('b','16th',3,{body:'<beam>continue</beam>'}),note('c','16th',3,{staff:2,body:'<beam>end</beam>'})), leaf=await createScoreEditor(cross);
-  for (const noteIds of [['a','b'],['a','b','c']]) await assert.rejects(leaf.apply([{type:'set-beaming',noteIds,change:{kind:'auto'}}],0));
+  await assert.rejects(leaf.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'auto'}}],0), /complete existing/);
   assert.equal(leaf.documentView().xml,cross.xml);
 });
 
@@ -142,7 +143,7 @@ test('removing a beam preserves opaque payloads, referenced IDs and imported rep
 
 test('restoring automatic grouping keeps vendor token-list references and treats numeric beam spellings as one group',async()=>{
   const source=score(note('a','eighth',6,{body:'<beam number="01" id="xbeam">begin</beam>'}),
-    note('b','eighth',6,{body:'<beam number="1">continue</beam>'}),note('c','eighth',6,{body:'<beam>end</beam>'}),
+    note('b','eighth',6,{body:'<beam number="1">continue</beam>'}),note('c','eighth',6,{staff:2,body:'<beam>end</beam>'}),
     '<x:mark x:refs="a  #xbeam c"/>');
   const owner=await createScoreEditor(source);
   await assert.rejects(owner.apply([{type:'set-beaming',noteIds:['b','c'],change:{kind:'auto'}}],0),/complete existing/);
@@ -202,4 +203,86 @@ test('fanned beams keep their XML identity and history when a duration or manual
   const second = await createScoreEditor(primary);
   await assert.rejects(second.apply([{type:'set-duration',noteIds:['b'],duration:{value:'quarter',dots:0}}],0),/fanned beam/);
   assert.deepEqual(second.snapshot(),primary); assert.equal(second.canUndo,false);
+});
+
+test('cross-staff chord selections group, split and reset in their original written voice and survive Undo/Redo', async () => {
+  const original = score(...ids.map((id, i) => {
+    const staff = i % 2 + 1;
+    return (note(id, '16th', 3, {staff}) + note(id+'h', '16th', 3, {staff, chord:true, head:'<pitch><step>E</step><octave>4</octave></pitch>'}))
+      .replaceAll('<voice>1</voice>', '<voice>keys-A</voice>');
+  }));
+  const originalNotes = inspectScoreDocument(original).notes, midi = await exportScoreMidi(original);
+  const owner = await createScoreEditor(original);
+  const selected = ['dh','a','ch','bh'];
+  const full = ['begin','continue','continue','end'], pairs = ['begin','end','begin','end'];
+  for (const [change, primary, secondary] of [
+    [{kind:'group'}, full, full],
+    [{kind:'split-secondary', beforeNoteId:'ch'}, full, pairs],
+    [{kind:'split-primary', beforeNoteId:'c'}, pairs, pairs],
+    [{kind:'auto'}, [], []],
+  ] as const) {
+    const prior = owner.documentView().xml;
+    const outcome = await owner.apply([{type:'set-beaming',noteIds:selected,change}], owner.snapshot().revision);
+    assert.deepEqual(new Set(outcome.selection), new Set(selected));
+    const edited = owner.documentView().xml, reopened = importScoreDocument(exportScoreOwnerXml(owner.snapshot()));
+    const all = beams(reopened.xml);
+    assert.deepEqual(all.filter((_, i) => i % 2 === 0).map(mark => mark[0]?.[1]).filter(Boolean), primary);
+    assert.deepEqual(all.filter((_, i) => i % 2 === 0).map(mark => mark[1]?.[1]).filter(Boolean), secondary);
+    assert.ok(all.filter((_, i) => i % 2 === 1).every(mark => mark.length === 0));
+    assert.deepEqual(inspectScoreDocument(reopened).notes, originalNotes);
+    assert.deepEqual(await exportScoreMidi(reopened), midi);
+    await owner.undo(owner.snapshot().revision); assert.equal(owner.documentView().xml, prior);
+    await owner.redo(owner.snapshot().revision); assert.equal(owner.documentView().xml, edited);
+  }
+});
+
+test('cross-staff admission checks omitted parallel onsets in the written voice, while a single-staff group can coexist with them', async () => {
+  const overlap = '<backup><duration>6</duration></backup>' + note('overlap', 'eighth', 6, {staff:2});
+  const initial = importScoreDocument(score(note('a'), note('b','16th',3,{staff:2}), overlap.replace('<staff>2', '<staff>3')).xml.replace('<staves>2', '<staves>3'));
+  const owner = await createScoreEditor(initial);
+  await assert.rejects(owner.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'group'}}],0), /overlap/);
+  assert.deepEqual(owner.snapshot(), initial);
+  for (const [staff, parallel] of [[1, overlap], [2, overlap.replace('<voice>1', '<voice>other')]] as const) {
+    const independent = await createScoreEditor(score(note('a'), note('b','16th',3,{staff}), parallel));
+    await independent.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'group'}}],0);
+    assert.deepEqual(beams(independent.documentView().xml), [[[1,'begin'],[2,'begin']], [[1,'end'],[2,'end']], []]);
+  }
+});
+
+test('cross-staff grouping respects the crop of a projected note and the written measure boundary', async () => {
+  const initial = score(note('a'),note('b','16th',3,{staff:2}));
+  const project = projectFromLeaf(initial);
+  Object.assign(project.occurrences[0]!, {sourceStart:'1/8', sourceEnd:'1/2'});
+  const owner = await createScoreOwnerEditor(project), viewIds = inspectScoreDocument(owner.documentView()).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
+  assert.equal(viewIds.length, 2);
+  await assert.rejects(owner.apply([{type:'set-beaming',noteIds:viewIds,change:{kind:'group'}}],0), /projected boundary/);
+  assert.deepEqual(owner.snapshot(),project);
+  const bars = importScoreDocument(initial.xml.replace('<beats>4', '<beats>1').replace('<beat-type>4', '<beat-type>16')
+    .replace('<note id="b"', '</measure><measure number="2"><note id="b"'));
+  const leaf = await createScoreEditor(bars);
+  await assert.rejects(leaf.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'group'}}],0), /one part, measure/);
+  assert.deepEqual(leaf.snapshot(),bars);
+});
+
+test('interleaved cue and ordinary beams preserve written identities, SMF bytes and independent history', async () => {
+  for (const small of [false,true]) {
+    const {source,ordinary,editor} = await authorCrossStaffCues(small);
+    const xml = editor.documentView().xml, reopened = importScoreDocument(exportScoreOwnerXml(editor.snapshot()));
+    const originalNotes = inspectScoreDocument(source).notes;
+    assert.deepEqual(inspectScoreDocument(reopened).notes, originalNotes);
+    assert.deepEqual(await exportScoreMidi(reopened), await exportScoreMidi(source));
+    const notes = parseMusicXml(reopened.xml);
+    for (const id of ['n0','q0','n1','q1']) {
+      const note = notes.getElementById(id)!;
+      assert.deepEqual(childElements(note,'beam').map(directText), [id.endsWith('0') ? 'begin' : 'end']);
+      assert.equal(childElements(note,'cue').length, Number(id.startsWith('q')));
+      assert.equal(childElements(note,'type')[0]!.getAttribute('size') === 'cue', small && id.startsWith('n'));
+    }
+    for (const noteIds of [['g','n1'],['n0','q1']])
+      await assert.rejects(editor.apply([{type:'set-beaming',noteIds,change:{kind:'group'}}], 2));
+    assert.equal(editor.documentView().xml, xml);
+    await editor.undo(2); assert.equal(editor.documentView().xml, ordinary);
+    await editor.undo(3); assert.equal(editor.documentView().xml, source.xml);
+    await editor.redo(4); await editor.redo(5); assert.equal(editor.documentView().xml, xml);
+  }
 });

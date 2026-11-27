@@ -9,6 +9,7 @@ import { memberTuplets, timeModificationRatio } from './rhythm-tuplets.js';
 import { indexMusicXml, pitchToMidi } from './index.js';
 import { parseMusicXml, child, childElements, childText } from './xml.js';
 import { assertCompleteSourceTies, tiePitchIdentity } from './ties.js';
+import { drumAppearanceProperties } from './instrument-definition.js';
 import { NOTE_VALUES, type NoteValue, ScoreError } from './types.js';
 
 const string = { type: 'string', minLength: 1, maxLength: 128 } as const;
@@ -24,7 +25,7 @@ const event = object({ id: string, kind: { enum: ['pitched', 'unpitched', 'rest'
 const midiNote = object({ id: string, velocity: { type: 'integer', minimum: 1, maximum: 127 }, releaseVelocity: { type: 'integer', minimum: 0, maximum: 127 }, off: { enum: ['note-off', 'note-on-zero'] }, startResidualTicks: fraction, endResidualTicks: fraction, route: string });
 const clipNote = object({ id: string, velocity: number, releaseVelocity: number, muted: { type: 'boolean' }, probability: number, velocityDeviation: number, startResidualBeats: fraction, endResidualBeats: fraction }, ['id', 'startResidualBeats', 'endResidualBeats']);
 const group = { anyOf: [object({ id: string, kind: { const: 'midi' }, ppq: { type: 'integer', minimum: 1, maximum: 32767 }, notes: list(midiNote, 1), routes: list(object({ id: string, channel: { type: 'integer', minimum: 1, maximum: 16 } }), 1) }), object({ id: string, kind: { const: 'clip' }, notes: list(clipNote, 1) })] };
-const schema = object({ version: { const: 1 }, anchor: string, parts: list(object({ id: string, name: { type: 'string', maxLength: 4096 }, instruments: list(xml), players: list(xml) }), 1), lanes: list(object({ id: string, part: string, voice: string, staff: { type: 'integer', minimum: 1, maximum: 128 } }), 1), events: list(event, 1), groups: list(group), fixedRelations: list(object({ endpoints: list(string, 2), fixed: list(object({ at: fraction, xml }), 1) })) });
+const schema = object({ version: { const: 1 }, anchor: string, parts: list(object({ id: string, name: { type: 'string', maxLength: 4096 }, instruments: list(xml), players: list(xml), appearances:list(object({id:string,...drumAppearanceProperties})) }, ['id','name','instruments','players']), 1), lanes: list(object({ id: string, part: string, voice: string, staff: { type: 'integer', minimum: 1, maximum: 128 } }), 1), events: list(event, 1), groups: list(group), fixedRelations: list(object({ endpoints: list(string, 2), fixed: list(object({ at: fraction, xml }), 1) })) });
 const validator = new Validator(schema);
 const invalid = (): never => { throw new ScoreError('invalid-edit', 'The score clipboard fragment is invalid.'); };
 const unique = (ids: string[]) => { if (new Set(ids).size !== ids.length) invalid(); };
@@ -52,6 +53,10 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
       const parsed = element(value, value.includes('<midi-instrument') ? 'midi-instrument' : 'score-instrument');
       const id = parsed.getAttribute('id'); if (!id || types.has(`${parsed.localName}:${id}`)) invalid();
       types.add(`${parsed.localName}:${id}`); instruments.add(id!);
+    }
+    if (part.appearances) {
+      unique(part.appearances.map(item => item.id));
+      if (part.appearances.some(item => !types.has('score-instrument:' + item.id) || !types.has('midi-instrument:' + item.id))) invalid();
     }
     for (const value of part.players) { const id = element(value, 'player').getAttribute('id'); if (!id || players.has(id)) invalid(); players.add(id!); }
     declarations.set(part.id, { instruments, players });

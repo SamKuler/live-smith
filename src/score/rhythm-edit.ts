@@ -464,11 +464,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
           if (change.transform) writeTransformTarget(element, change, original!, context, index);
           if (!change.transform && soundingPitch !== undefined && writtenPitch) {
             const currentPitch = readPitch(child(element,'pitch')!);
-            if (pitchToMidi(currentPitch, context.transpose) !== soundingPitch) {
-              const target = resolveTransformPitch({ root: { pitch: writtenPitch, transpose: sourceContext.transpose,
-                transposeDiatonic: sourceContext.transposeDiatonic }, originalPitch: currentPitch, rootTarget: initialContext, target: context });
-              setPitch(element,target.pitch);
-            }
+            const target = resolveTransformPitch({ root: { pitch: writtenPitch, transpose: sourceContext.transpose,
+              transposeDiatonic: sourceContext.transposeDiatonic }, originalPitch: currentPitch,
+              originalTransposeDiatonic: (existing ?? sourceContext).transposeDiatonic, rootTarget: initialContext, target: context });
+            setPitch(element,target.pitch);
             const string = edit.type === 'set-duration' && authored ? authored.view.tab?.string : tabString;
             const keepsFingering = edit.type === 'set-duration' && existing?.view.midiPitch === soundingPitch;
             if (string !== undefined && !keepsFingering) {

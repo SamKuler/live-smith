@@ -35,7 +35,7 @@ import { saveAudioAsset } from "../../../src/storage/audio-assets.js";
 import { generationJobCases } from "../../storage/support/audio-storage-test-helpers.js";
 import { connectPluginMcpServer } from "../../../src/plugins/mcp/client.js";
 import { readScoreArtifact, listScoreArtifacts } from "../../../src/storage/score-artifacts.js";
-import { scoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
+import { externalScoreArtifactTools } from "../../../src/app/score/artifact-tools.js";
 import type { ScoreStaffTuningInspection } from "../../../src/score/staff-tuning-types.js";
 import { annotatedScore } from "../../score/support/musicxml.js";
 
@@ -71,7 +71,8 @@ async function setup(t: import("node:test").TestContext) {
 test("actual MCP service lists full schemas and creates MIDI without a configured model", async t => {
   const h = await setup(t);
   const tools = (await h.client.listTools()).tools;
-  for (const tool of sessionNativeTools(true, true)) {
+  assert.equal(tools.some(tool => tool.name === 'list_score_notation_presets'), false);
+  for (const tool of sessionNativeTools(true, true, 'mcp')) {
     assert.deepEqual(tools.find(entry => entry.name === tool.function.name)?.inputSchema, tool.function.parameters, tool.function.name);
   }
   for (const name of ["inspect_live_set", "apply_live_actions", "resolve_live_recovery", "save_midi_artifact", "save_device_parameter_artifact", "read_arrangement_audio", "propose_creative_brief"]) assert(tools.some(tool => tool.name === name), name);
@@ -94,7 +95,7 @@ test("actual MCP service lists full schemas and creates MIDI without a configure
 test("actual MCP service authors, inspects and revises immutable scores under its client actor", async t => {
   const h = await setup(t);
   const tools = (await h.client.listTools()).tools;
-  for (const definition of scoreArtifactTools) assert.deepEqual(tools.find(tool => tool.name === definition.function.name)?.inputSchema, definition.function.parameters);
+  for (const definition of externalScoreArtifactTools) assert.deepEqual(tools.find(tool => tool.name === definition.function.name)?.inputSchema, definition.function.parameters);
   const created = await h.result("save_score_artifact", { label: "MCP score", xml: annotatedScore });
   assert.equal(created.status, "completed", JSON.stringify(created));
   const first = (created.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;

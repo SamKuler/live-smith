@@ -94,7 +94,7 @@ test("explicit client messages and static template markers all have translations
     assert.ok(help, name);
     requireTranslation(help[0], name);
   }
-  for (const { function: { name } } of sessionNativeTools(true, true)) {
+  for (const { function: { name } } of sessionNativeTools(true, true, 'model')) {
     const help = liveToolHelp[name];
     assert.ok(help, name);
     requireTranslation(help[0], name);

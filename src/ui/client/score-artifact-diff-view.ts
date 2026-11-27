@@ -1,10 +1,18 @@
 import Fraction from "fraction.js";
 import type { ScoreArtifactDiff, ScoreArtifactDiffLocation, ScoreArtifactDiffRequest, ScoreArtifactDiffLocationRequest } from "../../app/score/artifact-diff.js";
+import type { ScoreSourceInfoSide, ScoreWorkInfoSide } from "../../score/document-info-version-diff.js";
 import type { ScoreDiffNote, ScoreNoteDiffField } from "../../score/note-version-diff.js";
+import { SCORE_DOCUMENT_INFO_FIELDS } from "../../score/types.js";
 import { createArtifactVersionComparison, type ArtifactComparisonInput } from "./artifact-version-comparison.js";
 import { writtenPitchLabel } from "./score/labels.js";
 import type { createSavedScorePreview } from "./score/preview.js";
 import { isScoreArtifactDiff, isScoreArtifactDiffLocation } from "./wire-contracts/score-artifact-diff.js";
+
+const infoLabels = {
+  title: "Title", subtitle: "Subtitle", composers: "Composers", lyricists: "Lyricists", copyright: "Copyright",
+} as const;
+
+type ScoreVersionPair = Pick<ScoreArtifactDiff, "sessionId" | "artifactRef" | "baseArtifactRef" | "version" | "baseVersion">;
 
 export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
   read(request: ScoreArtifactDiffRequest, signal?: AbortSignal): Promise<unknown>;
@@ -13,8 +21,7 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
 }) {
   let artifact = input.artifact;
   let locationRead: AbortController | undefined, trigger: HTMLButtonElement | undefined;
-  let locationStatus: HTMLParagraphElement | undefined;
-  const panel = createArtifactVersionComparison({ ...input, isResult: isScoreArtifactDiff, render, onCancel: cancelLocation,
+  const panel = createArtifactVersionComparison({ ...input, isResult: isScoreArtifactDiff, render, onCancel: cancelLocation, clearOnClose: true,
     read: ({ sessionId, artifactRef, baseArtifactRef, offset }, signal) => {
       const useParent = offset === undefined && baseArtifactRef === artifact.version?.derivedFromId;
       return input.read({ sessionId, artifactRef, ...(useParent ? {} : { baseArtifactRef }),
@@ -26,7 +33,8 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
     const focusReturn = input.preview.element.contains(document.activeElement);
     if (input.preview.restoreCurrent() && focusReturn && panel.summary.isConnected) panel.summary.focus({ preventScroll: true });
     trigger = undefined;
-    if (locationStatus) locationStatus.hidden = true;
+    const status = content.lastElementChild?.querySelector<HTMLParagraphElement>("[role=status]");
+    if (status) status.hidden = true;
   }
   function source(note: ScoreDiffNote, other?: ScoreDiffNote) {
     const name = other && note.partId !== other.partId && note.partIndex === other.partIndex && note.partName === other.partName
@@ -47,10 +55,10 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
       staff: String(note.staff), voice: note.voice });
   }
   const duration = (note: ScoreDiffNote) => note.grace ? t("Grace note") : t("{duration} beats", { duration: note.duration });
-  async function locate(pair: ScoreArtifactDiff, side: ScoreArtifactDiffLocation["side"], note: ScoreDiffNote, button: HTMLButtonElement) {
+  async function locate(pair: ScoreVersionPair, side: ScoreArtifactDiffLocation["side"], note: ScoreDiffNote,
+    button: HTMLButtonElement, status: HTMLParagraphElement) {
     cancelLocation();
     const attempt = new window.AbortController(); locationRead = attempt; trigger = button;
-    const status = locationStatus!;
     status.hidden = false; bindings.text(status, () => t("Reading score location…"));
     const active = () => locationRead === attempt && input.isCurrent() && panel.element.open && button.isConnected;
     try {
@@ -78,31 +86,84 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
       }
     } finally { if (locationRead === attempt) locationRead = undefined; }
   }
+  function renderInformation(groups: ScoreArtifactDiff["documentInfoChanges"], baseVersion: number, version: number) {
+    if (!groups?.length) return;
+    const info = node("div", "artifact-score-info");
+    info.append(node("h4", "", () => t("Score information")));
+    function sideView(side: ScoreSourceInfoSide | ScoreWorkInfoSide, before: boolean) {
+      const column = node("div", "artifact-score-info-side");
+      column.append(node("p", "artifact-score-info-side-heading", () => {
+        const versionLabel = t(before ? "Baseline v{version}" : "Current v{version}", { version: String(before ? baseVersion : version) });
+        const owner = "kind" in side ? t(side.kind === "leaf" ? "Score" : "Project") :
+          t("Source {number} · {name}", { number: String(side.index + 1), name: side.title || t("Untitled") });
+        return versionLabel + " · " + owner;
+      }));
+      const fields = node("dl", "artifact-score-info-fields");
+      for (const field of SCORE_DOCUMENT_INFO_FIELDS) {
+        const value = side.fields[field];
+        if (value === undefined) continue;
+        const row = node("div", ""), fieldValue = node("dd", "artifact-score-info-value");
+        row.append(node("dt", "", () => t(infoLabels[field])), fieldValue);
+        if (!value.length) {
+          const empty = node("span", "artifact-score-info-empty", () => t("No value"));
+          empty.setAttribute("role", "note");
+          fieldValue.append(empty);
+        } else if (Array.isArray(value)) {
+          const people = node("ul", "");
+          for (const name of value) people.append(node("li", "", name));
+          fieldValue.append(people);
+        } else bindings.text(fieldValue, value);
+        fields.append(row);
+      }
+      if (fields.childElementCount) column.append(fields);
+      return column;
+    }
+    for (const group of groups) {
+      const section = node("div", "artifact-score-info-group");
+      if (!group.before || !group.after) section.append(node("p", "field-hint", () => t(group.before
+        ? "Source only in the baseline version" : "Source only in the current version")));
+      const sides = node("div", "artifact-score-info-sides");
+      if (group.before) sides.append(sideView(group.before, true));
+      if (group.after) sides.append(sideView(group.after, false));
+      section.append(sides); info.append(section);
+    }
+    content.append(info);
+  }
   function render(result: ScoreArtifactDiff, request: { offset?: number; baseArtifactRef: string }) {
-    if (result.offset !== (request.offset ?? 0) || result.version !== artifact.version?.number ||
-        result.baseVersion !== artifact.versions?.find(version => version.id === request.baseArtifactRef)?.number)
+    const { sessionId, artifactRef, baseArtifactRef, baseVersion, version, offset, limit, total, counts,
+      rows: changes, nextOffset, documentInfoChanges } = result;
+    if (offset !== (request.offset ?? 0) || version !== artifact.version?.number ||
+        baseVersion !== artifact.versions?.find(entry => entry.id === request.baseArtifactRef)?.number)
       throw new Error("Version differences are unavailable.");
     const focusLost = content.contains(document.activeElement);
-    cancelLocation(); content.replaceChildren();
-    content.append(node("p", "artifact-diff-overview", () => t("Baseline v{base} → current v{version}", {
-      base: String(result.baseVersion), version: String(result.version) })));
-    const counts = result.counts;
-    content.append(node("p", "field-hint", () => t("Notated notes · {added} added, {removed} removed, {modified} modified, {incomparable} incomparable, {unchanged} unchanged", {
+    cancelLocation();
+    let notes = content.lastElementChild;
+    if (!notes) {
+      content.replaceChildren(node("p", "artifact-diff-overview", () => t("Baseline v{base} → current v{version}", {
+        base: String(baseVersion), version: String(version) })));
+      renderInformation(documentInfoChanges, baseVersion, version);
+      notes = node("div", "artifact-score-note-page");
+      content.append(notes);
+    }
+    notes.replaceChildren();
+    const pair: ScoreVersionPair = { sessionId, artifactRef, baseArtifactRef, baseVersion, version };
+    notes.append(node("p", "field-hint", () => t("Notated notes · {added} added, {removed} removed, {modified} modified, {incomparable} incomparable, {unchanged} unchanged", {
       added: String(counts.added), removed: String(counts.removed), modified: String(counts.modified),
       incomparable: String(counts.incomparable), unchanged: String(counts.unchanged) })));
-    if (!result.total) content.append(node("p", "field-hint", () => t("No changes in notated pitch, duration, or position.")));
+    if (!total) notes.append(node("p", "field-hint", () => t("No changes in notated pitch, duration, or position.")));
+    const locationStatus = node("p", "field-hint"); locationStatus.setAttribute("role", "status"); locationStatus.hidden = true;
     const rows = node("ul", "artifact-score-changes");
-    for (const row of result.rows) {
+    for (const row of changes) {
       const li = node("li", "artifact-score-change"), details = node("div", "artifact-score-change-fields");
       const actions = node("div", "artifact-score-change-actions");
       const anchor = row.kind === "removed" ? row.before : row.after;
       details.append(node("strong", "", () => source(anchor) + " · " + position(anchor)));
       const link = (side: ScoreArtifactDiffLocation["side"], note: ScoreDiffNote) => {
-        const base = side === "before", version = String(base ? result.baseVersion : result.version);
-        const button = node("button", "secondary action-tooltip", `v${version}`); button.type = "button";
-        const name = () => t(base ? "View baseline version v{version}" : "View current version v{version}", { version });
+        const base = side === "before", number = String(base ? baseVersion : version);
+        const button = node("button", "secondary action-tooltip", `v${number}`); button.type = "button";
+        const name = () => t(base ? "View baseline version v{version}" : "View current version v{version}", { version: number });
         bindings.attribute(button, "aria-label", name); bindings.attribute(button, "data-tooltip", name);
-        button.addEventListener("click", () => { void locate(result, side, note, button); }); actions.append(button);
+        button.addEventListener("click", () => { void locate(pair, side, note, button, locationStatus); }); actions.append(button);
       };
       if (row.kind === "added" || row.kind === "removed") {
         details.append(node("span", "", () => [t(row.kind === "added" ? "Added note" : "Removed note"),
@@ -125,18 +186,18 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
       }
       li.append(details, actions); rows.append(li);
     }
-    if (rows.childElementCount) content.append(rows);
-    locationStatus = node("p", "field-hint"); locationStatus.setAttribute("role", "status"); locationStatus.hidden = true;
-    content.append(locationStatus);
-    if (result.offset > 0 || result.nextOffset !== undefined) {
+    if (rows.childElementCount) notes.append(rows);
+    notes.append(locationStatus);
+    if (offset > 0 || nextOffset !== undefined) {
       const pages = node("div", "artifact-page-controls");
       const page = (label: string, offset: number | undefined) => {
         const button = node("button", "secondary", () => t(label)); button.type = "button"; button.disabled = offset === undefined;
         button.addEventListener("click", () => { if (offset !== undefined) panel.page(offset); }); return button;
       };
-      pages.append(page("Previous page", result.offset ? Math.max(0, result.offset - result.limit) : undefined),
-        node("span", "field-hint", () => t("{first}–{last} of {total}", { first: String(result.offset + 1), last: String(result.offset + result.rows.length), total: String(result.total) })),
-        page("Next page", result.nextOffset)); content.append(pages);
+      const first = String(offset + 1), last = String(offset + changes.length);
+      pages.append(page("Previous page", offset ? Math.max(0, offset - limit) : undefined),
+        node("span", "field-hint", () => t("{first}–{last} of {total}", { first, last, total: String(total) })),
+        page("Next page", nextOffset)); notes.append(pages);
     }
     if (focusLost) panel.summary.focus();
   }

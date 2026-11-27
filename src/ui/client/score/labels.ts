@@ -53,6 +53,10 @@ export function sourceFingeringLabel(view: Pick<ScoreDocumentView, 'sourceFinger
   return window.LiveSmithI18n?.t(key, values) ?? formatUiMessage(uiMessage(key, values));
 }
 
+export function drumNameLabel(drum:NonNullable<ScorePart['percussion']>[number]):string {
+  return drum.defaultAppearance ? drum.name : window.LiveSmithI18n?.t(drum.name) ?? drum.name;
+}
+
 export function notePitchLabel(index: ScoreIndex, note: ScoreNote): string {
   if (note.pitch) {
     const pitch = displayedScorePitch(index, noteViewPosition(index, note), note.pitch);
@@ -60,7 +64,7 @@ export function notePitchLabel(index: ScoreIndex, note: ScoreNote): string {
   }
   if (note.percussion) {
     const drum = index.parts.find(part => part.id === note.partId)?.percussion?.find(item => item.id === note.percussion!.instrumentId);
-    if (drum) return (window.LiveSmithI18n?.t(drum.name) ?? drum.name) + (drum.key === undefined ? '' : ' · MIDI ' + drum.key);
+    if (drum) return drumNameLabel(drum) + (drum.key === undefined ? '' : ' · MIDI ' + drum.key);
   }
   const label = note.kind === 'rest' ? 'Rest' : note.kind === 'pitched' ? 'Pitch' : 'Unpitched';
   return window.LiveSmithI18n?.t(label) ?? label;

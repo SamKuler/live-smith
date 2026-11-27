@@ -1,11 +1,13 @@
 import type { UiLocale } from '../../../i18n/languages.js';
-import type { ScoreInstrumentPresetId } from '../../../score/instrument-presets.js';
+import type { InstrumentChoice } from '../../../score/instrument-definition.js';
+import type { NotationPresetActions } from './notation-preset-browser.js';
 import type { NewScoreOptions } from '../../score-state.js';
 import { createScoreIconButton } from './icon-button.js';
 import { createScoreInstrumentPicker } from './instrument-picker.js';
 import { disambiguateScoreLabels } from './labels.js';
 
 export function createNewScoreForm(options: {
+  presets?: NotationPresetActions;
   button(label: string): HTMLButtonElement;
   field(label: string, input: HTMLElement): HTMLLabelElement;
   numberInput(name: string, value: string, min: number, max: number): HTMLInputElement;
@@ -21,16 +23,16 @@ export function createNewScoreForm(options: {
   for (const value of [1, 2, 4, 8, 16, 32]) { const choice = document.createElement('option'); choice.value = choice.textContent = String(value); unit.append(choice); }
   const meter = document.createElement('div'); meter.className = 'score-meter'; meter.append(options.field('Beats', beats), options.field('Beat unit', unit));
 
-  const picker = createScoreInstrumentPicker({ name: 'new-score-instrument' });
+  const picker = createScoreInstrumentPicker({ name: 'new-score-instrument', presets:options.presets, onOpenChange:sync });
   const add = createScoreIconButton(t('Add instrument'), 'M12 5v14M5 12h14');
   const instruments = document.createElement('div'); instruments.className = 'score-instrument-picker'; instruments.append(options.field('Instrument', picker.element), add);
   const list = document.createElement('ol'); list.className = 'score-instrument-list';
   const controls = document.createElement('div'); controls.className = 'score-form-actions';
   const cancel = options.button('Cancel'), submit = options.button('Create score'); submit.type = 'submit'; submit.className = 'primary';
-  controls.append(cancel, submit); element.append(options.field('Title', title), instruments, list, options.field('Measures', measures), meter, controls);
+  controls.append(cancel, submit); element.append(options.field('Title', title), instruments, picker.container, list, options.field('Measures', measures), meter, controls);
 
   let busy = false;
-  function makeRow(preset: ScoreInstrumentPresetId) {
+  function makeRow(preset: InstrumentChoice) {
     const node = document.createElement('li'), caption = document.createElement('span');
     const up = createScoreIconButton('', 'm6 14 6-6 6 6'), down = createScoreIconButton('', 'm6 10 6 6 6-6');
     const remove = createScoreIconButton('', 'M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7');
@@ -65,10 +67,11 @@ export function createNewScoreForm(options: {
       row.up.disabled = busy || index === 0; row.down.disabled = busy || index === rows.length - 1; row.remove.disabled = busy;
     }
     title.disabled = picker.element.disabled = add.disabled = measures.disabled = beats.disabled = unit.disabled = cancel.disabled = busy;
-    submit.disabled = busy || !rows.length;
+    picker.setBusy(busy); add.disabled ||= picker.managing;
+    submit.disabled = busy || picker.managing || !rows.length;
     list.hidden = !rows.length;
   }
-  function append(preset: ScoreInstrumentPresetId) {
+  function append(preset: InstrumentChoice) {
     const row = makeRow(preset); rows.push(row); list.append(row.node); sync();
   }
   add.addEventListener('click', () => append(picker.value()));
@@ -84,9 +87,9 @@ export function createNewScoreForm(options: {
     add.setAttribute('aria-label', t('Add instrument')); add.dataset.tooltip = t('Add instrument');
     list.setAttribute('aria-label', t('Parts')); sync();
   }
-  return { element, translate,
+  return { element, translate, close:picker.close,
     open() {
-      title.value = ''; measures.value = '8'; beats.value = unit.value = '4'; picker.element.value = 'piano';
+      picker.close(); title.value = ''; measures.value = '8'; beats.value = unit.value = '4'; picker.element.value = 'piano';
       list.replaceChildren(); rows.length = 0; append('piano'); title.focus();
     },
     setBusy(value: boolean) { if (value !== busy) { busy = value; sync(); } },

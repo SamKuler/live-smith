@@ -210,31 +210,41 @@ export function writeRestRanges(index:Index,ranges:readonly RestRange[],baseline
   }
 }
 
+/** Insert an independent rest at the zero origin of this bar's timing stream. */
+export function materializeBarRest(index: Index, bar: IndexedScoreMeasure, principal?: { id: string; voice: string; staff: number }) {
+  const before = childElements(bar.element).find(element => ['note', ...movements].includes(element.localName!) ||
+    element.localName === 'barline' && element.getAttribute('location') !== 'left');
+  const anchor = bar.entries.find(entry => entry.node === before), tail = bar.entries.at(-1);
+  const finalDivisions = tail?.node.localName === 'attributes' ? childText(tail.node as Element, 'divisions') : undefined;
+  const divisions = anchor?.divisions ?? (finalDivisions ? new Fraction(finalDivisions) : tail?.divisions ?? bar.divisions);
+  let duration = bar.span.mul(divisions);
+  if (duration.d !== 1n) {
+    const units = measureDivisions(bar, [bar.span]);
+    normalizeMeasureDivisions(bar, units);
+    const next = index.measures.find(other => other.partId === bar.partId && other.measureIndex === bar.measureIndex + 1);
+    if (next) restoreInheritedDivisions(next);
+    duration = bar.span.mul(units);
+  }
+  const note = appendElement(bar.element, 'note'), rest = appendElement(note, 'rest');
+  if (bar.element.getAttribute('implicit') !== 'yes' && meterDuration(bar)?.equals(bar.span)) rest.setAttribute('measure', 'yes');
+  appendElement(note, 'duration', String(duration.n));
+  if (principal) {
+    note.setAttribute('id', principal.id);
+    appendElement(note, 'voice', principal.voice);
+    appendElement(note, 'staff', String(principal.staff));
+  }
+  if (before) {
+    bar.element.insertBefore(note, before);
+    const backup = appendElement(bar.element, 'backup');
+    appendElement(backup, 'duration', String(duration.n));
+    bar.element.insertBefore(backup, before);
+  }
+}
+
 /** Empty MusicXML bars have an inherited duration which OSMD needs as an explicit rest. */
-export function materializeSilentBars(index:Index) {
-  for (const [i,bar] of index.measures.entries()) {
-    if (child(bar.element,'note') || bar.span.compare(0)<=0 || !meterDuration(bar)?.equals(bar.span) || bar.element.getAttribute('implicit')==='yes') continue;
-    const before=childElements(bar.element).find(element=>movements.includes(element.localName!) || element.localName==='barline' && element.getAttribute('location')!=='left');
-    const anchor=bar.entries.find(entry=>entry.node===before);
-    const tail=bar.entries.at(-1);
-    const finalDivisions=tail?.node.nodeType===1 && tail.node.localName==='attributes' ? childText(tail.node as Element,'divisions') : undefined;
-    const divisions=anchor?.divisions ?? (finalDivisions ? new Fraction(finalDivisions) : tail?.divisions??bar.divisions);
-    let duration=bar.span.mul(divisions);
-    if (duration.d!==1n) {
-      const units=measureDivisions(bar,[bar.span]);
-      normalizeMeasureDivisions(bar,units);
-      const next=index.measures[i+1];
-      if (next?.partId===bar.partId) restoreInheritedDivisions(next);
-      duration=bar.span.mul(units);
-    }
-    const note=appendElement(bar.element,'note'); appendElement(note,'rest').setAttribute('measure','yes');
-    appendElement(note,'duration',String(duration.n));
-    if (before) {
-      // The timing stream following this separate voice retains its original zero origin.
-      bar.element.insertBefore(note,before);
-      const backup=appendElement(bar.element,'backup');
-      appendElement(backup,'duration',String(duration.n));
-      bar.element.insertBefore(backup,before);
-    }
+export function materializeSilentBars(index: Index) {
+  for (const bar of index.measures) {
+    if (!child(bar.element, 'note') && bar.span.compare(0) > 0 && meterDuration(bar)?.equals(bar.span) && bar.element.getAttribute('implicit') !== 'yes')
+      materializeBarRest(index, bar);
   }
 }

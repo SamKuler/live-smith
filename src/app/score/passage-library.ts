@@ -12,7 +12,7 @@ const lane: Schema = {
   properties: { partId: id, staff: { type: 'integer', minimum: 1 }, voice: id, instrumentId: id },
 };
 const destination = {
-  ...source, id, target: SCORE_PASTE_TARGET_SCHEMA,
+  ...source, id, layoutId: id, cue: { type: 'object', additionalProperties: false, properties: { label: { type: 'string', minLength: 1, maxLength: 4096 }, instrumentId: id } }, target: SCORE_PASTE_TARGET_SCHEMA,
   lanes: { type: 'array', maxItems: MAX_SCORE_EDIT_COMMANDS, items: {
     type: 'object', additionalProperties: false, required: ['lane', 'to'], properties: { lane: id, to: lane },
   } },
@@ -22,7 +22,7 @@ function action(name: string, properties: Record<string, Schema>, required: stri
 }
 export const passageTool = { type: 'function' as const, function: {
   name: 'score_passage_library',
-  description: 'Save named selected score events to the Material Library or reuse a passage. List by name with query and offset. Save from an exact Session score version with noteIds and anchorNoteId. Projects require a native sourceId. Inspect an item at the destination to obtain lane IDs, then paste at the explicit target to publish a new destination version. Multiple lanes need explicit part, voice and staff mapping. Paste overwrites by default. Set target.insertion.scope to voice, part or score to shift time. A locked score source must match artifactRef. External MCP clients can use passages saved from their authorized Session.',
+  description: 'Save named selected score events to the Material Library or reuse a passage. List by name with query and offset. Save from an exact Session score version with noteIds and anchorNoteId. Projects require a native sourceId. Inspect an item at the destination to obtain lane IDs, then paste at the explicit target to publish a new destination version. Multiple lanes need explicit part, voice and staff mapping. Paste overwrites by default. Set target.insertion.scope to voice, part or score to shift time. Use cue: {} to overlay a silent cue from one pitched lane. Set cue.label for an unnamed source and cue.instrumentId to select a declared destination instrument. A project cue inspection at a visible measure returns the native source and position for an explicit paste. A locked score source must match artifactRef. External MCP clients can use passages saved from their authorized Session.',
   parameters: { type: 'object', oneOf: [
     action('list', { query: { type: 'string', maxLength: MAX_SEARCH_QUERY_LENGTH }, offset }, []),
     action('save', {

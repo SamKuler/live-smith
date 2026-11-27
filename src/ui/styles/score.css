@@ -423,3 +423,21 @@
 .score-clef-properties select { width: auto; }
 
 .score-note-properties label:has(input[type="checkbox"]) { flex-direction: row; align-items: center; }
+
+.score-preset-control:empty { display: none; }
+.score-preset-control:has(.score-preset-browser) { flex-basis: 100%; min-width: 0; }
+.score-preset-browser, .score-preset-list, .score-preset-fields, .score-preset-notation, .score-preset-drum {
+  display: flex; flex-wrap: wrap; align-items: end; gap: var(--spacing-2); min-width: 0;
+}
+.score-preset-browser { padding: var(--spacing-2); border: 1px solid var(--color-border); }
+.score-preset-list, .score-preset-fields { border: 0; padding: 0; margin: 0; }
+.score-preset-list:disabled { display: none; }
+.score-preset-browser label { min-width: 0; }
+.score-preset-list label:has(select), .score-preset-notation, .score-preset-drums { width: 100%; }
+.score-preset-list select { width: 100%; max-width: 100%; }
+.score-note-properties .score-preset-browser label:has(input[type=text], input[type=search]) { flex: 1 1 16em; max-width: 100%; }
+.score-note-properties .score-preset-browser input:is([type=text], [type=search]) { width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.score-preset-notation input[type=number] { width: 5em; }
+.score-preset-fields { width: 100%; }
+.score-preset-drum { padding-block: var(--spacing-2); border-block-end: 1px solid var(--color-border); }
+.score-preset-browser [hidden] { display: none; }

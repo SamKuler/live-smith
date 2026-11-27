@@ -1,5 +1,5 @@
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
-import { beamMarkAddress } from './beam-engraving.js';
+import { beamMarkAddress, takeWrittenCrossStaffBeams } from './beam-engraving.js';
 import { beamLevel } from '../../../score/rhythm-beams.js';
 import { hasBeamFlag } from '../../../score/beam-flags.js';
 import { materializeSilentBars, planRestRanges, writeRestRanges } from '../../../score/layout-rests.js';
@@ -8,7 +8,7 @@ import Fraction from 'fraction.js';
 import type { Element as XmlElement } from '@xmldom/xmldom';
 import type { Fraction as OsmdFraction, Note, OpenSheetMusicDisplay, Pitch, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import { readRehearsalMark, rehearsalPosition, type RehearsalMark } from './rehearsal-engraving.js';
-import { indexMusicXml } from '../../../score/index.js';
+import { indexMusicXml, type IndexedScoreNote } from '../../../score/index.js';
 import { measureTimeline, measureKey } from '../../../score/measure-timeline.js';
 import { alignScoreBoundaries } from '../../../score/measure-structure.js';
 import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
@@ -28,6 +28,7 @@ export interface ScoreEngravingSource {
   ordinaryCueSizeVoices: Map<string, Set<number>>;
   renderIndex: ScoreIndex;
   beamMarks: Map<string, 'flag' | Map<number,string>>;
+  crossStaffBeams: Map<number, string[][]>;
   rehearsalMarks: Map<number, RehearsalMark[]>;
   fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
   intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
@@ -196,7 +197,9 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
   const beamMarks: ScoreEngravingSource['beamMarks'] = new Map();
-  for (const { element, view } of rendered.notes.values()) {
+  const beamAddresses = new Map<IndexedScoreNote,string>();
+  for (const indexed of rendered.notes.values()) {
+    const {element, view} = indexed;
     const beams = childElements(element,'beam'), flag = hasBeamFlag(element);
     if (!flag && !beams.length) continue;
     // The engraver reads canonical numbers, including MusicXML's default primary level.
@@ -205,10 +208,12 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
     const secondary = new Map(beams.filter(b => beamLevel(b) > 1)
       .map(b => [beamLevel(b),directText(b).trim()]));
     const mark = flag ? 'flag' : secondary.size ? secondary : undefined;
-    if (!mark) continue;
     const measure = renderTimeline.measureMap.get(measureKey(view.partId,view.measureIndex))!;
-    beamMarks.set(beamMarkAddress(view.partId,view.measureIndex,view.staff,view.voice,view.cue,new Fraction(view.at).sub(measure.start).toFraction()),mark);
+    const address = beamMarkAddress(view.partId,view.measureIndex,view.staff,view.voice,view.cue,new Fraction(view.at).sub(measure.start).toFraction());
+    if (mark) beamMarks.set(address,mark);
+    if (beams.length) beamAddresses.set(indexed,address);
   }
+  const crossStaffBeams = takeWrittenCrossStaffBeams(beamAddresses, rendered.notes);
   const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
   const rehearsalTypes = new Set<XmlElement>();
   for (const { element, view } of rendered.annotations.annotations) {
@@ -304,7 +309,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   }
   materializeSilentBars(rendered);
   const documentInfo = readScoreDocumentInfo(document.documentElement!);
-  return { documentInfo, restRanges, index, beamMarks, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { documentInfo, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

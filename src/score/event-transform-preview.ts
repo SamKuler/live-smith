@@ -3,8 +3,8 @@ import Fraction from 'fraction.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { contextAt, soundingPitchFraction, type indexMusicXml } from './index.js';
 import { resolveEventTransform } from './event-transform-plan.js';
-import { resolveTransformPitch } from './event-transform-pitch.js';
-import { ScoreError, WRITTEN_PITCH_STEPS, type ScoreEventTransform, type ScorePosition, type WrittenPitch } from './types.js';
+import { resolveTransformPitch, stepIndex, transformDiatonic } from './event-transform-pitch.js';
+import { ScoreError, type ScoreEventTransform, type ScorePosition, type WrittenPitch } from './types.js';
 
 export interface ProjectedTransformNote {
   sourceNoteId: string;
@@ -41,7 +41,7 @@ export function projectEventTransform(index: Index, edit: Readonly<ScoreEventTra
       const target = location(clock, lane.partId, sharedAt, lane.staff, lane.voice);
       const result = root.view.pitch ? resolveTransformPitch({
         root: { pitch: root.view.pitch, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) },
-        originalPitch: original.view.pitch!, rootTarget: rootTarget.context, target: target.context, interval: edit.pitch,
+        originalPitch: original.view.pitch!, originalTransposeDiatonic: original.transposeDiatonic, rootTarget: rootTarget.context, target: target.context, interval: edit.pitch,
       }) : undefined;
       notes.push({ sourceNoteId: original.view.id, sharedAt:sharedAt.toFraction(), position: target.position, ...(result ? { pitch: result.pitch, soundingPitch: result.soundingPitch } : {}) });
     }
@@ -56,9 +56,8 @@ export function deriveTransformAnchorPitch(index: Index, edit: Readonly<Omit<Sco
   if (!root.view.pitch || !anchor.view.pitch) return;
   const lane = change.transform!.lanes.get(anchor.view.id)!;
   const target = location(clock, lane.partId, segmentShared(clock,anchor).sub(segmentShared(clock,root)).add(change.transform!.shared.start), lane.staff, lane.voice);
-  const step = (pitch: WrittenPitch) => pitch.octave * 7 + WRITTEN_PITCH_STEPS.indexOf(pitch.step);
-  const adjustment = root.transpose === target.context.transpose ? 0 : root.transposeDiatonic !== undefined && target.context.transposeDiatonic !== undefined ? root.transposeDiatonic - target.context.transposeDiatonic : 0;
-  const pitch = { basis: 'sounding' as const, chromatic: pitchNumber(soundingPitchFraction(desired, target.context.transpose).sub(soundingPitchFraction(root.view.pitch, root.transpose))), diatonic: step(desired) - step(root.view.pitch) - adjustment };
+  const adjustment = transformDiatonic(root, target.context) ?? 0;
+  const pitch = { basis: 'sounding' as const, chromatic: pitchNumber(soundingPitchFraction(desired, target.context.transpose).sub(soundingPitchFraction(root.view.pitch, root.transpose))), diatonic: stepIndex(desired) - stepIndex(root.view.pitch) - adjustment };
   const projected = projectEventTransform(index, { ...edit, pitch }).anchor.pitch;
   return projected?.step === desired.step && projected.octave === desired.octave && (projected.alter ?? 0) === (desired.alter ?? 0) ? pitch : undefined;
 }

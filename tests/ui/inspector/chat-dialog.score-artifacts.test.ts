@@ -10,8 +10,8 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from '..
 import type { MaterialSummary } from '../../../src/storage/material-library.js';
 import type { ScoreArtifactSummary } from '../../../src/storage/score-artifacts.js';
 import { importScoreFile } from '../../../src/score/files.js';
-import { appendScoreSource, exportScoreOwnerXml, importPortableScore } from '../../../src/score/project.js';
-import { compareScoreNoteVersions, readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
+import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../../src/score/project.js';
+import { compareScoreVersions, readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
 import { scoreVersionDiffLeafFixture } from '../../score/support/score-version-diff.js';
 import { scoreOwnerView } from '../../../src/score/project.js';
 import type { ScoreArtifactDiffRequest, ScoreArtifactDiffLocationRequest } from '../../../src/app/score/artifact-diff.js';
@@ -84,7 +84,7 @@ async function setup(language: 'en' | 'zh-CN' = 'en', holdDetail = false, librar
     if (path === '/session-artifact') {
       reads.push({ ...body, signal: init?.signal }); steps.push(`read:${body.artifact.id}`);
       if (holdDetail) await held.promise;
-      const artifact = [original, revised, ...(ownsCopy ? [copied] : [])].find(entry => entry.ref.id === body.artifact.id);
+      const artifact = [...catalog, original, revised, ...(ownsCopy ? [copied] : [])].find(entry => entry.ref.id === body.artifact.id);
       assert.ok(artifact, body.artifact.id);
       return reply({ sessionId: body.sessionId, artifact: { ...artifact, score: { ...sessionScore, document: scoreDocumentView(document) } } });
     }
@@ -409,7 +409,8 @@ for (const library of [false, true]) test(`MXL ${library ? 'Library' : 'artifact
 async function installScoreDifferences(s: Awaited<ReturnType<typeof setup>>) {
   const leaf = scoreVersionDiffLeafFixture();
   const extra = Array.from({ length: 8 }, (_, i) => `<note id="solo-${i}"${i === 0 ? ' print-object="no"' : ''}><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration></note>`).join('');
-  const before = importScoreDocument(leaf.before.xml.replace('</measure>', extra + '</measure>'));
+  const before = importScoreDocument(leaf.before.xml.replace('</measure>', extra + '</measure>')
+    .replace('<work-title>Trio</work-title>', '<work-title>Original Trio</work-title>'));
   const documents = new Map([[original.ref.id, before], [revised.ref.id, leaf.after]]);
   const pages: ScoreArtifactDiffRequest[] = [];
   const locations: { request: ScoreArtifactDiffLocationRequest; signal: RequestInit['signal']; finish(): void }[] = [];
@@ -426,7 +427,7 @@ async function installScoreDifferences(s: Awaited<ReturnType<typeof setup>>) {
     if (path === '/score-artifact-diff') {
       pages.push(request);
       if (failOffset !== undefined && request.offset === failOffset) { failOffset = undefined; return { ok: false, json: async () => ({ error: 'Version differences are unavailable.' }) }; }
-      return { ok: true, json: async () => ({ ...pair, ...await compareScoreNoteVersions(from, to, request) }) };
+      return { ok: true, json: async () => ({ ...pair, ...await compareScoreVersions(from, to, request) }) };
     }
     const owner = request.side === 'before' ? from : to;
     const held = Promise.withResolvers<void>();
@@ -446,18 +447,26 @@ test('score differences page exact note fields and retain the last readable page
     await waitForCondition(() => h.document.querySelectorAll('.artifact-score-change').length === 8, 'Expected first page of score changes');
     assert.deepEqual(reads.pages.at(0), { sessionId: 'session-1', artifactRef: revised.ref.id, limit: 8 });
     assert.match(h.document.querySelector('.artifact-score-change')!.textContent!, /C4 → D4/);
+    const information = h.document.querySelector('.artifact-score-info');
+    assert.ok(information);
+    const values = () => [...h.document.querySelectorAll('.artifact-score-info-value')].map(value => value.textContent);
+    assert.deepEqual(values(), ['Original Trio', 'Trio']);
     reads.fail(8); s.click('Next page'); await s.waitButton('Retry differences');
     assert.equal(h.document.querySelectorAll('.artifact-score-change').length, 8);
     s.click('Retry differences'); await s.waitButton('Previous page');
     assert.equal(h.document.querySelectorAll('.artifact-score-change').length, 1);
+    assert.equal(h.document.querySelector('.artifact-score-info'), information);
+    assert.deepEqual(values(), ['Original Trio', 'Trio']);
     assert.deepEqual(reads.pages.slice(1).map(read => [read.offset, read.baseArtifactRef]), [[8, original.ref.id], [8, original.ref.id]]);
     s.click('Previous page');
     await waitForCondition(() => h.document.querySelectorAll('.artifact-score-change').length === 8, 'Expected previous note page');
+    assert.equal(h.document.querySelector('.artifact-score-info'), information);
     h.select('.artifact-version-select', original.ref.id);
     await waitForCondition(() => !h.document.querySelector<HTMLDetailsElement>('.artifact-diff')?.open && !!h.document.querySelector('.artifact-score-preview'), 'Expected a new comparison');
     h.click('.artifact-diff > summary');
     await waitForCondition(() => h.document.querySelector('.artifact-diff-overview')?.textContent === 'Baseline v2 → current v1', 'Expected the reverse version pair');
     assert.match(h.document.querySelector('.artifact-score-change')!.textContent!, /D4 → C4/);
+    assert.deepEqual(values(), ['Trio', 'Original Trio']);
     assert.deepEqual(reads.pages.at(-1), { sessionId: 'session-1', artifactRef: original.ref.id, baseArtifactRef: revised.ref.id, limit: 8 });
     assert.deepEqual(s.scoreCommands(), []); assert.deepEqual(h.errors, []);
   } finally { h.close(); }
@@ -569,7 +578,7 @@ test('score comparison presents native concert pitch when the common written spe
     const xml = before.xml.replace('<part-list>', '<defaults><concert-score/></defaults><part-list>')
       .replace('</attributes>', '<for-part><part-transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></part-transpose></for-part></attributes>')
       .replace('<step>C</step><octave>4</octave>', '<step>B</step><octave>9</octave>');
-    const result = await compareScoreNoteVersions(importScoreDocument(xml), importScoreDocument(xml.replace('<octave>9', '<alter>-1</alter><octave>9')));
+    const result = await compareScoreVersions(importScoreDocument(xml), importScoreDocument(xml.replace('<octave>9', '<alter>-1</alter><octave>9')));
     const fetch = h.window.fetch;
     Object.defineProperty(h.window, 'fetch', { configurable: true, value: (url: string, init?: RequestInit) =>
       new URL(String(url)).pathname === '/score-artifact-diff' ? Promise.resolve({ ok: true, json: async () => ({
@@ -588,7 +597,7 @@ test('a moved note distinguishes two same-name parts that held the same slot in 
     const duo = leaf.xml.replace('</part-list>', '<score-part id="P2"><part-name>Flute</part-name></score-part></part-list>')
       .replace('</score-partwise>', '<part id="P2"><measure number="A"><attributes><divisions>3</divisions></attributes><note><rest/><duration>1</duration></note></measure></part></score-partwise>');
     const after = duo.replaceAll('id="P1"', 'id="TEMP"').replaceAll('id="P2"', 'id="P1"').replaceAll('id="TEMP"', 'id="P2"');
-    const result = await compareScoreNoteVersions(importScoreDocument(duo), importScoreDocument(after));
+    const result = await compareScoreVersions(importScoreDocument(duo), importScoreDocument(after));
     const fetch = h.window.fetch;
     Object.defineProperty(h.window, 'fetch', { configurable: true, value: (url: string, init?: RequestInit) =>
       new URL(String(url)).pathname === '/score-artifact-diff' ? Promise.resolve({ ok: true, json: async () => ({
@@ -602,3 +611,121 @@ test('a moved note distinguishes two same-name parts that held the same slot in 
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
+
+test('metadata-only comparison preserves authored text and clears the selected comparison when it closes or changes', async () => {
+  const s = await setup(), { h } = s, { before: leaf } = scoreVersionDiffLeafFixture();
+  const sibling = { id: 'score-alternative', label: 'Alternate score', number: 3, createdAt };
+  s.catalog[0] = { ...revised, versions: [...versions, sibling] };
+  const title = 'First line\n\n  Second & final line';
+  const authors = ['Ari', 'Nora\n  Bell', 'Ari'];
+  const base = importScoreDocument(leaf.xml.replace('<work-title>Trio</work-title>', `<work-title>${title.replace('&', '&amp;')}</work-title>`)
+    .replace('<part-list>', '<identification>' + authors.map(name => `<creator type="composer">${name}</creator>`).join('') + '</identification><part-list>'));
+  const current = importScoreDocument(leaf.xml.replace('<work-title>Trio</work-title>', '<work-title/>'));
+  const project = { ...projectFromLeaf(leaf), title: 'Alternate project' };
+  const pending = Promise.withResolvers<void>();
+  const altSignals: (AbortSignal | null | undefined)[] = [];
+  const fetch = h.window.fetch;
+  let locations = 0;
+  Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (target: string, init?: RequestInit) => {
+    const path = new URL(String(target)).pathname;
+    if (path === '/score-artifact-diff-location') locations++;
+    if (path !== '/score-artifact-diff') return fetch(target, init);
+    const request = JSON.parse(String(init?.body)) as ScoreArtifactDiffRequest;
+    const alternative = request.baseArtifactRef === sibling.id;
+    if (alternative) {
+      altSignals.push(init?.signal);
+      if (altSignals.length === 1) await pending.promise;
+    }
+    const result = await compareScoreVersions(alternative ? project : base, current);
+    const changes = alternative && altSignals.length === 2
+      ? [{ kind: 'work', before: { kind: 'project', fields: { composers: 'Wrong wire type' } }, after: { kind: 'leaf', fields: { composers: [] } } }]
+      : result.documentInfoChanges;
+    return { ok: true, json: async () => ({ ...result, documentInfoChanges: changes, sessionId: request.sessionId,
+      artifactRef: request.artifactRef, baseArtifactRef: alternative ? sibling.id : original.ref.id, version: 2, baseVersion: alternative ? 3 : 1 }) };
+  } });
+  const info = () => h.document.querySelector('.artifact-score-info');
+  const values = () => [...h.document.querySelectorAll('.artifact-score-info-value')].map(node => node.textContent);
+  try {
+    s.open(); await waitForPreview(h); h.click('.artifact-diff > summary');
+    await waitForCondition(() => !!info(), 'Expected the metadata-only comparison');
+    assert.deepEqual(values(), [title, authors.join(''), 'No value', 'No value']);
+    assert.deepEqual([...info()!.querySelectorAll('li')].map(person => person.textContent), authors);
+    assert.match(h.document.querySelector('.artifact-diff-content')!.textContent!, /No changes in notated pitch, duration, or position\./u);
+    assert.equal(h.document.querySelectorAll('.artifact-score-change').length, 0);
+
+    h.select('.artifact-diff-baseline select', sibling.id);
+    await waitForCondition(() => altSignals.length === 1, 'Expected the sibling comparison request');
+    assert.equal(info(), null);
+    h.click('.artifact-diff > summary');
+    await waitForCondition(() => altSignals[0]?.aborted === true, 'Expected the closed comparison to cancel its read');
+    pending.resolve(); await h.settle();
+    assert.equal(info(), null);
+
+    h.click('.artifact-diff > summary'); await s.waitButton('Retry differences');
+    assert.equal(info(), null);
+    s.click('Retry differences');
+    await waitForCondition(() => info()?.textContent?.includes('Alternate project') ?? false, 'Expected the selected comparison after retry');
+    assert.deepEqual([...info()!.querySelectorAll('.artifact-score-info-side-heading')].map(node => node.textContent),
+      ['Baseline v3 · Project', 'Current v2 · Score', 'Baseline v3 · Source 1 · Trio']);
+    assert.match(info()!.textContent!, /Source only in the baseline version/u);
+    assert.equal(info()!.textContent!.includes(project.sources[0]!.id), false);
+
+    const installed = info();
+    h.emitServerEvent({ type: 'global_settings_changed', defaultFollowUpBehavior: s.state.settings.defaultFollowUpBehavior,
+      defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
+      contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1', commandId: 'metadata-language' });
+    await waitForCondition(() => info()?.textContent?.includes('仅基准版本有此来源') ?? false, 'Expected the metadata labels to follow the language');
+    assert.equal(info(), installed);
+    assert.deepEqual(values(), ['Alternate project', '未填写', 'Trio']);
+    assert.equal(altSignals.length, 3);
+    assert.equal(locations, 0);
+    assert.deepEqual(h.errors, []);
+
+    h.click('.artifact-diff > summary');
+    await waitForCondition(() => !info(), 'Expected the loaded comparison to clear on close');
+  } finally { pending.resolve(); h.close(); }
+});
+
+for (const [locale, title, emptyLabel] of [['en', 'Empty', 'No value'], ['zh-CN', '空', '未填写']] as const) {
+  test(`score comparison distinguishes an authored "${title}" from an absent value after reversing direction`, async () => {
+    const s = await setup(locale), { h } = s, { before: leaf } = scoreVersionDiffLeafFixture();
+    const titled = importScoreDocument(leaf.xml.replace('<work-title>Trio</work-title>', `<work-title>${title}</work-title>`));
+    const cleared = importScoreDocument(leaf.xml.replace('<work-title>Trio</work-title>', '<work-title/>'));
+    const forward = await compareScoreVersions(titled, cleared);
+    const reverse = await compareScoreVersions(cleared, titled);
+    const fetch = h.window.fetch;
+    Object.defineProperty(h.window, 'fetch', { configurable: true, value: (url: string, init?: RequestInit) => {
+      if (new URL(String(url)).pathname !== '/score-artifact-diff') return fetch(url, init);
+      const request = JSON.parse(String(init?.body)) as ScoreArtifactDiffRequest;
+      const reversed = request.artifactRef === original.ref.id;
+      return Promise.resolve({ ok: true, json: async () => ({
+        ...(reversed ? reverse : forward), sessionId: request.sessionId, artifactRef: request.artifactRef,
+        baseArtifactRef: reversed ? revised.ref.id : original.ref.id,
+        version: reversed ? 1 : 2, baseVersion: reversed ? 2 : 1,
+      }) });
+    } });
+    function assertValues(reversed: boolean) {
+      const [before, after] = [...h.document.querySelectorAll('.artifact-score-info-value')];
+      assert.ok(before && after);
+      const [authored, empty] = reversed ? [after, before] : [before, after];
+      assert.equal(authored.textContent, title);
+      assert.equal(authored.querySelector('[role=note]'), null);
+      const marker = empty.querySelector('[role=note]');
+      assert.ok(marker);
+      assert.equal(marker.textContent, emptyLabel);
+      assert.equal(marker.closest('[hidden],[aria-hidden=true]'), null);
+    }
+    try {
+      s.open(); await waitForPreview(h); h.click('.artifact-diff > summary');
+      await waitForCondition(() => h.document.querySelectorAll('.artifact-score-info-value').length === 2, 'Expected the title difference');
+      assertValues(false);
+      h.select('.artifact-version-select', original.ref.id);
+      await waitForCondition(() => !h.document.querySelector<HTMLDetailsElement>('.artifact-diff')?.open &&
+        !!h.document.querySelector('.artifact-score-preview'), 'Expected the selected score to change');
+      h.click('.artifact-diff > summary');
+      await waitForCondition(() => h.document.querySelectorAll('.artifact-score-info-value').length === 2, 'Expected the reversed difference');
+      assertValues(true);
+      assert.deepEqual(h.errors, []);
+    } finally { h.close(); }
+  });
+}

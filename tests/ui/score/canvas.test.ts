@@ -1,3 +1,5 @@
+import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
+import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -15,6 +17,7 @@ import type { createSavedScorePreview } from '../../../src/ui/client/score/previ
 import { readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
 import { scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { prepareScoreClipboard } from '../../../src/score/clipboard-fragment.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -1689,6 +1692,28 @@ test('a quarter-note entry targets an engraved syncopated onset in the chosen vo
   assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 0, offset: '1/2', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
 });
 
+test('the fourth string of a low TAB preset previews and commits its open and first frets at the same staff position',async t => {
+  const h = entryFixture(t);
+  const instrumentId = 'score-instrument_low-tab';
+  const score = createScoreDocument({
+    title:'Contrabass',measures:2,meter:{beats:4,beatType:4},parts:[{id:'P1',instrumentId,instrumentRevision:1}],
+    definitions:new Map([[instrumentId,{revision:1,definition:{kind:'tab',name:'Four strings',
+      tuning:[{step:'G',octave:2},{step:'D',octave:2},{step:'A',octave:1},{step:'C',alter:-1,octave:0}]}}]]),
+  });
+  await h.update(score);
+  const measure = h.engine().GraphicSheet.MeasureList[1]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = measure.getVFStave(), group = measure.getSVGGElement();
+  assert.equal(stave.getNumLines(),4);
+  const x = stave.getNoteStartX()+1, y = stave.getYForLine(3);
+  for (const fret of [0,1]) {
+    h.controls.input = {kind:'tab',string:1,fret};
+    h.fire('pointermove',group,x,y);
+    assert.equal(h.preview()?.textContent,String(fret));
+    h.fire('click',group,x,y);
+    assert.deepEqual(h.hits.at(-1),{partId:'P1',staff:1,measureIndex:1,offset:'0',kind:'tab',string:4,fret});
+  }
+});
+
 test('an engraved TAB string accepts the same fifth fret from a fingering or written pitch', async t => {
   const h = entryFixture(t);
   h.resize(200); h.flushFrames();
@@ -2177,4 +2202,139 @@ for (const kind of ['pitched','unpitched'] as const) test('coincident cue-sized 
   h.click('q2'); h.click('n2'); assert.deepEqual(h.selections.map(s=>'noteId' in s && s.noteId),['q2','n2']);
   const paths=(id:string)=>h.notes().find(n=>Array.from(n.getNoteheadSVGs()).some(el=>el===h.head(id) as unknown as HTMLElement))!.getBeamSVGs();
   assert.equal(paths('n2').length,2); assert.equal(paths('q2').length,0);
+});
+
+for (const [name, stemCount, beamCount] of [
+  ['alternating', 4, 3], ['crossSameDir', 4, 3], ['cross32', 4, 4], ['crossHooks', 3, 3], ['chords', 4, 3],
+  ['reversedPair', 2, 1], ['staffBlocks', 4, 3],
+] as const) test('cross-staff stems, shared beams and selectable heads survive reflow: ' + name, async t => {
+  const h = harness(t), source = importScoreDocument(beamFixture(name));
+  const ids = inspectScoreDocument(source).notes.filter(n => n.kind === 'pitched').map(n => n.id);
+  await h.canvas.update(source, []);
+  const selected = 'rgb(255, 159, 26)';
+  function painted(selector: string) {
+    return Array.from(h.canvas.element.querySelectorAll<SVGElement>(selector)).filter(el => {
+      const path = el.matches('path') ? el : el.querySelector<SVGElement>('path')!;
+      return path.style.stroke === selected || path.style.fill === selected;
+    });
+  }
+  const engine = h.globals.scoreEngines[0]!;
+  let initial: number[][] | undefined;
+  for (const zoom of [1, 1.35, 1]) {
+    engine.Zoom = zoom;
+    h.resize(zoom === 1 ? 960 : 800); h.flushFrames();
+    await h.canvas.update(source, ids);
+    const carriers = h.notes().filter(note => note.sourceNote.NoteBeam);
+    const drawn = new Set(carriers.map(note => (note.vfnote[0] as typeof note.vfnote[0] & {beam: {getNotes(): unknown[]}}).beam));
+    assert.equal(drawn.size, 1);
+    const members = [...drawn][0]!.getNotes();
+    const chronological = [...carriers].sort((a,b) => a.sourceNote.ParentVoiceEntry.Timestamp.RealValue - b.sourceNote.ParentVoiceEntry.Timestamp.RealValue);
+    assert.equal(members.length, stemCount);
+    assert.ok(members.every((n,i) => n === chronological[i]!.vfnote[0]));
+    for (const n of carriers) {
+      const direction = name === 'crossSameDir' || n.sourceNote.ParentStaff.Id === 1 ? -1 : 1;
+      assert.equal(n.vfnote[0].getStemDirection(), direction);
+    }
+    const beams = assertBeamGeometry(h.canvas.element, stemCount, beamCount);
+    if (zoom === 1 && initial) assert.deepEqual(beams, initial);
+    initial ??= beams;
+    if (name === 'crossHooks') {
+      assert.ok(beams[1]![4]! > beams[1]![0]! && beams[2]![4]! < beams[2]![0]!);
+    }
+    if (name === 'cross32') {
+      const widths = beams.map(p => Math.abs(p[4]! - p[0]!)).sort((a, b) => a - b);
+      assert.ok(widths[1]! < widths[2]! / 2 && Math.abs(widths[2]! - widths[3]!) < 0.01);
+    }
+    assert.equal(painted('.vf-stem').length, stemCount);
+    assert.equal(painted('.vf-beam').length, beamCount);
+    for (const id of ids) h.click(id);
+    assert.deepEqual(h.selections.splice(0).map(choice => 'noteId' in choice && choice.noteId), ids);
+    await h.canvas.update(source, ['n0']);
+    assert.equal(painted('.vf-beam').length, 0);
+    const selectedHead = h.head('n0');
+    const first = carriers.find(n => selectedHead.isSameNode(n.getNoteheadSVGs()[n.vfnoteIndex]!))!;
+    assert.deepEqual(painted('.vf-stem'), [selectedHead.ownerSVGElement!.getElementById('vf-' + first.getSVGId() + '-stem')]);
+    assert.deepEqual(painted('[data-note-id]'), [selectedHead]);
+  }
+});
+
+test('interleaved measured cues and ordinary notes retain their native beam members, glyph sizes and own selection', async t => {
+  const h = harness(t);
+  for (const small of [false,true]) {
+    const {editor} = await authorCrossStaffCues(small), score = editor.documentView();
+    await h.canvas.update(score, []);
+    const engine = h.globals.scoreEngines[0]!, initial = new Map<string, number[][]>();
+    for (const zoom of [1,1.35,1]) {
+      engine.Zoom = zoom;
+      h.resize(zoom === 1 ? 960 : 800); h.flushFrames(); await h.canvas.update(score, []);
+      const notes = h.notes();
+      const graphical = (id: string) => notes.find(n => h.head(id).isSameNode(n.getNoteheadSVGs()[n.vfnoteIndex]!))!;
+      const grace = graphical('g');
+      assert.ok(grace.sourceNote.IsGraceNote);
+      assert.equal(grace.sourceNote.NoteBeam, undefined);
+      for (const prefix of ['n','q']) {
+        const ids = [prefix+'0',prefix+'1'], group = ids.map(graphical);
+        for (const n of group) {
+          const vf = n.vfnote[0] as typeof n.vfnote[0] & {beam:{getNotes():unknown[]}};
+          assert.equal(vf.getCategory(), prefix === 'q' || small ? 'gracenotes' : 'stavenotes');
+          assert.ok(!n.sourceNote.IsGraceNote);
+          assert.deepEqual(Array.from(n.sourceNote.NoteBeam.Notes), group.map(g => g.sourceNote));
+          assert.deepEqual(Array.from(vf.beam.getNotes()), group.map(g => g.vfnote[0]));
+          assert.ok(!n.getFlagSVG());
+        }
+        await h.canvas.update(score, ids);
+        const selected = h.dom.window.document.createElementNS('http://www.w3.org/2000/svg','g');
+        for (const glyph of h.canvas.element.querySelectorAll<SVGElement>('.vf-stem,.vf-beam')) {
+          const path = glyph.matches('path') ? glyph : glyph.querySelector<SVGElement>('path')!;
+          if ([path.style.stroke,path.style.fill].includes('rgb(255, 159, 26)')) selected.append(glyph.cloneNode(true));
+        }
+        const geometry = assertBeamGeometry(selected,2,1);
+        if (zoom === 1) {
+          if (initial.has(prefix)) assert.deepEqual(geometry, initial.get(prefix));
+          else initial.set(prefix,geometry);
+        }
+        await h.canvas.update(score, [ids[0]!]);
+        const beams = h.canvas.element.querySelectorAll<SVGElement>('.vf-beam path,path.vf-beam');
+        assert.ok([...beams].every(b => b.style.fill !== 'rgb(255, 159, 26)'));
+      }
+    }
+  }
+});
+
+test('a pasted cue moved across staves keeps its selectable heads and shared beam through history', async t => {
+  const h = harness(t);
+  const phrase = score(note('high', 'C', { octave: 5, duration: 2, type: 'eighth' }) +
+    note('low', 'G', { octave: 3, duration: 2, type: 'eighth' }));
+  const grand = createScoreDocument({ title: 'Reduction', parts: [{ id: 'P', name: 'Keys', clef: 'grand' }], measures: 1, meter: { beats: 1, beatType: 4 } });
+  const editor = await createScoreEditor(grand);
+  const target = { partId: 'P', measureIndex: 0, offset: '0', staff: 1, voice: '2' };
+  const paste = await editor.pasteClipboard(prepareScoreClipboard(phrase, ['high', 'low'], 'high').text, target, undefined, 0, {}, {});
+  const cues = inspectScoreDocument(paste.document).notes.filter(n => n.kind === 'pitched' && n.cue);
+  const ids = cues.map(n => n.id);
+  assert.equal(ids.length, 2);
+  const low = cues[1]!;
+  const lane = { partId: low.partId, voice: low.voice, staff: low.staff };
+  const moved = await editor.apply([{ type: 'transform-events', mode: 'move', noteIds: [low.id], anchorNoteId: low.id,
+    target: { partId: low.partId, measureIndex: low.measureIndex, offset: low.at }, lanes: [{ from: lane, to: { ...lane, staff: 2 } }] }], 1);
+  const beamed = await editor.apply([{ type: 'set-beaming', noteIds: ids, change: { kind: 'group' } }], 2);
+  await h.canvas.update(beamed.document, ids);
+  for (const id of ids) h.click(id);
+  assert.deepEqual(h.selections.map(choice => 'noteId' in choice && choice.noteId), ids);
+  const heads = ids.map(id => h.notes().find(n => h.head(id).isSameNode(n.getNoteheadSVGs()[n.vfnoteIndex]!))!);
+  assert.deepEqual(heads.map(n => n.sourceNote.ParentStaff.Id), [1, 2]);
+  for (const n of heads) {
+    assert.ok(!n.sourceNote.IsGraceNote);
+    assert.equal(n.vfnote[0].getCategory(), 'gracenotes');
+    assert.deepEqual(Array.from(n.sourceNote.NoteBeam.Notes), heads.map(member => member.sourceNote));
+  }
+  const selectedBeam = () => [...h.canvas.element.querySelectorAll<SVGElement>('path.vf-beam,.vf-beam path')]
+    .filter(path => path.style.fill === 'rgb(255, 159, 26)');
+  assert.equal(selectedBeam().length, 1);
+  await h.canvas.update(beamed.document, [low.id]);
+  assert.equal(selectedBeam().length, 0);
+  assert.equal((await editor.undo(3)).xml, moved.document.xml);
+  await h.canvas.update(editor.documentView(), ids);
+  assert.equal(selectedBeam().length, 0);
+  await h.canvas.update(await editor.redo(4), ids);
+  assert.equal(selectedBeam().length, 1);
 });

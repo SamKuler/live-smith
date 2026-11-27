@@ -1,3 +1,4 @@
+import type { NotationPresetActions } from './notation-preset-browser.js';
 import type { ScoreEdit, ScorePart } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { createScoreInstrumentPicker } from './instrument-picker.js';
@@ -10,6 +11,7 @@ export interface AddPartReferences { parts: readonly ScorePart[]; staves: readon
 const referenceKey = ({partId, staff}: ScoreStaffReference) => JSON.stringify([partId, staff]);
 
 export function createAddPartProperties(options: {
+  presets?: NotationPresetActions | undefined;
   references: AddPartReferences; selected?: ScoreStaffReference;
   onSubmit(): void; onCancel(): void; onReload(): void;
 }) {
@@ -18,7 +20,7 @@ export function createAddPartProperties(options: {
   const element = document.createElement('div'); element.className = 'score-annotation-properties score-part-properties'; element.tabIndex = -1;
   const id = `part-${window.crypto.randomUUID()}`;
   const fields = createScorePropertyFields(element, 'add-part');
-  const picker = createScoreInstrumentPicker({name: 'add-part-instrument'}); fields.label('Instrument', picker.element);
+  const picker = createScoreInstrumentPicker({name: 'add-part-instrument',presets:options.presets,onOpenChange:sync}); fields.label('Instrument', picker.element); element.append(picker.container);
   const name = fields.input('name', '', 'Name'); name.className = 'score-annotation-text';
   const reference = fields.select('reference', [], '', 'Reference staff');
   const create = fields.button('Create', options.onSubmit, element), cancel = fields.button('Cancel', options.onCancel, element);
@@ -29,7 +31,8 @@ export function createAddPartProperties(options: {
   function syncName() { if (automaticName) name.value = picker.label(picker.value()); }
   function sync() {
     name.disabled = picker.element.disabled = reference.disabled = blocked || stale;
-    create.disabled = blocked || stale || !reference.value; reload.disabled = blocked;
+    picker.setBusy(blocked || stale);
+    create.disabled = blocked || stale || picker.managing || !reference.value; reload.disabled = blocked;
     reload.hidden = message.hidden = !stale;
   }
   function setReferences(selected = reference.value) {
@@ -59,12 +62,13 @@ export function createAddPartProperties(options: {
   return { element, id,
     command(): AddPart | undefined {
       const target = references.staves.find(value => referenceKey(value) === reference.value);
-      if (target) return { type: 'add-part', partId: id, name: name.value, presetId: picker.value(), referencePartId: target.partId, referenceStaff: target.staff };
+      const choice = picker.value();
+      if (target && !create.disabled) return { type: 'add-part', partId: id, name: name.value, ...(typeof choice === 'string' ? {presetId:choice} : choice), referencePartId: target.partId, referenceStaff: target.staff };
     },
     generation: () => generation, focus() { (stale ? reload : name).focus(); }, setBusy(value: boolean) { blocked = value; sync(); },
     invalidate() { stale = true; sync(); },
     reload(next: AddPartReferences) { references = next; stale = false; setReferences(); },
     translate() { picker.translate(); syncName(); setReferences(); },
-    dispose() { element.remove(); },
+    dispose() { picker.close(); element.remove(); },
   };
 }

@@ -1,3 +1,4 @@
+import { markPastedCue, prepareCuePaste, writeCuePrincipalRests, type ScorePasteCue } from './clipboard-cue.js';
 import { parseScoreInsertion } from './commands.js';
 import { transformTargetTime } from './event-transform-plan.js';
 import Fraction from 'fraction.js';
@@ -22,16 +23,23 @@ const fail = (message: string): never => { throw new ScoreError('invalid-edit', 
 const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
-export function pasteScoreFragment(document: Document, working: ScoreDocumentV2, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[]) {
+export function pasteScoreFragment(document: Document, working: ScoreDocumentV2, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue) {
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
-  if (!lanes) {
+  const cuePlan = cue !== undefined ? prepareCuePaste(document, fragment, source, target, cue, lanes !== undefined) : undefined;
+  if (cuePlan) {
+    if (!cuePlan.label) return fail('Enter the source part name for the cue.');
+    if (cuePlan.instrumentRequired) return fail('Choose an instrument declared by the destination part.');
+    writeCuePrincipalRests(cuePlan, target);
+    mappings = [cuePlan.mapping];
+  } else if (!lanes) {
     if (fragment.lanes.length !== 1) return fail('Map each source lane to a destination.');
     mappings = [{ lane: fragment.lanes[0]!.id, to: { partId: target.partId, voice: target.voice, staff: target.staff } }];
   } else mappings = lanes.map(value => ({ lane: value.lane, to: { ...value.to } }));
   if (mappings.length !== fragment.lanes.length || new Set(mappings.map(value => value.lane)).size !== mappings.length || mappings.some(value => !sourceLanes.has(value.lane))) return fail('Map each source lane to a destination.');
-  const { lanes: transformLanes } = prepareClipboardLanes(document, fragment, source, mappings, target);
+  const transformLanes = cuePlan ? [{ from: { partId: cuePlan.lane.part, voice: cuePlan.lane.voice, staff: cuePlan.lane.staff }, to: cuePlan.mapping.to }]
+    : prepareClipboardLanes(document, fragment, source, mappings, target).lanes;
   const eventPeers = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event.segments.map(value => value.id)] as const)));
   const backends=working.groups.map(group=>{
     const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
@@ -113,6 +121,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
       working.groups.push({ id: groupId, kind: 'midi', routing: 'part', performance: inserted.state, parts, endpointResiduals });
     }
   }
+  if (cuePlan) markPastedCue(document, after, effect, cuePlan);
   const anchor = after.notes.get(effect.selection[0]!)!.view;
   const sharedAt = (note: typeof anchor) => clock.at(clock.measureMap.get(JSON.stringify([note.partId, note.measureIndex]))!, new Fraction(note.at));
   const anchorAt = sharedAt(anchor);

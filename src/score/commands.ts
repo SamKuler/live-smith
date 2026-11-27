@@ -1,3 +1,4 @@
+import { instrumentReferenceSchema } from './instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
 import { SCORE_LAYOUT_SCHEMA } from './layouts.js';
@@ -86,7 +87,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
     }])) } },
     pitch: { type: 'object', additionalProperties: false, required: ['basis', 'chromatic', 'diatonic'], properties: { basis: { enum: ['sounding', 'written'] }, chromatic: { type: 'number' }, diatonic: { type: 'integer' } } },
   },
-  'set-beaming': { noteIds: { ...noteIds, minItems: 2, description: 'Select consecutive measured, beamable chord events within the same voice, staff and measure, including complete existing beam groups.' }, change: { oneOf: [
+  'set-beaming': { noteIds: { ...noteIds, minItems: 2, description: 'Select consecutive measured, beamable chord events in one part, measure and written voice. A group may span staves. Include complete existing beam groups.' }, change: { oneOf: [
     { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { enum: ['group', 'auto'] } } },
     { type: 'object', additionalProperties: false, required: ['kind','beforeNoteId'], properties: { kind: { enum: ['split-primary','split-secondary'] }, beforeNoteId: noteId } },
   ] } },
@@ -116,10 +117,15 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
 };
 
 /** One schema is consumed by trusted-window admission and model tool declarations. */
-export const SCORE_EDITS_SCHEMA: Schema = {
+const customPart:Schema = {
+    type:'object', additionalProperties:false, required:['type','partId','instrumentId','instrumentRevision','referencePartId','referenceStaff'],
+    properties:{type:{const:'add-part'},partId:noteId,...instrumentReferenceSchema.properties,name:{type:'string'},referencePartId:noteId,referenceStaff:{type:'integer',minimum:1}},
+  };
+function scoreEditsSchema(includePrivatePresets:boolean): Schema {
+  return {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
   description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Use a separate batch for musical notation or project arrangement.',
-  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, {
+  items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, ...(includePrivatePresets ? [customPart] : []), {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
@@ -131,6 +137,9 @@ export const SCORE_EDITS_SCHEMA: Schema = {
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
   }))] },
 };
+}
+export const SCORE_EDITS_SCHEMA = scoreEditsSchema(true);
+export const SCORE_PUBLIC_EDITS_SCHEMA = scoreEditsSchema(false);
 const validator = new Validator(SCORE_EDITS_SCHEMA);
 
 export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {

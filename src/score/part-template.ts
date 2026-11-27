@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { SCORE_CLEF_NOTATION, type ScoreClef } from './clefs.js';
-import { SCORE_INSTRUMENT_PRESETS } from './instrument-presets.js';
-import { type contextAt, midiToPitch, STANDARD_GUITAR_TUNING } from './index.js';
+import { presetDefinition, standardGuitarStrings, type InstrumentDefinition, type InstrumentReference, type InstrumentDefinitions } from './instrument-definition.js';
+import { appendDrumAppearance } from './drum-appearance.js';
+import { writeTuningPitch } from './staff-tuning-write.js';
+import { type contextAt } from './index.js';
 import { contextViewInterval, mapViewFifths, unison, type PitchViewInterval } from './layout-pitch-interval.js';
 import { transformKey } from './layout-pitch-key.js';
 import type { InheritedPartDeclarations } from './inherited-part-declarations.js';
@@ -11,32 +13,38 @@ import { placeDeclaration } from './measure-declarations.js';
 import { ScoreError, type LegacyScorePartTemplate, type PresetScorePartTemplate, type ScorePitchView } from './types.js';
 import { appendElement } from './xml.js';
 
-export type ScorePartTemplateInput = { id: string } & (LegacyScorePartTemplate | PresetScorePartTemplate);
+export type ScorePartTemplateInput = { id: string } & (LegacyScorePartTemplate | PresetScorePartTemplate | (InstrumentReference & {name?:string}));
 interface ScorePartTemplate {
   id: string;
   name: string;
   clefs: readonly (ScoreClef | 'tab' | 'percussion')[];
-  preset?: typeof SCORE_INSTRUMENT_PRESETS[number];
+  definition?: InstrumentDefinition;
+  custom?: boolean;
 }
 
-export function resolveScorePartTemplate(input: ScorePartTemplateInput): ScorePartTemplate {
-  if (input.presetId === undefined)
-    return { id: input.id, name: input.name, clefs: input.clef === 'grand' ? ['treble', 'bass'] : [input.clef] };
-  const preset = SCORE_INSTRUMENT_PRESETS.find(value => value.id === input.presetId);
-  if (!preset) throw new ScoreError('invalid-edit', 'Choose a valid score instrument.');
-  return { id: input.id, name: input.name ?? preset.name, clefs: preset.clefs, preset };
+export function resolveScorePartTemplate(input: ScorePartTemplateInput, definitions?: InstrumentDefinitions): ScorePartTemplate {
+  let definition: InstrumentDefinition;
+  if ('instrumentId' in input) {
+    const record = definitions?.get(input.instrumentId);
+    if (!record || record.revision !== input.instrumentRevision) throw new ScoreError('revision-conflict', 'The instrument changed. Select its current revision.');
+    definition = record.definition;
+  } else if (input.presetId !== undefined) definition = presetDefinition(input.presetId);
+  else return {id:input.id,name:input.name,clefs:input.clef === 'grand' ? ['treble','bass'] : [input.clef]};
+  return {id:input.id, name:input.name ?? definition.name, definition, custom:'instrumentId' in input,
+    clefs:definition.kind === 'pitched' ? definition.clefs : [definition.kind]};
 }
 
 export function appendScorePartDeclaration(list: Element, part: ScorePartTemplate): void {
   const declaration = appendElement(list, 'score-part');
   declaration.setAttribute('id', part.id);
   appendElement(declaration, 'part-name', part.name);
-  const preset = part.preset;
+  const preset = part.definition;
   if (!preset) return;
-  appendElement(declaration, 'part-abbreviation', preset.abbreviation);
+  if (preset.abbreviation) appendElement(declaration, 'part-abbreviation', preset.abbreviation);
   if ('drums' in preset) {
     const kit = preset.drums.map(drum => ({ drum, id: `ls-instrument-${randomUUID()}` }));
     for (const {drum, id} of kit) {
+      if (part.custom) appendDrumAppearance(declaration,id,drum);
       const instrument = appendElement(declaration, 'score-instrument');
       instrument.setAttribute('id', id);
       appendElement(instrument, 'instrument-name', drum.name);
@@ -48,15 +56,17 @@ export function appendScorePartDeclaration(list: Element, part: ScorePartTemplat
       appendElement(midi, 'midi-unpitched', String(drum.key + 1));
     }
   }
-  if ('sound' in preset) {
+  if (preset.kind !== 'percussion' && (preset.sound || preset.midiProgram !== undefined || preset.midiBank !== undefined)) {
     const id = `ls-instrument-${randomUUID()}`;
     const instrument = appendElement(declaration, 'score-instrument');
     instrument.setAttribute('id', id);
     appendElement(instrument, 'instrument-name', preset.name);
-    appendElement(instrument, 'instrument-sound', preset.sound);
+    if (preset.sound) appendElement(instrument, 'instrument-sound', preset.sound);
+    if (preset.midiProgram === undefined && preset.midiBank === undefined) return;
     const midi = appendElement(declaration, 'midi-instrument');
     midi.setAttribute('id', id);
-    appendElement(midi, 'midi-program', String(preset.midiProgram + 1));
+    if (preset.midiBank !== undefined) appendElement(midi,'midi-bank',String(preset.midiBank + 1));
+    if (preset.midiProgram !== undefined) appendElement(midi, 'midi-program', String(preset.midiProgram + 1));
   }
 }
 
@@ -81,8 +91,8 @@ function appendInitialKey(attributes: Element, native: ScorePitchView, toConcert
 }
 
 export function appendScorePartSetup(attributes: Element, part: ScorePartTemplate, native: ScorePitchView, reference?: PartKeyReference): void {
-  const transpose = part.preset && 'transpose' in part.preset ? part.preset.transpose : undefined;
-  if (!part.preset || !('drums' in part.preset)) appendInitialKey(attributes, native, native === 'written' && transpose ? transpose : unison, reference);
+  const transpose = part.definition?.kind === 'pitched' ? part.definition.transpose : undefined;
+  if (part.definition?.kind !== 'percussion') appendInitialKey(attributes, native, native === 'written' && transpose ? transpose : unison, reference);
   if (part.clefs.length > 1) appendElement(attributes, 'staves', String(part.clefs.length));
   for (const [index, type] of part.clefs.entries()) {
     const notation = type === 'tab' ? { sign: 'TAB', line: 5 } : type === 'percussion' ? {sign:'percussion', line:2} : SCORE_CLEF_NOTATION[type];
@@ -94,13 +104,15 @@ export function appendScorePartSetup(attributes: Element, part: ScorePartTemplat
   if (part.clefs.includes('percussion')) appendElement(appendElement(attributes,'staff-details'),'staff-lines','5');
   if (part.clefs.includes('tab')) {
     const details = appendElement(attributes, 'staff-details');
-    appendElement(details, 'staff-lines', String(STANDARD_GUITAR_TUNING.length));
-    [...STANDARD_GUITAR_TUNING].reverse().forEach((value, index) => {
-      const pitch = midiToPitch(value), tuning = appendElement(details, 'staff-tuning');
-      tuning.setAttribute('line', String(index + 1));
-      appendElement(tuning, 'tuning-step', pitch.step);
-      appendElement(tuning, 'tuning-octave', String(pitch.octave));
+    const tab = part.definition?.kind === 'tab' ? part.definition : undefined;
+    const strings = tab?.tuning ?? standardGuitarStrings;
+    appendElement(details,'staff-lines',String(strings.length));
+    [...strings].reverse().forEach((pitch,index) => {
+      const tuning = appendElement(details,'staff-tuning');
+      tuning.setAttribute('line',String(index+1));
+      writeTuningPitch(tuning,pitch);
     });
+    if (tab?.capo !== undefined) appendElement(details,'capo',String(tab.capo));
   }
   if (transpose) {
     const element = native === 'written'

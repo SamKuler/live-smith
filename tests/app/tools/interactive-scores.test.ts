@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createSession } from '../../../src/storage/sessions.js';
+import { changeInstrument } from '../../../src/storage/score-instruments.js';
 import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
 import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
@@ -50,6 +51,20 @@ async function setup(t: test.TestContext) {
 }
 const selected = (state: ToolScoreState) => ({ editorId: state.editorId, draftId: state.draftId, expectedRevision: state.workspace.document.revision });
 const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteId: inspectScoreDocument(state.workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }];
+
+test('embedded score edits can add a built-in part and reject a private notation preset at its current revision', async t => {
+  const h = await setup(t);
+  const reference = await changeInstrument(h.directory, 'score-instrument_embedded', 0, { name: 'Reduction', kind: 'pitched', clefs: ['treble', 'bass'] }, () => {});
+  const opened = await h.call('scoreOpen', { source: { kind: 'midi-input', artifactRef: h.midi.id } }) as ToolScoreState;
+  const parts = inspectScoreDocument(opened.workspace.document).parts;
+  const part = { type: 'add-part', partId: 'solo', referencePartId: parts[0]!.id, referenceStaff: 1 };
+  const submit = (choice: object) => h.call('scoreEdit', { ...selected(opened), edits: [{ ...part, ...choice }] }) as Promise<ToolScoreState>;
+  await assert.rejects(submit(reference), (error: unknown) =>
+    error instanceof ToolScoreOperationError && error.reason instanceof Error && /instrument available to this session/.test(error.reason.message));
+  const result = await submit({ presetId: 'flute' });
+  assert.equal(result.workspace.document.revision, opened.workspace.document.revision + 1);
+  assert.equal(inspectScoreDocument(result.workspace.document).parts.find(p => p.id === part.partId)?.name, 'Flute');
+});
 
 test('component tuning reads stay bound to the admitted frame and draft after switching Sets', async t => {
   const h = await setup(t), { owner, sourceId } = fragmentTuningProject();

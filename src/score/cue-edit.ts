@@ -7,10 +7,7 @@ import { assertCompleteSourceTies } from './ties.js';
 import { ScoreError } from './types.js';
 import { childElements } from './xml.js';
 
-/** Update the complete logical note, preserving notation and reversible sound boundaries. */
-export function setCue(peers: readonly IndexedScoreNote[], enabled: boolean): SoundTiePair[] {
-  const unchanged = peers.every(note => note.view.cue === enabled && (!enabled || !childElements(note.element, 'tie').length));
-  if (unchanged) return [];
+export function checkCueChange(peers: readonly IndexedScoreNote[], enabled: boolean) {
   const ordered = [...peers].sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
   const failTie = ({ view }: IndexedScoreNote): never => {
     throw new ScoreError('invalid-edit', uiMessage('Part {part}, measure {measure}, note {note}: the imported tie cannot be mapped to cue playback.', {
@@ -38,6 +35,13 @@ export function setCue(peers: readonly IndexedScoreNote[], enabled: boolean): So
       if (sounding.length > 1 || written.length > 1 || enabled && !mixed && written.length && !sounding.length) failTie(note);
     }
   }
+  return ordered;
+}
+
+/** Update the complete logical note, preserving notation and reversible sound boundaries. */
+export function setCue(peers: readonly IndexedScoreNote[], enabled: boolean): SoundTiePair[] {
+  if (peers.every(note => note.view.cue === enabled && (!enabled || !childElements(note.element, 'tie').length))) return [];
+  const ordered = checkCueChange(peers, enabled);
   const changedSound = new Set<string>();
   for (const { element, view } of ordered) {
     if (enabled) {

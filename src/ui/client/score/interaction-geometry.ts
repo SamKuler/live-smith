@@ -1,8 +1,7 @@
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, StaffLine, VexFlowMeasure } from 'opensheetmusicdisplay';
-import { contextAt, midiToPitch } from '../../../score/index.js';
-import { shiftedPitch } from '../../../score/pitch-arithmetic.js';
-import { fretForPitch, noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
+import { contextAt } from '../../../score/index.js';
+import { entryNotePitch, fretForPitch } from '../../../score/note-input-pitch.js';
 import type { WrittenPitch, ScoreNoteInput, ScorePosition } from '../../../score/types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { ScoreEntryControls, ScoreEntryTarget, ScoreTransformDrop, ScoreTransformPreview, ScoreTransformTicket } from './workspace.js';
@@ -281,10 +280,9 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
         }
         let fret: number | undefined;
         try {
-          const soundingPitch = noteInputSoundingPitch(context, input);
-          fret = fretForPitch(open, soundingPitch);
+          const { sounding } = entryNotePitch(context, input);
+          fret = fretForPitch(open, sounding);
           if (fret === undefined) continue;
-          if (input.kind === 'tab') midiToPitch(shiftedPitch(soundingPitch, -context.transpose));
         } catch { continue; }
         const target: ScoreEntryTarget = input.kind === 'pitched' ? { ...position, ...input, string } : { ...position, ...input, fret };
         return { row, target, fret, x: best.x, y: stave.getYForLine(string - 1) / library.unitInPixels };

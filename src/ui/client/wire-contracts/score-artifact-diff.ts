@@ -1,6 +1,7 @@
 import type { ScoreArtifactDiff, ScoreArtifactDiffLocation } from "../../../app/score/artifact-diff.js";
+import type { ScoreDocumentInfoChangeGroup, ScoreSourceInfoSide, ScoreWorkInfoSide } from "../../../score/document-info-version-diff.js";
 import type { ScoreDiffNote, ScoreDiffPitch, ScoreNoteDiffRow } from "../../../score/note-version-diff.js";
-import { isScorePitchView, WRITTEN_PITCH_STEPS } from "../../../score/types.js";
+import { isScorePitchView, SCORE_DOCUMENT_INFO_FIELDS, WRITTEN_PITCH_STEPS, type ScoreDocumentInfoChanges } from "../../../score/types.js";
 import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId } from "./primitives.js";
 import { isScoreDocumentView } from "./score-artifacts.js";
 
@@ -39,11 +40,41 @@ function isRow(value: unknown): value is ScoreNoteDiffRow {
     value.changed.every(field => includes(["pitch", "duration", "position"], field)) && typeof value.pitchComparable === "boolean" &&
     (value.kind === "modified" ? value.changed.length > 0 : !value.pitchComparable && value.changed.length === 0);
 }
+function isInfoFields(value: unknown): value is ScoreDocumentInfoChanges {
+  return isWireRecord(value) && hasOnlyWireKeys<ScoreDocumentInfoChanges>(value, SCORE_DOCUMENT_INFO_FIELDS) &&
+    Object.entries(value).every(([field, entry]) => field === "composers" || field === "lyricists"
+      ? Array.isArray(entry) && entry.every(name => typeof name === "string")
+      : typeof entry === "string");
+}
+function sameInfoFields(before: ScoreDocumentInfoChanges, after: ScoreDocumentInfoChanges) {
+  const keys = Object.keys(before);
+  return keys.length > 0 && keys.length === Object.keys(after).length && keys.every(key => Object.hasOwn(after, key));
+}
+function isWorkInfoSide(value: unknown): value is ScoreWorkInfoSide {
+  return isWireRecord(value) && hasOnlyWireKeys<ScoreWorkInfoSide>(value, ["kind", "fields"]) &&
+    (value.kind === "leaf" || value.kind === "project") && isInfoFields(value.fields);
+}
+function isSourceInfoSide(value: unknown): value is ScoreSourceInfoSide {
+  return isWireRecord(value) && hasOnlyWireKeys<ScoreSourceInfoSide>(value, ["index", "title", "fields"]) &&
+    count(value.index) && typeof value.title === "string" && isInfoFields(value.fields);
+}
+function isInfoGroup(value: unknown): value is ScoreDocumentInfoChangeGroup {
+  if (!isWireRecord(value)) return false;
+  if (value.kind === "work") return hasOnlyWireKeys(value, ["kind", "before", "after"]) &&
+    isWorkInfoSide(value.before) && isWorkInfoSide(value.after) && sameInfoFields(value.before.fields, value.after.fields);
+  if (value.kind !== "source" || !hasOnlyWireKeys(value, ["kind", "sourceId", "before", "after"]) || !isWireStorageId(value.sourceId)) return false;
+  if (value.before === undefined) return isSourceInfoSide(value.after);
+  if (value.after === undefined) return isSourceInfoSide(value.before);
+  return isSourceInfoSide(value.before) && isSourceInfoSide(value.after) && sameInfoFields(value.before.fields, value.after.fields);
+}
 export function isScoreArtifactDiff(value: unknown): value is ScoreArtifactDiff {
-  if (!isWireRecord(value) || !isPair(value) || !hasOnlyWireKeys<ScoreArtifactDiff>(value, [...pairKeys, "scope", "counts", "offset", "limit", "total", "nextOffset", "rows"]) ||
+  if (!isWireRecord(value) || !isPair(value) || !hasOnlyWireKeys<ScoreArtifactDiff>(value, [...pairKeys, "scope", "counts", "offset", "limit", "total", "nextOffset", "rows", "documentInfoChanges"]) ||
       value.scope !== "notated-notes" || !count(value.offset) || !count(value.limit) || value.limit < 1 || value.limit > 256 || !count(value.total) ||
       !isWireRecord(value.counts) || !Array.isArray(value.rows) || value.rows.length !== Math.min(value.limit, Math.max(0, value.total - value.offset)) ||
       !value.rows.every(isRow)) return false;
+  if (value.offset === 0
+    ? !Array.isArray(value.documentInfoChanges) || !value.documentInfoChanges.every(isInfoGroup)
+    : Object.hasOwn(value, "documentInfoChanges")) return false;
   const counts = value.counts, keys = ["added", "removed", "modified", "incomparable", "unchanged"] as const;
   if (!hasOnlyWireKeys(counts, keys) || !keys.every(key => count(counts[key]))) return false;
   return keys.slice(0, 4).reduce((sum, key) => sum + Number(counts[key]), 0) === value.total &&

@@ -1,3 +1,4 @@
+import type { InstrumentDefinitions } from './instrument-definition.js';
 import { resolveScorePartTemplate, appendScorePartDeclaration, appendScorePartSetup, appendScoreMeasureRests, type ScorePartTemplateInput } from './part-template.js';
 import { DOMImplementation } from '@xmldom/xmldom';
 import { appendElement, MAX_SCORE_XML_ELEMENTS, parseMusicXml, serializeMusicXml } from './xml.js';
@@ -20,13 +21,13 @@ export function scoreDocumentView(score: ScoreDocument): ScoreDocumentView {
 
 export function createScoreDocument(options: {
   title: string; parts: ScorePartTemplateInput[];
-  measures: number; meter: ScoreMeter;
+  measures: number; meter: ScoreMeter; definitions?: InstrumentDefinitions;
 }): ScoreDocumentV1 {
   if (!options.parts.length || !Number.isSafeInteger(options.measures) || options.measures < 1 ||
       !Number.isSafeInteger(options.meter.beats) || options.meter.beats < 1 || !Number.isSafeInteger(options.meter.beatType) || options.meter.beatType < 1) {
     throw new ScoreError('invalid-edit', 'Choose parts, a positive measure count and a valid meter.');
   }
-  const parts = options.parts.map(resolveScorePartTemplate);
+  const parts = options.parts.map(input => resolveScorePartTemplate(input,options.definitions));
   // A single-staff rest measure uses five elements; a second staff adds two staff fields, a backup and another rest.
   const elementsPerMeasure = parts.reduce((total, part) => total + (part.clefs.length === 1 ? 5 : 13), 0);
   if (elementsPerMeasure * options.measures > MAX_SCORE_XML_ELEMENTS)

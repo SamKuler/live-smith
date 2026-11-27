@@ -3,8 +3,8 @@ import test from 'node:test';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
-test('edit menu applies a secondary break to the selected events in one revision and Undo restores the score',async t=>{
-  const score=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure><attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'+['a','b','c','d'].map(id=>'<note id="'+id+'"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>16th</type></note>').join('')+'</measure></part></score-partwise>');
+test('edit menu applies a secondary break to the selected events in one revision and Undo restores the grand staff',async t=>{
+  const score=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure><attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes>'+['a','b','c','d'].map((id,i)=>'<note id="'+id+'"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>keys-A</voice><type>16th</type><staff>'+ (i % 2 + 1) +'</staff></note>').join('')+'</measure></part></score-partwise>');
   const h=await scoreWorkspaceHarness(t,score);
   await h.view.whenIdle();
   await h.clickNote('a'); await h.clickNote('d',{shiftKey:true});

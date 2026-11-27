@@ -49,9 +49,9 @@ test('Edit menu locates a cropped note in its source, saves its native selection
         async sources({revision,...selection}) { return (await req('passage_sources',revision,selection)).passageSources!; },
         async save({revision,...selection},label) { await req('passage_save',revision,{...selection,label}); },
         async list(query,offset,revision) { return (await req('passage_list',revision,{query,offset})).passagePage!; },
-        async inspect(id,target,revision,lanes) { return (await req('passage_inspect',revision,{id,target,...(lanes?{lanes}:{})})).clipboard as ScoreClipboardInspection; },
-        async paste(id,target,revision,lanes) {
-          const result=await req('passage_paste',revision,{id,target,...(lanes?{lanes}:{})});
+        async inspect(id,target,revision,lanes,scope) { return (await req('passage_inspect',revision,{id,target,...scope,...(lanes?{lanes}:{})})).clipboard as ScoreClipboardInspection; },
+        async paste(id,target,revision,lanes,scope) {
+          const result=await req('passage_paste',revision,{id,target,...scope,...(lanes?{lanes}:{})});
           return {...result.workspace,edit:result.edit!};
         },
       },
@@ -134,6 +134,45 @@ test('Edit menu locates a cropped note in its source, saves its native selection
     dest.error() || dest.view.element.querySelector('[role=alert]')?.textContent || 'Passage paste did not update the destination');
   const notes=inspectScoreDocument(dest.state.snapshot().workspace.document).notes.filter(note=>note.kind==='pitched');
   assert.deepEqual(notes.map(note=>[note.pitch?.step,note.pitch?.octave,note.duration]),[['E',3,'1']]);
+  const winds = createScoreDocument({title:'Winds',parts:[{id:'P',name:'Clarinet',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const cueDest = await mount(winds), mainId = inspectScoreDocument(winds).notes[0]!.id;
+  await cueDest.clickNote(mainId);
+  cueDest.control('Insert passage from Library…').click();
+  const pick = cueDest.view.element.querySelector<HTMLSelectElement>('[name=passage-results]')!;
+  await until(()=>pick.options.length===3);
+  pick.value = chosen.value; pick.dispatchEvent(new cueDest.dom.window.Event('change',{bubbles:true}));
+  const action = cueDest.view.element.querySelector<HTMLButtonElement>('.score-passage-properties [data-label="Paste as cue"]')!;
+  action.focus(); action.click(); await cueDest.view.whenIdle();
+  const cued = inspectScoreDocument(cueDest.state.snapshot().workspace.document);
+  const copied = cued.notes.find(n=>n.kind==='pitched' && n.cue)!;
+  assert.ok(copied,cueDest.error()); assert.ok(cued.notes.some(n=>n.id===mainId));
+  assert.equal(cued.annotations.find(a=>a.kind==='words')?.text,'Strings');
+  await until(()=>cueDest.dom.window.document.activeElement?.getAttribute('data-note-id')===copied.id);
+  const reopened = await createScoreWindowState({storageDirectory:directory,sessionId:cueDest.state.snapshot().sessionId,projectKey:'set',source:{kind:'draft',id:'draft'}});
+  states.push(reopened);
+  const resized = await reopened.trustedOperate('edit',{draftId:'draft',expectedRevision:1,edits:[{type:'set-duration',noteIds:[copied.id],duration:{value:'half',dots:0}}]});
+  assert.equal(inspectScoreDocument(resized.workspace.document).notes.find(n=>n.id===copied.id)?.duration,'2');
+  const projectDestination = appendScoreSource(winds,winds);
+  const nativeId = projectDestination.sources[1]!.id;
+  const displayId = projectNotation(projectDestination).displayId(projectDestination.occurrences[1]!.id,mainId)!;
+  const arranged = await mount(projectDestination);
+  await arranged.clickNote(displayId); arranged.control('Insert passage from Library…').click();
+  const found = arranged.view.element.querySelector<HTMLSelectElement>('[name=passage-results]')!;
+  await until(()=>found.options.length===3);
+  found.value=chosen.value; found.dispatchEvent(new arranged.dom.window.Event('change',{bubbles:true}));
+  arranged.view.element.querySelector<HTMLButtonElement>('.score-passage-properties [data-label="Paste as cue"]')!.click();
+  await arranged.view.whenIdle();
+  const openSource = arranged.control('Open source');
+  assert.equal(arranged.state.snapshot().workspace.document.revision,0); openSource.click();
+  await until(()=>Boolean(arranged.view.element.querySelector('.score-transform-properties button[data-label="Paste as cue"]')));
+  assert.equal(arranged.view.sourceId,nativeId);
+  assert.equal(arranged.state.snapshot().workspace.document.revision,0);
+  arranged.view.element.querySelector<HTMLButtonElement>('.score-transform-properties button[data-label="Paste as cue"]')!.click();
+  await until(()=>arranged.state.snapshot().workspace.document.revision===1);
+  const after = await arranged.state.trustedOperate('source_view',{draftId:'draft',sourceId:nativeId,expectedRevision:1});
+  assert.ok(inspectScoreDocument(after.workspace.document).notes.some(n=>n.cue && n.kind==='pitched'));
+  const otherSource = await arranged.state.trustedOperate('source_view',{draftId:'draft',sourceId:projectDestination.sources[0]!.id,expectedRevision:1});
+  assert.equal(inspectScoreDocument(otherSource.workspace.document).notes.some(n=>n.cue),false);
   const sessionId = origin.state.snapshot().sessionId;
   const artifact = await saveScoreArtifact(directory,sessionId,{label:'Published v1',document:combined,source:{kind:'editor'}});
   const tools = createScoreArtifactToolset({storageDirectory:directory,sessionId,projectKey:'set',signal,actor:{kind:'model',profileId:'p',model:'composer'},assertLiveSetCurrent(){}});

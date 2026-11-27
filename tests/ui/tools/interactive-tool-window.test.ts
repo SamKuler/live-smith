@@ -1121,7 +1121,8 @@ test('private clipboard inspection and multi-lane paste preserve the anchor and 
   const { importScoreDocument } = await import('../../../src/score/document.js');
   const { createScoreEditor } = await import('../../../src/score/editor.js');
   const source = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
-  const text = (await createScoreEditor(source)).prepareClipboard(['a', 'b'], 'b', 0).text;
+  const sourceEditor = await createScoreEditor(source);
+  const text = sourceEditor.prepareClipboard(['a', 'b'], 'b', 0).text;
   const destination = inspectScoreDocument(opened.workspace.document).parts[0]!.id;
   const target = { partId: destination, measureIndex: 0, offset: '3', voice: '1', staff: 1 };
   type Reply = { id?: number; error?: string; result: import('../../../src/tools/score-contract.js').ToolScoreUpdate & import('../../../src/score/clipboard-inspect.js').ScoreClipboardInspection };
@@ -1138,6 +1139,13 @@ test('private clipboard inspection and multi-lane paste preserve the anchor and 
   assert.equal(inspectScoreDocument(pasted.result.workspace.document).notes.find(value => value.id === pasted.result.edit!.selection[0])!.midiPitch, 67);
   const undone = await editor.history('undo', 1); assert.equal(undone.workspace.document.revision, 2);
   assert.deepEqual(inspectScoreDocument(undone.workspace.document).notes.map(note => note.midiPitch), inspectScoreDocument(opened.workspace.document).notes.map(note => note.midiPitch));
+  const overlay = { ...params, expectedRevision: 2, cue: {}, target: { ...target, offset: '0' } };
+  assert.ok((await send(703,'clipboard_paste',overlay)).error);
+  const one = { ...overlay, text: sourceEditor.prepareClipboard(['b'],'b',0).text };
+  assert.equal((await send(704,'clipboard_inspect',one)).result.cue?.label,'Two');
+  const added = (await send(705,'clipboard_paste',one)).result;
+  const cue = inspectScoreDocument(added.workspace.document).notes.find(value=>value.id===added.edit!.selection[0])!;
+  assert.ok(cue.cue); assert.notEqual(cue.voice,target.voice);
 });
 
 test('embedded score keyboard paste focuses the new anchor after its rendered state arrives', async t => {

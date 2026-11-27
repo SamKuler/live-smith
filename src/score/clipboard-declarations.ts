@@ -3,6 +3,7 @@ import { DOMParser, type Document, type Element } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { appendOrderedNoteChild } from './operations.js';
 import { appendElement, child, childElements } from './xml.js';
+import { appendDrumAppearance } from './drum-appearance.js';
 import { transformInstrument } from './event-transform.js';
 import { ScoreError, type ScoreEventLane, type ScoreEventLaneMapping } from './types.js';
 import type { ScoreClipboardFragment } from './clipboard-fragment.js';
@@ -57,6 +58,8 @@ export function prepareClipboardLanes(document: Document, fragment: ScoreClipboa
     const definitions = part.instruments.map(value => new DOMParser().parseFromString(value, 'application/xml').documentElement!).filter(value => value.getAttribute('id') === sourceId);
     if (!definitions.length) return fail('The source instrument declaration is unavailable.');
     const target = destination(targetPartId), id = fresh(); instrumentIds.set(key, id);
+    const appearance = part.appearances?.find(item => item.id === sourceId);
+    if (appearance) appendDrumAppearance(target,id,appearance);
     for (const definition of definitions) {
       const clone = document.importNode(definition, true) as Element; clone.setAttribute('id', id);
       const before = clone.localName === 'score-instrument' ? childElements(target).find(value => ['player', 'midi-device', 'midi-instrument'].includes(value.localName!)) : undefined;

@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import TinyQueue from 'tinyqueue';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
+import { compareScoreDocumentInfo, readNativeScoreInfo, type NativeScoreInfo, type ScoreDocumentInfoChangeGroup } from './document-info-version-diff.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
 import { mapViewPitch, nativePitchView, unison, viewInterval, type PitchViewInterval } from './layout-pitch-interval.js';
 import { child, childText, parseMusicXml } from './xml.js';
@@ -38,7 +39,7 @@ export type ScoreNoteDiffRow =
   | { kind: 'modified' | 'incomparable'; before: ScoreDiffNote; after: ScoreDiffNote;
       changed: ScoreNoteDiffField[]; pitchComparable: boolean };
 
-export interface ScoreNoteVersionDiff {
+export interface ScoreVersionDiff {
   scope: 'notated-notes';
   counts: Record<ScoreNoteDiffRow['kind'] | 'unchanged', number>;
   offset: number;
@@ -46,9 +47,10 @@ export interface ScoreNoteVersionDiff {
   total: number;
   nextOffset?: number;
   rows: ScoreNoteDiffRow[];
+  documentInfoChanges?: ScoreDocumentInfoChangeGroup[];
 }
 
-export interface ScoreNoteVersionDiffOptions { offset?: number; limit?: number; signal?: AbortSignal }
+export interface ScoreVersionDiffOptions { offset?: number; limit?: number; signal?: AbortSignal }
 
 interface Source { id?: string; index: number; document: ScoreDocument }
 function sources(owner: ScoreOwnerDocument): Source[] {
@@ -74,8 +76,9 @@ interface SourceIndex {
   notes: Map<string, IndexedScoreNote>;
   parts: Map<string, { measures: { measure: IndexedScoreMeasure; address: MeasureAddress }[] }>;
 }
-function indexSource(source: Source): SourceIndex {
+function indexSource(source: Source, documentInfo?: NativeScoreInfo): SourceIndex {
   const xml = parseMusicXml(source.document.xml);
+  documentInfo?.set(source.id, readNativeScoreInfo(source.index, xml.documentElement!));
   const { view, notes, measures } = indexMusicXml(xml);
   const parts: SourceIndex['parts'] = new Map();
   let cursor = 0;
@@ -191,14 +194,14 @@ function presentChange(change: Change): ScoreNoteDiffRow {
 }
 
 /** Compare two validated endpoints in the same score artifact group. */
-export async function compareScoreNoteVersions(
-  beforeOwner: ScoreOwnerDocument, afterOwner: ScoreOwnerDocument, options: ScoreNoteVersionDiffOptions = {},
-): Promise<ScoreNoteVersionDiff> {
+export async function compareScoreVersions(
+  beforeOwner: ScoreOwnerDocument, afterOwner: ScoreOwnerDocument, options: ScoreVersionDiffOptions = {},
+): Promise<ScoreVersionDiff> {
   const { offset = 0, limit = 64, signal } = options;
   throwIfAborted(signal);
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 256)
     throw new ScoreError('invalid-edit', 'Choose a nonnegative score offset and a page size from 1 to 256.');
-  const counts: ScoreNoteVersionDiff['counts'] = { added: 0, removed: 0, modified: 0, incomparable: 0, unchanged: 0 };
+  const counts: ScoreVersionDiff['counts'] = { added: 0, removed: 0, modified: 0, incomparable: 0, unchanged: 0 };
   // Keep only the prefix ending at the requested page. The greatest retained key is the first to be displaced.
   const prefix = new TinyQueue<Change>([], (a, b) => order(b, a));
   function count(change: Change | undefined) {
@@ -210,12 +213,14 @@ export async function compareScoreNoteVersions(
     }
     prefix.push(change);
   }
+  const information: { before: NativeScoreInfo; after: NativeScoreInfo } | undefined =
+    offset === 0 ? { before: new Map(), after: new Map() } : undefined;
   let work = 0;
   for (const pair of pairSources(beforeOwner, afterOwner)) {
     await yieldToHost(signal);
-    const base = pair.before && indexSource(pair.before);
+    const base = pair.before && indexSource(pair.before, information?.before);
     await yieldToHost(signal);
-    const target = pair.after && indexSource(pair.after);
+    const target = pair.after && indexSource(pair.after, information?.after);
     if (base) for (const old of base.notes.values()) {
       if (++work % 256 === 0) await yieldToHost(signal);
       if (old.view.kind === 'rest') continue;
@@ -233,6 +238,10 @@ export async function compareScoreNoteVersions(
   const total = counts.added + counts.removed + counts.modified + counts.incomparable;
   const rows: ScoreNoteDiffRow[] = [];
   while (prefix.length > offset) rows.push(presentChange(prefix.pop()!));
+  const documentInfoChanges = information
+    ? await compareScoreDocumentInfo(beforeOwner, afterOwner, information.before, information.after, signal)
+    : undefined;
   throwIfAborted(signal);
-  return { scope: 'notated-notes', counts, offset, limit, total, ...(offset + limit < total ? { nextOffset: offset + limit } : {}), rows: rows.reverse() };
+  return { scope: 'notated-notes', counts, offset, limit, total, ...(offset + limit < total ? { nextOffset: offset + limit } : {}), rows: rows.reverse(),
+    ...(documentInfoChanges === undefined ? {} : { documentInfoChanges }) };
 }

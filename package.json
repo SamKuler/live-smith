@@ -50,7 +50,7 @@
     "micromark-extension-gfm-table": "2.1.2",
     "midi-file": "1.2.4",
     "officeparser": "8.1.0",
-    "opensheetmusicdisplay": "2.3.0",
+    "opensheetmusicdisplay": "2.3.1",
     "pako": "2.2.0",
     "quickjs-emscripten-core": "0.32.0",
     "socks-proxy-agent": "10.1.0",

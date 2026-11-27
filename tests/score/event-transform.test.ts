@@ -587,3 +587,17 @@ for (const identity of ['assigned start','my-authored-stop','ls-tuplet-77','lega
     assert.equal((await editor.undo(1)).xml,initial.xml);
   });
 }
+
+test('sustain extension and voice insertion respell the same concert note across an enharmonic transposition change', async () => {
+  const transpose = (steps:number) => `<attributes><transpose><diatonic>${steps}</diatonic><chromatic>-6</chromatic></transpose></attributes>`;
+  const initial = score([attributes + transpose(-3) + rest('silence',3) +
+    note('tone',1,'<type>quarter</type>','F').replace('<octave>','<alter>1</alter><octave>'),transpose(-4) + rest('second')]);
+  const editor = await createScoreEditor(initial);
+  const extended = await editor.apply([{type:'set-duration',noteIds:['tone'],duration:{value:'half',dots:0}}],0);
+  const expected = {step:'G',octave:4,alter:-1};
+  assert.deepEqual(pitched(extended.document).map(n=>[n.measureIndex,n.pitch,n.midiPitch]),
+    [[0,{step:'F',octave:4,alter:1},60],[1,expected,60]]);
+  assert.equal((await editor.undo(1)).xml,initial.xml);
+  const moved = await editor.apply([{type:'insert-time',scope:'voice',position:{partId:'P1',staff:1,voice:'1',measureIndex:0,offset:'3'},durationBeats:'1'}],2);
+  assert.deepEqual(pitched(moved.document).map(n=>[n.id,n.measureIndex,n.pitch,n.midiPitch]),[['tone',1,expected,60]]);
+});

@@ -651,3 +651,146 @@ test('Score information applies one editable draft revision, cancels locally and
   assert.equal(formsButton('Apply').textContent, '应用');
   assert.equal(field<HTMLTextAreaElement>('document-info-composers').labels?.[0]?.textContent, '作曲（每行一人）');
 });
+
+test('notation presets can be copied, searched, revised and removed through both part pickers',async t => {
+  const {h,dom,doc,button,field} = await renderedScoreWindow(t);
+  const event = (node:HTMLElement,type:string) => node.dispatchEvent(new dom.window.Event(type,{bubbles:true}));
+  const action = (parent:Element,label:string) => parent.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const search = async (parent:Element,text:string) => {
+    const input = parent.querySelector<HTMLInputElement>('[name=notation-preset-search]')!;
+    input.value = text; event(input,'input');
+    const results = parent.querySelector<HTMLSelectElement>('[name=notation-preset-results]')!;
+    await waitForScore(()=>!results.disabled && results.options.length===1);
+    return results;
+  };
+  button('File').click(); button('New score').click();
+  const form = field<HTMLInputElement>('title').form!;
+  action(form,'Notation presets…').click();
+  await search(form,'B♭ Clarinet');
+  action(form,'Duplicate preset').click();
+  await waitForScore(()=>!!form.querySelector('[name=notation-preset-name]'));
+  const name = field<HTMLInputElement>('notation-preset-name');
+  assert.equal(doc.activeElement,name);
+  assert.equal(field<HTMLInputElement>('notation-preset-chromatic').value,'-2');
+  name.value = 'Solo trumpet'; field<HTMLInputElement>('notation-preset-abbreviation').value = 'Trp.';
+  action(form,'Save and use').click();
+  const picker = field<HTMLSelectElement>('new-score-instrument');
+  await waitForScore(()=>picker.selectedOptions[0]?.textContent==='Solo trumpet');
+  assert.equal(doc.activeElement,picker);
+  form.querySelector<HTMLButtonElement>('button[aria-label="Add instrument"]')!.click();
+  field<HTMLInputElement>('title').value = 'Solo chart'; button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.title === 'Solo chart' && !button('File').disabled);
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(p=>p.name),['Piano','Solo trumpet']);
+
+  button('Add part…').click();
+  const add = field<HTMLInputElement>('add-part-name').closest('.score-part-properties')!;
+  const manage = action(add,'Notation presets…'); manage.click();
+  await search(add,'Solo trumpet');
+  action(add,'Edit preset').click();
+  await waitForScore(()=>!!add.querySelector('[name=notation-preset-name]'));
+  const nativeEnter = (node:Element) => node.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+  const saves:unknown[] = [], socket = dom.window.WebSocket.prototype, send = socket.send;
+  socket.send = function(data) {
+    if (typeof data === 'string') {
+      const message = JSON.parse(data);
+      if (message.method === 'instrument_library' && message.params.action === 'save') saves.push(message.params);
+    }
+    send.call(this,data);
+  };
+  assert.equal(nativeEnter(field<HTMLSelectElement>('notation-preset-first-clef')),true);
+  assert.deepEqual(saves,[]);
+  field<HTMLInputElement>('notation-preset-name').value = 'Quartet TAB';
+  const notation = field<HTMLSelectElement>('notation-preset-kind'); notation.value = 'tab'; event(notation,'change');
+  field<HTMLInputElement>('notation-preset-tuning').value = 'G2 D2 A1 E1';
+  const choice = JSON.parse(picker.value);
+  const existing = (await h.state.notationPresets({action:'read',choice})).instrumentDefinition!;
+  await h.state.notationPresets({action:'save',id:choice.instrumentId,expectedRevision:choice.instrumentRevision,
+    definition:{...existing,name:'Revised in another window'}});
+  action(add,'Save and use').click();
+  await waitForScore(()=>!action(add,'Compare saved revision').hidden);
+  assert.equal(field<HTMLInputElement>('notation-preset-name').value,'Quartet TAB');
+  action(add,'Compare saved revision').click();
+  await waitForScore(()=>!!add.querySelector('details input[name=notation-preset-name]'));
+  assert.equal(add.querySelector<HTMLInputElement>('details input[name=notation-preset-name]')!.value,'Revised in another window');
+  const beforeToggle = saves.length;
+  assert.equal(nativeEnter(add.querySelector('details summary')!),true);
+  assert.equal(saves.length,beforeToggle);
+  const observed = (await h.state.notationPresets({action:'read',choice:{...choice,instrumentRevision:2}})).instrumentDefinition!;
+  assert.equal(observed.name,'Revised in another window');
+  action(add,'Save and use').click();
+  await waitForScore(()=>field<HTMLInputElement>('add-part-name').value === 'Quartet TAB');
+  const reference = field<HTMLSelectElement>('add-part-reference'); reference.selectedIndex = 1; event(reference,'change');
+  add.querySelector<HTMLButtonElement>('[data-score-action=create-part]')!.click();
+  await waitForScore(()=>inspectScoreDocument(h.state.snapshot().workspace.document).parts.length===3);
+  const notationXml = h.state.snapshot().workspace.document.xml;
+  const part = Array.from(parseMusicXml(notationXml).getElementsByTagName('part')).at(-1)!;
+  const details = part.getElementsByTagName('staff-details')[0]!;
+  assert.equal(childText(details,'staff-lines'),'4');
+  assert.deepEqual(childElements(details,'staff-tuning').map(s=>childText(s,'tuning-step')),['E','A','D','G']);
+
+  button('File').click(); button('New score').click(); action(form,'Notation presets…').click();
+  await search(form,'Quartet TAB'); action(form,'Remove preset').click(); action(form,'Confirm removal').click();
+  const results = field<HTMLSelectElement>('notation-preset-results');
+  await waitForScore(()=>!results.disabled && results.options.length === 0);
+  results.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(doc.activeElement,action(form,'Notation presets…'));
+  assert.equal(h.state.snapshot().workspace.document.xml,notationXml);
+});
+
+test('a notation preset keeps its edit target through local validation, server rejection and a failed save as new',async t => {
+  const {h,dom,button,field} = await renderedScoreWindow(t);
+  const id = 'score-instrument_test_tab', definition = {kind:'tab',name:'Four strings',tuning:[{step:'G',octave:2},{step:'D',octave:2},{step:'A',octave:1},{step:'E',octave:1}]};
+  const choice = (await h.state.notationPresets({action:'save',id,expectedRevision:0,definition})).instrumentReference!;
+  button('File').click(); button('New score').click();
+  const form = field<HTMLInputElement>('title').form!;
+  const action = (label:string) => form.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  action('Notation presets…').click();
+  const search = field<HTMLInputElement>('notation-preset-search'); search.value=definition.name; search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  await waitForScore(()=>field<HTMLSelectElement>('notation-preset-results').selectedOptions[0]?.textContent===definition.name);
+  action('Edit preset').click(); await waitForScore(()=>!!form.querySelector('[name=notation-preset-tuning]'));
+  const tuning = field<HTMLInputElement>('notation-preset-tuning');
+  tuning.value='G2 D2 A1'; action('Save and use').click();
+  assert.equal(action('Compare saved revision').hidden,true);
+  assert.equal(action('Save changes as a new preset').hidden,true);
+  tuning.value='G2 D2 A1 B9'; action('Save and use').click();
+  await waitForScore(()=>form.querySelector('.score-preset-browser output')?.textContent==='Choose a valid instrument definition.');
+  assert.equal(action('Compare saved revision').hidden,true);
+  const remote = {...definition,name:'Other copy'};
+  await h.state.notationPresets({action:'save',id,expectedRevision:choice.instrumentRevision,definition:remote});
+  tuning.value='G2 D2 A1 D1'; action('Save and use').click();
+  await waitForScore(()=>!action('Save changes as a new preset').hidden);
+  tuning.value='G2 D2 A1 B9'; action('Save changes as a new preset').click();
+  await waitForScore(()=>form.querySelector('.score-preset-browser output')?.textContent==='Choose a valid instrument definition.');
+  tuning.value='G2 D2 A1 D1'; action('Compare saved revision').click();
+  await waitForScore(()=>!!form.querySelector('details'));
+  assert.equal(form.querySelector<HTMLInputElement>('details [name=notation-preset-name]')?.value,'Other copy');
+  action('Save and use').click();
+  const picker = field<HTMLSelectElement>('new-score-instrument');
+  await waitForScore(()=>picker.selectedOptions[0]?.textContent===definition.name);
+  assert.deepEqual(JSON.parse(picker.value),{instrumentId:id,instrumentRevision:3});
+  assert.equal((await h.state.notationPresets({action:'list',query:'Four strings'})).instrumentPage!.total,1);
+});
+
+test('Chinese preset duplication localizes a built-in name and retains a user-defined name', async t => {
+  const {h,dom,doc,button,field} = await renderedScoreWindow(t);
+  const definition = {kind:'pitched',name:'Flute',clefs:['bass']};
+  await h.state.notationPresets({action:'save',id:'score-instrument_literal_name',expectedRevision:0,definition});
+  h.state.updateLanguage('zh-CN'); await waitForScore(()=>doc.documentElement.lang==='zh-CN');
+  assert.equal(doc.querySelector('[data-score-command="copy"] [data-label]')?.textContent,'复制');
+  button('File').click(); button('New score').click();
+  const form = field<HTMLInputElement>('title').form!;
+  const action = (label:string) => form.querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  action('Notation presets…').click();
+  for (const [query, name] of [['降 B 单簧管','降 B 单簧管'],['score-instrument_literal_name','Flute']] as const) {
+    const search = field<HTMLInputElement>('notation-preset-search');
+    search.value=query; search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+    const results = field<HTMLSelectElement>('notation-preset-results');
+    await waitForScore(()=>!results.disabled && results.options.length===1 && results.selectedOptions[0]?.textContent===name);
+    action('Duplicate preset').click();
+    await waitForScore(()=>!!form.querySelector('[name=notation-preset-name]'));
+    assert.equal(field<HTMLInputElement>('notation-preset-name').value,name+' 副本');
+    const clef = field<HTMLSelectElement>('notation-preset-first-clef');
+    assert.equal([...clef.options].find(option=>option.value==='bass')?.textContent,'低音谱号');
+    action('Back to presets').click();
+  }
+});

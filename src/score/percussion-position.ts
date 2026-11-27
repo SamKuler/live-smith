@@ -56,11 +56,11 @@ function createPositionResolver(index: Index, part: ScorePart, catalog: Catalog)
       finishPlayback(cursor.advance({at,intervalIndex:interval}));
       return cursor.instruments;
     });
-    const result = catalog.flatMap(({id,name}) => {
+    const result = catalog.flatMap(({id,name,defaultAppearance}) => {
       const values = states.map(state => state.get(id));
       if (!values.length || values.some(value => value?.unpitched === undefined)) return [];
       const keys = [...new Set(values.map(value => value!.unpitched!))];
-      return [{id,name,gmChannel:values.every(value => value!.channel === 9),...(keys.length === 1 ? {key:keys[0]!} : {keys})}];
+      return [{id,name,...(defaultAppearance ? {defaultAppearance} : {}),gmChannel:values.every(value => value!.channel === 9),...(keys.length === 1 ? {key:keys[0]!} : {keys})}];
     });
     last = {location,result};
     return result;

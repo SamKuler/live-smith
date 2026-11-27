@@ -8,7 +8,7 @@ import { createScorePropertyFields } from './property-fields.js';
 
 const ALTERATIONS: Record<string, number> = { '': 0, '♮': 0, '♯': 1, '#': 1, '𝄪': 2, '##': 2, '♯♯': 2, '♭': -1, b: -1, '𝄫': -2, bb: -2, '♭♭': -2 };
 
-function parseOpenString(label: string): WrittenPitch | undefined {
+export function parseOpenString(label: string): WrittenPitch | undefined {
   const match = /^([A-Ga-g])(♮|♯{1,2}|#{1,2}|𝄪|♭{1,2}|b{1,2}|𝄫|\(([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\))?([0-9])$/u.exec(label.trim());
   if (!match) return;
   const alter = match[3] === undefined ? ALTERATIONS[match[2] ?? '']! : Number(match[3]);

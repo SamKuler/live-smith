@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createServer, type IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { ScoreError } from '../../score/types.js';
 import { MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { renderScoreDocument } from '../../ui/score-document.js';
 import { authenticatedWindowUrl, parseWindowRpcRequest } from '../window-rpc.js';
@@ -137,6 +138,11 @@ export async function startScoreWindowBridge(options: {
         const { id } = request; inFlight.add(id);
         track((async () => {
           try {
+            if (request.method === 'instrument_library') {
+              const result = await options.state.notationPresets(request.params,assertConnection);
+              if (client.readyState === 1) client.send(JSON.stringify({id,result}));
+              return;
+            }
             const result = await options.state.trustedOperate(request.method, request.params, assertConnection);
             const response = request.method === 'clipboard_prepare' || request.method === 'clipboard_inspect' ? result.clipboard
               : request.method === 'passage_list' ? { passagePage: result.passagePage }
@@ -148,7 +154,8 @@ export async function startScoreWindowBridge(options: {
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
-              ...(request.method === 'staff_tuning' ? {} : { state: options.state.snapshot() }) }));
+              ...(request.method === 'instrument_library' && error instanceof ScoreError && error.code === 'revision-conflict' ? {errorCode:error.code} : {}),
+              ...(request.method === 'staff_tuning' || request.method === 'instrument_library' ? {} : { state: options.state.snapshot() }) }));
           } finally { inFlight.delete(id); }
         })());
       });

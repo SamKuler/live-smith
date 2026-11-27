@@ -23,6 +23,7 @@ export const liveToolHelp: Readonly<Record<string, readonly [string, string]>> =
   inspect_midi_artifact: ["View the parts and notes in a saved MIDI version.", "查看已保存 MIDI 版本的声部和音符。"],
   save_midi_artifact: ["Save a new MIDI version to preview, continue editing or import into Live.", "保存新的 MIDI 版本，供预览、继续创作或导入 Live。"],
   score_passage_library: ["Save or reuse selected score events from the Material Library.", "将选中的乐段存入素材库，或从中选取乐段用于当前乐谱。"],
+  list_score_notation_presets: ["Find notation presets for a new score or part.", "查找新建乐谱或添加分部时使用的记谱预设。"],
   save_score_artifact: ["Create or edit a saved score version.", "新建或编辑乐谱版本。"],
   inspect_score_artifact: ["Read the parts, notes and notation in a saved score.", "查看已保存乐谱的声部、音符和记谱。"],
   capture_device_parameter_artifact: ["Save a device's readable parameter settings for comparison or restoration.", "保存设备当前可读取的参数，供比较或恢复。"],

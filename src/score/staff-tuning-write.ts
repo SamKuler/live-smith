@@ -14,7 +14,7 @@ import { appendElement, childElements, orderedChild, replaceText, xmlAddressOwne
 const pitchOrder = ['tuning-step', 'tuning-alter', 'tuning-octave'];
 const detailsOrder = ['staff-type', 'staff-lines', 'line-detail', 'staff-tuning', 'capo', 'staff-size'];
 
-function writePitch(element: Element, pitch: WrittenPitch, old?: WrittenPitch) {
+export function writeTuningPitch(element: Element, pitch: WrittenPitch, old?: WrittenPitch) {
   if (old?.step !== pitch.step) replaceText(orderedChild(element, 'tuning-step', pitchOrder), pitch.step);
   if ((old?.alter ?? 0) !== (pitch.alter ?? 0))
     replaceText(orderedChild(element, 'tuning-alter', pitchOrder), pitchDecimalText(pitch.alter ?? 0));
@@ -77,7 +77,7 @@ export function writeStaffTuning(index: TuningIndex, edit: ScoreStaffTuningEdit)
       if (later) parent.insertBefore(element, later);
       element.setAttribute('line', String(lines + 1 - string));
     }
-    writePitch(element, pitch, old);
+    writeTuningPitch(element, pitch, old);
     changed = true;
   }
   if (edit.capo === null) {

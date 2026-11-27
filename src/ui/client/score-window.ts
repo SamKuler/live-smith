@@ -1,3 +1,4 @@
+import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
 import type { ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
@@ -50,7 +51,13 @@ const drafts = document.createElement('select'); drafts.name = 'score-draft';
 const draftField = field('Saved scores', drafts);
 const reload = button('Reload saved score'); reload.classList.add('score-reload');
 const upload = document.createElement('input'); upload.type = 'file'; upload.accept = '.mid,.midi,.xml,.musicxml,.mxl'; upload.hidden = true;
-const newScore = createNewScoreForm({ button, field, numberInput, locale: () => localization.locale,
+const notationPresets:import('./score/notation-preset-browser.js').NotationPresetActions = {
+  async list(query,offset) { return (await request('instrument_library',{action:'list',query,offset,locale:localization.locale})).instrumentPage!; },
+  async read(choice) { return (await request('instrument_library',{action:'read',choice})).instrumentDefinition!; },
+  async save(id,expectedRevision,definition) { return (await request('instrument_library',{action:'save',id,expectedRevision,definition})).instrumentReference!; },
+  async remove(choice) { await request('instrument_library',{action:'delete',id:choice.instrumentId,expectedRevision:choice.instrumentRevision}); },
+};
+const newScore = createNewScoreForm({ presets:notationPresets, button, field, numberInput, locale: () => localization.locale,
   onCancel: () => closePanel(true), onSubmit: value => { void fileOperation(() => request('create', value), true); } });
 const form = newScore.element;
 panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
@@ -258,6 +265,7 @@ function apply(next: ScoreWindowSnapshot) {
     workspace = createScoreWorkspace({ initial: next.workspace, shortcutPreferences: next.shortcutPreferences,
       async saveShortcuts(config, expectedRevision) { await request('save_shortcuts', { config, expectedRevision }); }, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu }, liveMenu, projectContext: liveContext.element, canvas: createScoreCanvas,
       actions: {
+        notationPresets,
         async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
           return result.workspace;
@@ -278,10 +286,10 @@ function apply(next: ScoreWindowSnapshot) {
           async list(query,offset,expectedRevision) {
             return (await request('passage_list',{draftId:next.draft.id,expectedRevision,query,offset})).passagePage!;
           },
-          async inspect(id,target,expectedRevision,lanes) {
-            return (await request('passage_inspect',{draftId:next.draft.id,expectedRevision,id,target,lanes})).clipboard as ScoreClipboardInspection;
+          async inspect(id,target,expectedRevision,lanes,scope) {
+            return (await request('passage_inspect',{draftId:next.draft.id,expectedRevision,id,target,lanes,...scope})).clipboard as ScoreClipboardInspection;
           },
-          paste(id,target,expectedRevision,lanes) { return mutate('passage_paste',{draftId:next.draft.id,expectedRevision,id,target,lanes}); },
+          paste(id,target,expectedRevision,lanes,scope) { return mutate('passage_paste',{draftId:next.draft.id,expectedRevision,id,target,lanes,...scope}); },
         },
         clipboard: {
           async write(ticket) {
@@ -297,8 +305,8 @@ function apply(next: ScoreWindowSnapshot) {
             catch { throw new Error('Copied, but the cut result could not be confirmed. Check the score before trying again.'); }
           },
           read: readScoreClipboard,
-          async inspect(text, target, expectedRevision, lanes) { return await request('clipboard_inspect', { draftId: next.draft.id, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as unknown as ScoreClipboardInspection; },
-          paste(text, target, expectedRevision, lanes) { return mutate('clipboard_paste', { draftId: next.draft.id, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }); },
+          async inspect(text, target, expectedRevision, lanes, scope) { return await request('clipboard_inspect', { draftId: next.draft.id, expectedRevision, text, target, ...scope, ...(lanes ? { lanes } : {}) }) as unknown as ScoreClipboardInspection; },
+          paste(text, target, expectedRevision, lanes, scope) { return mutate('clipboard_paste', { draftId: next.draft.id, expectedRevision, text, target, ...scope, ...(lanes ? { lanes } : {}) }); },
         },
       },
     });
@@ -335,7 +343,7 @@ async function mutate(method: string, params: unknown) {
   finally { --mutations; }
 }
 function closePanel(focus = false) {
-  ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
+  newScore.close(); ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
   const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
   tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
@@ -658,14 +666,17 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
     if (reply.result?.workspace && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);
-      if (reply.error !== undefined) waiter.reject(new Error(localization.format(reply.error)));
+      if (reply.error !== undefined) {
+        const message = localization.format(reply.error);
+        waiter.reject(reply.errorCode ? new ScoreError(reply.errorCode,message) : new Error(message));
+      }
       else if (reply.result) waiter.resolve(reply.result);
       else waiter.reject(new Error(t('The score could not be updated. Try again.')));
     }

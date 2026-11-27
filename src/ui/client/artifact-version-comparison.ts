@@ -14,6 +14,7 @@ export function createArtifactVersionComparison<T extends Pair>(input: ArtifactC
   isResult(value: unknown): value is T;
   render(result: T, request: ReadRequest): void;
   onToggle?(open: boolean): void;
+  clearOnClose?: boolean;
   onCancel?(): void;
   refreshLocale?(): void;
 }) {
@@ -57,15 +58,17 @@ export function createArtifactVersionComparison<T extends Pair>(input: ArtifactC
     } finally { if (controller === attempt) controller = undefined; }
   }
   function cancel() { controller?.abort(); controller = undefined; input.onCancel?.(); }
-  function reset() {
+  function clear() {
     if (content.contains(document.activeElement)) summary.focus({ preventScroll: true });
     cancel(); loaded = false; pendingOffset = undefined; content.replaceChildren(); status.hidden = true; retry.hidden = true;
-    void read();
   }
+  function reset() { clear(); void read(); }
   detail.addEventListener("toggle", () => {
     if (!detail.isConnected) return;
     input.onToggle?.(detail.open);
-    if (detail.open) void read(); else cancel();
+    if (detail.open) void read();
+    else if (input.clearOnClose) clear();
+    else cancel();
   });
   baseline.addEventListener("change", () => { update(artifact); reset(); });
   retry.addEventListener("click", () => { void read(); });
@@ -98,5 +101,6 @@ export function createArtifactVersionComparison<T extends Pair>(input: ArtifactC
   update(artifact);
   return { element: detail, summary, content, t, node, bindings, update,
     page(offset: number) { cancel(); pendingOffset = offset; loaded = false; void read(); },
-    resume() { if (retry.hidden) void read(); }, dispose: cancel };
+    resume() { if (retry.hidden) void read(); },
+    dispose: input.clearOnClose ? clear : cancel };
 }

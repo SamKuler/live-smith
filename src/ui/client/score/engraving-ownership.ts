@@ -1,4 +1,4 @@
-import { applyWrittenBeamLevels, beamMarkAddress, type WrittenBeamStems } from './beam-engraving.js';
+import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { octaveClefEngraver } from '../notation/octave-clefs.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
 import Fraction from 'fraction.js';
@@ -69,6 +69,20 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       this.EngravingRules.AutoBeamNotes = false;
       try { return await super.load(...args); }
       finally { this.EngravingRules.AutoBeamNotes = auto; }
+    }
+    override updateGraphic() {
+      const source = getSource?.();
+      const small = source?.crossStaffBeams.size
+        ? installWrittenCrossStaffBeams(this.Sheet, source.crossStaffBeams, library.Beam, note => {
+          const part = note.ParentStaff.ParentInstrument.IdString, entry = note.ParentVoiceEntry;
+          const voice = source.voices.get(part)?.get(entry.ParentVoice.VoiceId), at = entry.Timestamp;
+          if (voice !== undefined) return beamMarkAddress(part,note.SourceMeasure.measureListIndex,note.ParentStaff.Id,voice,writtenCueClass(source,note),
+            new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction());
+        }) : [];
+      super.updateGraphic();
+      const measures = new Set(small.map(note => this.EngravingRules.GNote(note)?.parentVoiceEntry.parentStaffEntry.parentMeasure));
+      for (const measure of measures) if (measure instanceof library.VexFlowMeasure)
+        includeMeasuredCueBeamNotes(measure,this.EngravingRules);
     }
     override render() {
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
@@ -307,7 +321,12 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             }
             for (const entry of measure.staffEntries) for (const voice of entry.graphicalVoiceEntries) for (const note of voice.notes) {
               const vex = (note as VexFlowGraphicalNote).vfnote?.[0] as (VexNote & { getModifiers(): Modifier[] }) | undefined;
-              for (const modifier of vex?.getModifiers() ?? []) capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }], { category: modifier.getCategory(), modifier });
+              for (const modifier of vex?.getModifiers() ?? []) {
+                const category = modifier.getCategory();
+                // GraceNoteGroup draws separate written notes with their own selectable heads and stems.
+                if (category === 'gracenotegroups') continue;
+                capture(modifier, 'modifier', [{ note: modifier.getNote(), index: modifier.getIndex() }], { category, modifier });
+              }
             }
             for (const tie of (measure as VexFlowMeasure).vfTies as unknown as Tie[]) {
               const heads = [

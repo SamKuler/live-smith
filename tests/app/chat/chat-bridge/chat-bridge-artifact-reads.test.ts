@@ -36,7 +36,9 @@ const diff: MidiArtifactDiff = { sessionId: "session", artifactRef: "midi-2", ba
   version: 2, beforeDurationBeats: 4, afterDurationBeats: 4, added: 0, removed: 0, modified: 0, unchanged: 0, parts: [] };
 const scorePair = { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1", baseVersion: 1, version: 2 };
 const scoreDiff: ScoreArtifactDiff = { ...scorePair, scope: "notated-notes",
-  counts: { added: 0, removed: 0, modified: 0, incomparable: 0, unchanged: 0 }, offset: 2, limit: 1, total: 0, rows: [] };
+  counts: { added: 0, removed: 0, modified: 0, incomparable: 0, unchanged: 0 }, offset: 0, limit: 1, total: 0, rows: [],
+  documentInfoChanges: [{ kind: "work", before: { kind: "leaf", fields: { title: "Draft" } },
+    after: { kind: "leaf", fields: { title: "Score" } } }] };
 const longNativeNoteId = "音符:entry." + "n".repeat(160);
 const scoreLocation: ScoreArtifactDiffLocation = { ...scorePair, side: "before", note: { noteId: longNativeNoteId,
   sourceId: "source-a", sourceName: "Trio", sourceIndex: 0, partId: "P1", partName: "Flute", partIndex: 0,
@@ -49,7 +51,7 @@ const cases = [
       { artifact: { kind: "midi", id: "midi-1", path: "/private/midi" } }, { artifact: undefined }] },
   { path: "/midi-artifact-diff", input: { sessionId: "session", artifactRef: "midi-2" }, result: diff,
     invalid: [{ artifactRef: "../foreign" }, { artifactRef: undefined }] },
-  { path: "/score-artifact-diff", input: { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1", offset: 2, limit: 1 }, result: scoreDiff,
+  { path: "/score-artifact-diff", input: { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1", offset: 0, limit: 1 }, result: scoreDiff,
     invalid: [{ artifactRef: "../foreign" }, { artifactRef: undefined }, { baseArtifactRef: null },
       { offset: -1 }, { offset: 0.25 }, { offset: Number.MAX_SAFE_INTEGER + 1 }, { limit: 0 }, { limit: 257 }, { limit: "64" }, { side: "before" }] },
   { path: "/score-artifact-diff-location", input: { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1",
@@ -219,6 +221,7 @@ test("score HTTP reads return exact native notes from immutable versions and rec
       const changed = await response.json() as ScoreArtifactDiff;
       assert.equal(changed.baseArtifactRef, base.id);
       assert.equal(changed.counts.modified, 1);
+      assert.deepEqual(changed.documentInfoChanges, []);
       assert.ok(changed.rows[0]?.kind === "modified");
       assert.equal(changed.rows[0].before.noteId, longNativeNoteId);
       assert.equal(changed.rows[0].after.noteId, longNativeNoteId);

@@ -1,5 +1,6 @@
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
 import type { ScoreOwnerEdit, ScoreEditFeedback, ScorePitchView } from '../score/types.js';
+import type { InstrumentReference } from '../score/instrument-definition.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreStaffTuningInspection, ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../score/staff-tuning-types.js';
 
@@ -25,7 +26,7 @@ export interface ToolScoreEditor {
   getView(expectedRevision: number, options?: { sourceId?: string; layoutId?: string; pitchView?: ScorePitchView }): Promise<ScoreWorkspaceState['document']>;
   getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
   getStaffTuning(position: ScoreStaffTuningPosition, expectedRevision: number, scope?: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
-  edit(edits: readonly ScoreOwnerEdit[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView): Promise<ToolScoreUpdate>;
+  edit(edits: readonly Exclude<ScoreOwnerEdit, InstrumentReference>[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;

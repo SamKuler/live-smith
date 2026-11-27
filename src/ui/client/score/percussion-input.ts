@@ -1,3 +1,4 @@
+import { drumNameLabel } from './labels.js';
 import { GM_DRUM_KIT } from '../../../score/instrument-presets.js';
 import { SCORE_NOTEHEADS, WRITTEN_PITCH_STEPS, type ScoreNote, type ScorePart, type ScorePercussionInput, type ScorePercussionChange } from '../../../score/types.js';
 
@@ -14,10 +15,12 @@ export function createPercussionFields(t: (text:string) => string, entering: () 
   function appearance(input?:Partial<Pick<ScorePercussionInput,'displayStep'|'displayOctave'|'notehead'>>) {
     step.value = input?.displayStep ?? 'B'; octave.value = String(input?.displayOctave ?? 4); head.value = input?.notehead ?? 'normal';
   }
+  const label = (item: NonNullable<ScorePart['percussion']>[number]) =>
+    drumNameLabel(item) + ' · MIDI ' + (item.key ?? item.keys!.join(' / '));
   function choose() {
     const selected = catalog?.find(item => item.id === instrument.value);
     const example = observed.find(note => note.percussion?.instrumentId === instrument.value)?.percussion;
-    appearance(example ?? (selected?.gmChannel ? GM_DRUM_KIT.find(item => item.key === selected.key) : undefined));
+    appearance(selected?.defaultAppearance ?? example ?? (selected?.gmChannel ? GM_DRUM_KIT.find(item => item.key === selected.key) : undefined));
   }
   instrument.addEventListener('input', () => { if (entering()) choose(); });
   instrument.addEventListener('change', () => { if (entering()) choose(); });
@@ -28,7 +31,7 @@ export function createPercussionFields(t: (text:string) => string, entering: () 
       if (catalog !== items) {
         catalog = items;
         const previous = instrument.value;
-        instrument.replaceChildren(...(catalog ?? []).map(item => option(item.id,t(item.name) + ' · MIDI ' + (item.key ?? item.keys!.join(' / ')))));
+        instrument.replaceChildren(...(catalog ?? []).map(item => option(item.id,label(item))));
         if (catalog?.some(item => item.id === previous)) instrument.value = previous; else choose();
       }
       if (selected) { instrument.value = selected.instrumentId; appearance(selected); }
@@ -37,7 +40,7 @@ export function createPercussionFields(t: (text:string) => string, entering: () 
     reset() { dirty.clear(); },
     change(input:ScorePercussionInput): ScorePercussionChange { return {kind:'unpitched',...Object.fromEntries([...dirty].map(key => [key,input[key]]))}; },
     get changed() { return dirty.size > 0; },
-    translate() { for (const [i,item] of (catalog ?? []).entries()) instrument.options[i]!.textContent = t(item.name) + ' · MIDI ' + (item.key ?? item.keys!.join(' / ')); },
+    translate() { for (const [i,item] of (catalog ?? []).entries()) instrument.options[i]!.textContent = label(item); },
     input():ScorePercussionInput { return {kind:'unpitched',instrumentId:instrument.value,displayStep:step.value as ScorePercussionInput['displayStep'],displayOctave:Number(octave.value),notehead:head.value as ScorePercussionInput['notehead']}; }
   };
 }

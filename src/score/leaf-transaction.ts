@@ -1,3 +1,4 @@
+import type { InstrumentDefinitions } from './instrument-definition.js';
 import { editBeaming } from './manual-beaming.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
@@ -17,6 +18,7 @@ import { projectedMeterMaps } from './meter-projection.js';
 import { deleteScorePart } from './delete-part.js';
 import { applyStructureEdit, isStructureEdit } from './structure.js';
 import { selectScoreClipboard } from './clipboard-fragment.js';
+import type { ScorePasteCue } from './clipboard-cue.js';
 import { pasteScoreFragment, type ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyAnnotationEdit, isAnnotationEdit, tieEditNotes } from './annotations.js';
 import { captureNoteSpans, reconcileRemovedNoteSpans } from './annotation-spans.js';
@@ -32,7 +34,7 @@ import { parseMusicXml, serializeMusicXml } from './xml.js';
 import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Keep the notation and all performance backends in one unpublished transaction. */
-export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }) {
+export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }, definitions?: InstrumentDefinitions) {
   const next = parseMusicXml(document.xml);
   const working = scorePerformanceView(document);
   const backends = working.groups.map(group => {
@@ -127,7 +129,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
         if (annotationSelection && !remaining.annotations.annotations.some(value => value.view.id === annotationSelection) && !remaining.annotations.directions.some(value => value.view.id === annotationSelection)) annotationSelection = undefined;
         return;
       }
-      const cursor = applyStructureEdit(next, edit);
+      const cursor = applyStructureEdit(next, edit, definitions);
       if (cursor) { hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
       return;
     }
@@ -199,18 +201,18 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
 }
 
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView): ScoreEditResult {
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView, definitions?: InstrumentDefinitions): ScoreEditResult {
   if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
-  const transaction = beginLeafScoreEdits(document, pitchView);
+  const transaction = beginLeafScoreEdits(document, pitchView, undefined, definitions);
   for (const edit of edits) transaction.applyOne(edit);
   return transaction.finish();
 }
 
-export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined): ScoreEditResultWithFeedback {
+export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, cue?: ScorePasteCue): ScoreEditResultWithFeedback {
   const next = parseMusicXml(document.xml), working = scorePerformanceView(document);
   const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
-  const feedback = pasteScoreFragment(next, working, text, target, lanes);
+  const feedback = pasteScoreFragment(next, working, text, target, lanes, cue);
   verifyReferences();
   inspectMarks?.(indexMusicXml(next));
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };

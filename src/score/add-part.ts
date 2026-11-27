@@ -1,3 +1,4 @@
+import type { InstrumentDefinitions } from './instrument-definition.js';
 import { materializePartTime } from './measure-structure.js';
 import { measureTimeline } from './measure-timeline.js';
 import { randomUUID } from 'node:crypto';
@@ -28,7 +29,7 @@ function appendTime(attributes: Element, time: Element, declarations: InheritedP
   attributes.appendChild(copy);
 }
 
-export function addScorePart(document: Document, edit: AddScorePartEdit): ScorePosition {
+export function addScorePart(document: Document, edit: AddScorePartEdit, definitions?: InstrumentDefinitions): ScorePosition {
   if (!qname(edit.partId) || edit.partId.includes(':')) fail('Choose a valid MusicXML part ID.');
   const root = document.documentElement!, list = child(root, 'part-list')!;
   const pending = [root];
@@ -40,7 +41,7 @@ export function addScorePart(document: Document, edit: AddScorePartEdit): ScoreP
   }
   const index = indexMusicXml(document), reference = index.measures.filter(value => value.partId === edit.referencePartId);
   if (!reference.length || reference.some(value => value.span.compare(0) <= 0)) fail('Choose a reference part with writable measures.');
-  const part = resolveScorePartTemplate({ ...edit, id: edit.partId }), native = nativePitchView(root);
+  const part = resolveScorePartTemplate({ ...edit, id: edit.partId },definitions), native = nativePitchView(root);
   let referenceContext: ReturnType<typeof contextAt> | undefined;
   if (edit.referenceStaff !== undefined) {
     referenceContext = contextAt(reference[0]!, new Fraction(0), edit.referenceStaff);

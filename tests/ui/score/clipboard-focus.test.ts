@@ -5,7 +5,6 @@ import { JSDOM } from 'jsdom';
 import { TextEncoder } from 'node:util';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
-import { inspectScoreClipboard } from '../../../src/score/clipboard-inspect.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
@@ -18,20 +17,20 @@ const one = importScoreDocument('<score-partwise><part-list><score-part id="S"><
 const two = importScoreDocument('<score-partwise><part-list><score-part id="S1"><part-name>One</part-name></score-part><score-part id="S2"><part-name>Two</part-name></score-part></part-list><part id="S1"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part><part id="S2"><measure><attributes><divisions>1</divisions></attributes><note id="b"><pitch><step>G</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
 const phrase = importScoreDocument(`<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${[['first', 'A'], ['second', 'D'], ['third', 'E']].map(([id, pitch]) => `<note id="${id}"><pitch><step>${pitch}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>`).join('')}</measure></part></score-partwise>`);
 async function until(condition: () => boolean) { for (let i = 0; i < 100; i++) { if (condition()) return; await new Promise(resolve => setTimeout(resolve, 5)); } assert.fail('Condition was not reached'); }
-async function harness(t: test.TestContext, multi = false, annotated = false, destination?: ScoreDocument) {
+async function harness(t: test.TestContext, multi = false, annotated = false, destination?: ScoreDocument, trustedMenu = false, sourceDocument = one) {
   const dom = new JSDOM('<!doctype html><body><input id="outside"></body>', { runScripts: 'outside-only' });
   const win = dom.window; let documentFocused = true; Object.defineProperty(win, 'TextEncoder', { value: TextEncoder }); Object.defineProperty(win.document, 'hasFocus', { value: () => documentFocused });
   Object.defineProperty(win, 'LiveSmithI18n', { value: { t: (text: string) => text } });
   const add = win.EventTarget.prototype.addEventListener;
   win.EventTarget.prototype.addEventListener = function (type, listener, options) {
-    if (type !== 'keydown' || typeof listener !== 'function') return add.call(this, type, listener, options);
+    if (type !== 'keydown' && !(trustedMenu && type === 'click') || typeof listener !== 'function') return add.call(this, type, listener, options);
     const wrapped: EventListener = event => listener.call(this, new Proxy(event, { get(target, key) { if (key === 'isTrusted') return true; const value = Reflect.get(target, key, target); return typeof value === 'function' ? value.bind(target) : value; } }));
     return add.call(this, type, wrapped, options);
   };
   win.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
   const create = (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
   const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
-  const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : one);
+  const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : sourceDocument);
   let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
   let painted: Pick<ScoreDocument, 'xml'> | undefined;
@@ -44,8 +43,8 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
       async write({ noteIds, anchorNoteId, revision }) { await writeGate; text = editor.prepareClipboard(noteIds, anchorNoteId, revision).text; },
       async cut({ noteIds, anchorNoteId, revision, insertion }) { cutCalls++; const result = await editor.cutClipboard(noteIds, anchorNoteId, revision, {}, insertion); return { ...snapshot(), edit: result }; },
       async read() { await readGate; return text; },
-      async inspect(value, target, _revision, lanes) { inspections++; await inspectGate; return inspectScoreClipboard(editor.snapshot(), value, target, lanes); },
-      async paste(value, target, revision, lanes) { pasteCalls++; const result = await editor.pasteClipboard(value, target, lanes, revision); return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } }; },
+      async inspect(value, target, revision, lanes, scope) { inspections++; await inspectGate; return editor.inspectClipboard(value, target, lanes, revision, scope?.layoutId ? {layoutId:scope.layoutId} : {}, scope?.cue); },
+      async paste(value, target, revision, lanes, scope) { pasteCalls++; const result = await editor.pasteClipboard(value, target, lanes, revision, scope?.layoutId ? {layoutId:scope.layoutId} : {}, scope?.cue); return { ...snapshot(), edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) } }; },
     },
   }, canvas(select) {
     const element = win.document.createElement('div'); element.tabIndex = 0;
@@ -81,6 +80,54 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
     holdRender() { const wait = Promise.withResolvers<void>(), started = Promise.withResolvers<void>(); gate = wait.promise; renderStarted = started.resolve; return { wait, started }; },
   };
 }
+
+test('an unnamed cue and multi-instrument destination use one editable source label and an existing destination instrument', async t => {
+  const source = importScoreDocument(one.xml.replace('<part-name>Source</part-name>','<part-name> </part-name>'));
+  const dest = importScoreDocument(phrase.xml.replace('</part-name>','</part-name>' +
+    '<score-instrument id="piano"><instrument-name>Piano</instrument-name></score-instrument>' +
+    '<score-instrument id="celesta"><instrument-name>Celesta</instrument-name></score-instrument>'));
+  const h = await harness(t,false,false,dest,true,source);
+  await h.selectNote('second');
+  const menu = h.view.element.querySelector<HTMLButtonElement>('button[data-label="Paste as cue"]')!;
+  const trigger = menu.closest('.score-export')!.querySelector<HTMLButtonElement>('[aria-haspopup=menu]')!;
+  trigger.focus(); h.press('ArrowDown'); menu.focus(); menu.click();
+  const label = () => h.view.element.querySelector<HTMLInputElement>('[name=cue-label]');
+  await until(()=>!!label());
+  label()!.value = 'Flûte & hautbois';
+  const form = label()!.closest('.score-transform-properties')!;
+  const choose = form.querySelector<HTMLSelectElement>('[name=lane-instrument]')!;
+  choose.value = 'celesta'; choose.dispatchEvent(new h.win.Event('change',{bubbles:true}));
+  const submit = form.querySelector<HTMLButtonElement>('button[data-label="Paste as cue"]')!;
+  submit.focus(); submit.click();
+  await until(()=>h.snapshot().document.revision===1);
+  const current = inspectScoreDocument(h.snapshot().document);
+  assert.ok(current.notes.some(n=>n.cue && n.midiPitch===60));
+  assert.ok(current.annotations.some(a=>a.kind==='words' && a.text==='Flûte & hautbois'));
+  const xml = new h.win.DOMParser().parseFromString(h.snapshot().document.xml,'application/xml');
+  const id = current.notes.find(n=>n.cue && n.midiPitch===60)!.id;
+  assert.equal(xml.getElementById(id)?.querySelector('instrument')?.getAttribute('id'),'celesta');
+});
+
+test('the cue menu overlays the selected voice with Insert mode active and respects an intervening focus change', async t => {
+  const h = await harness(t, false, false, phrase, true);
+  await h.view.whenIdle(); h.view.element.querySelector<HTMLButtonElement>('button[data-label="Insert mode"]')!.click();
+  await h.selectNote('second');
+  const gate = h.holdInspect();
+  const cue = h.view.element.querySelector<HTMLButtonElement>('button[data-label="Paste as cue"]')!;
+  const trigger = cue.closest('.score-export')!.querySelector<HTMLButtonElement>('[aria-haspopup=menu]')!;
+  trigger.focus(); h.press('ArrowDown'); cue.focus(); cue.click();
+  await until(()=>h.inspections()===1);
+  h.outside.focus(); gate.resolve(); await h.view.whenIdle();
+  const notes = inspectScoreDocument(h.snapshot().document).notes;
+  assert.deepEqual(notes.filter(n=>!n.cue).map(n=>[n.id,n.at]),[['first','0'],['second','1'],['third','2']]);
+  assert.ok(notes.some(n=>n.cue && n.midiPitch===60 && n.at==='1' && n.voice!=='1'));
+  assert.equal(h.win.document.activeElement,h.outside);
+  await h.selectNote('second');
+  const stale = h.holdInspect();
+  trigger.focus(); h.press('ArrowDown'); cue.focus(); cue.click();
+  await until(()=>h.inspections()===2); h.view.setReadOnly(true); stale.resolve(); await h.view.whenIdle();
+  assert.equal(h.pasteCalls(),1);
+});
 
 test('Insert paste opens one interval at the selected caret and Undo restores the whole phrase', async t => {
   const h = await harness(t, false, false, phrase); await h.view.whenIdle();

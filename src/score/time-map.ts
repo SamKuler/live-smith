@@ -241,7 +241,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
         const context = contextAt(m, value.at, n.view.staff);
         if (context.staffCount < n.view.staff)
           throw located(m.partId, m.measureIndex, 'The destination staff is missing.');
-        if (n.view.pitch && n.view.midiPitch !== undefined && n.transpose !== context.transpose)
+        if (n.view.pitch)
           setPitch(
             element,
             resolveTransformPitch({
@@ -251,6 +251,7 @@ export function mapScoreTime(document: Document, change: TimeChange) {
                 transposeDiatonic: n.transposeDiatonic,
               },
               originalPitch: n.view.pitch,
+              originalTransposeDiatonic: n.transposeDiatonic,
               rootTarget: context,
               target: context,
             }).pitch

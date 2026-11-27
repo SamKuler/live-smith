@@ -394,7 +394,7 @@ async function readerBinding(directory: string, key: string): Promise<ReaderBind
     return { db,entry,media,validate };
   } catch (error) { await media?.close(); db.close(); throw error; }
 }
-function inlineChunk(binding: ReaderBinding, index: number): Buffer {
+function inlineChunk(binding: Pick<ReaderBinding,'db'|'entry'>, index: number): Buffer {
   const {db,entry} = binding;
   if (index * STORAGE_CHUNK_BYTES >= entry.byteLength) return Buffer.alloc(0);
   const row = db.prepare("SELECT bytes FROM chunks WHERE path=? AND chunk_index=?").get(entry.key,index);
@@ -459,8 +459,36 @@ export async function readStoredBytes(directory:string,key:string):Promise<Buffe
   } finally {await reader.close();}
 }
 export async function readStoredText(directory:string,key:string):Promise<string> {return (await readStoredBytes(directory,key)).toString("utf8");}
+/** Read small inline records from one SQLite snapshot, including their CAS revisions. */
+export async function readInlineTexts(directory:string, select:{keys:readonly string[]} | {prefix:string}, maxBytes:number) {
+  return withStorageDatabase(directory,db => {
+    db.exec("BEGIN");
+    try {
+      const projection = "SELECT path,byte_length,sha256,revision,media_object FROM entries WHERE preserved=0 AND ";
+      const rows = 'keys' in select
+        ? db.prepare(projection + "path IN (SELECT value FROM json_each(?))").all(JSON.stringify(select.keys.map(key => keyOf(directory,key))))
+        : db.prepare(projection + "path>=? AND path<? ORDER BY path").all(keyOf(directory,select.prefix)+"/",keyOf(directory,select.prefix)+"0");
+      return rows.map(row => {
+        const entry = entryFrom(row);
+        if (row.media_object !== null || entry.byteLength > maxBytes) throw new StorageDatabaseError();
+        const chunks = [];
+        for (let offset=0; offset<entry.byteLength; offset+=STORAGE_CHUNK_BYTES)
+          chunks.push(inlineChunk({db,entry},offset/STORAGE_CHUNK_BYTES));
+        const bytes = Buffer.concat(chunks);
+        if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new StorageDatabaseError();
+        return {...entry,text:bytes.toString("utf8")};
+      });
+    } finally { db.exec("ROLLBACK"); }
+  });
+}
+export class StoredRevisionConflict extends Error {}
+function checkStoredRevision(db: DatabaseSync, key: string, expected: number | undefined) {
+  if (expected !== undefined && db.prepare("SELECT revision FROM entries WHERE path=? AND preserved=0").get(key)?.revision !== expected)
+    throw new StoredRevisionConflict();
+}
+
 export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Array,options:
-  (StoredFilePublicationOptions & {storage:"file"}) | (StoredWriteOptions & {storage?:never}) = {},
+  (StoredFilePublicationOptions & {storage:"file"}) | (StoredWriteOptions & {storage?:never;expectedEntryRevision?:number}) = {},
 ):Promise<void> {
   if (options.storage === "file") {
     const writer=await createStoredFileWriter(directory,{expectedByteLength:bytes.byteLength});
@@ -472,12 +500,13 @@ export async function writeStoredBytes(directory:string,key:string,bytes:Uint8Ar
     const old=await withStorageDatabase(directory,db=>db.prepare("SELECT media_object FROM entries WHERE path=?").get(normalized)?.media_object);
     await withStorageDatabase(directory, db => transaction(db, () => {
       options.assertCurrent?.();
+      checkStoredRevision(db,normalized,options.expectedEntryRevision);
       insertEntry(db, normalized, bytes, options.createOnly === true);
     }));
     await collectMedia(directory,old?[String(old)]:[]);
   });
 }
-export async function writeStoredJson(directory:string,key:string,value:unknown,options:{createOnly?:boolean;assertCurrent?():void}={}):Promise<void> {
+export async function writeStoredJson(directory:string,key:string,value:unknown,options:{createOnly?:boolean;expectedEntryRevision?:number;assertCurrent?():void}={}):Promise<void> {
   const json=JSON.stringify(value,null,2);if(json===undefined)throw new TypeError("Storage value is not JSON serializable.");
   return writeStoredBytes(directory,key,Buffer.from(json),options);
 }

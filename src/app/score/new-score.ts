@@ -2,6 +2,7 @@ import { Validator, type Schema } from '@cfworker/json-schema';
 import { DEFAULT_UI_LOCALE, UI_LANGUAGES, type UiLanguage } from '../../i18n/languages.js';
 import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
 import { createScoreDocument } from '../../score/document.js';
+import { instrumentReferenceSchema, type InstrumentDefinitions } from '../../score/instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESETS, SCORE_INSTRUMENT_PRESET_IDS } from '../../score/instrument-presets.js';
 import type { ScoreDocument } from '../../score/types.js';
 import { uiCatalogs } from '../../ui/i18n/messages.js';
@@ -22,24 +23,25 @@ const basics = {
   } },
 } satisfies Record<string, Schema>;
 
-const newScoreValidator = new Validator({ oneOf: [
+export const newScoreSchema:Schema = { oneOf: [
   { type: 'object', additionalProperties: false, required: [...Object.keys(basics), 'kind'], properties: {
     ...basics,
     kind: { enum: Object.keys(legacyParts) },
   } },
   { type: 'object', additionalProperties: false, required: [...Object.keys(basics), 'parts'], properties: {
     ...basics,
-    parts: { type: 'array', minItems: 1, items: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] } },
+    parts: { type: 'array', minItems: 1, items: { anyOf:[{enum:[...SCORE_INSTRUMENT_PRESET_IDS]},instrumentReferenceSchema] } },
     locale: { enum: UI_LANGUAGES.map(language => language.id) },
   } },
-] });
+] };
+const newScoreValidator = new Validator(newScoreSchema);
 
 export function parseNewScoreOptions(value: unknown): NewScoreOptions {
   if (!newScoreValidator.validate(value).valid) throw new UiMessageError(uiMessage('Choose a valid score operation.'));
   return value as NewScoreOptions;
 }
 
-export function createWindowScoreDocument(input: NewScoreOptions, language: UiLanguage): ScoreDocument {
+export function createWindowScoreDocument(input: NewScoreOptions, language: UiLanguage, definitions?: InstrumentDefinitions): ScoreDocument {
   const { title, measures, meter } = input;
   const locale = language === 'system' ? input.locale ?? DEFAULT_UI_LOCALE : language;
   const messages = uiCatalogs[locale];
@@ -48,8 +50,9 @@ export function createWindowScoreDocument(input: NewScoreOptions, language: UiLa
     return createScoreDocument({ title, measures, meter, parts: [{ id: 'P1', clef, name: messages[name] ?? name }] });
   }
   const parts = input.parts.map((presetId, index) => {
+    if (typeof presetId !== 'string') return {id:'P'+(index+1),...presetId};
     const { name } = SCORE_INSTRUMENT_PRESETS.find(preset => preset.id === presetId)!;
     return { id: `P${index + 1}`, presetId, name: messages[name] ?? name };
   });
-  return createScoreDocument({ title, measures, meter, parts });
+  return createScoreDocument({ title, measures, meter, parts, ...(definitions ? {definitions} : {}) });
 }

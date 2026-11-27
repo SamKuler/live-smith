@@ -3,11 +3,10 @@ import { requirePercussionInstrument, writePercussionInput } from './percussion.
 import { nativePitchView, sustainPitch, viewTransposition } from './layout-pitch-interval.js';
 import { writeAccidental, writeNotationPitch } from './pitch-notation.js';
 import Fraction from 'fraction.js';
-import { fretForPitch, noteInputSoundingPitch, tabInputSoundingPitch } from './note-input-pitch.js';
+import { fretForPitch, noteInputSoundingPitch, tabInputSoundingPitch, tabWrittenPitch } from './note-input-pitch.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
+import { contextAt, indexMusicXml, pitchToMidi, readPitch, type IndexedScoreNote } from './index.js';
 import { child, childElements, directText, ensureElement, replaceText, setChildText } from './xml.js';
-import { shiftedPitch } from './pitch-arithmetic.js';
 import { ScoreError, type ScoreSourceEdit, type ScorePitchView, type WrittenPitch } from './types.js';
 import { finishGeneratedTies } from './tie-playback-routes.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
@@ -143,7 +142,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
         if (string === undefined) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
       }
       for (const peer of group) {
-        const pitch = input.kind === 'pitched' ? spellPeer(entry,peer,input.pitch) : midiToPitch(shiftedPitch(midi, -peer.transpose));
+        const pitch = input.kind === 'pitched' ? spellPeer(entry,peer,input.pitch) : tabWrittenPitch(midi,peer.transpose);
         let tab: { string: number; fret: number } | undefined;
         if (requestedString !== undefined || peer.clef === 'TAB') {
           tab = tabPositionForPitch(peer, midi, string!);
@@ -196,7 +195,7 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
           if (!tab) throw new ScoreError('invalid-edit', 'Choose a pitch that fits an available string.');
         }
         const pitch = edit.type === 'set-pitch' ? spellPeer(entry, peer, edit.pitch, midi)
-          : peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : midiToPitch(shiftedPitch(midi, -peer.transpose));
+          : peer.view.midiPitch === midi && peer.view.pitch ? peer.view.pitch : tabWrittenPitch(midi,peer.transpose);
         return { peer, pitch, tab };
       });
       for (const { peer, pitch, tab } of positions) {

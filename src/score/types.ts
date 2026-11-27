@@ -1,3 +1,4 @@
+import type { DrumAppearance, InstrumentReference } from './instrument-definition.js';
 import type { ScoreInstrumentPresetId } from './instrument-presets.js';
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
 import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
@@ -125,7 +126,7 @@ export interface ScoreMeasure {
 }
 export interface ScorePart {
   id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[];
-  percussion?: { id: string; name: string; key?: number; keys?: number[]; gmChannel: boolean }[];
+  percussion?: { id: string; name: string; key?: number; keys?: number[]; gmChannel: boolean; defaultAppearance?: DrumAppearance }[];
 }
 export interface ScoreIndex { declarations: ScoreDeclaration[]; title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
@@ -159,6 +160,7 @@ export type PresetScorePartTemplate = { presetId: ScoreInstrumentPresetId; name?
 export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePartId: string } & (
   | (LegacyScorePartTemplate & { referenceStaff?: never })
   | (PresetScorePartTemplate & { referenceStaff: number })
+  | (InstrumentReference & { name?: string; referenceStaff: number; clef?: never; presetId?: never })
 );
 export type ScoreStructureEdit =
   | import('./staff-tuning-types.js').ScoreStaffTuningEdit
@@ -234,6 +236,7 @@ export interface ScoreDocumentInfo {
   lyricists?: string[];
   copyright?: string;
 }
+export const SCORE_DOCUMENT_INFO_FIELDS = ['title', 'subtitle', 'composers', 'lyricists', 'copyright'] as const;
 export type ScoreDocumentInfoChanges = ScoreDocumentInfo & { title?: string };
 export type ScoreDocumentInfoEdit = { type: 'set-document-info'; changes: ScoreDocumentInfoChanges };
 export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit;

@@ -1,6 +1,6 @@
 import { throwIfAborted } from '../../runtime/host.js';
 import {
-  compareScoreNoteVersions, readNativeScoreDiffNote, type ScoreDiffNote, type ScoreNoteVersionDiff,
+  compareScoreVersions, readNativeScoreDiffNote, type ScoreDiffNote, type ScoreVersionDiff,
 } from '../../score/note-version-diff.js';
 import { scoreOwnerView } from '../../score/project.js';
 import type { ScoreDocumentView } from '../../score/types.js';
@@ -14,7 +14,7 @@ interface ScoreArtifactVersionPair {
   baseVersion: number;
 }
 
-export interface ScoreArtifactDiff extends ScoreNoteVersionDiff, ScoreArtifactVersionPair {}
+export interface ScoreArtifactDiff extends ScoreVersionDiff, ScoreArtifactVersionPair {}
 
 export interface ScoreArtifactDiffLocation extends ScoreArtifactVersionPair {
   side: 'before' | 'after';
@@ -74,7 +74,7 @@ async function readPair(input: ScoreArtifactPairRequest & ScoreArtifactReadConte
 export async function readScoreArtifactDiff(input: ScoreArtifactDiffRequest & ScoreArtifactReadContext): Promise<ScoreArtifactDiff> {
   const { pair, before, after } = await readPair(input);
   const { offset, limit, signal } = input;
-  const diff = await compareScoreNoteVersions(before, after, {
+  const diff = await compareScoreVersions(before, after, {
     ...(offset === undefined ? {} : { offset }),
     ...(limit === undefined ? {} : { limit }),
     signal,

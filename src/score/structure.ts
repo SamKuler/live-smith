@@ -1,3 +1,4 @@
+import type { InstrumentDefinitions } from './instrument-definition.js';
 import { groups } from './part-groups.js';
 import { addScorePart } from './add-part.js';
 import { isDeclarationEdit } from './declaration-edit.js';
@@ -57,10 +58,10 @@ function reorder(document: Document, ids: string[]): void {
   replaceSlots(root, bodies, ids.map(id => bodyMap.get(id)!));
 }
 
-export function applyStructureEdit(document: Document, edit: Exclude<ScoreStructureEdit, ScoreDeclarationEdit | {type:'set-staff-tuning'}>): ScorePosition | void {
+export function applyStructureEdit(document: Document, edit: Exclude<ScoreStructureEdit, ScoreDeclarationEdit | {type:'set-staff-tuning'}>, definitions?: InstrumentDefinitions): ScorePosition | void {
   if (edit.type === 'insert-measures') throw new Error('Insert measures must be coordinated with score sources.');
   if (edit.type === 'delete-part') throw new Error('Delete part must be coordinated with score sources.');
-  if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit); }
+  if (edit.type === 'add-part') { groups(child(document.documentElement!, 'part-list')!); return addScorePart(document, edit, definitions); }
   if (edit.type === 'reorder-parts') return reorder(document, edit.partIds);
   const list = child(document.documentElement!, 'part-list')!;
   const declaration = childElements(list, 'score-part').find(part => part.getAttribute('id') === edit.partId);

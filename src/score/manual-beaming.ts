@@ -21,17 +21,16 @@ export function beamSelection(index: Index, noteIds: readonly string[]) {
     const member = index.notes.get(id);
     if (!member) throw new ScoreError('missing-note','The selected note is no longer in this score.');
     const leader = index.notes.get(member.chordLeaderId)!;
-    if (member.view.staff !== leader.view.staff || member.view.voice !== leader.view.voice)
-      invalid('Choose beam events on one staff and voice.');
     members.set(leader.view.id,leader);
   }
   const notes = [...members.values()].sort((a,b) => new Fraction(a.view.at).compare(b.view.at));
   if (notes.length < 2) invalid('Choose at least two consecutive notes for beaming.');
   const first = notes[0]!, last = notes.at(-1)!;
+  const crossesStaff = notes.some(note => note.view.staff !== first.view.staff);
   const start = new Fraction(first.view.at), end = endOf(last);
   for (const [i,n] of notes.entries()) {
-    if (n.view.staff !== first.view.staff || n.view.voice !== first.view.voice || n.view.partId !== first.view.partId || n.view.measureIndex !== first.view.measureIndex)
-      invalid('Choose beam events on one staff and voice within one measure.');
+    if (n.view.voice !== first.view.voice || n.view.partId !== first.view.partId || n.view.measureIndex !== first.view.measureIndex)
+      invalid('Choose notes in one part, measure and written voice.');
     if (n.view.grace || n.view.cue !== first.view.cue || n.view.kind === 'rest' || levels(n) < 1)
       invalid('Choose measured eighth notes or shorter notes of the same cue size.');
     if (i && !endOf(notes[i-1]!).equals(n.view.at)) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
@@ -39,8 +38,9 @@ export function beamSelection(index: Index, noteIds: readonly string[]) {
   const chordMarks: IndexedScoreNote[] = [];
   for (const n of index.notes.values()) {
     if (n.view.chord && members.has(n.chordLeaderId)) {
-      if (n.view.staff !== first.view.staff || n.view.voice !== first.view.voice) invalid('Choose beam events on one staff and voice.');
       const owner = members.get(n.chordLeaderId)!;
+      if (n.view.staff !== owner.view.staff || n.view.voice !== owner.view.voice)
+        invalid('Choose chord tones with a common written duration and stem.');
       if (n.view.duration !== owner.view.duration || n.view.grace !== owner.view.grace || n.view.cue !== owner.view.cue ||
           levels(n) !== levels(owner) || childElements(n.element,'dot').length !== childElements(owner.element,'dot').length)
         invalid('Choose chord tones with a common written duration and stem.');
@@ -55,7 +55,7 @@ export function beamSelection(index: Index, noteIds: readonly string[]) {
         chordMarks.push(n);
       }
     }
-    if (n.view.partId !== first.view.partId || n.view.voice !== first.view.voice || n.view.staff !== first.view.staff ||
+    if (n.view.partId !== first.view.partId || n.view.voice !== first.view.voice || (!crossesStaff && n.view.staff !== first.view.staff) ||
         n.view.cue !== first.view.cue || n.view.chord || n.view.grace || members.has(n.view.id)) continue;
     if (new Fraction(n.view.at).compare(end)<0 && endOf(n).compare(start)>0) invalid('Choose consecutive beam events without rests, gaps or overlaps.');
   }

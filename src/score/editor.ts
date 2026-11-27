@@ -1,9 +1,10 @@
+import type { InstrumentDefinitions } from './instrument-definition.js';
 import { applyNativeScoreDocumentInfo, normalizeScoreDocumentInfoChanges, scoreDocumentInfoFields } from './document-info.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
-import { editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
+import { namedScoreLayout, editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -19,15 +20,18 @@ import { parseScoreOwnerEdits, parseScoreInsertion } from './commands.js';
 import { projectNotation } from './project-notation.js';
 import { projectEditSource, type ProjectEditSource } from './project-edit-source.js';
 import { projectedFeedback } from './project-edit-feedback.js';
-import { routeProjectEdits } from './project-edits.js';
+import { projectDeclarationPosition, routeProjectEdits } from './project-edits.js';
+import { inspectScoreClipboard } from './clipboard-inspect.js';
+import type { ScorePasteCue } from './clipboard-cue.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
+import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutContext, scoreLayoutView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isLayoutEdit, isArrangementEdit, ScoreError, PitchViewError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 export type ScoreEditorWork = {
+  instrumentDefinitions?: InstrumentDefinitions;
   signal?: AbortSignal;
   assertCurrent?: () => void;
   sourceId?: string;
@@ -60,7 +64,8 @@ interface Editor<D extends ScoreOwnerDocument> {
   redo(revision: number, work?: ScoreEditorWork): Promise<D>;
   prepareClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, sourceId?: string): ReturnType<typeof prepareScoreClipboard>;
   cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work?: ScoreEditorWork, insertion?:import('./types.js').ScoreInsertion): Promise<{ document: D } & ScoreEditFeedback>;
-  pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work?: ScoreEditorWork): Promise<{ document: D } & ScoreEditFeedback>;
+  inspectClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, scope?: {sourceId?: string; layoutId?: string}, cue?: ScorePasteCue): ReturnType<typeof inspectScoreClipboard>;
+  pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work?: ScoreEditorWork & { layoutId?: string }, cue?: ScorePasteCue): Promise<{ document: D } & ScoreEditFeedback>;
 }
 
 export type ScoreEditor = Editor<ScoreDocument>;
@@ -117,6 +122,12 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if (score.version !== 3 && sourceId === undefined) return score;
     if (score.version === 3 && sourceId !== undefined) return projectSource(score, sourceId).document;
     throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
+  }
+  function checkPasteView(target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, scope: {sourceId?: string; layoutId?: string}) {
+    if (scope.layoutId === undefined) return;
+    if (scope.sourceId !== undefined) throw new ScoreError('invalid-edit', 'Choose a score source or a score layout.');
+    const layout = namedScoreLayout(score.layouts, scope.layoutId);
+    if (layout.partIds && [target.partId, ...(lanes ?? []).map(lane => lane.to.partId)].some(id => !layout.partIds!.includes(id))) throw new ScoreError('invalid-edit', 'Choose a visible score part.');
   }
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string) {
     if (layoutId!==undefined) {
@@ -271,7 +282,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       return { ...feedback!, document: snapshot() };
     }
     const document = leaf(work.sourceId);
-    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView), revision, work);
+    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView,work.instrumentDefinitions), revision, work);
   }
   return {
     snapshot, apply, leaf,
@@ -326,10 +337,31 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     prepareClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, sourceId?: string) {
       current(revision); return prepareScoreClipboard(leaf(sourceId), noteIds, anchorNoteId);
     },
-    async pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work: ScoreEditorWork = {}) {
+    inspectClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number,
+      scope: {sourceId?: string; layoutId?: string} = {}, cue?: ScorePasteCue) {
+      current(revision);
+      checkPasteView(target, lanes, scope);
+      if (cue !== undefined && score.version === 3 && scope.sourceId === undefined && 'resolve' in prepared) {
+        if ('sharedAt' in target) throw new ScoreError('invalid-edit', 'Choose an existing score measure.');
+        const project = scope.layoutId ? scoreLayoutContext(score, scope.layoutId).project! : prepared;
+        let sourceId: string | undefined;
+        const position = projectDeclarationPosition(target, project.measures, (id, occurrence) => {
+          const part = project.resolve(id, occurrence);
+          if (!occurrence || part.occurrenceId !== occurrence || project.displayId(occurrence, part.localId) !== id)
+            throw new ScoreError('invalid-edit', 'Choose a position within the visible source measure.');
+          sourceId = part.sourceId;
+          return part.localId;
+        });
+        const result = inspectScoreClipboard(leaf(sourceId), text, position, lanes, cue);
+        return { ...result, cue: { ...result.cue!, source: { sourceId: sourceId!, position } } };
+      }
+      return inspectScoreClipboard(leaf(scope.sourceId), text, target, lanes, cue);
+    },
+    async pasteClipboard(text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined, revision: number, work: ScoreEditorWork & { layoutId?: string } = {}, cue?: ScorePasteCue) {
       assertWorkCurrent(work); current(revision);
       const document = leaf(work.sourceId);
-      return edit(document, pasteLeafScoreClipboard(document, text, target, lanes), revision, work, true);
+      checkPasteView(target, lanes, work);
+      return edit(document, pasteLeafScoreClipboard(document, text, target, lanes, cue), revision, work, true);
     },
     async cutClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, work: ScoreEditorWork = {}, insertion?:import('./types.js').ScoreInsertion) {
       assertWorkCurrent(work); current(revision);

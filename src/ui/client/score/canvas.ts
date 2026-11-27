@@ -20,7 +20,7 @@ import { watchScoreFocus } from './focus-ownership.js';
 export interface ScoreCanvasOptions extends ScoreCanvasInteractions {
   onFallback?(notes: readonly ScoreNote[]): void;
 }
-type BeamNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: { getNotes(): VexFlowGraphicalNote['vfnote'][0][] } };
+type BeamNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: { isCrossStaff?: boolean; getNotes(): VexFlowGraphicalNote['vfnote'][0][] } };
 const importEngraver = () => import('opensheetmusicdisplay');
 let engraving: ReturnType<typeof importEngraver> | undefined;
 
@@ -170,12 +170,23 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (onSelect) head.setAttribute('role', 'button');
       addPaint(head, [note.id]);
       const members = byVex.get(graphical.vfnote[0])!;
-      // Unbeamed TAB stems have no VexFlow stem ID but belong directly to the note's own group.
-      const stem = graphical.getStemSVG() ?? graphical.getSVGGElement()?.querySelector(':scope > .vf-stem');
-      for (const part of [stem, graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
       const beam = (graphical.vfnote[0] as BeamNote).beam;
-      const beamMembers = beam ? beam.getNotes().flatMap(member => byVex.get(member) ?? []) : members;
-      if (beam?.getNotes().every(member => completeVex.has(member))) for (const part of graphical.getBeamSVGs()) addPaint(part, beamMembers, true);
+      // OSMD draws a cross-staff beam and all its stems in the lowest staff's measure group.
+      const beamPage = beam?.isCrossStaff ? head.ownerSVGElement : undefined;
+      const glyphId = 'vf-' + graphical.getSVGId();
+      const stem = beamPage ? beamPage.getElementById(glyphId + '-stem') :
+        graphical.getStemSVG() ?? graphical.getSVGGElement()?.querySelector(':scope > .vf-stem');
+      for (const part of [stem, graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
+      if (beam && beam.getNotes().every(member => completeVex.has(member))) {
+        const beamMembers = beam.getNotes().flatMap(member => byVex.get(member)!);
+        if (beamPage) {
+          for (let i = 0; ; i++) {
+            const segment = beamPage.getElementById(glyphId + '-beam' + i);
+            if (!segment) break;
+            addPaint(segment, beamMembers, true);
+          }
+        } else for (const segment of graphical.getBeamSVGs()) addPaint(segment, beamMembers, true);
+      }
     }
     for (const glyph of glyphs) {
       if (glyph.kind==='tuplet') continue;

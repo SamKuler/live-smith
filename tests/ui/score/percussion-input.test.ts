@@ -75,3 +75,42 @@ test('the split gesture reports the actual mapping change and keeps the original
   assert.deepEqual([...h.view.selection()],[id]);
   assert.equal(h.editor.canUndo,false);
 });
+
+test('a saved staff default supplies new same-position drum hits after an individual note changes shape',async t => {
+  const instrumentId = 'score-instrument_metal';
+  const score = createScoreDocument({title:'Staff',measures:1,meter:{beats:4,beatType:4},
+    parts:[{id:'D',instrumentId,instrumentRevision:1}],definitions:new Map([[instrumentId,{revision:1,definition:{kind:'percussion',name:'Kit',
+      drums:[{name:'Plate',key:81,displayStep:'G',displayOctave:5,notehead:'x'},{name:'Bell',key:23,displayStep:'G',displayOctave:5,notehead:'diamond'}]}}]])});
+  const h = await scoreWorkspaceHarness(t,score), initial = inspectScoreDocument(score), drums = initial.parts[0]!.percussion!;
+  const change = async (name:string,value:string) => {
+    const control = h.view.element.querySelector<HTMLSelectElement>('[name=percussion-'+name+']')!;
+    control.value=value; control.dispatchEvent(new h.dom.window.Event('change',{bubbles:true})); await h.view.whenIdle();
+  };
+  await h.view.whenIdle(); await h.clickNote(initial.notes[0]!.id); h.control('Note input').click();
+  h.view.element.querySelector<HTMLButtonElement>('button[aria-label=Quarter]')!.click();
+  await change('instrument',drums[0]!.id); await change('notehead','triangle'); await h.key('Enter');
+  await change('instrument',drums[1]!.id); await h.key('Enter');
+  await change('instrument',drums[0]!.id); await h.key('Enter');
+  const notes = inspectScoreDocument(h.editor.snapshot()).notes.filter(n=>n.percussion);
+  assert.deepEqual(notes.map(n=>[n.percussion!.displayStep,n.percussion!.displayOctave,n.percussion!.notehead]),[['G',5,'triangle'],['G',5,'diamond'],['G',5,'x']]);
+  assert.deepEqual((await projectScoreNotes(h.editor.snapshot())).notes.map(n=>n.pitch),[81,23,81]);
+});
+
+test('Chinese drum selectors and note labels keep authored names and translate built-in drum names',async t => {
+  const instrumentId='score-instrument_named';
+  const authored = createScoreDocument({title:'Authored',measures:1,meter:{beats:4,beatType:4},parts:[{id:'D',instrumentId,instrumentRevision:1}],
+    definitions:new Map([[instrumentId,{revision:1,definition:{kind:'percussion',name:'Kit',drums:[{name:'Acoustic snare',key:81,displayStep:'G',displayOctave:5,notehead:'x'}]}}]])});
+  const builtin=createScoreDocument({title:'GM',measures:1,meter:{beats:4,beatType:4},parts:[{id:'D',presetId:'drum-kit'}]});
+  for(const [source,label] of [[authored,'Acoustic snare · MIDI 81'],[builtin,'军鼓 · MIDI 38']] as const) {
+    const initial=inspectScoreDocument(source), drum=initial.parts[0]!.percussion!.find(d=>d.name==='Acoustic snare')!;
+    const h=await scoreWorkspaceHarness(t,source,undefined,{locale:'zh-CN'}); await h.view.whenIdle();
+    await h.clickNote(initial.notes[0]!.id);
+    const picker=h.view.element.querySelector<HTMLSelectElement>('[name=percussion-instrument]')!;
+    assert.equal([...picker.options].find(item=>item.value===drum.id)?.textContent,label);
+    h.setUnresolved([initial.notes[0]!.id]);
+    await h.editor.apply([{type:'set-unpitched',noteId:initial.notes[0]!.id,input:{kind:'unpitched',instrumentId:drum.id,displayStep:'G',displayOctave:5,notehead:'x'}}],0);
+    h.view.update(h.snapshot()); await h.view.whenIdle();
+    const note=h.view.element.querySelector<HTMLOptionElement>('[name=note-selection] option[value="'+initial.notes[0]!.id+'"]');
+    assert.ok(note?.textContent?.includes(label),note?.textContent ?? 'no note label');
+  }
+});

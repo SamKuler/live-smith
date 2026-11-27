@@ -5,6 +5,10 @@ import { ScoreError, WRITTEN_PITCH_STEPS, type WrittenPitch, type ScoreEventTran
 
 export interface TransformPitchContext { transpose: number; transposeDiatonic?: number | undefined }
 export const stepIndex = (pitch: WrittenPitch) => pitch.octave * 7 + WRITTEN_PITCH_STEPS.indexOf(pitch.step);
+export function transformDiatonic(from: TransformPitchContext, to: TransformPitchContext): number | undefined {
+  if (from.transposeDiatonic !== undefined && to.transposeDiatonic !== undefined) return from.transposeDiatonic - to.transposeDiatonic;
+  return from.transpose === to.transpose ? 0 : undefined;
+}
 function spellCoordinate(soundingWritten: Fraction, diatonic: number, asNumber = pitchNumber):WrittenPitch {
   const octave = Math.floor(diatonic / 7), step = WRITTEN_PITCH_STEPS[((diatonic % 7) + 7) % 7]!;
   const natural = { step, octave }, coordinate = pitchToMidi({step,octave:0}) + octave * 12;
@@ -34,6 +38,7 @@ export function respellScorePitch(value:Fraction,preferred:WrittenPitch):Written
 export function resolveTransformPitch(input: {
   root: Readonly<{ pitch: WrittenPitch; soundingPitch?: Fraction; transpose: number; transposeDiatonic?: number | undefined }>;
   originalPitch: Readonly<WrittenPitch>;
+  originalTransposeDiatonic: number | undefined;
   rootTarget: Readonly<TransformPitchContext>;
   target: Readonly<TransformPitchContext>;
   interval?: Readonly<NonNullable<ScoreEventTransform['pitch']>> | undefined;
@@ -45,11 +50,15 @@ export function resolveTransformPitch(input: {
   if (interval?.basis === 'written') sounding = sounding.sub(pitchFraction(root.transpose)).add(pitchFraction(rootTarget.transpose));
   const written = sounding.sub(pitchFraction(target.transpose));
   const finalValue = written.sub(pitchFraction(input.outputShift?.chromatic ?? 0));
+  const reference = interval?.basis === 'written' ? rootTarget : root;
+  // A tied segment can already carry its own spelling in the destination's notation.
+  const originalDegreeShift = interval?.basis === 'written' ? rootTarget.transposeDiatonic : input.originalTransposeDiatonic;
+  const sameSpelling = originalDegreeShift === undefined || target.transposeDiatonic === undefined ||
+    originalDegreeShift - target.transposeDiatonic === (input.outputShift?.diatonic ?? 0);
   let pitch: WrittenPitch;
-  if (!chromatic && !diatonic && finalValue.equals(soundingPitchFraction(originalPitch))) pitch = { ...originalPitch };
+  if (!chromatic && !diatonic && sameSpelling && finalValue.equals(soundingPitchFraction(originalPitch))) pitch = { ...originalPitch };
   else {
-    const reference = interval?.basis === 'written' ? rootTarget : root;
-    const adjustment = reference.transpose === target.transpose ? 0 : reference.transposeDiatonic !== undefined && target.transposeDiatonic !== undefined ? reference.transposeDiatonic - target.transposeDiatonic : undefined;
+    const adjustment = transformDiatonic(reference, target);
     let writtenDegree=stepIndex(root.pitch)+diatonic;
     if (adjustment===undefined) {
       const preferred=spellCoordinate(soundingPitchFraction(root.pitch, chromatic),writtenDegree);

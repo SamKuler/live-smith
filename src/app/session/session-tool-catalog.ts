@@ -94,7 +94,7 @@ export async function loadSessionToolCatalog(input: {
     projectedTools += 1;
   };
   const liveGroup: ToolGroup = { kind: "live", tools: [] };
-  for (const tool of sessionNativeTools(Boolean(input.storageDirectory), audioInputSupported)) {
+  for (const tool of sessionNativeTools(Boolean(input.storageDirectory), audioInputSupported, 'model')) {
     addTool(liveGroup, tool.function.name, tool.function.description);
   }
   groups.push(liveGroup);

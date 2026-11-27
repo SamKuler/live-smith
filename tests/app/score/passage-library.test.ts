@@ -105,6 +105,15 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   assert.deepEqual(await listScoreArtifacts(directory,second),baseline);
   assert.equal((await external({action:'inspect',id:ref,artifactRef:artifact.id,expectedRevision:0,target})).failed,undefined);
   assert.equal((await external({action:'paste',id:ref,artifactRef:result.artifact.id,expectedRevision:1,target})).invalidArguments,true);
+  const cueRequest = { id, artifactRef: artifact.id, expectedRevision: 0, target, cue: {} };
+  const inspected = await model(second,artifact.id)({ ...cueRequest, action:'inspect' });
+  assert.equal(JSON.parse(inspected.content).cue.label,'Keys');
+  const overlay = await model(second,artifact.id)({ ...cueRequest, action:'paste' });
+  assert.equal(overlay.failed,undefined,overlay.content);
+  const written = (await readScoreArtifact(directory,second,overlay.artifacts![0]!.id)).document;
+  assert.ok(written.version!==3);
+  const cue = inspectScoreDocument(written).notes.find(n=>n.kind==='pitched')!;
+  assert.ok(cue.cue); assert.notEqual(cue.voice,target.voice);
   assert.equal(await deleteLibraryMaterial(directory, id, () => {}), true);
   assert.equal((await listLibraryMaterials(directory, { offset: 0, query: 'Downbeat', signal })).total, 0);
   const reopened = await start(); assert.equal(reopened.snapshot().workspace.document.xml, changed.workspace.document.xml);

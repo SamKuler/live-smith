@@ -68,7 +68,7 @@ test("external Apply uses the shared preview and resolves only the bound operati
 });
 
 test("external operations localize every native tool and preserve caller-authored text", async () => {
-  const names = [...sessionNativeTools(true, true), ...mcpHelperTools].map(tool => tool.function.name).concat("upload_attachment");
+  const names = [...sessionNativeTools(true, true, 'mcp'), ...mcpHelperTools].map(tool => tool.function.name).concat("upload_attachment");
   const actor = { kind: "mcp" as const, clientId: "client", clientName: "Studio Assistant" };
   const events = names.map((name, index) => ({ id: `event-${index}`, createdAt: "2026-10-17T00:00:00Z", kind: "operation" as const,
     content: "Completed", operation: { id: `operation-${index}`, actor, toolName: name, status: "completed" as const, progress: "completed" } }));

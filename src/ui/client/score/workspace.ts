@@ -37,6 +37,7 @@ import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import Fraction from 'fraction.js';
 import { isScoreClipboard } from './clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../../score/clipboard-inspect.js';
+import type { ScorePasteCue } from '../../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { mapViewPitch } from '../../../score/layout-pitch-interval.js';
@@ -110,12 +111,13 @@ export interface ScoreCanvas {
 interface ScoreClipboardSelection { revision: number; noteIds: string[]; anchorNoteId: string }
 
 interface ScorePasteActions {
-  inspect(value: string, target: ScorePasteTarget, revision: number, lanes?: ClipboardLaneMapping[]): Promise<ScoreClipboardInspection>;
-  paste(value: string, target: ScorePasteTarget, revision: number, lanes?: ClipboardLaneMapping[]): Promise<ScoreWorkspaceUpdate>;
+  inspect(value: string, target: ScorePasteTarget, revision: number, lanes?: ClipboardLaneMapping[], scope?: { cue: ScorePasteCue; layoutId?: string }): Promise<ScoreClipboardInspection>;
+  paste(value: string, target: ScorePasteTarget, revision: number, lanes?: ClipboardLaneMapping[], scope?: { cue: ScorePasteCue; layoutId?: string }): Promise<ScoreWorkspaceUpdate>;
 }
 type SourceSelection = Omit<ScoreClipboardSelection, 'revision'> & { sourceId: string };
 
 export interface ScoreWorkspaceActions {
+  notationPresets?: import('./notation-preset-browser.js').NotationPresetActions;
   passages?: ScorePasteActions & {
     save(selection: ScoreClipboardSelection, label: string): Promise<void>;
     sources(selection: ScoreClipboardSelection): Promise<SourceSelection[]>;
@@ -233,7 +235,7 @@ export function createScoreWorkspace(options: {
   documentBar.append(heading, sourcePicker);
   if (options.toolbar) documentBar.append(options.toolbar);
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
-  const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste');
+  const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste'), pasteCue = button('Paste as cue');
   const savePassage = button('Save selection to Library…'), insertPassage = button('Insert passage from Library…');
   savePassage.addEventListener('click', () => openPassage('save'));
   insertPassage.addEventListener('click', () => openPassage('insert'));
@@ -274,6 +276,7 @@ export function createScoreWorkspace(options: {
     { button: cutClipboard, onActivate: event => { if (event.isTrusted) void copyOrCut(true); } },
     { button: copyClipboard, onActivate: event => { if (event.isTrusted) void copyOrCut(false); } },
     { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
+    { button: pasteCue, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read(), undefined, {}); } },
     savePassage, insertPassage, 'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
     ...transposeItems, 'separator', cueNote, beaming, move, copy, split]);
   const documentInfoButton = button('Score information…');
@@ -998,7 +1001,7 @@ export function createScoreWorkspace(options: {
     savePassage.hidden = insertPassage.hidden = !options.actions.passages;
     savePassage.disabled = busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     insertPassage.disabled = busy || readOnly || !!historyPending;
-    pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
+    pasteCue.disabled = pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
     move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     newLayout.hidden = layoutSettings.hidden = !!selectedSource;
     newLayout.disabled = layoutSettings.disabled = busy || readOnly || !!historyPending;
@@ -1657,7 +1660,7 @@ export function createScoreWorkspace(options: {
     if (busy || readOnly || disposed || historyPending || !index.parts.length) return;
     const references = addPartReferences(), selected = selectedReference(references);
     closeContextDrafts(); stopEntry(); addPartRevision = state.document.revision;
-    addPartForm = createAddPartProperties({ references, ...(selected ? { selected } : {}), onSubmit: submitAddPart,
+    addPartForm = createAddPartProperties({ references, presets:options.actions.notationPresets, ...(selected ? { selected } : {}), onSubmit: submitAddPart,
       onCancel: () => { closeAddPart(); render(); canvas.element.focus({ preventScroll: true }); }, onReload: reloadAddPart,
     });
     properties.append(addPartForm.element); render(); addPartForm.focus();
@@ -2419,6 +2422,10 @@ export function createScoreWorkspace(options: {
     const dispose = () => { document.removeEventListener('focusin', moved); window.removeEventListener('blur', blurred); };
     return {
       dispose,
+      held: () => eligible,
+      releaseForm() {
+        if (eligible && origin?.contains(document.activeElement)) canvas.element.focus({preventScroll:true});
+      },
       restore(revision: number, anchor: string) {
         void (async () => {
           await whenIdle();
@@ -2455,53 +2462,66 @@ export function createScoreWorkspace(options: {
       work = task; await task;
     }
   }
-  function openPassage(mode: 'save' | 'insert') {
+  function chooseClipboardSource(revision: number, resume: () => void, selectionRequest?: Promise<SourceSelection[]>, takeFocus = true) {
+    closeContextDrafts();
+    const form = document.createElement('div'); form.className = 'score-property-group'; clipboardForm = form; properties.append(form);
+    const cancel = button('Cancel'); cancel.addEventListener('click', dismissClipboard);
+    const current = () => !disposed && !readOnly && !busy && !historyPending && clipboardForm === form && revision === state.document.revision;
+    const choices = document.createElement('select'); choices.name = 'passage-source';
+    const choose = button('Open source');
+    const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose a score source'); choices.append(empty);
+    form.append(field('Score source',choices),choose,cancel); choose.disabled = true;
+    let selections: SourceSelection[] = [];
+    const populate = () => {
+      for (const [i,source] of (owner.sources ?? []).entries()) {
+        if (selectionRequest && !selections.some(value => value.sourceId === source.id)) continue;
+        const option = document.createElement('option'); option.value = source.id; option.textContent = (i+1) + ' · ' + (source.title || t('Untitled score')); choices.append(option);
+      }
+      if (choices.options.length === 2) choices.selectedIndex = 1;
+      choose.disabled = !choices.value;
+    };
+    if (selectionRequest) void selectionRequest.then(values => { if (current()) { selections = values; populate(); } }).catch(reason => { if (current()) showError(reason); });
+    else populate();
+    choices.addEventListener('change', () => { choose.disabled = !choices.value; });
+    choose.addEventListener('click', () => {
+      if (!current() || !choices.value) return;
+      const id = choices.value, native = selections.find(value => value.sourceId === id);
+      setEditingView(owner,id,FULL_SCORE_LAYOUT_ID);
+      const generation = viewGeneration, intent = contextIntent;
+      void Promise.resolve(update(owner)).then(async () => {
+        const before = selection;
+        await work;
+        if (before !== selection || disposed || readOnly || busy || generation !== viewGeneration || intent !== contextIntent || state.sourceId !== id || state.document.revision !== revision) return;
+        if (native) {
+          const note = indexed.notes.get(native.anchorNoteId)?.view;
+          if (!note) return;
+          selection = {kind:'notes',ids:expandSelection(native.noteIds),anchor:note.id};
+          cursor = notePosition(indexed,note); positionDirty = false;
+          canvas.revealPosition?.(cursor);
+        }
+        render();
+        resume();
+      }).catch(showError);
+    });
+    render(); if (takeFocus) choices.focus();
+  }
+
+  function openPassage(mode: 'save' | 'insert', itemToInsert?: string) {
     const api = options.actions.passages, revision = state.document.revision, anchor = selectedAnchor();
     if (!api || disposed || busy || readOnly || historyPending || mode === 'save' && !anchor) return;
+    const ticket = { revision, noteIds: [...selectedIds()], anchorNoteId: anchor ?? '' };
+    if (fullProject() && (mode === 'save' || itemToInsert || !cursor && layoutId === FULL_SCORE_LAYOUT_ID)) {
+      chooseClipboardSource(revision, () => {
+        if (itemToInsert) showClipboardForm(api, itemToInsert, revision, insertionFields());
+        else openPassage(mode);
+      }, mode === 'save' ? api.sources(ticket) : undefined);
+      return;
+    }
     closeContextDrafts();
     const form = document.createElement('div'); form.className = 'score-property-group score-passage-properties'; clipboardForm = form;
     properties.append(form);
     const current = () => !disposed && !readOnly && !busy && !historyPending && clipboardForm === form && revision === state.document.revision;
-    const ticket = { revision, noteIds: [...selectedIds()], anchorNoteId: anchor ?? '' };
     const cancel = button('Cancel'); cancel.addEventListener('click', dismissClipboard);
-    if (fullProject()) {
-      const choices = document.createElement('select'); choices.name = 'passage-source';
-      const choose = button('Open source');
-      const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose a score source'); choices.append(empty);
-      form.append(field('Score source',choices),choose,cancel); choose.disabled = true;
-      let selections: SourceSelection[] = [];
-      const populate = () => {
-        for (const [i,source] of (owner.sources ?? []).entries()) {
-          if (mode === 'save' && !selections.some(value => value.sourceId === source.id)) continue;
-          const option = document.createElement('option'); option.value = source.id; option.textContent = (i+1) + ' · ' + (source.title || t('Untitled score')); choices.append(option);
-        }
-        if (choices.options.length === 2) choices.selectedIndex = 1;
-        choose.disabled = !choices.value;
-      };
-      if (mode === 'save') void api.sources(ticket).then(values => { if (current()) { selections = values; populate(); } }).catch(reason => { if (current()) showError(reason); });
-      else populate();
-      choices.addEventListener('change', () => { choose.disabled = !choices.value; });
-      choose.addEventListener('click', () => {
-        if (!current() || !choices.value) return;
-        const id = choices.value, native = selections.find(value => value.sourceId === id);
-        setEditingView(owner,id,FULL_SCORE_LAYOUT_ID);
-        const generation = viewGeneration;
-        void Promise.resolve(update(owner)).then(async () => {
-          const before = selection;
-          await work;
-          if (before !== selection || disposed || readOnly || busy || generation !== viewGeneration || state.sourceId !== id || state.document.revision !== revision) return;
-          if (native) {
-            const note = indexed.notes.get(native.anchorNoteId)?.view;
-            if (!note) return;
-            selection = {kind:'notes',ids:expandSelection(native.noteIds),anchor:note.id};
-            cursor = notePosition(indexed,note); positionDirty = false;
-            canvas.revealPosition?.(cursor);
-          }
-          render(); openPassage(mode);
-        }).catch(showError);
-      });
-      render(); choices.focus(); return;
-    }
     if (mode === 'save') {
       const name = document.createElement('input'); name.name = 'passage-name'; name.required = true; name.maxLength = 120;
       const save = button('Save passage'); form.append(field('Passage name',name),save,cancel);
@@ -2521,15 +2541,15 @@ export function createScoreWorkspace(options: {
     }
     const search = document.createElement('input'); search.type = 'search'; search.name = 'passage-query'; search.maxLength = 200;
     const results = document.createElement('select'); results.name = 'passage-results'; results.size = 4;
-    const previous = button('Previous page'), next = button('Next page'), insert = button('Insert passage');
+    const previous = button('Previous page'), next = button('Next page'), insert = button('Insert passage'), cueButton = button('Paste as cue');
     previous.hidden = next.hidden = true;
     const status = document.createElement('output'); status.setAttribute('role','status');
     const resultField = field('Passages',results); resultField.className = 'score-passage-results';
-    form.append(field('Search passages',search),resultField,previous,next,insert,cancel,status);
+    form.append(field('Search passages',search),resultField,previous,next,insert,cueButton,cancel,status);
     let request = 0, offset = 0, nextOffset = 0, pages: number[] = [];
     const list = async (start: number) => {
       const sequence = ++request;
-      results.replaceChildren(); status.textContent = ''; insert.disabled = previous.disabled = next.disabled = true;
+      results.replaceChildren(); status.textContent = ''; cueButton.disabled = insert.disabled = previous.disabled = next.disabled = true;
       try {
         const page = await api.list(search.value,start,revision);
         if (!current() || sequence !== request) return;
@@ -2552,31 +2572,65 @@ export function createScoreWorkspace(options: {
         results.selectedIndex = -1;
         status.textContent = page.total ? '' : t('No passages found');
         previous.hidden = next.hidden = !pages.length && nextOffset >= page.total;
-        previous.disabled = !pages.length; next.disabled = nextOffset >= page.total; insert.disabled = !results.value;
+        previous.disabled = !pages.length; next.disabled = nextOffset >= page.total; cueButton.disabled = insert.disabled = !results.value;
       } catch (reason) { if (current() && sequence === request) showError(reason); }
     };
     results.addEventListener('change', () => {
-      insert.disabled = !results.value;
+      cueButton.disabled = insert.disabled = !results.value;
       status.textContent = results.selectedOptions[0]?.title ?? '';
     });
     let searchIntent = 0;
     search.addEventListener('input', () => {
       const intent = ++searchIntent;
       request++; pages = []; results.replaceChildren(); status.textContent = '';
-      insert.disabled = previous.disabled = next.disabled = true;
+      cueButton.disabled = insert.disabled = previous.disabled = next.disabled = true;
       setTimeout(() => { if (current() && intent === searchIntent) void list(0); },180);
     });
     previous.addEventListener('click', () => void list(pages.pop() ?? 0));
     next.addEventListener('click', () => { pages.push(offset); void list(nextOffset); });
-    insert.addEventListener('click', () => { if (current() && results.value) acceptPaste(Promise.resolve(results.value),api); });
+    insert.addEventListener('click', () => {
+      if (!current() || !results.value) return;
+      if (fullProject()) openPassage('insert', results.value);
+      else acceptPaste(Promise.resolve(results.value), api, undefined, form);
+    });
+    cueButton.addEventListener('click', () => { if (current() && results.value) acceptPaste(Promise.resolve(results.value), api, {}, form); });
     render(); search.focus(); void list(0);
   }
-  function acceptPaste(read: Promise<string | undefined>, passage?: ScorePasteActions) {
-    const clipboard = passage ?? options.actions.clipboard;
-    if (!clipboard || busy || readOnly || disposed || historyPending || fullProject()) return;
+  const cueScope = (cue?: ScorePasteCue) => cue ? { cue, ...(!selectedSource && layoutId !== FULL_SCORE_LAYOUT_ID ? { layoutId } : {}) } : undefined;
+  function offerCueSource(clipboard: ScorePasteActions, text: string, revision: number, cue: ScorePasteCue, source: {sourceId: string; position: ScorePosition}, takeFocus: boolean) {
     closeContextDrafts();
-    const insertion = insertionFields();
-    const intent = ++clipboardIntent, revision = state.document.revision, destination = cursor ? { ...cursor, ...insertion } : undefined, focus = pasteFocus(undefined);
+    const form = document.createElement('div'); form.className = 'score-property-group'; clipboardForm = form;
+    const title = document.createElement('output'), open = button('Open source'), cancel = button('Cancel');
+    const ordinal = owner.sources?.findIndex(item => item.id === source.sourceId) ?? -1;
+    if (ordinal < 0) throw new Error('Choose a score source to edit.');
+    title.textContent = t('Source {number} · measure {measure} · staff {staff} · {source}', { number: String(ordinal + 1),
+      measure: String(source.position.measureIndex + 1), staff: String(source.position.staff), source: owner.sources![ordinal]!.title || t('Untitled score') });
+    form.append(title, open, cancel); properties.append(form); render(); if (takeFocus) open.focus();
+    cancel.addEventListener('click', dismissClipboard);
+    open.addEventListener('click', () => {
+      if (clipboardForm !== form || readOnly || busy || owner.document.revision !== revision) return;
+      const focus = pasteFocus(form); focus.releaseForm();
+      setEditingView(owner, source.sourceId, FULL_SCORE_LAYOUT_ID);
+      const generation = viewGeneration, intent = contextIntent;
+      const current = () => !disposed && !readOnly && !busy && generation === viewGeneration && intent === contextIntent &&
+        selectedSource === source.sourceId && state.sourceId === source.sourceId && state.document.revision === revision && owner.document.revision === revision;
+      void (async () => {
+        await update(owner); await work; if (!current()) return;
+        await canvas.unfoldPosition?.(source.position); await work; if (!current()) return;
+        cursor = source.position; positionDirty = false; canvas.revealPosition?.(cursor);
+        const summary = await clipboard.inspect(text, cursor, revision, undefined, cueScope(cue));
+        if (current()) showClipboardForm(clipboard, text, revision, {}, source.position, summary, cue, focus.held(), true);
+      })().catch(reason => { if (current()) showError(reason); }).finally(focus.dispose);
+    });
+  }
+  function acceptPaste(read: Promise<string | undefined>, passage?: ScorePasteActions, cue?: ScorePasteCue, origin?: HTMLElement) {
+    const clipboard = passage ?? options.actions.clipboard;
+    if (!clipboard || busy || readOnly || disposed || historyPending || fullProject() && !cue) return;
+    const focus = pasteFocus(origin);
+    focus.releaseForm();
+    closeContextDrafts();
+    const insertion = cue ? {} : insertionFields();
+    const intent = ++clipboardIntent, revision = state.document.revision, destination = cursor ? { ...cursor, ...insertion } : undefined;
     let finish!: () => void;
     const done = new Promise<void>(resolve => { finish = resolve; });
     const release = () => {
@@ -2590,14 +2644,21 @@ export function createScoreWorkspace(options: {
       try {
         const text = await read;
         if (!text || !passage && !isScoreClipboard(text) || disposed || readOnly || readingPaste !== ticket) return;
-        if (!destination) { release(); showClipboardForm(clipboard, text, revision, insertion); return; }
-        const summary = await clipboard.inspect(text, destination, revision);
+        if (!destination) {
+          release();
+          if (cue && fullProject() && layoutId === FULL_SCORE_LAYOUT_ID) {
+            chooseClipboardSource(revision, () => showClipboardForm(clipboard, text, revision, {}, undefined, undefined, cue), undefined, focus.held());
+          } else showClipboardForm(clipboard, text, revision, insertion, undefined, undefined, cue, focus.held());
+          return;
+        }
+        const summary = await clipboard.inspect(text, destination, revision, undefined, cueScope(cue));
         if (disposed || readOnly || readingPaste !== ticket) return;
         release();
-        if (summary.lanes.length === 1 && summary.lanes[0]!.instrumentRequired === false) {
+        if (cue && summary.cue?.source) { offerCueSource(clipboard, text, revision, cue, summary.cue.source, focus.held()); return; }
+        if ((!cue || summary.cue?.label) && summary.lanes.length === 1 && summary.lanes[0]!.instrumentRequired === false) {
           submitted = true;
-          await commitPaste(() => clipboard.paste(text, destination, revision), focus);
-        } else showClipboardForm(clipboard, text, revision, insertion, destination, summary);
+          await commitPaste(() => clipboard.paste(text, destination, revision, undefined, cueScope(cue)), focus);
+        } else showClipboardForm(clipboard, text, revision, insertion, destination, summary, cue, focus.held());
       } catch (reason) { if (!disposed && intent === clipboardIntent) showError(reason); }
       finally {
         if (!submitted) focus.dispose();
@@ -2605,7 +2666,7 @@ export function createScoreWorkspace(options: {
       }
     })();
   }
-  function showClipboardForm(clipboard: ScorePasteActions, text: string, revision: number, insertion: { insertion?: ScoreInsertion }, initial?: ScorePosition, inspection?: ScoreClipboardInspection) {
+  function showClipboardForm(clipboard: ScorePasteActions, text: string, revision: number, insertion: { insertion?: ScoreInsertion }, initial?: ScorePosition, inspection?: ScoreClipboardInspection, cue?: ScorePasteCue, takeFocus = true, fixedPosition = false) {
     closeContextDrafts(); const intent = clipboardIntent;
     const form = document.createElement('div'); clipboardForm = form; form.className = 'score-transform-properties';
     const group = document.createElement('div'); group.className = 'score-property-group'; form.append(group);
@@ -2620,34 +2681,48 @@ export function createScoreWorkspace(options: {
     const voiceInput = number('paste-voice', initial?.voice ?? '', 'Voice');
     const staffInput = number('paste-staff', initial ? String(initial.staff) : '', 'Staff', 'number'); staffInput.min = '1'; staffInput.step = '1';
     const rows = document.createElement('div'); form.append(rows);
-    const submit = button('Apply'), cancel = button('Cancel'); group.append(submit, cancel); properties.append(form);
+    const submit = button(cue ? 'Paste as cue' : 'Apply'), cancel = button('Cancel'); group.append(submit, cancel); properties.append(form);
     let summary = inspection, draftVersion = 0;
     function target(): ScorePasteTarget { const base = { partId: targetPart.value, measureIndex: Number(measureInput.value) - 1, offset: '0', voice: voiceInput.value.trim(), staff: Number(staffInput.value) }; return { ...base, ...insertion, offset: new Fraction(beatInput.value).sub(1).mul(4).div(positionBeatType(indexed, base) ?? 4).toFraction() }; }
+    function instrumentChoice(row: HTMLElement, partId: string, required: boolean, selected?: string) {
+      const instrument = document.createElement('select'); instrument.name = 'lane-instrument'; instrument.required = true;
+      const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose an instrument'); instrument.append(empty);
+      const root = indexed.measures[0]?.element.ownerDocument?.documentElement;
+      const declaration = root ? childElements(child(root, 'part-list')!, 'score-part').find(item => item.getAttribute('id') === partId) : undefined;
+      for (const item of declaration ? childElements(declaration, 'score-instrument') : []) { const option = document.createElement('option'); option.value = item.getAttribute('id') ?? ''; option.textContent = childText(item, 'instrument-name') || option.value; instrument.append(option); }
+      instrument.value = selected ?? '';
+      const instrumentField = field('Instrument', instrument); instrumentField.hidden = !required; row.append(instrumentField);
+      return { instrument, instrumentField };
+    }
     function renderRows(previous: ClipboardLaneMapping[] = []) {
+      const previousLabel = rows.querySelector<HTMLInputElement>('[name=cue-label]')?.value;
       rows.replaceChildren();
+      if (cue && summary?.cue && !summary.lanes[0]?.partName.trim()) {
+        const label = document.createElement('input'); label.name = 'cue-label'; label.required = true; label.maxLength = 4096; label.value = previousLabel ?? cue.label ?? '';
+        fieldInput('Source part name', label, rows);
+      }
       for (const lane of summary?.lanes ?? []) {
         const saved = previous.find(item => item.lane === lane.id)?.to;
         const row = document.createElement('div'); row.className = 'score-property-group'; row.dataset.lane = lane.id; rows.append(row);
         const label = document.createElement('output'); label.textContent = `${lane.partName} · ${t('Voice')} ${lane.voice} · ${t('Staff')} ${lane.staff}`; row.append(label);
+        if (cue) {
+          if (lane.instrumentRequired) instrumentChoice(row, targetPart.value, true, cue.instrumentId);
+          continue;
+        }
         const partSelect = document.createElement('select'); partSelect.name = 'lane-part'; partSelect.required = true; partSelect.append(blank.cloneNode(true));
         for (const item of index.parts) { const option = document.createElement('option'); option.value = item.id; option.textContent = scorePartLabel(index.parts, item.id); partSelect.append(option); }
         partSelect.value = saved?.partId ?? (lane.id === summary?.anchorLane ? targetPart.value : ''); fieldInput('Part', partSelect, row);
         const voice = document.createElement('input'); voice.name = 'lane-voice'; voice.required = true; voice.value = saved?.voice ?? (lane.id === summary?.anchorLane ? voiceInput.value : ''); fieldInput('Voice', voice, row);
         const staff = document.createElement('input'); staff.name = 'lane-staff'; staff.type = 'number'; staff.min = '1'; staff.required = true; staff.value = saved ? String(saved.staff) : lane.id === summary?.anchorLane ? staffInput.value : ''; fieldInput('Staff', staff, row);
         if (lane.id === summary?.anchorLane) { partSelect.disabled = true; voice.disabled = true; staff.disabled = true; }
-        const instrument = document.createElement('select'); instrument.name = 'lane-instrument'; instrument.required = true;
-        const empty = document.createElement('option'); empty.value = ''; empty.textContent = t('Choose an instrument'); instrument.append(empty);
-        const root = indexed.measures[0]?.element.ownerDocument?.documentElement;
-        const declaration = root ? childElements(child(root, 'part-list')!, 'score-part').find(item => item.getAttribute('id') === partSelect.value) : undefined;
-        for (const item of declaration ? childElements(declaration, 'score-instrument') : []) { const option = document.createElement('option'); option.value = item.getAttribute('id') ?? ''; option.textContent = childText(item, 'instrument-name') || option.value; instrument.append(option); }
-        instrument.value = saved?.instrumentId ?? '';
-        const instrumentField = field('Instrument', instrument); instrumentField.hidden = lane.instrumentRequired !== true; row.append(instrumentField);
+        const { instrument, instrumentField } = instrumentChoice(row, partSelect.value, !!lane.instrumentRequired, saved?.instrumentId);
         partSelect.addEventListener('change', () => { instrument.value = ''; instrumentField.hidden = true; });
       }
     }
     function lanes(): ClipboardLaneMapping[] { return [...rows.querySelectorAll<HTMLElement>('[data-lane]')].map(row => { const get = (name: string) => row.querySelector<HTMLInputElement | HTMLSelectElement>(`[name="${name}"]`)!; const instrument = get('lane-instrument'); return { lane: row.dataset.lane!, to: { partId: get('lane-part').value, voice: get('lane-voice').value.trim(), staff: Number(get('lane-staff').value), ...(!instrument.closest('label')!.hidden && instrument.value ? { instrumentId: instrument.value } : {}) } }; }); }
     renderRows();
     for (const control of [targetPart, voiceInput, staffInput]) control.addEventListener('input', () => {
+      if (cue) { if (control === targetPart) renderRows(); return; }
       const row = [...rows.querySelectorAll<HTMLElement>('[data-lane]')].find(value => value.dataset.lane === summary?.anchorLane);
       if (!row) return;
       const name = control === targetPart ? 'lane-part' : control === voiceInput ? 'lane-voice' : 'lane-staff';
@@ -2660,17 +2735,26 @@ export function createScoreWorkspace(options: {
       const focus = pasteFocus(form); let submitted = false;
       try {
         if (![targetPart, measureInput, beatInput, voiceInput, staffInput].every(node => node.reportValidity())) return;
-        const where = target(), draft = lanes().filter(lane => lane.to.partId && lane.to.voice && lane.to.staff > 0), version = draftVersion;
-        const next = await clipboard.inspect(text, where, revision, draft.length ? draft : undefined);
+        const where = target(), draft = cue ? [] : lanes().filter(lane => lane.to.partId && lane.to.voice && lane.to.staff > 0), version = draftVersion;
+        const label = rows.querySelector<HTMLInputElement>('[name=cue-label]');
+        if (label && (!label.reportValidity() || !label.value.trim())) return;
+        const instrumentId = rows.querySelector<HTMLSelectElement>('[name=lane-instrument]')?.value;
+        const scope = cueScope(cue && { ...cue, ...(label ? { label: label.value.trim() } : {}), ...(instrumentId ? { instrumentId } : {}) });
+        const mappings = cue ? undefined : draft.length ? draft : undefined;
+        const next = await clipboard.inspect(text, where, revision, mappings, scope);
         if (disposed || intent !== clipboardIntent || revision !== state.document.revision || version !== draftVersion) return;
-        if (!summary || next.lanes.some(lane => lane.instrumentRequired === true && !draft.find(value => value.lane === lane.id)?.to.instrumentId) || draft.length !== next.lanes.length) {
+        if (scope && next.cue?.source) { offerCueSource(clipboard, text, revision, scope.cue, next.cue.source, focus.held()); return; }
+        const needsInput = scope ? !next.cue?.label || next.lanes.some(lane => lane.instrumentRequired)
+          : !summary || draft.length !== next.lanes.length || next.lanes.some(lane => lane.instrumentRequired && !draft.find(value => value.lane === lane.id)?.to.instrumentId);
+        if (needsInput) {
           summary = next; renderRows(draft); return;
         }
-        closeClipboard(); submitted = true; await commitPaste(() => clipboard.paste(text, where, revision, draft), focus);
+        focus.releaseForm(); closeClipboard(); submitted = true; await commitPaste(() => clipboard.paste(text, where, revision, mappings, scope), focus);
       } catch (reason) { if (!disposed && intent === clipboardIntent) showError(reason); }
       finally { if (!submitted) focus.dispose(); }
     })(); });
-    render(); targetPart.focus();
+    if (fixedPosition) for (const input of [targetPart, measureInput, beatInput, voiceInput, staffInput]) input.disabled = true;
+    render(); if (takeFocus) (fixedPosition ? submit : targetPart).focus();
   }
   for (const type of ['copy', 'cut', 'paste'] as const) element.addEventListener(type, event => {
     if (fullProject() || !event.isTrusted || event.defaultPrevented || !(event.target instanceof Element) || !canvas.element.contains(event.target) || scoreTextControl(event.target)) return;

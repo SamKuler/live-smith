@@ -58,12 +58,14 @@ export function writeTransformTarget(element: Element, change: Change, original:
     };
     const start=anchor?.note??root,attack=noteContext(start),from=shownContext(anchor?.from??attack),dest=shownContext(context);
     const shift=anchor?fragmentViewInterval({attack,fragment:anchor.from},native,view):from.shift;
+    const segment = anchor ? undefined : shownContext(noteContext(original));
     const result=resolveTransformPitch({root:{pitch:mapViewPitch(start.view.pitch!,shift),soundingPitch:soundingPitchFraction(root.view.pitch!, root.transpose),...from},
-      originalPitch:anchor?original.view.pitch!:mapViewPitch(original.view.pitch!,shownContext(noteContext(original)).shift),
+      originalPitch:segment?mapViewPitch(original.view.pitch!,segment.shift):original.view.pitch!,
+      originalTransposeDiatonic:segment ? segment.transposeDiatonic : original.transposeDiatonic,
       rootTarget:shownContext(anchor?.to??rootContext),target:dest,interval:transform.pitch,...(anchor?{outputShift:dest.shift}:{})});
     setPitch(element,anchor?result.pitch:mapViewPitch(result.pitch,dest.shift,true)); return result.soundingPitch;
   }
-  const result = resolveTransformPitch({ root: { pitch: root.view.pitch!, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) }, originalPitch: original.view.pitch!, rootTarget: rootContext, target: context, interval: transform.pitch });
+  const result = resolveTransformPitch({ root: { pitch: root.view.pitch!, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) }, originalPitch: original.view.pitch!, originalTransposeDiatonic: original.transposeDiatonic, rootTarget: rootContext, target: context, interval: transform.pitch });
   setPitch(element, result.pitch); return result.soundingPitch;
 }
 

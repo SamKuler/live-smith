@@ -1,3 +1,4 @@
+import { respellScorePitch } from './event-transform-pitch.js';
 import { pitchFraction, shiftedPitch } from './pitch-arithmetic.js';
 import { midiToPitch, pitchToMidi, type IndexedScoreNote } from './index.js';
 import { ScoreError, type ScoreNoteInput } from './types.js';
@@ -24,9 +25,20 @@ export function noteInputSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' 
   return input.kind === 'pitched' ? pitchToMidi(input.pitch, note.transpose) : tabInputSoundingPitch(note, input.string, input.fret);
 }
 
+const lowestNatural = {step:'C',octave:0} as const;
+const lowestNaturalMidi = pitchToMidi(lowestNatural);
+
+/** A playable string below C0 still has a written spelling in MusicXML octave zero. */
+export function tabWrittenPitch(sounding:number, transpose:number) {
+  const written = shiftedPitch(sounding,-transpose);
+  if (Number.isInteger(written) && written >= 0 && written < lowestNaturalMidi)
+    return respellScorePitch(pitchFraction(written),lowestNatural);
+  return midiToPitch(written);
+}
+
 /** The pitch and spelling written by a new event at its attack. */
 export function entryNotePitch(context: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: PitchedOrTabInput) {
   const sounding = noteInputSoundingPitch(context,input);
-  const pitch = input.kind === 'pitched' ? input.pitch : midiToPitch(shiftedPitch(sounding,-context.transpose));
+  const pitch = input.kind === 'pitched' ? input.pitch : tabWrittenPitch(sounding,context.transpose);
   return {sounding,pitch};
 }

@@ -1,3 +1,5 @@
+import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
+import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
@@ -315,4 +317,64 @@ test('edited identification reaches paginated engraving, SVG and PDF including b
   const pdf = await api.createMusicXmlScoreFile(view.xml, 'pdf', 'Revised Title');
   assert.equal(new TextDecoder().decode(pdf.bytes.slice(0, 5)), '%PDF-');
   assert.deepEqual(pdfPaint, lines(drawing).filter(Boolean));
+});
+
+test('two pages and two score instances keep independent cross-staff selections during SVG export', async t => {
+  const {window, api} = harness(t);
+  const source = beamFixture('crossHooks');
+  const first = source.match(/<measure\b[\s\S]*?<\/measure>/)![0];
+  const second = first.replace('number="1"', 'number="2"').replace(/id="n(\d+)"/g, 'id="m$1"');
+  const score = importScoreDocument(source.replace(first, first + second));
+  const layout: ScoreLayout = {id: 'piano', name: 'Piano', partIds: ['P'], breaks: [{partId: 'P', measureIndex: 1, kind: 'page'}]};
+  const view = {...score, xml: layoutXml(score.xml, layout)};
+  const canvases = [api.createScoreCanvas(() => {}), api.createScoreCanvas(() => {})];
+  for (const [i, canvas] of canvases.entries()) {
+    window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+    await canvas.update(view, (i ? ['m0','m1','m2'] : ['n0','n1','n2']), {pageView: true});
+  }
+  const exported = await api.createMusicXmlScoreFile(score.xml, 'svg', 'Beam study', undefined, layout);
+  const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(exported.bytes), 'image/svg+xml');
+  const exportedPages = svg.querySelectorAll('svg > svg');
+  assert.equal(exportedPages.length, 2);
+  for (const [i, canvas] of canvases.entries()) {
+    const pages = canvas.element.querySelectorAll('svg');
+    assert.equal(pages.length, 2);
+    for (const [j, page] of pages.entries()) {
+      const output = exportedPages[j]!;
+      assert.deepEqual(assertBeamGeometry(output, 3, 3), assertBeamGeometry(page, 3, 3));
+      const painted = (root: Element) => Array.from(root.querySelectorAll<SVGElement>('.vf-beam')).filter(el =>
+        (el.matches('path') ? el : el.querySelector<SVGElement>('path')!).style.fill === 'rgb(255, 159, 26)');
+      assert.equal(painted(page).length, i === j ? 3 : 0);
+      assert.equal(painted(output).length, 0);
+    }
+  }
+});
+
+test('standalone SVG keeps the same two measured cue and ordinary cross-staff groups as the printed score', async t => {
+  const {window,api} = harness(t), {editor} = await authorCrossStaffCues(true), view = editor.documentView();
+  const canvas = api.createScoreCanvas(() => {});
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  function shape(glyph: Element) { return (glyph.matches('path') ? glyph : glyph.querySelector('path')) as SVGElement; }
+  const visible: string[] = [];
+  for (const prefix of ['n','q']) {
+    await canvas.update(view, [prefix+'0',prefix+'1'], {pageView:true});
+    const selected = window.document.createElementNS('http://www.w3.org/2000/svg','g');
+    for (const glyph of canvas.element.querySelectorAll('.vf-stem,.vf-beam')) {
+      const path = shape(glyph);
+      if ([path.style.stroke,path.style.fill].includes('rgb(255, 159, 26)')) {
+        selected.append(glyph.cloneNode(true));
+        visible.push(path.getAttribute('d')!);
+      }
+    }
+    assertBeamGeometry(selected,2,1);
+  }
+  const file = await api.createMusicXmlScoreFile(view.xml,'svg','Cue study');
+  const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes),'image/svg+xml');
+  const paths = Array.from(svg.querySelectorAll('.vf-stem,.vf-beam'),g => shape(g).getAttribute('d')!);
+  for (const d of visible) {
+    const at = paths.indexOf(d); assert.notEqual(at,-1);
+    paths.splice(at,1);
+  }
+  assert.equal(svg.querySelectorAll('.vf-beam').length,2);
+  assert.equal(paths.length,1,'the unmeasured grace note has a separate stem');
 });

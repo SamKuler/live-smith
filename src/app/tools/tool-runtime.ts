@@ -10,13 +10,13 @@ import { createMidiArtifactAuthoringToolset, midiArtifactAuthoringTool } from ".
 import { createParameterArtifactToolset, parameterArtifactTools } from "../parameters/parameter-artifact-tools.js";
 import { createRequestPluginTools } from "../plugins/request-plugin-tools.js";
 import { createSessionArtifactToolset, sessionArtifactTools } from "../session/session-artifact-tools.js";
-import { createScoreArtifactToolset, scoreArtifactTools } from "../score/artifact-tools.js";
+import { createScoreArtifactToolset, externalScoreArtifactTools, scoreArtifactTools } from "../score/artifact-tools.js";
 
-export function sessionNativeTools(storageAvailable: boolean, readArrangementAudio: boolean) {
+export function sessionNativeTools(storageAvailable: boolean, readArrangementAudio: boolean, actor: ToolActor['kind']) {
   return [...liveSmithTools({ readArrangementAudio,
     ...(storageAvailable ? { additionalActionSchemas: [midiArtifactImportActionSchema] } : {}) }),
     creativeBriefProposalTool,
-    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...scoreArtifactTools, ...parameterArtifactTools, ...interactiveTools] : [])];
+    ...(storageAvailable ? [...sessionArtifactTools, midiArtifactAuthoringTool, ...(actor === 'model' ? scoreArtifactTools : externalScoreArtifactTools), ...parameterArtifactTools, ...interactiveTools] : [])];
 }
 
 /** Owns the same host-executable toolsets for internal and external callers. */
@@ -51,7 +51,7 @@ export async function createSessionToolRuntime(input: {
     return {
       plugins, externalTools,
       tools(readArrangementAudio: boolean) {
-        return [...sessionNativeTools(Boolean(storageDirectory), readArrangementAudio),
+        return [...sessionNativeTools(Boolean(storageDirectory), readArrangementAudio, input.actor.kind),
           ...audio.toolsets.flatMap((toolset) => toolset.tools()), ...plugins.tools()];
       },
       close: async () => { try { await externalTools.close(); } finally { await algorithm.close(); } },

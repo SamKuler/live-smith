@@ -93,7 +93,7 @@ extension bundle; Tailwind does not run in the WebView.
 
 ## Music notation
 
-### `opensheetmusicdisplay` 2.3.0
+### `opensheetmusicdisplay` 2.3.1
 
 OpenSheetMusicDisplay is distributed under BSD-3-Clause:
 

@@ -3517,6 +3517,17 @@ label {
 .artifact-diff-legend .after::before { background: var(--color-accent); }
 
 .artifact-diff-baseline { @apply my-2; }
+.artifact-score-note-page, .artifact-score-info { @apply grid min-w-0 gap-2; }
+.artifact-score-info h4 { @apply m-0 text-label font-medium; }
+.artifact-score-info-group { @apply grid min-w-0 gap-1 border-t border-divider py-2; }
+.artifact-score-info-sides { @apply grid min-w-0 gap-2; grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr)); }
+.artifact-score-info-side { @apply grid min-w-0 content-start gap-2 rounded-control border border-divider p-2 text-small; }
+.artifact-score-info-side-heading { @apply m-0 font-medium; white-space: pre-wrap; overflow-wrap: anywhere; }
+.artifact-score-info-fields { @apply m-0 grid min-w-0 gap-2; }
+.artifact-score-info-fields dt { @apply text-muted; }
+.artifact-score-info-value { @apply m-0; white-space: break-spaces; overflow-wrap: anywhere; }
+.artifact-score-info-empty { @apply italic text-muted; }
+.artifact-score-info-value ul { @apply m-0 list-disc ps-4; }
 .artifact-score-changes { @apply m-0 grid min-w-0 list-none p-0; }
 .artifact-score-change { @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-divider py-2; }
 .artifact-score-change-fields { @apply grid min-w-0 gap-1 text-small text-muted; flex: 1 1 15rem; overflow-wrap: anywhere; }

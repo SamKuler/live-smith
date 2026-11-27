@@ -1,3 +1,4 @@
+import { drumAppearances } from './drum-appearance.js';
 import type { Element } from '@xmldom/xmldom';
 import { SCORE_NOTEHEADS, WRITTEN_PITCH_STEPS, ScoreError, type ScoreNote, type ScorePart, type ScorePercussionChange } from './types.js';
 import { midiUnpitchedKey } from './playback-instruments.js';
@@ -7,6 +8,7 @@ import { child, childElements, childText, ensureElement, replaceText } from './x
 export function percussionInstruments(part: Element, body: Element): NonNullable<ScorePart['percussion']> {
   const definitions = new Map(childElements(part, 'score-instrument').map(instrument => [instrument.getAttribute('id'), instrument]));
   if (!definitions.size) return [];
+  const appearances = drumAppearances(part);
   const changes = new Map<string,Set<number>>();
   for (const patch of Array.from(body.getElementsByTagNameNS(body.namespaceURI,'midi-instrument'))) {
     const id = patch.getAttribute('id');
@@ -23,7 +25,8 @@ export function percussionInstruments(part: Element, body: Element): NonNullable
     if (!id || !definition) return [];
     const keys = changes.get(id);
     if (key === undefined && !keys?.size) return [];
-    return [{id, name:childText(definition, 'instrument-name') || id, gmChannel:Number(childText(midi,'midi-channel')) === 10,
+    const defaultAppearance = appearances.get(id);
+    return [{id, ...(defaultAppearance ? {defaultAppearance} : {}), name:childText(definition, 'instrument-name') || id, gmChannel:Number(childText(midi,'midi-channel')) === 10,
       ...(keys ? {keys:[...new Set([...(key === undefined ? [] : [key]),...keys])]} : {key:key!})}];
   });
 }

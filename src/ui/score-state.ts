@@ -1,6 +1,6 @@
 import type { ScoreShortcutPreferences } from '../score/shortcuts.js';
 import type { UiLanguage, UiLocale } from '../i18n/languages.js';
-import type { ScoreInstrumentPresetId } from '../score/instrument-presets.js';
+import type { InstrumentChoice, InstrumentPage, InstrumentDefinition, InstrumentReference } from '../score/instrument-definition.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
@@ -30,6 +30,9 @@ export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
   staffTuning?: ScoreStaffTuningInspection;
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
+  instrumentPage?: InstrumentPage;
+  instrumentDefinition?: InstrumentDefinition;
+  instrumentReference?: InstrumentReference;
   passagePage?: Awaited<ReturnType<typeof import('../app/score/passage-library.js').listPassages>>;
   passageSources?: { sourceId: string; noteIds: string[]; anchorNoteId: string }[];
   favoriteId?: string;
@@ -45,7 +48,7 @@ interface NewScoreBasics {
 
 export type NewScoreOptions = NewScoreBasics & (
   | { kind: 'piano' | 'guitar' | 'bass'; parts?: never; locale?: never }
-  | { parts: ScoreInstrumentPresetId[]; locale?: UiLocale; kind?: never }
+  | { parts: InstrumentChoice[]; locale?: UiLocale; kind?: never }
 );
 
 export interface ScoreDocumentConfiguration { token: string; instanceId: string; sessionId: string; native: boolean }

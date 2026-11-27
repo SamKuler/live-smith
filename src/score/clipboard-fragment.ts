@@ -10,6 +10,8 @@ import { performanceNotes } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { child, childElements, childText, orderedChild, parseMusicXml, replaceText } from './xml.js';
 import { appendOrderedNoteChild } from './operations.js';
+import { drumAppearances } from './drum-appearance.js';
+import type { DrumAppearance } from './instrument-definition.js';
 import { clipboardDrumRoutes } from './clipboard-percussion.js';
 import { encodeScoreClipboard } from './clipboard-codec.js';
 import { ScoreError, type ScoreDocument } from './types.js';
@@ -57,7 +59,7 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
   prepared.writeFragmentReferences();
   const serializer = new XMLSerializer();
   const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
-  const parts: { id: string; name: string; instruments: string[]; players: string[] }[] = [];
+  const parts: { id: string; name: string; instruments: string[]; players: string[]; appearances?: (DrumAppearance & {id:string})[] }[] = [];
   const partIds = new Map<string, string>();
   for (const sourcePart of new Set([...selection.selected].map(id => index.notes.get(id)!.view.partId))) {
     const id = `part-${parts.length + 1}`; partIds.set(sourcePart, id);
@@ -114,7 +116,12 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
       const clone = definition.cloneNode(true) as Element; clone.setAttribute('id', playerIds.get(definition.getAttribute('id')!)!); return serializer.serializeToString(clone);
     });
     if ([...playerIds.keys()].some(key => !playerDefs.some(value => value.getAttribute('id') === key))) throw new ScoreError('invalid-edit', 'The selected note refers to an undeclared instrument or player.');
-    parts.push({ id, name: index.view.parts.find(value => value.id === sourcePart)!.name, instruments, players });
+    const defaults = drumAppearances(declaration);
+    const appearances = [...mappedInstruments.values()].flatMap(({original,id}) => {
+      const appearance = defaults.get(original);
+      return appearance ? [{id,...appearance}] : [];
+    });
+    parts.push({ id, name: index.view.parts.find(value => value.id === sourcePart)!.name, instruments, players, ...(appearances.length ? {appearances} : {}) });
   }
   const laneIds = new Map<string, string>(), lanes: { id: string; part: string; voice: string; staff: number }[] = [];
   const lane = (part: string, voice: string, staff: number) => {

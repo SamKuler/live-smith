@@ -5,7 +5,7 @@ import type { ToolActor } from '../../agent/tool-actor.js';
 import type { ModelTool } from '../../model/provider.js';
 import type { Toolset } from '../../plugins/registry.js';
 import { throwIfAborted } from '../../runtime/host.js';
-import { SCORE_EDITS_SCHEMA, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
+import { SCORE_EDITS_SCHEMA, SCORE_PUBLIC_EDITS_SCHEMA, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
 import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
 import { exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
@@ -17,24 +17,30 @@ import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { isStorageCommitOutcomeUnknownError } from '../../storage/persistence.js';
 import { readScoreArtifact, saveScoreArtifact, scoreArtifactSummary, type ScoreArtifact } from '../../storage/score-artifacts.js';
 
+import { newScoreSchema, parseNewScoreOptions, createWindowScoreDocument } from './new-score.js';
+import { instrumentTool, operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
+import { resolveInstrumentReferences } from '../../storage/score-instruments.js';
+import { requireLibrarySession } from '../../storage/material-library.js';
 import { passageTool, listPassages, requirePassageSession } from './passage-library.js';
 import { readLibraryPassage, saveLibraryPassage, MaterialLibraryError } from '../../storage/material-library.js';
 import { mutateMaterialLibrary } from '../session/material-library-events.js';
-import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
+import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ScorePasteTarget } from '../../score/types.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 
+const instrumentValidator = new Validator(instrumentTool.function.parameters);
 const passageValidator = new Validator(passageTool.function.parameters);
 const saveSchema = {
   type: 'object', additionalProperties: false,
   properties: {
-    label: { type: 'string', minLength: 1, maxLength: 120 }, xml: { type: 'string', minLength: 1 },
+    label: { type: 'string', minLength: 1, maxLength: 120 }, create:newScoreSchema, xml: { type: 'string', minLength: 1 },
     revisionOf: { type: 'string' }, sourceId: { type: 'string' }, pitchView: { enum: [...SCORE_PITCH_VIEWS] },
     expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
   },
   oneOf: [
-    { required: ['label', 'xml'], not: { anyOf: [{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }, { required: ['pitchView'] }] } },
-    { required: ['edits', 'expectedRevision'], not: { required: ['xml'] } },
+    { required: ['label','create'], not:{anyOf:['xml','edits','expectedRevision','revisionOf','sourceId','pitchView'].map(name=>({required:[name]}))} },
+    { required: ['label', 'xml'], not: { anyOf: [{required:['create']},{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }, { required: ['pitchView'] }] } },
+    { required: ['edits', 'expectedRevision'], not: { anyOf:[{required:['xml']},{required:['create']}] } },
   ],
 } satisfies Schema;
 const inspectSchema = {
@@ -52,13 +58,22 @@ const saveValidator = new Validator(saveSchema), inspectValidator = new Validato
 
 export const scoreArtifactTools = [{ type: 'function', function: {
   name: 'save_score_artifact',
-  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or revise an exact artifactRef with revisionOf, expectedRevision and a batch of edits. For project-view edits, use inspected project IDs and positions. For direct source edits, inspect with sourceId and submit the native IDs and positions with the same sourceId. Later string/fret edits in the same batch use the updated tuning. Read editable IDs and documentRevision with inspect_score_artifact. Pass the returned pitchView to interpret edits in that notation. Sources default to their native notation. The full project prefers written notation and falls back to concert notation when required by notation limits. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
+  description: 'Save a Session score without changing Live. Create with label and complete MusicXML xml, or with label and create containing title, measures, meter and ordered parts. Use preset strings or exact choices from list_score_notation_presets in parts. To revise, edit an exact artifactRef with revisionOf, expectedRevision and a batch of edits. For project-view edits, use inspected project IDs and positions. For direct source edits, inspect with sourceId and submit the native IDs and positions with the same sourceId. Later string/fret edits in the same batch use the updated tuning. Read editable IDs and documentRevision with inspect_score_artifact. Pass the returned pitchView to interpret edits in that notation. Sources default to their native notation. The full project prefers written notation and falls back to concert notation when required by notation limits. The next-chat score source selected by the user is locked and supplies revisionOf automatically; it accepts edits only. Each changed revision saves a new immutable version with the source MIDI performance and original file preserved. An unchanged batch returns the existing version. On an uncertain save, inspect the returned reserved artifactRef before starting another save.',
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned pitchView to save_score_artifact. Omit sourceId. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts and measure breaks. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys and optional defaultAppearance for new entries. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned pitchView to save_score_artifact. Omit sourceId. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
-} }, passageTool] satisfies ModelTool[];
+} }, passageTool, instrumentTool] satisfies ModelTool[];
+
+export const externalScoreArtifactTools = scoreArtifactTools.filter(tool => tool.function.name !== instrumentTool.function.name).map(tool => {
+  if (tool.function.name !== 'save_score_artifact') return tool;
+  const {create:_create,...properties} = saveSchema.properties;
+  return {...tool,function:{...tool.function,description:'Save a Session score from complete MusicXML or revise an exact score version with a batch of edits.',parameters:{
+    ...saveSchema,properties:{...properties,edits:SCORE_PUBLIC_EDITS_SCHEMA},oneOf:saveSchema.oneOf.slice(1),
+  }}};
+});
+const externalSaveValidator = new Validator(externalScoreArtifactTools[0]!.function.parameters);
 
 export function scoreArtifactView(artifact: ScoreArtifact) {
   return { kind: 'score' as const, artifactRef: artifact.id, label: artifact.label, createdAt: artifact.createdAt,
@@ -71,12 +86,13 @@ export function createScoreArtifactToolset(input: {
 }): Toolset {
   const sourceSessionId = input.actor.kind === 'mcp' ? input.sessionId : undefined;
   function current() { throwIfAborted(input.signal); input.assertLiveSetCurrent(); }
-  return { id: 'live-smith.score-authoring', tools: () => scoreArtifactTools,
+  return { id: 'live-smith.score-authoring', tools: () => input.actor.kind === 'model' ? scoreArtifactTools : externalScoreArtifactTools,
     async callTool(call) {
       let args: Record<string, unknown>;
       try {
         const value: unknown = JSON.parse(call.arguments);
-        const validator = call.name === 'save_score_artifact' ? saveValidator : call.name === 'inspect_score_artifact' ? inspectValidator : call.name === 'score_passage_library' ? passageValidator : undefined;
+        const validator = call.name === 'list_score_notation_presets' && input.actor.kind === 'model' ? instrumentValidator :
+          call.name === 'save_score_artifact' ? (input.actor.kind === 'model' ? saveValidator : externalSaveValidator) : call.name === 'inspect_score_artifact' ? inspectValidator : call.name === 'score_passage_library' ? passageValidator : undefined;
         if (!validator?.validate(value).valid) throw new ScoreError('invalid-edit', 'Provide valid score tool arguments.');
         args = value as Record<string, unknown>;
         if (args.label !== undefined && !isArtifactLabel(args.label) || args.revisionOf !== undefined && !isSafeStorageId(args.revisionOf) ||
@@ -84,7 +100,7 @@ export function createScoreArtifactToolset(input: {
         if (call.name === 'score_passage_library' && input.revisionOf && args.artifactRef !== undefined && args.artifactRef !== input.revisionOf)
           throw new ScoreError('invalid-edit', 'Choose the score source selected by the user.');
         if (call.name === 'save_score_artifact') {
-          if (input.revisionOf && (args.xml !== undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
+          if (input.revisionOf && (args.xml !== undefined || args.create !== undefined || args.revisionOf !== undefined && args.revisionOf !== input.revisionOf)) {
             throw new ScoreError('invalid-edit', 'Apply edits to the score source selected by the user; omit revisionOf or use that exact reference.');
           }
           if (args.edits !== undefined && !isSafeStorageId(input.revisionOf ?? args.revisionOf)) {
@@ -96,6 +112,14 @@ export function createScoreArtifactToolset(input: {
       let reservedId: string | undefined, projectTimingSelection:string|undefined;
       try {
         current();
+        if (call.name === 'list_score_notation_presets') {
+          await requireLibrarySession(input.storageDirectory,input.sessionId,input.projectKey);
+          const result = await operateInstrumentLibrary(input.storageDirectory,args,current);
+          await requireLibrarySession(input.storageDirectory,input.sessionId,input.projectKey);
+          current();
+          const content = JSON.stringify(result.instrumentPage ?? result.instrumentDefinition);
+          return {content,progressKey:content};
+        }
         if (call.name === 'inspect_score_artifact') {
           const { artifact, document } = await readScoreArtifact(input.storageDirectory, input.sessionId, args.artifactRef as string, input.signal);
           const content = inspectPage(artifact, document, args);
@@ -134,15 +158,23 @@ export function createScoreArtifactToolset(input: {
             if (source.document.revision !== args.expectedRevision) throw new ScoreError('revision-conflict','The score revision changed. Reload before editing.');
             const text = await readLibraryPassage(input.storageDirectory, args.id as string, input.signal, sourceSessionId);
             const target = args.target as ScorePasteTarget, lanes = args.lanes as ClipboardLaneMapping[] | undefined;
+            const scope = { ...work, ...(typeof args.layoutId === 'string' ? { layoutId: args.layoutId } : {}) }, cue = parsePasteCue(args.cue);
             if (args.action === 'inspect') {
-              const inspection = inspectScoreClipboard(editor.leaf(work.sourceId), text, target, lanes);
+              const inspection = editor.inspectClipboard(text, target, lanes, Number(args.expectedRevision), scope, cue);
               const page = boundedScoreItems(inspection.lanes, args.offset as number ?? 0, 64, source.artifact.id, {});
               await requirePassageSession(input.storageDirectory,access);
-              return { content: JSON.stringify({ anchorLane: inspection.anchorLane, lanes: page.entries, total: page.total, nextOffset: page.nextOffset }),
-                progressKey: JSON.stringify([source.artifact.id, args.id, args.target, args.lanes, args.offset]) };
+              return { content: JSON.stringify({ ...inspection, lanes: page.entries, total: page.total, nextOffset: page.nextOffset }),
+                progressKey: JSON.stringify([source.artifact.id, args.id, args.sourceId, args.layoutId, args.target, args.lanes, args.cue, args.offset]) };
             }
-            edited = await editor.pasteClipboard(text, target, lanes, args.expectedRevision as number, work);
-          } else edited = await editor.apply(args.edits as import('../../score/types.js').ScoreOwnerEdit[], args.expectedRevision as number, work);
+            edited = await editor.pasteClipboard(text, target, lanes, args.expectedRevision as number, scope, cue);
+          } else {
+            const edits = args.edits as import('../../score/types.js').ScoreOwnerEdit[];
+            if (edits.some(edit => edit.type === 'add-part' && 'instrumentId' in edit)) {
+              await requireLibrarySession(input.storageDirectory,input.sessionId,input.projectKey);
+              work.instrumentDefinitions = await resolveEditInstruments(input.storageDirectory,edits,input.actor.kind === 'model');
+            }
+            edited = await editor.apply(edits,args.expectedRevision as number,work);
+          }
           document=edited.document; projectTimingSelection=edited.projectTimingSelection;
           if (document.revision === source.document.revision) {
             current();
@@ -151,7 +183,13 @@ export function createScoreArtifactToolset(input: {
           label = args.label as string ?? source.artifact.label;
           revisionSource = source.artifact;
         } else {
-          document = (await createScoreOwnerEditor(importPortableScore(importScoreDocument(args.xml as string)), { signal: input.signal, assertCurrent: current })).snapshot();
+          let initial:ScoreOwnerDocument;
+          if (args.create !== undefined) {
+            const create = parseNewScoreOptions(args.create);
+            await requireLibrarySession(input.storageDirectory,input.sessionId,input.projectKey);
+            initial = createWindowScoreDocument(create,'system',await resolveInstrumentReferences(input.storageDirectory,create.parts ?? [],input.actor.kind === 'model'));
+          } else initial = importPortableScore(importScoreDocument(args.xml as string));
+          document = (await createScoreOwnerEditor(initial, { signal: input.signal, assertCurrent: current })).snapshot();
           label = args.label as string;
         }
         current();

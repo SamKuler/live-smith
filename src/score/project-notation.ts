@@ -20,6 +20,7 @@ import Fraction from 'fraction.js';
 import { writtenPlaybackClock, writtenWindow, windowCanonicalId } from './project-written-window.js';
 import { uiMessage, type UiMessage } from '../i18n/ui-message.js';
 import { placedSourceNotation } from './project-source-tail.js';
+import { projectDrumAppearances } from './drum-appearance.js';
 import { boundPartChannels } from './playback-instruments.js';
 import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
@@ -231,6 +232,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
 
     for (const element of material) {
       const copy = xml.importNode(element, true);
+      if (copy.localName === 'score-part') projectDrumAppearances(copy,prefixFor);
       if (window?.channelResets.size && element.localName === 'part') {
         const originals = Array.from(element.getElementsByTagNameNS(element.namespaceURI,'midi-instrument'));
         const copies = copy.getElementsByTagNameNS(copy.namespaceURI,'midi-instrument');

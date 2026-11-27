@@ -91,11 +91,11 @@ export function createToolScoreEditor(options: {
               apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
             async read() { return await options.call('clipboard_read', {}) as string | undefined; },
-            async inspect(text, target, expectedRevision, lanes) {
-              return await options.call('clipboard_inspect', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
+            async inspect(text, target, expectedRevision, lanes, scope) {
+              return await options.call('clipboard_inspect', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...scope, ...(lanes ? { lanes } : {}) }) as ScoreClipboardInspection;
             },
-            async paste(text, target, expectedRevision, lanes) {
-              const next = await options.call('clipboard_paste', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
+            async paste(text, target, expectedRevision, lanes, scope) {
+              const next = await options.call('clipboard_paste', { ...sourceParams(), draftId: state!.draftId, expectedRevision, text, target, ...scope, ...(lanes ? { lanes } : {}) }) as ToolScoreUpdate;
               apply(next); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace), ...(next.edit ? { edit: next.edit } : {}) };
             },
           } satisfies NonNullable<ScoreWorkspaceActions['clipboard']> } : {}),
