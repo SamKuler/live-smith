@@ -1,6 +1,8 @@
 import { captureNoteSpans } from './annotation-spans.js';
-import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, inspectOverwriteIntervals, localReferenceId, retireOverwriteTremolos, reconcileOverwriteSpans, type OverwriteInterval } from './overwrite-entry.js';
+import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
+import { inspectOverwriteIntervals, type OverwriteInterval } from './overwrite-intervals.js';
 import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
+import { checkDiscardedTupletLayer, discardRetiredTuplet, writeCopiedTuplet } from './tuplet-boundary-copy.js';
 import { planTupletEdit } from './rhythm-tuplet-edit.js';
 import Fraction from 'fraction.js';
 import { appendSoundTie, appendVisualTie, isEmptyScoreMark, isPlainSoundTie, visualTies, type SoundTiePair, type TieEdge } from './note-ties.js';
@@ -11,7 +13,7 @@ import { completeMeterDuration, measureDeclarations } from './measure-declaratio
 import { randomUUID } from 'node:crypto';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
-import { appendElement, child, childElements, replaceText } from './xml.js';
+import { appendElement, child, childElements, localReferenceId, replaceText, xmlAddressOwners } from './xml.js';
 import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
 import { noteInputSoundingPitch } from './note-input-pitch.js';
@@ -69,7 +71,7 @@ function blankNote(document: Document, voice: string, staff: number): Element {
   const note = document.createElement('note'); note.setAttribute('id', newId()); appendElement(note, 'rest');
   appendElement(note, 'voice', voice); appendElement(note, 'staff', String(staff)); return note;
 }
-import { checkDiscardedContent, continuation as createContinuation, migrateEnd, notePrintAttributes } from './score-xml-structure.js';
+import { checkDiscardedContent, continuation as createContinuation, migrateEnd, notePrintAttributes, placeCopiedTupletBoundary, placeTupletBoundary } from './score-xml-structure.js';
 export const continuation = (source: Element): Element => createContinuation(source, newId);
 function updateWritten(plan: PlannedNote, divisions: Fraction): void {
   const note = plan.element;
@@ -132,6 +134,7 @@ interface ExternalRhythmSource {
 
 export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeers?: (id: string) => readonly string[] | undefined,
   externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView): RhythmEffect {
+  const placeTuplet = edit.type === 'transform-events' && edit.mode === 'copy' ? placeCopiedTupletBoundary : placeTupletBoundary;
   let index = indexMusicXml(document);
   let notes = [...index.notes.values()];
   let retiredTuplets: ReadonlySet<string> | undefined;
@@ -443,9 +446,9 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     if (!output.length) return output;
     const survivingEnd = output.at(-1)!.element;
     for (const original of originals) if (!preserved.has(original.view.id)) {
-      migrateEnd(original.element, survivingEnd); discarded.set(original.element, survivingEnd); removed.add(original.view.id);
+      migrateEnd(original.element, survivingEnd, placeTuplet); discarded.set(original.element, survivingEnd); removed.add(original.view.id);
     }
-    migrateEnd(originals.at(-1)?.element ?? template, survivingEnd);
+    migrateEnd(originals.at(-1)?.element ?? template, survivingEnd, placeTuplet);
     const tieNumber = originals.flatMap(note => childElements(note.element, 'notations').flatMap(container => childElements(container, 'tied'))).find(mark => ['start', 'stop'].includes(mark.getAttribute('type') ?? ''))?.getAttribute('number');
     for (const [i, plan] of output.entries()) {
       if (!child(plan.element, 'pitch') && !child(plan.element, 'unpitched')) continue;
@@ -485,7 +488,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
         if (value !== null) for (const plan of result) plan.element.setAttribute(attr,value);
       }
       return result;
-    });
+    }, placeTuplet);
     plans.push(...fragments.plans);
     effects.push(...fragments.effects);
     overwrittenAttacks.push(...fragments.retired);
@@ -557,8 +560,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   }
   if (externalSource) destinationTuplet = memberTuplets(notes, undefined, 'outer');
   if (clipped && destinationTuplet) retiredTuplets = retiredOverwriteTupletMembers(written, clipped, destinationTuplet);
-  const tupletTransforms = destinationTuplet ? planTupletTransforms(changes, notes, written,
-    note => retiredTuplets?.has(note.view.id) ? undefined : destinationTuplet!(note)) : [];
+  const tupletTransforms = destinationTuplet ? planTupletTransforms(changes, notes, written, destinationTuplet, retiredTuplets) : [];
   if (clipped) {
     const copiedSlots = new Map<string,string>();
     const slotKey = (plan: PlannedNote) => JSON.stringify([plan.group, plan.at.toFraction()]);
@@ -717,8 +719,18 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     const current = stringIntervals[i]!;
     for (const other of [...unchangedStrings, ...stringIntervals.slice(i + 1)]) if (current.partId === other.partId && current.staff === other.staff && current.string === other.string && overlaps(current.start, current.end, other.start, other.end)) throw new ScoreError('invalid-edit', 'This string is already occupied during the edited event.');
   }
+  const paired = new Set<Element>(), adopted: Element[] = [], targetLayers = new Set<Element>();
+  for (const { correspondence } of tupletTransforms) if (correspondence) {
+    for (const { source, target } of correspondence.endpoints) {
+      paired.add(source); paired.add(target);
+      adopted.push(target);
+      targetLayers.add(target.parentElement!);
+    }
+    writeCopiedTuplet(correspondence, transformXml!.elementCopies);
+  }
+  const fixedAddresses = adopted.length ? xmlAddressOwners(adopted) : undefined;
   const referencedMarks = new Set<string>();
-  if (tupletTransforms.some(group=>group.complete && group.reuseTarget)) {
+  if (tupletTransforms.some(group=>group.complete && group.reuseTarget && !group.correspondence)) {
     const root = externalSource?.document ?? document;
     for (const element of Array.from(root.documentElement!.getElementsByTagName('*'))) for (const attribute of Array.from(element.attributes)) {
       const id = localReferenceId(attribute);
@@ -726,9 +738,9 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     }
   }
   for (const { note, source, mark, at } of tupletMarks) {
+    if (paired.has(mark)) continue;
     if (!source && retiredTuplets?.has(note.view.id)) {
-      checkDiscardedContent(mark);
-      mark.parentNode?.removeChild(mark);
+      discardRetiredTuplet(mark);
       continue;
     }
     if (reshape && (mark===reshape.group.start || mark===reshape.group.stop)) continue;
@@ -751,7 +763,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
         const beat=at.sub(group.source.start).add(group.target.start);
         const dest=writtenByMember.get(member.element)?.find(p=>mark.getAttribute('type')==='stop'?p.at.add(p.duration).equals(beat):p.at.equals(beat));
         if(!dest)transformError('Choose a position that preserves the tuplet start and end.');
-        (child(dest.element,'notations')??appendOrderedNoteChild(dest.element,'notations')).appendChild(boundary);
+        placeTuplet(boundary, dest.element);
         continue;
       }
       if(change.source==='copy'){boundary.parentNode?.removeChild(boundary);continue;}
@@ -766,7 +778,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
       plans.find(p=>ownsLane({partId:p.measure.partId,voice:p.voice,staff:p.staff}) && boundaryAt(p)) ??
       notes.filter(n=>!removed.has(n.view.id) && ownsLane(n.view)).map(n=>({element:n.element,at:new Fraction(n.view.at),duration:new Fraction(n.view.duration)})).find(boundaryAt);
     if (!target) throw new ScoreError('unsupported-musicxml', 'This edit requires a tuplet boundary at its original beat.');
-    if (mark.parentNode !== child(target.element, 'notations')) (child(target.element, 'notations') ?? appendOrderedNoteChild(target.element, 'notations')).appendChild(mark);
+    placeTuplet(mark, target.element);
   }
   let tupletSelection: string | undefined;
   if (reshape) {
@@ -801,10 +813,11 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     discardOverwrittenAttack(attack, attackMarks);
     discarded.set(attack, undefined);
   }
+  for (const layer of targetLayers) if (discarded.has(layer.parentElement!)) checkDiscardedTupletLayer(layer);
   for (const [element, survivingEnd] of discarded) checkRemovable(element, survivingEnd);
   for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes);
   if (externalSource) reconcileOverwriteSpans(document, noteSpans);
-  transformXml?.finish();
+  transformXml?.finish(fixedAddresses);
   const after = indexMusicXml(document);
   numberGeneratedTies(after.notes, generatedTies);
   if (edit.type === 'transform-events') {

@@ -1,9 +1,9 @@
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
-import type { Document, Element } from '@xmldom/xmldom';
+import type { Attr, Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
-import { childElements, definesStandardXmlId, directText } from './xml.js';
+import { childElements, definesStandardXmlId, directText, localReferenceId, xmlAddressOwners, XML_NAMESPACE } from './xml.js';
 import { isNoteSpanMark } from './symbol-span-index.js';
 import { assignSpanNumber } from './annotation-spans.js';
 import { transformError } from './event-transform.js';
@@ -144,27 +144,51 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
       }
     }
   }
+  const cloneRoots = [...noteCopies.values(), ...complete.flatMap(span => (span.fixed ?? []).map(fixed => copies.get(fixed.element)!))];
+  const references: { origin: Element; attr: Attr; id: string; target: Element | null | undefined }[] = [];
   if (mode === 'copy') {
-    const originalDefinitions = new Map<string, Set<Element>>(), newIds = new Map<string, string>();
-    for (const e of walk(document.documentElement!)) for (const id of [definesStandardXmlId(e) ? e.getAttribute('id') : null, e.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')]) if (id) {
-      const owners = originalDefinitions.get(id) ?? new Set(); owners.add(e); originalDefinitions.set(id, owners);
+    const originalDefinitions = xmlAddressOwners(walk(document.documentElement!)), newIds = new Map<string, string>();
+    for (const origin of copies.keys()) for (const attr of Array.from(origin.attributes)) {
+      const id = localReferenceId(attr);
+      if (id) references.push({ origin, attr, id, target: originalDefinitions.get(id) });
     }
     const copiedId = (id: string) => {
-      if (originalDefinitions.get(id)?.size !== 1) transformError('This score contains duplicate notation identifiers. Correct them in the source MusicXML before copying.');
+      if (!originalDefinitions.get(id)) transformError('This score contains duplicate notation identifiers. Correct them in the source MusicXML before copying.');
       if (!newIds.has(id)) newIds.set(id, uid()); return newIds.get(id)!;
     };
-    for (const clone of [...noteCopies.values(), ...complete.flatMap(span => (span.fixed ?? []).map(fixed => copies.get(fixed.element)!))]) for (const e of walk(clone)) {
+    for (const clone of cloneRoots) for (const e of walk(clone)) {
       if (definesStandardXmlId(e) && e.hasAttribute('id')) e.setAttribute('id', copiedId(e.getAttribute('id')!));
-      if (e.hasAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')) e.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:id', copiedId(e.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'id')!));
+      if (e.hasAttributeNS(XML_NAMESPACE, 'id')) e.setAttributeNS(XML_NAMESPACE, 'xml:id', copiedId(e.getAttributeNS(XML_NAMESPACE, 'id')!));
+    }
+  }
+  function writeCopyReferences(present: ReadonlySet<Element> | ReadonlyMap<Element, number>, includeOriginals: boolean, fixedAddresses?: ReadonlyMap<string, Element | null>) {
+    if (!references.length && !fixedAddresses?.size) return;
+    const addresses = xmlAddressOwners(present.keys());
+    for (const [id, owner] of fixedAddresses ?? []) {
+      if (!owner || addresses.get(id) !== owner)
+        transformError('Each copied tuplet endpoint needs a unique MusicXML reference address.');
+    }
+    for (const { origin, attr, id, target } of references) {
+      const writer = copies.get(origin)!;
+      if (!present.has(writer)) continue;
+      const expected = target && (copies.get(target) ?? (includeOriginals ? target : undefined));
+      const address = expected && (target!.getAttributeNS(XML_NAMESPACE, 'id') === id
+        ? expected.getAttributeNS(XML_NAMESPACE, 'id') : expected.getAttribute('id'));
+      if (target === undefined && !addresses.has(id)) continue;
+      if (!address || addresses.get(address) !== expected)
+        transformError('This MusicXML reference needs a unique destination in the copied material.');
+      if (address !== id) writer.setAttributeNS(attr.namespaceURI, attr.name,
+        attr.localName === 'href' ? '#' + encodeURIComponent(address) : address);
     }
   }
   return {
     noteCopies, elementCopies: copies,
+    writeFragmentReferences() { if (references.length) writeCopyReferences(new Set(cloneRoots.flatMap(walk)), false); },
     fixedRelations: mode === 'copy' ? complete.filter(span => span.fixed?.length).map(span => ({
       endpoints: span.endpoints.map(endpoint => endpoint.note.view.id),
       fixed: span.fixed!.map(item => ({ at: item.at, partId: item.partId, measureIndex: item.measureIndex, rightBoundary:item.rightBoundary, element: copies.get(item.element)! })),
     })) : [],
-    finish() {
+    finish(fixedAddresses?: ReadonlyMap<string, Element | null>) {
       const after = indexMusicXml(destination), owning = new Map<Element, IndexedScoreNote>();
       for (const note of after.notes.values()) for (const element of walk(note.element)) owning.set(element, note);
       const copiedFixed = new Map<Span, Element[]>();
@@ -222,6 +246,7 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
           if (!declaration || !walk(declaration).some(n => n.localName === 'player' && !n.namespaceURI && n.getAttribute('id') === player)) transformError('Choose a destination part that supports the assigned player.');
         }
       }
+      writeCopyReferences(xmlOrder, destination === document, fixedAddresses);
     },
   };
 }

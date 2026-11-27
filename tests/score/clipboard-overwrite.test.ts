@@ -165,6 +165,7 @@ test('a cross-staff tuplet retires only when its members are fully replaced on t
   const index = indexMusicXml(parseMusicXml(result.document.xml));
   const groups = [...markedTuplets(index.notes.values()).values()];
   assert.deepEqual(groups.map(g => [g.view.actual, g.view.normal, g.notes.map(n => n.view.staff)]), [[9, 8, [1,1,1,2,2,2,1,1,1]]]);
+  assert.deepEqual([groups[0]!.view.id, groups[0]!.stop?.getAttribute('id')], ['group-3-start','group-3-stop']);
   assert.equal(groups[0]!.notes[4]!.view.kind, 'rest');
   assert.equal(result.selection.includes(groups[0]!.notes[4]!.view.id), false);
   assert.equal(index.annotations.annotations.filter(a => a.view.kind === 'slur').length, 1);
@@ -372,14 +373,13 @@ test('local URI references preserve the bracket endpoint under its decoded ID', 
   const compatible = (await createScoreEditor(plain)).prepareClipboard(['n0','n1','n2'],'n0',0).text;
   for (const href of ['#group-3-stop','#group-3-%73top']) {
     const before = importScoreDocument(original.xml.replace('</measure>',`<link xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="${href}"/></measure>`));
-    const editor=await createScoreEditor(before);
-    await assert.rejects(editor.pasteClipboard(replacement,position,undefined,0), /MusicXML reference/);
-    assert.deepEqual(editor.snapshot(), before);
-    assert.equal(editor.canUndo,false);
-    const result=await editor.pasteClipboard(compatible,position,undefined,0), xml=parseMusicXml(result.document.xml);
-    assert.equal(xml.getElementsByTagName('link')[0]!.getAttribute('xlink:href'),href);
-    assert.equal(xml.getElementById(decodeURIComponent(href.slice(1)))?.getAttribute('type'),'stop');
-    assert.deepEqual(await editor.undo(1),{...before,revision:2});
+    for (const text of [replacement,compatible]) {
+      const editor=await createScoreEditor(before);
+      const result=await editor.pasteClipboard(text,position,undefined,0), xml=parseMusicXml(result.document.xml);
+      assert.equal(xml.getElementsByTagName('link')[0]!.getAttribute('xlink:href'),href);
+      assert.equal(xml.getElementById(decodeURIComponent(href.slice(1)))?.getAttribute('type'),'stop');
+      assert.deepEqual(await editor.undo(1),{...before,revision:2});
+    }
   }
 });
 
@@ -400,7 +400,7 @@ test('positional bookmarks retain a reachable descendant and can follow a replac
   assert.equal(xml.getElementById(result.selection[0]!),next);
   const first=xml.getElementById(result.selection[0]!)!.getElementsByTagName(mark.getAttribute('element')!)[0]!;
   assert.equal(first.getAttribute('type'),'start');
-  assert.notEqual(first.getAttribute('id'),'group-3-start');
+  assert.equal(first.getAttribute('id'),'group-3-start');
   assert.deepEqual(await editor.undo(1),{...before,revision:2});
 });
 

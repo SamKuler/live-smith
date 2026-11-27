@@ -352,14 +352,23 @@ test('complete tuplet move and copy reuse existing compatible destination bounda
   }
 });
 
-test('incompatible target ratios and conflicting tuplet-boundary ownership reject atomically', async () => {
+test('direct transforms reject incompatible rhythms, and a move protects its authored boundary', async () => {
   const source = attributes + tupleNote('a', 'start') + tupleNote('b') + tupleNote('c', 'stop') + rest('r', 3);
   const destination = (modification: string) => `<note id="target"><rest/><duration>12</duration><voice>1</voice><type>half</type>${modification}<notations><tuplet id="target-start" type="start"/><tuplet id="target-stop" type="stop"/></notations></note>${rest('tail', 3)}`;
   const incompatible = '<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes><normal-type>quarter</normal-type></time-modification>';
   for (const mode of ['move', 'copy'] as const) for (const ownershipConflict of [false, true]) {
     const initial = score([ownershipConflict ? source.replace('<tuplet type="start"', '<tuplet id="source-start" type="start"') : source, destination(ownershipConflict ? tm : incompatible)]), editor = await createScoreEditor(initial);
-    await assert.rejects(async () => await editor.apply([transform(mode, ['a', 'b', 'c'], 'a', 1)], 0), ownershipConflict ? /boundary markings/u : /compatible destination/u);
-    assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
+    const apply = () => editor.apply([transform(mode, ['a','b','c'], 'a', 1)], 0);
+    if (mode === 'copy' && ownershipConflict) {
+      const { document } = await apply(), xml = parseMusicXml(document.xml);
+      assert.equal(xml.getElementById('a')!.contains(xml.getElementById('source-start')), true);
+      assert.equal(xml.getElementById('target-start')!.getAttribute('type'), 'start');
+      assert.equal(xml.getElementById('target-stop')!.getAttribute('type'), 'stop');
+    } else {
+      await assert.rejects(apply(), ownershipConflict ? /boundary markings/u : /compatible destination/u);
+      assert.deepEqual(editor.snapshot(), initial);
+      assert.equal(editor.canUndo, false);
+    }
   }
 });
 
@@ -569,22 +578,12 @@ for (const identity of ['assigned start','my-authored-stop','ls-tuplet-77','lega
       assert.deepEqual(Array.from(placed.getElementsByTagName('tuplet'),mark => mark.getAttribute('type')),['start','stop']);
       assert.equal((await empty.undo(1)).xml,blank.xml);
     }
-    if (identity === 'assigned start') {
-      const result = await editor.pasteClipboard(text,target,undefined,0);
-      const copied = pitched(result.document).filter(n => result.selection.includes(n.id));
-      const xml = parseMusicXml(result.document.xml);
-      assert.deepEqual(copied.map(n => [n.at,n.duration,xml.getElementById(n.id)!.getElementsByTagName('tuplet')[0]?.getAttribute('id')]),
-        [['4','1/3','target-start'],['13/3','1/3',undefined],['14/3','1/3','target-stop']]);
-      assert.equal((await editor.undo(1)).xml,initial.xml);
-    } else {
-      await assert.rejects(editor.pasteClipboard(text,target,undefined,0), /boundary markings/u);
-      assert.deepEqual(editor.snapshot(),initial);
-      assert.equal(editor.canUndo,false);
-      if (authoredStop) {
-        await assert.rejects(editor.apply([transform('copy',ids,'a',1)],0), /boundary markings/u);
-        assert.deepEqual(editor.snapshot(),initial);
-        assert.equal(editor.canUndo,false);
-      }
-    }
+    const result = await editor.pasteClipboard(text,target,undefined,0);
+    const copied = pitched(result.document).filter(n => result.selection.includes(n.id));
+    const xml = parseMusicXml(result.document.xml);
+    assert.deepEqual(copied.map(n => [n.at,n.duration,xml.getElementById(n.id)!.getElementsByTagName('tuplet')[0]?.getAttribute('id')]),
+      [['4','1/3','target-start'],['13/3','1/3',undefined],['14/3','1/3','target-stop']]);
+    if (authoredStop) assert.equal(xml.getElementById('c')!.contains(xml.getElementById(identity)),true);
+    assert.equal((await editor.undo(1)).xml,initial.xml);
   });
 }

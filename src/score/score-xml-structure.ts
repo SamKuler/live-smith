@@ -1,6 +1,6 @@
 import type { Element, Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
-import { appendElement, child, childElements } from './xml.js';
+import { appendElement, child, childElements, localReferenceId } from './xml.js';
 
 const noteOrder = ['grace', 'cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'instrument', 'footnote', 'level', 'voice', 'type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'notehead-text', 'staff', 'beam', 'notations', 'lyric', 'play', 'listen'];
 
@@ -113,7 +113,33 @@ export function migrateAttack(source: Element, destination: Element, ambiguous: 
     destination.replaceChild(mark, appendOrderedNoteChild(destination, name));
   }
 }
-export function migrateEnd(source: Element, destination: Element): void {
+/** Keep a tuplet in its own MusicXML editorial layer when its carrier changes. */
+export function placeCopiedTupletBoundary(mark: Element, destination: Element) {
+  const layer = mark.parentNode as Element;
+  if (layer.parentNode === destination) return;
+  const editorial = (el: Element) => el.namespaceURI === layer.namespaceURI && ['footnote', 'level'].includes(el.localName!);
+  const entries = childElements(layer);
+  let placed = layer;
+  if (entries.some(el => el !== mark && !editorial(el))) {
+    // A shared layer can be split only when its editorial context can be repeated without duplicating addresses.
+    const unsafe = Array.from(layer.attributes).some(attr => attr.name !== 'print-object' && attr.namespaceURI !== 'http://www.w3.org/2000/xmlns/') ||
+      Array.from(layer.childNodes).some(node => node.nodeType !== 1 && !(node.nodeType === 3 && !node.nodeValue?.trim())) ||
+      entries.filter(editorial).some(el => childElements(el).length || Array.from(el.attributes).some(a => a.localName === 'id' || localReferenceId(a)) ||
+        Array.from(el.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4));
+    if (unsafe) throw new ScoreError('unsupported-musicxml', 'The tuplet shares an addressed or annotated editorial layer that cannot be split.');
+    placed = layer.cloneNode(false) as Element;
+    for (const el of entries.filter(editorial)) placed.appendChild(el.cloneNode(true));
+    placed.appendChild(mark);
+  }
+  destination.replaceChild(placed, appendOrderedNoteChild(destination, 'notations'));
+}
+
+export function placeTupletBoundary(mark: Element, destination: Element) {
+  const container = child(destination, 'notations') ?? appendOrderedNoteChild(destination, 'notations');
+  if (mark.parentNode !== container) container.appendChild(mark);
+}
+
+export function migrateEnd(source: Element, destination: Element, placeTuplet = placeTupletBoundary): void {
   if (source === destination) return;
   if (source.hasAttribute('release')) { destination.setAttribute('release', source.getAttribute('release')!); source.removeAttribute('release'); }
   for (const container of childElements(source, 'notations')) for (const group of childElements(container)) {
@@ -122,6 +148,7 @@ export function migrateEnd(source: Element, destination: Element): void {
     for (const mark of nested ? childElements(group) : [group]) {
       if (mark.namespaceURI !== source.namespaceURI || mark.getAttribute('type') !== 'stop' ||
           !['tuplet','slur','slide','glissando','wavy-line','hammer-on','pull-off'].includes(mark.localName!)) continue;
+      if (mark.localName === 'tuplet') { placeTuplet(mark, destination); continue; }
       const notation = child(destination,'notations') ?? appendOrderedNoteChild(destination,'notations');
       const parent = nested ? child(notation,group.localName!) ?? appendElement(notation,group.localName!) : notation;
       parent.appendChild(mark);

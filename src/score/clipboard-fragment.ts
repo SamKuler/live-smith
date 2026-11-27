@@ -39,6 +39,7 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     const id = assignedTupletStartId(original);
     if (id) copy.setAttribute('id',id);
   }
+  prepared.writeFragmentReferences();
   const serializer = new XMLSerializer();
   const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
   const parts: { id: string; name: string; instruments: string[]; players: string[] }[] = [];

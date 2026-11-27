@@ -1,20 +1,21 @@
-import type { Attr, Document, Element } from '@xmldom/xmldom';
+import type { Document, Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { materializePartTime } from './measure-structure.js';
 import { durationBeats, rational } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
+import type { inspectOverwriteIntervals, OverwriteSpan } from './overwrite-intervals.js';
 import type { PlannedNote, SustainEffect } from './rhythm-edit.js';
 import { captureNoteSpans, deleteSpan, reconcileRemovedNoteSpans, spanEndpoints } from './annotation-spans.js';
 import type { SpanAnnotation } from './annotation-types.js';
 import { entryRhythm } from './rhythm-tuplets.js';
-import type { ScoreEventLane, ScorePosition, WrittenDuration } from './types.js';
+import type { ScorePosition, WrittenDuration } from './types.js';
 import { removeGrace } from './note-symbols.js';
-import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd, notePrintAttributes } from './score-xml-structure.js';
+import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd, notePrintAttributes, placeTupletBoundary } from './score-xml-structure.js';
 import { assertCompleteSourceTies, indexScoreTies, requireTiedNotes } from './ties.js';
 import { SCORE_ARTICULATIONS, ScoreError } from './types.js';
-import { child, childElements } from './xml.js';
+import { child, childElements, localReferenceId, xmlAddressOwners } from './xml.js';
 
 type RenderFragment = (note: IndexedScoreNote, from: Fraction, to: Fraction, keepAttack: boolean) => PlannedNote[];
 
@@ -86,23 +87,6 @@ export function inspectEntryWindow(
   return { start, end, tremolos, noteIds };
 }
 
-interface Span { start: Fraction; end: Fraction }
-export type OverwriteInterval = ScoreEventLane & Span;
-
-function survivingSpans(original: Span, cuts: readonly Span[]): Span[] {
-  const kept: Span[] = [];
-  let cursor = original.start;
-  for (const cut of cuts) {
-    if (cut.start.compare(original.end) >= 0) break;
-    if (cut.end.compare(cursor) <= 0) continue;
-    if (cut.start.compare(cursor) > 0) kept.push({ start: cursor, end: cut.start });
-    cursor = cut.end;
-    if (cursor.compare(original.end) >= 0) break;
-  }
-  if (cursor.compare(original.end) < 0) kept.push({ start: cursor, end: original.end });
-  return kept;
-}
-
 /** Remove the original tie across a boundary whose two written segments are now separated. */
 function discardTies(note: IndexedScoreNote, type: 'start' | 'stop') {
   for (const mark of tieMarks(note.element, type)) {
@@ -111,34 +95,12 @@ function discardTies(note: IndexedScoreNote, type: 'start' | 'stop') {
   }
 }
 
-export function inspectOverwriteIntervals(index: ReturnType<typeof indexMusicXml>, cuts: readonly OverwriteInterval[]) {
-  const laneKey = ({ partId, staff, voice }: ScoreEventLane) => JSON.stringify([partId, staff, voice]);
-  const lanes = new Map<string, Span[]>();
-  for (const cut of cuts) {
-    const key = laneKey(cut), lane = lanes.get(key) ?? [];
-    lane.push(cut);
-    lanes.set(key, lane);
-  }
-  for (const lane of lanes.values()) lane.sort((a, b) => a.start.compare(b.start));
-
-  const clipped = new Map<IndexedScoreNote, Span[]>();
-  for (const note of index.notes.values()) {
-    const lane = lanes.get(laneKey(note.view));
-    if (!lane || note.view.grace) continue;
-    const original = { start: new Fraction(note.view.at), end: endOf(note) };
-    const kept = survivingSpans(original, lane);
-    if (kept.length !== 1 || !kept[0]!.start.equals(original.start) || !kept[0]!.end.equals(original.end))
-      clipped.set(note, kept);
-  }
-
-  return clipped;
-}
-
 export function overwriteIntervals(
   index: ReturnType<typeof indexMusicXml>,
   clipped: ReturnType<typeof inspectOverwriteIntervals>,
   peersFor: ((id: string) => readonly string[] | undefined) | undefined,
-  render: RenderFragment
+  render: RenderFragment,
+  placeTuplet = placeTupletBoundary
 ) {
   const plans: PlannedNote[] = [], effects: SustainEffect[] = [], retired: Element[] = [];
   const seen = new Set<IndexedScoreNote>();
@@ -161,7 +123,7 @@ export function overwriteIntervals(
       discardTies(right.peer, 'stop');
     }
 
-    const runs: (Span & { ids: string[] })[] = [];
+    const runs: (OverwriteSpan & { ids: string[] })[] = [];
     for (const { peer, original, kept } of members) {
       const sound = peer.element;
       const pieces = kept.map(span => ({ ...span, ids: [peer.view.id] }));
@@ -176,7 +138,7 @@ export function overwriteIntervals(
           const written = render(peer, piece.start, piece.end, keepAttack);
           if (piece.end.equals(original.end)) {
             const last = written.at(-1)!.element;
-            migrateEnd(sound, last);
+            migrateEnd(sound, last, placeTuplet);
             for (const mark of outgoing) moveTie(mark, last);
           }
           if (keepAttack) for (const mark of incoming) moveTie(mark, written[0]!.element);
@@ -253,13 +215,6 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
   return graces.length > 0;
 }
 
-export function localReferenceId(attribute: Attr): string | undefined {
-  if (attribute.name === 'startid' || attribute.name === 'endid') return attribute.value;
-  if (attribute.localName !== 'href' || !attribute.value.startsWith('#')) return;
-  try { return decodeURIComponent(attribute.value.slice(1)); }
-  catch { return; }
-}
-
 function bookmarkTarget(bookmark: Element) {
   for (let next = bookmark.nextSibling; next; next = next.nextSibling) {
     if (next.nodeType !== 1) continue;
@@ -274,13 +229,16 @@ function bookmarkTarget(bookmark: Element) {
 
 export function preserveOverwriteReferences(doc: Document) {
   const root = doc.documentElement!, elements = Array.from(root.getElementsByTagName('*'));
-  const references = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute => {
+  const referenced = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute => {
     const id = localReferenceId(attribute);
-    return id && doc.getElementById(id) ? [{ el, id }] : [];
+    return id ? [{ el, id }] : [];
   }));
+  const original = referenced.length ? xmlAddressOwners([root, ...elements]) : undefined;
+  const references = referenced.flatMap(({el,id}) => original?.has(id) ? [{el, id, owner: original.get(id)}] : []);
   const bookmarks = elements.filter(el => el.namespaceURI === root.namespaceURI && el.localName === 'bookmark' && bookmarkTarget(el));
   return () => {
-    if (references.some(({el,id}) => root.contains(el) && !doc.getElementById(id)) ||
+    const current = references.length ? xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]) : undefined;
+    if (references.some(({el,id,owner}) => root.contains(el) && (owner ? current?.get(id) !== owner : !current?.has(id))) ||
         bookmarks.some(el => root.contains(el) && !bookmarkTarget(el)))
       throw new ScoreError(
         'unsupported-musicxml',

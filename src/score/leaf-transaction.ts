@@ -131,7 +131,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; continue;
     }
     const overwrite = edit.type === 'insert-event' && (edit.placement === 'overwrite' || !!edit.insertion);
-    const verifyReferences = overwrite ? preserveOverwriteReferences(next) : undefined;
+    const verifyReferences = overwrite || edit.type === 'transform-events' && edit.mode === 'copy' ? preserveOverwriteReferences(next) : undefined;
     const beforeOverwrite = overwrite ? indexMusicXml(next) : undefined;
     const inspectMarks = beforeOverwrite && captureOverwriteMarks(beforeOverwrite);
     if (overwrite && beforeOverwrite && !(edit.type==='insert-event' && edit.insertion)) {

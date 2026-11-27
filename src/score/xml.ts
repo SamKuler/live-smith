@@ -1,5 +1,5 @@
 import { restoreSymbolIdentity, symbolSerialization, symbolIdentityLeaf, isScoreSymbolElement } from './symbol-identity.js';
-import { DOMImplementation, DOMParser, XMLSerializer, type Document, type Element, type Node } from '@xmldom/xmldom';
+import { DOMImplementation, DOMParser, XMLSerializer, type Attr, type Document, type Element, type Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
 
 export const MAX_SCORE_XML_CHARACTERS = 32 * 1024 * 1024;
@@ -72,6 +72,25 @@ export function definesStandardXmlId(element: Element): boolean { return !elemen
 export function definesXmlId(element: Element): boolean {
   return !!element.namespaceURI || definesStandardXmlId(element);
 }
+export const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
+
+export function xmlAddressOwners(elements: Iterable<Element>) {
+  const owners = new Map<string, Element | null>();
+  for (const element of elements) {
+    for (const id of [definesXmlId(element) && element.getAttribute('id'), element.getAttributeNS(XML_NAMESPACE, 'id')]) {
+      if (id) owners.set(id, owners.has(id) && owners.get(id) !== element ? null : element);
+    }
+  }
+  return owners;
+}
+
+export function localReferenceId(attribute: Attr): string | undefined {
+  if (attribute.name === 'startid' || attribute.name === 'endid') return attribute.value;
+  if (attribute.localName !== 'href' || !attribute.value.startsWith('#')) return;
+  try { return decodeURIComponent(attribute.value.slice(1)); }
+  catch { return; }
+}
+
 export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
 
 export function isDeclarationElement(node: Element): boolean {

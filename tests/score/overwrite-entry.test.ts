@@ -6,7 +6,8 @@ import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '
 import { child, childElements, parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { createSourceScoreTransaction } from '../../src/score/source-sync.js';
-import { overwriteIntervals, inspectOverwriteIntervals } from '../../src/score/overwrite-entry.js';
+import { overwriteIntervals } from '../../src/score/overwrite-entry.js';
+import { inspectOverwriteIntervals } from '../../src/score/overwrite-intervals.js';
 import { continuation } from '../../src/score/rhythm-edit.js';
 import Fraction from 'fraction.js';
 import { importMidiScore } from '../../src/score/midi.js';

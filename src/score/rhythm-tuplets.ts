@@ -2,6 +2,7 @@ import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import type { IndexedScoreNote } from './index.js';
 import { appendElement, child, childElements, childText, orderedChild, replaceText } from './xml.js';
+import { coversOverwriteIntervals } from './overwrite-intervals.js';
 import { durationBeats } from './rhythm-time.js';
 import { NOTE_VALUES, ScoreError, type WrittenDuration } from './types.js';
 import type { Change, PlannedNote } from './rhythm-edit.js';
@@ -95,7 +96,7 @@ export function memberTuplets(notes: IndexedScoreNote[], supplied?: ReadonlyMap<
   let infer: ReturnType<typeof inferredTupletRuns> | undefined;
   return (note:IndexedScoreNote):RhythmTuplet|undefined=>{
     const group=owned.get(note.view.id), foreign=supplied?.get(note.view.id);
-    if (foreign) return group ? {...foreign,members:group.notes} : foreign;
+    if (foreign) return group ? {...foreign,group,members:group.notes} : foreign;
     const leader=byId.get(note.chordLeaderId)??note, template=child(leader.element,'time-modification');
     if (!template) return;
     if (group?.stop) {
@@ -154,7 +155,7 @@ interface ProjectedTuplet {
  * A fully covered destination group keeps its brackets when the written copy uses
  * its subdivision. Otherwise the entire independent group yields to the replacement.
  */
-export function retiredOverwriteTupletMembers(written: PlannedNote[], clipped: ReturnType<typeof import('./overwrite-entry.js').inspectOverwriteIntervals>,
+export function retiredOverwriteTupletMembers(written: PlannedNote[], clipped: ReturnType<typeof import('./overwrite-intervals.js').inspectOverwriteIntervals>,
   destinationTuplet: (note: IndexedScoreNote) => RhythmTuplet | undefined) {
   const groups = new Map<string, { members: readonly IndexedScoreNote[]; matches: boolean; hasWritten: boolean }>();
   const covered = new Set([...clipped].filter(([, kept]) => !kept.length).map(([note]) => note.view.id));
@@ -179,8 +180,54 @@ export function retiredOverwriteTupletMembers(written: PlannedNote[], clipped: R
   return new Set([...groups.values()].filter(group => !group.matches || !group.hasWritten).flatMap(group => group.members.map(note => note.view.id)));
 }
 
+function independentEnds(group: MarkedTuplet) {
+  if (!group.stop || group.ambiguous || group.view.parentId || !group.notes.length) return;
+  const ends = group.notes.flatMap(note => childElements(note.element, 'notations').flatMap(container =>
+    childElements(container, 'tuplet').map(mark => ({ mark, note }))));
+  if (ends.length !== 2) return;
+  const start = ends.find(end => end.mark === group.start), stop = ends.find(end => end.mark === group.stop);
+  if (!start || !stop) return;
+  const startAt = new Fraction(start.note.view.at), stopAt = new Fraction(stop.note.view.at).add(stop.note.view.duration);
+  let through = startAt;
+  for (const { view } of group.notes) {
+    if (startAt.compare(view.at) > 0 || through.compare(view.at) < 0) return;
+    const release = new Fraction(view.at).add(view.duration);
+    if (release.compare(through) > 0) through = release;
+  }
+  if (through.equals(stopAt)) return { start, stop, startAt, stopAt };
+}
+
+/** Pair the two marked endpoints only when this copy covers the same music on every written lane. */
+function matchCopiedTuplet(source: RhythmTuplet, target: MarkedTuplet, delta: Fraction,
+  members: ReadonlyMap<string, Change>, written: PlannedNote[]) {
+  if (!source.group || source.group.notes.length !== members.size) return;
+  const from = independentEnds(source.group), to = independentEnds(target);
+  if (!from || !to || !from.startAt.equals(source.start) || !from.stopAt.equals(source.end) ||
+      !from.startAt.add(delta).equals(to.startAt) || !from.stopAt.add(delta).equals(to.stopAt) ||
+      !source.group.notes.every(n => members.has(n.view.id))) return;
+  const placed = written.map(p => ({ partId: p.measure.partId, staff: p.staff, voice: p.voice,
+    start: p.at, end: p.at.add(p.duration) }));
+  const destination = target.notes.map(({view}) => ({ partId: view.partId, staff: view.staff, voice: view.voice,
+    start: new Fraction(view.at), end: new Fraction(view.at).add(view.duration) }));
+  if (!coversOverwriteIntervals(placed, destination) || !coversOverwriteIntervals(destination, placed)) return;
+  const endpoints = [];
+  for (const role of ['start', 'stop'] as const) {
+    const { note, mark } = from[role];
+    const owner = members.get(note.view.id)!.originals.find(n => n.view.id === note.view.id)!;
+    const carriers = written.filter(p => p.writtenFrom === owner.element &&
+      (role === 'start' ? p.at.equals(to.startAt) : p.at.add(p.duration).equals(to.stopAt)));
+    if (carriers.length !== 1) return;
+    endpoints.push({ source: mark, target: to[role].mark, carrier: carriers[0]!.element });
+  }
+  const {actual, normal, unit} = source.group.view;
+  const writtenUnit = unit ?? written.find(plan => plan.leader && plan.at.equals(to.startAt))?.written;
+  return { actual, normal, unit: writtenUnit, endpoints };
+}
+
+export type BoundaryCopy = NonNullable<ReturnType<typeof matchCopiedTuplet>>;
+
 export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], written: PlannedNote[],
-  destinationTuplet: (note:IndexedScoreNote) => RhythmTuplet | undefined) {
+  destinationTuplet: (note:IndexedScoreNote) => RhythmTuplet | undefined, retired?: ReadonlySet<string>) {
   const selected = new Set<string>(), byElement = new Map<Element,ProjectedTuplet>();
   const groups = new Map<string,ProjectedTuplet>();
   for (const change of changes) for (const note of change.originals) {
@@ -202,6 +249,7 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
     .map(note => ({ note, start:new Fraction(note.view.at), end:endOf(note) })).sort((a,b) => a.start.compare(b.start));
   const coverage = new Map<PlannedNote,Fraction>();
   const owners = new Map<ProjectedTuplet,Map<string,RhythmTuplet>>();
+  const copyTargets = new Map<ProjectedTuplet, MarkedTuplet | null>();
   for (const plan of written) {
     const group = byElement.get(plan.writtenFrom!);
     group?.written.push(plan);
@@ -212,6 +260,12 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
           target.start.compare(end) >= 0 || target.end.compare(plan.at) <= 0) continue;
       const existing = destinationTuplet(note);
       if (!existing || plan.transform!.source === 'retain' && existing.members?.every(member => selected.has(member.view.id))) continue;
+      if (group && plan.transform!.source === 'copy') {
+        const marked = existing.group ?? null;
+        if (!copyTargets.has(group)) copyTargets.set(group, marked);
+        else if (copyTargets.get(group) !== marked) copyTargets.set(group, null);
+      }
+      if (retired?.has(note.view.id)) continue;
       if (!group || !timeModificationRatio(child(plan.element,'time-modification')).equals(ratioFor(existing))) {
         throw new ScoreError('invalid-edit',uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
       }
@@ -222,13 +276,13 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
       destinations.set(JSON.stringify([existing.members?.[0]?.view.id,existing.start.toFraction(),existing.end.toFraction()]),existing);
     }
   }
-  return [...groups.values()].map(group => {
+  const projected = [...groups.values()].map(group => {
     const { source, members, written } = group;
     const first = members.values().next().value!, root = first.originals[0]!;
     const complete = source.complete ?? source.members!.every(note => selected.has(note.view.id));
     const destinations = owners.get(group), existing = destinations?.values().next().value;
     const compatible = destinations?.size === 1 && written.every(plan => (coverage.get(plan) ?? plan.at).compare(plan.at.add(plan.duration)) >= 0);
-    let target: RhythmTuplet;
+    let target: RhythmTuplet, correspondence: ReturnType<typeof matchCopiedTuplet>;
     if (complete) {
       const delta = first.after.start.sub(first.before!.start);
       if ([...members.values()].some(c => c.partId !== first.partId || c.voice !== first.voice || !c.after.start.sub(c.before!.start).equals(delta))) {
@@ -237,12 +291,22 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
       target = { ...source, start:source.start.add(delta), end:source.end.add(delta) };
       if (existing && (!compatible || target.start.compare(existing.start) < 0 || target.end.compare(existing.end) > 0))
         throw new ScoreError('invalid-edit',uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
+      const marked = copyTargets.get(group);
+      if (marked) correspondence = matchCopiedTuplet(source, marked, delta, members, written);
     } else {
       if (!existing || !compatible) throw new ScoreError('invalid-edit',uiMessage('Select the complete tuplet, or choose an existing compatible destination tuplet.'));
       target = existing;
     }
-    return { ...group, partId:root.view.partId, voice:root.view.voice, complete, target, existing, targetPartId:first.partId, targetVoice:first.voice, reuseTarget:complete && !!existing };
+    return { ...group, correspondence, partId:root.view.partId, voice:root.view.voice, complete, target, existing, targetPartId:first.partId, targetVoice:first.voice, reuseTarget:complete && !!existing };
   });
+  const counts = new Map<Element, number>();
+  for (const { correspondence } of projected) if (correspondence) {
+    const start = correspondence.endpoints[0]!.target;
+    counts.set(start, (counts.get(start) ?? 0) + 1);
+  }
+  for (const group of projected) if (group.correspondence && counts.get(group.correspondence.endpoints[0]!.target)! > 1)
+    group.correspondence = undefined;
+  return projected;
 }
 
 export interface ScoreTupletGroup {
