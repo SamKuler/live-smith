@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
-import { createScoreOwnerEditor } from '../../src/score/editor.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { appendScoreSource, exportScoreOwnerXml, importPortableScore, scoreOwnerView } from '../../src/score/project.js';
 import { annotatedScore } from './support/musicxml.js';
@@ -203,6 +203,22 @@ test('repeated notation and TAB share sounding pitch and preserve compatible fin
       assert.equal(note.midiPitch,53); assert.deepEqual(note.tab,{string:4,fret:3});
     }
     await editor.undo(revision + 1);
+  }
+});
+
+test('repeated notation and TAB reject an occupied string when merging a written pitch with a fingering', async () => {
+  const leafEditor = await createScoreEditor(importScoreDocument(annotatedScore));
+  const leaf = (await leafEditor.apply([{ type: 'set-tab', noteId: 'chord', string: 1, fret: 3 }], 0)).document;
+  const project = appendScoreSource(leaf, leaf);
+  project.occurrences[1]!.sourceId = project.sources[0]!.id;
+  const editor = await createScoreOwnerEditor(project), view = inspectScoreDocument(editor.documentView());
+  const [a, b] = view.parts.map(part => view.notes.find(note => note.partId === part.id && note.tab?.string === 2)!.id);
+  const pitch = { type: 'set-pitch' as const, noteId: a!, pitch: { step: 'F' as const, octave: 4 } };
+  const tab = { type: 'set-tab' as const, noteId: b!, string: 1, fret: 1 };
+  for (const edits of [[pitch, tab], [tab, pitch]]) {
+    await assert.rejects(editor.apply(edits, project.revision), /already occupied/);
+    assert.deepEqual(editor.snapshot(), project);
+    assert.equal(editor.canUndo, false);
   }
 });
 

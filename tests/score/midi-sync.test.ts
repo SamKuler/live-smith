@@ -100,6 +100,16 @@ test('automatic TAB chords keep one string across source-bound segments and pres
   const otherId = midiBacking(initial).bindings.find(binding => binding.sourceIds.includes(other.id))!.noteId;
   const editor = await createScoreEditor(initial);
   const prepared = (await editor.apply([{ type: 'set-tab', noteId: sourceId, string: 1, fret: 0 }, { type: 'set-tab', noteId: otherId, string: 2, fret: 0 }], 0)).document;
+  const tabEditor = await createScoreEditor(prepared);
+  await assert.rejects(tabEditor.apply([{ type: 'set-tab', noteId: sourceId, string: 2, fret: 5 }], 1), /already occupied/);
+  assert.deepEqual(tabEditor.snapshot(), prepared);
+  assert.equal(tabEditor.canUndo, false);
+  const moved = (await tabEditor.apply([{ type: 'set-tab', noteId: sourceId, string: 3, fret: 12 }], 1)).document;
+  assert.deepEqual(performance(moved), original.map(note => note.id === source.id ? { ...note, pitch: 67 } : note));
+  assert.deepEqual(midiBacking(moved).bindings, midiBacking(prepared).bindings);
+  assert.deepEqual(midiBacking(await tabEditor.undo(2)), midiBacking(prepared));
+  assert.deepEqual(midiBacking(await tabEditor.redo(3)), midiBacking(moved));
+
   const oldIds = new Set(notes(prepared).map(note => note.id));
   const result = (await editor.apply([{ type: 'add-chord-note', noteId: sourceId, input: { kind: 'pitched', pitch: { step: 'G', octave: 4 } } }], 1)).document;
   const added = notes(result).filter(note => !oldIds.has(note.id));

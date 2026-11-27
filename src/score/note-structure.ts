@@ -38,7 +38,7 @@ function durationText(value: Fraction): string {
 import { cloneStructure } from './score-xml-structure.js';
 export { cloneStructure } from './score-xml-structure.js';
 
-/** A new chord tone occupies its source's full rhythmic interval on the same staff. */
+/** Strings used on the same staff during the target interval or within its grace chord. */
 export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<IndexedScoreNote>): Set<number> {
   const strings = new Set<number>(), group = new Set(chordGroup(source.element));
   const start = new Fraction(source.view.at), end = start.add(source.view.duration);

@@ -217,8 +217,13 @@ test('rest insertion, TAB edits and cross-measure durations use the same source 
   const inserted = (await editor.apply([{ type: 'insert-event', position: { partId: 'P1', measureIndex: 0, offset: '3', voice: '1', staff: 1 }, duration: { value: 'half', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'C', octave: 4 } }, { kind: 'tab', string: 1, fret: 3 }] } }], 0)).document;
   assert.deepEqual(records(inserted).map(note => [note.pitch, note.startTime, note.duration, note.velocity]), [[60, 3, 2, 80], [67, 3, 2, 80]]);
   assert.equal(clipBacking(inserted).bindings.filter(binding => binding.sourceIds[0] === clipBacking(inserted).sources[0]!.id).length, 2);
+  await assert.rejects(editor.apply([{ type: 'set-tab', noteId: segment(inserted), string: 1, fret: 5 }], 1), /already occupied/);
+  assert.deepEqual(editor.snapshot(), inserted);
   const changed = (await editor.apply([{ type: 'set-tab', noteId: segment(inserted), string: 2, fret: 10 }], 1)).document;
-  assert.deepEqual(records(changed), [{ ...records(inserted)[0]!, pitch: 69 }, records(inserted)[1]!]);
+  assert.deepEqual(clipBacking(changed), {
+    ...clipBacking(inserted),
+    sources: [{ ...clipBacking(inserted).sources[0]!, pitch: 69 }, clipBacking(inserted).sources[1]!],
+  });
   const duration = (await editor.apply([{ type: 'set-duration', noteIds: clipBacking(changed).bindings.filter(binding => binding.sourceIds[0] === clipBacking(changed).sources[0]!.id).map(binding => binding.noteId), duration: { value: 'whole', dots: 0 } }], 2)).document;
   assert.equal(records(duration)[0]!.duration, 4); assert.equal(records(duration)[1]!.duration, 2);
   assert.deepEqual(reopen(duration), duration); assert.deepEqual(clipBacking(await editor.undo(3)), clipBacking(changed));

@@ -23,6 +23,10 @@ test('TAB rest input and chord input preserve rhythm and history with distinct s
   ]);
   assert.notEqual(notes[0]!.id, notes[1]!.id);
   const before = editor.snapshot();
+  await assert.rejects(editor.apply([{ type: 'set-tab', noteId: original.id, string: 2, fret: 5 }], 2), /already occupied/);
+  assert.deepEqual(editor.snapshot(), before);
+  assert.equal(editor.canUndo, true);
+  assert.equal(editor.canRedo, false);
   await assert.rejects(async () => (await editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 1, fret: 5 } }], 2)).document, /string/i);
   assert.deepEqual(editor.snapshot(), before);
   await assert.rejects(async () => (await editor.apply([{ type: 'add-chord-note', noteId: original.id, input: { kind: 'tab', string: 7, fret: 0 } }], 2)).document, /tuning/i);
@@ -91,7 +95,8 @@ const sustainedTab = (blockEarlierString = false) => {
   const source = (id: string, tie: string) => note(id, 'E', 1, `<tie type="${tie}"/><notations>${technical(1)}<tied type="${tie}"/></notations>`);
   const other = (id: string, step: string, string: number) => note(id, step, 1, `<notations>${technical(string)}</notations>`).replace('<voice>1</voice>', '<voice>2</voice>').replace('<octave>4</octave>', '<octave>3</octave>');
   return score(source('start', 'start') + `<attributes>${tuning('F')}</attributes>` + source('end', 'stop') +
-    '<backup><duration>2</duration></backup>' + (blockEarlierString ? other('earlier', 'G', 3) : '<forward><duration>1</duration></forward>') + other('later', 'B', 2),
+    '<backup><duration>2</duration></backup>' + (blockEarlierString ? other('earlier', 'G', 3) : '<forward><duration>1</duration></forward>') +
+    other('later', 'B', 2) + other('adjacent', 'F', 3),
   `<divisions>1</divisions><clef><sign>TAB</sign></clef>${tuning('G')}`);
 };
 
@@ -105,6 +110,88 @@ test('automatic TAB chords choose a common free string across the entire tie and
   ]);
   assert.deepEqual(notes.filter(note => oldIds.has(note.id)), inspectScoreDocument(initial).notes);
   assert.equal((await editor.undo(1)).xml, initial.xml); assert.equal((await editor.redo(2)).xml, result.xml);
+});
+
+test('TAB fingering checks later tied segments and preserves adjacent notes and history', async () => {
+  const initial = sustainedTab(true), editor = await createScoreEditor(initial);
+  const fingering = (string: number, fret: number): ScoreEdit => ({ type: 'set-tab', noteId: 'start', string, fret });
+  await assert.rejects(editor.apply([fingering(2, 8)], 0), /already occupied/);
+  assert.deepEqual(editor.snapshot(), initial);
+  assert.equal(editor.canUndo, false);
+
+  const { document } = await editor.apply([fingering(1, 3)], 0);
+  const after = inspectScoreDocument(document).notes;
+  assert.deepEqual(after.filter(note => note.id === 'start' || note.id === 'end').map(note =>
+    [note.id, note.at, note.duration, note.midiPitch, note.tab]), [
+    ['start', '0', '1', 67, { string: 1, fret: 3 }], ['end', '1', '1', 67, { string: 1, fret: 3 }],
+  ]);
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+  await assert.rejects(editor.apply([fingering(2, 8)], 2), /already occupied/);
+  assert.equal(editor.canRedo, true);
+  assert.equal((await editor.redo(2)).xml, document.xml);
+
+  const adjacent = sustainedTab(), adjacentEditor = await createScoreEditor(adjacent);
+  const moved = (await adjacentEditor.apply([{ type: 'set-tab', noteId: 'end', string: 3, fret: 14 }], 0)).document;
+  const movedNotes = inspectScoreDocument(moved).notes;
+  assert.deepEqual(movedNotes.map(note => [note.id, note.at, note.duration, note.midiPitch, note.tab]), [
+    ['start', '0', '1', 67, { string: 3, fret: 12 }], ['end', '1', '1', 67, { string: 3, fret: 14 }],
+    ['later', '1', '1', 59, { string: 2, fret: 0 }], ['adjacent', '2', '1', 53, { string: 3, fret: 0 }],
+  ]);
+  assert.equal((await adjacentEditor.undo(1)).xml, adjacent.xml);
+  assert.deepEqual(inspectScoreDocument(await adjacentEditor.redo(2)).notes, movedNotes);
+});
+
+test('TAB fingering checks sustained voices on the same staff and part', async () => {
+  const tab = (string: number) => `<notations><technical><string>${string}</string><fret>0</fret></technical></notations>`;
+  const attributes = '<divisions>1</divisions><staves>2</staves><staff-details number="1"><staff-lines>3</staff-lines><staff-tuning line="1"><tuning-step>G</tuning-step><tuning-octave>3</tuning-octave></staff-tuning><staff-tuning line="2"><tuning-step>B</tuning-step><tuning-octave>3</tuning-octave></staff-tuning><staff-tuning line="3"><tuning-step>E</tuning-step><tuning-octave>4</tuning-octave></staff-tuning></staff-details>';
+  const leaf = score('<forward><duration>1</duration></forward>' + note('target', 'E', 1, tab(1)) +
+    '<backup><duration>2</duration></backup>' + note('overlap', 'B', 2, tab(2)).replace('<voice>1</voice>', '<voice>2</voice>').replace('<octave>4</octave>', '<octave>3</octave>') +
+    '<backup><duration>2</duration></backup>' + note('other-staff', 'G', 2, '<staff>2</staff>' + tab(3)), attributes);
+  const initial = importScoreDocument(leaf.xml.replace('</part-list>', '<score-part id="P2"><part-name>Other guitar</part-name></score-part></part-list>')
+    .replace('</score-partwise>', `<part id="P2"><measure number="1"><attributes>${attributes}</attributes>${note('other-part', 'G', 2, tab(3))}</measure></part></score-partwise>`));
+  const editor = await createScoreEditor(initial);
+  const fingering = (string: number, fret: number): ScoreEdit => ({ type: 'set-tab', noteId: 'target', string, fret });
+  await assert.rejects(editor.apply([fingering(2, 3)], 0), /already occupied/);
+  assert.deepEqual(editor.snapshot(), initial);
+
+  const { document } = await editor.apply([fingering(3, 14)], 0);
+  const notes = inspectScoreDocument(document).notes;
+  assert.deepEqual(notes.find(note => note.id === 'target')?.tab, { string: 3, fret: 14 });
+  assert.deepEqual(notes.filter(note => note.id !== 'target'), inspectScoreDocument(initial).notes.filter(note => note.id !== 'target'));
+});
+
+test('TAB fingering checks string use within a grace chord', async () => {
+  const initial = createScoreDocument({ title: 'Grace TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const xml = parsed(initial.xml), measure = xml.getElementsByTagName('measure').item(0)!;
+  const tab = (string: number) => `<notations><technical><string>${string}</string><fret>0</fret></technical></notations>`;
+  const grace = (id: string, step: string, octave: number, string: number, chord = false) =>
+    `<note id="${id}"><grace/>${chord ? '<chord/>' : ''}<pitch><step>${step}</step><octave>${octave}</octave></pitch><voice>1</voice>${tab(string)}</note>`;
+  const input = parsed(`<measure>${grace('grace', 'E', 4, 1)}${grace('member', 'B', 3, 2, true)}${grace('independent', 'G', 3, 3)}${note('regular', 'G', 1, tab(3))}</measure>`);
+  measure.removeChild(measure.getElementsByTagName('note').item(0)!);
+  for (const value of Array.from(input.getElementsByTagName('note'))) measure.appendChild(xml.importNode(value, true));
+  const editor = await createScoreEditor(importScoreDocument(xml.toString()));
+  const fingering = (string: number, fret: number): ScoreEdit => ({ type: 'set-tab', noteId: 'grace', string, fret });
+  await assert.rejects(editor.apply([fingering(2, 5)], 0), /already occupied/);
+  const { document } = await editor.apply([fingering(3, 9)], 0);
+  assert.deepEqual(inspectScoreDocument(document).notes.find(note => note.id === 'grace')?.tab, { string: 3, fret: 9 });
+});
+
+test('existing TAB string overlap permits fret edits and a no-op retains redo history', async () => {
+  const initial = createScoreDocument({ title: 'Imported TAB', parts: [{ id: 'P1', name: 'Guitar', clef: 'tab' }], measures: 1, meter: { beats: 4, beatType: 4 } });
+  const technical = (fret: number) => `<notations><technical><string>1</string><fret>${fret}</fret></technical></notations>`;
+  const xml = parsed(initial.xml), measure = xml.getElementsByTagName('measure').item(0)!;
+  const input = parsed(`<measure>${note('first', 'E', 1, technical(0))}${note('second', 'G', 1, technical(3), true)}</measure>`);
+  measure.removeChild(measure.getElementsByTagName('note').item(0)!);
+  for (const value of Array.from(input.getElementsByTagName('note'))) measure.appendChild(xml.importNode(value, true));
+  const editor = await createScoreEditor(importScoreDocument(xml.toString()));
+  const fingering = (fret: number): ScoreEdit => ({ type: 'set-tab', noteId: 'first', string: 1, fret });
+  const { document } = await editor.apply([fingering(1)], 0);
+  assert.deepEqual(inspectScoreDocument(document).notes.map(note => [note.id, note.midiPitch, note.tab]), [
+    ['first', 65, { string: 1, fret: 1 }], ['second', 67, { string: 1, fret: 3 }],
+  ]);
+  const undone = await editor.undo(1);
+  assert.deepEqual((await editor.apply([fingering(0)], 2)).document, undone);
+  assert.equal(editor.canRedo, true);
 });
 
 test('chord input keeps a written flat and validates the requested string throughout a tie', async () => {
