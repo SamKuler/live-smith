@@ -245,7 +245,7 @@
 .score-page-view > div > svg { display: block; outline: 1px solid var(--color-divider); }
 .score-page-view > div + div { margin-top: var(--spacing-4); }
 
-.score-canvas [data-note-id][role='button'] {
+.score-canvas :is([data-note-id][role='button'], .score-note-hit-area) {
   cursor: pointer;
 }
 
@@ -256,7 +256,7 @@
   outline-offset: 3px;
 }
 
-.score-canvas-scroll[data-draggable-notes='true'] [data-note-id] {
+.score-canvas-scroll[data-draggable-notes='true'] :is([data-note-id], .score-note-hit-area) {
   cursor: grab;
   touch-action: none;
 }
@@ -335,7 +335,7 @@
 .score-transform-status { position: sticky; bottom: 0; display: block; width: fit-content; max-width: 100%; padding: var(--spacing-2); background: var(--color-canvas); color: var(--color-text); font-size: var(--text-label); overflow-wrap: anywhere; }
 
 .score-canvas-scroll[data-score-entry='true'] svg,
-.score-canvas-scroll[data-score-entry='true'] [data-note-id] { cursor: crosshair; }
+.score-canvas-scroll[data-score-entry='true'] :is([data-note-id], .score-note-hit-area) { cursor: crosshair; }
 .score-canvas [data-clef-part-id] { cursor: pointer; }
 .score-canvas [data-clef-part-id]:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 3px; }
 .score-layout-properties { align-items: flex-start; }

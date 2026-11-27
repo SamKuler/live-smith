@@ -226,14 +226,41 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       focusTargets.push({ key: `clef:${JSON.stringify([partId, staff, measureIndex])}`, element: glyph, clef: { partId, staff } });
     }
     for (const target of focusTargets) focusByElement.set(target.element, target);
+    if (focusByElement.size) {
+      // VexFlow gives shared note groups, stems and flags broad hit boxes that can cover another voice.
+      for (const shape of canvas.querySelectorAll('[pointer-events="bounding-box"]')) {
+        if (!focusByElement.has(shape)) shape.setAttribute('pointer-events', 'none');
+      }
+      const noteHits = focusTargets.filter(target => target.note).map(target => ({
+        target,
+        hit: createNoteHeadHitArea(target.element as SVGGraphicsElement),
+      }));
+      for (const { target, hit } of noteHits) {
+        target.element.setAttribute('pointer-events', 'visiblePainted');
+        if (hit) {
+          // The painted head takes precedence over its own transparent hit area.
+          target.element.before(hit);
+          focusByElement.set(hit, target);
+        }
+      }
+    }
     for (const svg of canvas.querySelectorAll('svg')) svg.setAttribute('role', 'group');
     labelLanguage = undefined;
     setRoving(focusId ?? focusTargets.find(target => target.note && selected.has(target.note.note.id))?.key); paint(); options.onFallback?.(unresolved);
   }
-  function matching(target: EventTarget | null): FocusTarget | undefined {
+  function matching(target: EventTarget | null, point?: Pick<MouseEvent, 'clientX' | 'clientY'>): FocusTarget | undefined {
     if (!(target instanceof Element) || !canvas.contains(target)) return;
     for (let part: Element | null = target; part && part !== canvas; part = part.parentElement) {
-      const found = focusByElement.get(part); if (found) return found;
+      const found = focusByElement.get(part);
+      if (!found) continue;
+      // A transparent note hit area may overlap a neighboring painted head.
+      if (point && found.note && part !== found.element) {
+        for (const hit of document.elementsFromPoint(point.clientX, point.clientY)) {
+          const painted = matching(hit);
+          if (painted?.note && painted.element.contains(hit)) return painted;
+        }
+      }
+      return found;
     }
     return undefined;
   }
@@ -245,11 +272,14 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     } else if (target.tuplet) onSelect?.({tupletId:target.tuplet.id});
     else if (target.declaration) onSelect?.({ declarationIds: target.declaration.ids });
     else if (target.annotation) onSelect?.({ annotationIds: target.annotation.ids });
-    else if (target.note) onSelect?.({ noteId: target.note.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
+    else if (target.note) {
+      if (event instanceof MouseEvent && document.activeElement !== target.element) target.element.focus({ preventScroll: true });
+      onSelect?.({ noteId: target.note.note.id, additive: event.metaKey || event.ctrlKey, range: event.shiftKey });
+    }
   }
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
-    const target = matching(event.target);
+    const target = matching(event.target, event);
     if (target?.rest || target?.clef || target?.declaration) { select(target, event); return; }
     if (options.entry?.active()) {
       if (event.button !== 0 || !(event.target instanceof Element) || !canvas.contains(event.target) || !hasCurrentGeometry()) return;
@@ -279,11 +309,15 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const hasCurrentGeometry = () => layoutReady && loadedXml === current?.xml && element.getAttribute('aria-busy') !== 'true';
   const pointerdown = (event: PointerEvent) => {
     suppressClick = false;
-    const binding = matching(event.target)?.note;
+    const binding = matching(event.target, event)?.note;
     if (!binding || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || drag || !options.transform || !geometry || !hasCurrentGeometry() || options.entry?.active()) return;
     const ticket = options.transform.begin(binding.note.id, event.altKey ? 'copy' : 'move', binding.fragmentOffset); if (!ticket) return;
     const rect = binding.element.getBoundingClientRect();
     drag = { binding, ticket, pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, grabX: event.clientX - rect.x - rect.width / 2, grabY: event.clientY - rect.y - rect.height / 2, element: binding.element, active: false, layout: layoutGeneration, lastX: event.clientX, lastY: event.clientY, selectedBefore: selected };
+    if (event.target !== binding.element) {
+      event.preventDefault();
+      binding.element.focus({ preventScroll: true });
+    }
     binding.element.setPointerCapture?.(event.pointerId);
   };
   function previewDrag() {
@@ -546,6 +580,16 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
 
 type HitBounds = { left:number; top:number; right:number; bottom:number };
 
+function createNoteHeadHitArea(head: SVGGraphicsElement) {
+  const bounds = head.getBBox?.();
+  if (!bounds || bounds.width <= 0 || bounds.height <= 0) return;
+  const hit = createHitArea([{ left: bounds.x, top: bounds.y, right: bounds.x + bounds.width, bottom: bounds.y + bounds.height }]);
+  hit.classList.add('score-note-hit-area');
+  const transform = head.getAttribute('transform');
+  if (transform !== null) hit.setAttribute('transform', transform);
+  return hit;
+}
+
 /** Use the actual engraved bounds. Keep note heads reachable even when a manual placement overlaps the bracket. */
 function addGlyphHitArea(glyph: SVGGraphicsElement, heads: readonly DOMRect[]) {
   const bounds = glyph.getBBox?.(), screen = glyph.getScreenCTM?.();
@@ -572,9 +616,12 @@ function addGlyphHitArea(glyph: SVGGraphicsElement, heads: readonly DOMRect[]) {
       ].filter(piece=>piece.left<piece.right && piece.top<piece.bottom);
     });
   }
-  if (!areas.length) return;
+  if (areas.length) glyph.insertBefore(createHitArea(areas),glyph.firstChild);
+}
+
+function createHitArea(areas: readonly HitBounds[]) {
   const hit=document.createElementNS('http://www.w3.org/2000/svg','path');
   hit.setAttribute('d',areas.map(({left,top,right,bottom})=>`M ${left} ${top} H ${right} V ${bottom} H ${left} Z`).join(' '));
   hit.setAttribute('fill','none'); hit.setAttribute('pointer-events','fill'); hit.setAttribute('aria-hidden','true');
-  glyph.insertBefore(hit,glyph.firstChild);
+  return hit;
 }
