@@ -62,7 +62,7 @@ export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
 function invalid(): never { throw new ScoreError('invalid-edit', 'The score project contains an invalid source or occurrence.'); }
 
 export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
-  return snapshotOwner(value, 1);
+  return snapshotOwner(value, 2);
 }
 
 function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOwnerDocument {
@@ -240,7 +240,7 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
 }
 
 /** Engrave the visible parts after the arrangement and print layout have established the target. */
-function projectOwnerLayout(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 1) {
+function projectOwnerLayout(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 2) {
   const project=owner.version===3?projectNotation(owner,'stable','native-pitch',undefined,version):undefined;
   const base=project?.view??scoreOwnerView(owner);
   const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline);
@@ -261,7 +261,7 @@ export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
 function portableData(value: ScoreOwnerDocument,pitchView:ScorePitchView): string {
-  const json = Buffer.from(JSON.stringify({...value,pitchView,projectionVersion: 1}));
+  const json = Buffer.from(JSON.stringify({...value,pitchView,projectionVersion: 2}));
   if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
   return 'gzip-base64:' + gzipSync(json).toString('base64');
 }
@@ -271,7 +271,7 @@ function readPortableData(raw: string,pitchView:ScorePitchView) {
   if (!isPlainJsonObject(decoded) || decoded.pitchView!==undefined && decoded.pitchView!==pitchView)
     throw new ScoreError('invalid-musicxml','The portable source does not match the file pitch view.');
   const {projectionVersion, ...owner} = decoded;
-  if (projectionVersion !== undefined && (projectionVersion !== 1 || owner.pitchView !== pitchView))
+  if (projectionVersion !== undefined && (projectionVersion !== 1 && projectionVersion !== 2 || owner.pitchView !== pitchView))
     throw new ScoreError('invalid-musicxml','Unknown portable score projection.');
   const version: ScoreProjectionVersion = projectionVersion ?? 0;
   return {owner, version};
@@ -399,7 +399,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   const rendered=(projection:ReturnType<typeof projectNotation>)=>notationTree(layoutXml(projection.view.xml,namedScoreLayout(project.layouts)));
   function matches(projection: ReturnType<typeof projectNotation>, expected = rendered(projection)) {
     if (body.isEqualNode(expected)) return true;
-    if (version === 1) return false;
+    if (version >= 1) return false;
     // Older renderers left unfolded visual directions without source navigation metadata.
     for(const id of projection.writtenNavigationIds) {
       const actual=body.ownerDocument!.getElementById(id), expectedLeaf=expected.ownerDocument!.getElementById(id);
@@ -463,7 +463,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
 /** Older TAB pitch edits derived fret from the raw string. Only the temporary replay uses that context. */
 function replayPortablePitches(source: ScoreDocumentV2, edits: ScoreEdit[], pitchView: ScorePitchView, version: ScoreProjectionVersion) {
   const apply = (document: ScoreDocumentV2) => scorePerformanceView(applyLeafScoreEdits(document, edits, undefined, pitchView).document);
-  if (version === 1) return apply(source);
+  if (version >= 1) return apply(source);
   const original = parseMusicXml(source.xml, true);
   const details = (root: Element) => childElements(root, 'part').flatMap(part => childElements(part, 'measure')
     .flatMap(measure => childElements(measure, 'attributes').flatMap(attrs => childElements(attrs, 'staff-details'))));

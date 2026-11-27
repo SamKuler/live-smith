@@ -1,7 +1,8 @@
+import { finishPlayback, yieldPlayback } from './playback-steps.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
-import { throwIfAborted, yieldToHost } from '../runtime/host.js';
+import { throwIfAborted } from '../runtime/host.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { IndexedScoreMeasure } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
@@ -50,7 +51,7 @@ function diagnostic(origin: Origin, point: PlaybackPoint, reason: string | UiMes
   }));
 }
 /** One state machine drives synchronous score edits and yielding MIDI derivation. */
-function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<void, PlaybackItinerary> {
+export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: AbortSignal): Generator<void, PlaybackItinerary> {
   const nodesByKey = new Map<string, Node>();
   type NavigationPosition = { point: PlaybackPoint; before: boolean; origins: Origin[]; instruction: Instruction; firstInterval: number; lastInterval: number };
   type SourceOrderGraph = { edges: ReadonlyMap<NavigationPosition, ReadonlySet<NavigationPosition>>; previous: ReadonlyMap<NavigationPosition, ReadonlySet<NavigationPosition>>; members: ReadonlyMap<NavigationPosition, NavigationPosition[]>; levels: ReadonlyMap<NavigationPosition, number> };
@@ -490,8 +491,8 @@ function* derive(timeline: MeasureTimeline, signal?: AbortSignal): Generator<voi
   return terminal('end');
 }
 export function playbackItinerary(timeline: MeasureTimeline, signal?: AbortSignal): PlaybackItinerary {
-  const work = derive(timeline, signal); let step = work.next(); while (!step.done) step = work.next(); return step.value;
+  return finishPlayback(playbackItinerarySteps(timeline, signal));
 }
 export async function derivePlaybackItinerary(timeline: MeasureTimeline, signal?: AbortSignal): Promise<PlaybackItinerary> {
-  const work = derive(timeline, signal); let step = work.next(); while (!step.done) { await yieldToHost(signal); step = work.next(); } return step.value;
+  return yieldPlayback(playbackItinerarySteps(timeline, signal),signal);
 }

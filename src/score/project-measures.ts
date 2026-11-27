@@ -1,5 +1,5 @@
 import type { WrittenWindowMeasure } from './project-written-window.js';
-import { repeatWrittenControls } from './project-written-controls.js';
+import { repeatWrittenControls, bindWrittenChannels, writtenControls, type WrittenChannelSource } from './project-written-controls.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
@@ -12,6 +12,7 @@ import { ScoreError, type ScoreProjectionVersion } from './types.js';
 
 export interface PlacedPart {
   occurrence: string;
+  channelSource: WrittenChannelSource;
   element: Element;
   measures: IndexedScoreMeasure[];
   clock: MeasureTimeline;
@@ -32,7 +33,7 @@ function spacer(part: Element, after: IndexedScoreMeasure, duration: Fraction, c
     for (const value of measureDeclarations(opening, 0, true, version).values.values()) {
       if (!['time', 'staves', 'clef', 'staff-details'].includes(value.localName!)) continue;
       const copy = version === 0 ? declarationCopy(value) : value.cloneNode(true) as Element;
-      if (version === 1) {
+      if (version >= 1) {
         for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
           projectXmlReferences(node, address);
           const id = node.getAttribute('id');
@@ -98,13 +99,13 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
       case 'staff-details': appendElement(reset, 'staff-type', 'regular'); if (version === 0) appendElement(reset, 'staff-lines', '5'); break;
     }
   }
-  if (version === 1) restoreStaffEntry(attrs, previous.at(-1)!.contexts.at(-1)!.tunings, writtenStaffDetails(source[0]!, true));
+  if (version >= 1) restoreStaffEntry(attrs, previous.at(-1)!.contexts.at(-1)!.staffSetups, writtenStaffDetails(source[0]!, true), version);
   measure.insertBefore(attrs, childElements(measure).find(value => !['print', 'bookmark', 'link'].includes(value.localName!)) ?? null);
   writeMeasureSetup(attrs,childElements(attrs));
 }
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
-export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline },historicAttributes=false, version: ScoreProjectionVersion = 1) {
+export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline },historicAttributes=false, version: ScoreProjectionVersion = 2, channelResets = new Set<Element>()) {
   const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
   const lanes = new Map<string, PlacedPart[]>();
@@ -167,9 +168,10 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
       const copies = nativeMeasures.get(part)!, previous = ordered[ordinal-1];
       if (previous) {
         const last=previous.measures.at(-1)!, entry=last.entries.at(-1);
+        const controls = (placement:PlacedPart) => writtenControls(placement.measures, placement.clock).filter(control => !control.alternate);
         repeatWrittenControls(previous.element,copies[0]!,nativeMeasures.get(previous)!,{
           cursor:entry?.after??new Fraction(0), end:previous.clock.scoreEnd.sub(previous.clock.start(last)), divisions:entry?.divisions??last.divisions,
-        });
+        }, version >= 2 ? { previous:controls(previous), opening:controls(part), at:new Fraction(0), address:previous.address, channelResets } : undefined);
       }
       for (const source of part.measures) {
         const copy = copies[source.measureIndex]!, start = placements.get(part)!.add(part.clock.start(source));
@@ -180,10 +182,10 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
             if (opening) {
               const declarations = measureDeclarations(part.measures, 0, true, version);
               suppressRepeatedMeter(copy, declarations, declarations);
-              if (version === 1) {
-                const spacerState = source.contexts.findLast(context => context.at.equals(0))!.tunings;
+              if (version >= 1) {
+                const spacerState = source.contexts.findLast(context => context.at.equals(0))!.staffSetups;
                 const setup = copy.ownerDocument!.createElementNS(copy.namespaceURI, 'attributes');
-                restoreStaffEntry(setup, spacerState, writtenStaffDetails(source, true));
+                restoreStaffEntry(setup, spacerState, writtenStaffDetails(source, true), version);
                 if (setup.firstChild) copy.insertBefore(setup, childElements(copy).find(value => !['print','bookmark','link'].includes(value.localName!)) ?? null);
               }
               for (const entry of childElements(copy)) {
@@ -217,6 +219,8 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
     }
     if (!unchanged && cursor.compare(scoreEnd) < 0) fill(scoreEnd, ordered.at(-1)!.measures.at(-1)!);
   }
+  if (channelResets.size) bindWrittenChannels(parts[0]!.element.ownerDocument!.documentElement!,
+    new Map([...lanes].map(([id,lane]) => [id,lane[0]!.channelSource])),channelResets);
   for (const [occurrence, copies] of spacers) {
     const retained = parts.filter(part => part.occurrence === occurrence).flatMap(part => nativeMeasures.get(part)!);
     bindInheritedSetup(copies, retained, parts[0]!.element.ownerDocument!.documentElement!);

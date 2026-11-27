@@ -44,7 +44,7 @@ test('old full TAB project reopens, current joins restore sparse strings and cap
   assert.deepEqual(states[0], states[2]);
   assert.deepEqual(states[1], states[3]);
   assert.deepEqual([states[2]?.[0], states[2]?.[5]], [64, undefined]);
-  assert.deepEqual(envelope(xml).data.projectionVersion, 1);
+  assert.deepEqual(envelope(xml).data.projectionVersion, 2);
   const reopened = importPortableScore(importScoreFile(compressMusicXml(Buffer.from(xml)), 'guitar.mxl'));
   assert.deepEqual(reopened, owner);
   const editor = await createScoreOwnerEditor(reopened), heads = [...indexScoreView(editor.documentView(), true).notes.values()];
@@ -59,7 +59,7 @@ test('old full TAB project reopens, current joins restore sparse strings and cap
     assert.equal(leaf.version, 1);
     assert.deepEqual(tuningOf(scoreOwnerView(leaf).xml), tuningOf(serializeMusicXml(document)));
   }
-  for (const unknown of [0, 2, null, '1']) {
+  for (const unknown of [0, 3, null, '1']) {
     const { doc, field, data } = envelope(xml);
     field.textContent = JSON.stringify({ ...data, projectionVersion: unknown });
     assert.equal(open(serializeMusicXml(doc)).version, 1);
@@ -170,7 +170,7 @@ test('a staff-specific reset preserves the other staff and named part export use
   const full = exportScoreOwnerXml(owner), part = exportScoreOwnerXml(owner, 'guitar-part');
   assert.deepEqual(details(full).filter(resetsStaffTuning).map(node => Number(node.getAttribute('number') ?? 1)), [1]);
   const index = indexScoreView({xml:part}, true), entered = index.measures[2]!.contexts.at(-1)!;
-  assert.deepEqual([entered.tunings.get(1)?.effective[0], entered.tunings.get(2)?.effective[0]], [64,68]);
+  assert.deepEqual([entered.staffSetups.get(1)?.effective[0], entered.staffSetups.get(2)?.effective[0]], [64,68]);
   assert.deepEqual(tuningOf(full), tuningOf(part));
   const restored = open(full); assert.ok(restored.version === 3);
   assert.deepEqual(restored.layouts, owner.layouts);

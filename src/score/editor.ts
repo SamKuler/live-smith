@@ -86,7 +86,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       anchors={};
       const index=indexMusicXml(parseMusicXml(owner.xml)), clock=measureTimeline(index);
       try {
-        for (const [id,at] of sectionNoteBeats(index,clock,writtenPlaybackClock(index,clock))) {
+        for (const [id,at] of sectionNoteBeats(writtenPlaybackClock(index,clock))) {
           if (!at.equals(writtenNoteBeat(clock,index.notes.get(id)!))) anchors[id]=at.toFraction();
         }
       } catch (reason) { if (!(reason instanceof ScoreError)) throw reason; }

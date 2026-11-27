@@ -15,6 +15,15 @@ export function midiTempoPeriod(bpm:number):number | undefined {
   const period=Math.round(60000000 / bpm);
   return Number.isSafeInteger(period) && period>=1 && period<=0xffffff ? period : undefined;
 }
+export function performanceTempoBpm(period: number): number {
+  const exact=60000000/period;
+  for(let digits=0;digits<7;digits++) {
+    const candidate=Number(exact.toFixed(digits));
+    if(midiTempoPeriod(candidate)===period)return candidate;
+  }
+  return exact;
+}
+
 export interface GlobalControl { part: string; measure: number; at: Fraction; anchor: Fraction; key: 'tempo' | 'meter'; event: MidiEvent; pass?: number[]; element: Element; owner: Element }
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
 export function playbackPasses(value: string | null): number[] | undefined {
@@ -50,7 +59,12 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
   } else if (direction) for (const type of childElements(direction, 'direction-type')) for (const metronome of childElements(type, 'metronome')) {
     const unit = childText(metronome, 'beat-unit'), perMinute = childText(metronome, 'per-minute');
     if (!unit || !perMinute) fail('MIDI export requires a numeric metronome beat and rate.');
-    const bpm = new Fraction(perMinute!).mul(durationBeats({ value: unit as NoteValue, dots: childElements(metronome, 'beat-unit-dot').length })).valueOf();
+    let bpm: number;
+    try {
+      bpm = new Fraction(perMinute!).mul(durationBeats({ value: unit as NoteValue, dots: childElements(metronome,'beat-unit-dot').length })).valueOf();
+    } catch {
+      return fail('MIDI export requires a numeric metronome beat and rate.');
+    }
     const microsecondsPerBeat = midiTempoPeriod(bpm) ?? fail('MIDI export cannot represent this metronome tempo.');
     add(metronome, at, 'tempo', { type: 'setTempo', deltaTime: 0, microsecondsPerBeat });
   }

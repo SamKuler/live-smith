@@ -7,12 +7,13 @@ import { ScoreError } from './types.js';
 import { comparePlaybackEvents, type PlaybackTrack } from './source-playback.js';
 
 /** Reserve explicit channels before assigning the remaining MusicXML instrument declarations. */
-export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true, visible?: ReadonlySet<string>) {
+export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true, visible?: ReadonlySet<string>, changes?: ReadonlyMap<string,Element[]>) {
   const parts = childElements(list, 'score-part').filter(part => !visible || visible.has(part.getAttribute('id')!)), occupied = new Set<string>();
   const bodies=new Map(childElements(list.parentNode as Element,'part').map(part=>[part.getAttribute('id'),part]));
   for (const part of parts) {
     const body=bodies.get(part.getAttribute('id'));
-    const definitions=[...childElements(part,'midi-instrument'),...Array.from(body?.getElementsByTagNameNS(body.namespaceURI,'midi-instrument')??[])];
+    const patches = changes ? changes.get(part.getAttribute('id')!) ?? [] : Array.from(body?.getElementsByTagNameNS(body.namespaceURI,'midi-instrument')??[]);
+    const definitions=[...childElements(part,'midi-instrument'),...patches];
     for (const definition of definitions) {
       const channel = childText(definition, 'midi-channel');
       if (channel !== undefined) occupied.add(`${instrumentPort(part)}:${Number(channel) - 1}`);

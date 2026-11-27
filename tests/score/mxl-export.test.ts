@@ -99,7 +99,7 @@ for (const [kind, version, tag, legacy, exact] of [
     assert.equal(parseMusicXml(changed.xml).getElementsByTagName(tag)[0]!.textContent, otherGenerationAlter);
   }
   const field = sourceField(current), envelope = decode(current);
-  for (const projectionVersion of [2, '1', null]) {
+  for (const projectionVersion of [3, '1', null]) {
     field.textContent = JSON.stringify({...envelope, projectionVersion});
     const retained = open(serializeMusicXml(field.ownerDocument!));
     assert.equal(retained.version, 1);

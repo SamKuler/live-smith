@@ -12,6 +12,7 @@ import { boundPartChannels, instrument, partInstruments } from './playback-instr
 import { declaredInstrumentChannels } from './playback-routing.js';
 import { sourceTimelineSteps } from './midi-export-state.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
+import { alternateControlStaff } from './playback-control-specs.js';
 import { performancePosition } from './annotation-time.js';
 import { playbackPasses } from './global-controls.js';
 import {
@@ -48,11 +49,13 @@ export function validateRestoredSoundTies(document: Document, restored: readonly
 function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readonly WrittenTiePair[], groups: readonly ScorePerformanceGroup[], locate = false) {
   const edges = new Map<IndexedScoreNote, WrittenTiePair[]>();
   for (const pair of pairs) for (const note of pair) {
+    if (note.alternate) continue;
     const related = edges.get(note) ?? [];
     related.push(pair);
     edges.set(note, related);
   }
   const endpoints = [...edges.keys()];
+  if (!endpoints.length) return;
   const part = endpoints[0]!.view.partId;
   const document = endpoints[0]!.element.ownerDocument!;
   const list = child(document.documentElement!, 'part-list')!;
@@ -74,6 +77,7 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
           measure,
           performancePosition(sound, measure.start.add(entry.before), entry.divisions, direction)
         );
+        if (alternateControlStaff(clock, measure, at, direction)) continue;
         const common = {
           element,
           part,
@@ -99,8 +103,9 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
   const path = playbackItinerary(clock),
     runs = playbackRuns(path),
     fine = playbackFine(index, clock, path, runs.at(-1));
-  const hasGrace = index.view.notes.some((note) => note.grace && !note.cue);
-  const occurrences = playbackNoteOccurrences(index, clock, path, hasGrace ? undefined : endpoints);
+  const eligible = [...index.notes.values()].filter(note => !note.alternate);
+  const hasGrace = eligible.some(note => note.view.grace && !note.view.cue);
+  const occurrences = playbackNoteOccurrences(index, clock, path, hasGrace ? eligible : endpoints);
   const endpointIds = new Set(endpoints.map((n) => n.view.id));
   const visits = new Map<number, Map<string, (typeof occurrences)[number]>>();
   for (const occurrence of occurrences) {
@@ -125,7 +130,7 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
     const run = runs[runIndex]!,
       final = playbackHasTail(path, run);
     const visitPairs = new Set([...notes.values()].flatMap(occurrence => edges.get(occurrence.source)!));
-    const visitEndpoints = [...new Set([...visitPairs].flat())];
+    const visitEndpoints = [...new Set([...visitPairs].flat())].filter(note => !note.alternate);
     const steps = sourceTimelineSteps(
       changes,
       visitEndpoints,
@@ -161,6 +166,12 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
     for (const [start, stop] of visitPairs) {
       const first = active(start, 'start'), last = active(stop, 'stop');
       if (!first && !last) continue;
+      if (start.alternate || stop.alternate) {
+        const {partId, measureIndex, staff, id} = (start.alternate ? start : stop).view;
+        throw new ScoreError('invalid-edit', uiMessage('Part {part}, measure {measure}, staff {staff}, note {note}: {reason}', {
+          part:partId, measure:measureIndex + 1, staff, note:id, reason:uiMessage('Both ends of a sounding tie must meet in the same playback visit.'),
+        }));
+      }
       if (!first || !last || !first.at.equals(last.at))
         fail(start, 'Both ends of a sounding tie must meet in the same playback visit.');
       if (first.port !== last.port || first.channel !== last.channel || first.pitch !== last.pitch)

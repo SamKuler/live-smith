@@ -240,4 +240,4 @@ export class PitchViewError extends ScoreError {
 }
 
 /** Generation of the visible MusicXML body checked against an embedded notation, performance or project source. */
-export type ScoreProjectionVersion = 0 | 1;
+export type ScoreProjectionVersion = 0 | 1 | 2;

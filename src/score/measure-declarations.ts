@@ -3,7 +3,7 @@ import { isStaffTuningReset, resetsStaffTuning, writeStaffTuningReset } from './
 import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
-import { staffTuningAfter, type StaffTuning, type IndexedScoreMeasure } from './index.js';
+import { staffSetupAfter, type StaffSetup, type IndexedScoreMeasure } from './index.js';
 import { appendElement, child, childElements, childText, clearXmlIdentity, orderedChild, XML_NAMESPACE, xmlAddressOwners, xmlReferenceTokens } from './xml.js';
 
 const attributesOrder = ['footnote','level','divisions','key','time','staves','part-symbol','instruments','clef','staff-details','transpose','for-part','directive','measure-style'];
@@ -37,7 +37,7 @@ export function primaryTime(attributes:Element):Element|undefined {
 }
 
 /** Effective native declarations, evaluated in musical time across voices. */
-export function measureDeclarations(measures: readonly IndexedScoreMeasure[], boundary: number, initial = false, version: ScoreProjectionVersion = 1) {
+export function measureDeclarations(measures: readonly IndexedScoreMeasure[], boundary: number, initial = false, version: ScoreProjectionVersion = 2) {
   const values = new Map<string, Element>();
   let staves = 1;
   for (const measure of measures) {
@@ -183,26 +183,26 @@ export function writtenStaffDetails(measure: IndexedScoreMeasure, initial = fals
     .flatMap(({ attrs }) => childElements(attrs, 'staff-details'));
 }
 
-export function applyStaffSetup(state: Map<number, StaffTuning>, details: readonly Element[]): void {
+export function applyStaffSetup(state: Map<number, StaffSetup>, details: readonly Element[]): void {
   for (const declaration of details) {
     const staff = Number(declaration.getAttribute('number') ?? 1);
-    state.set(staff, staffTuningAfter(declaration, state.get(staff)));
+    state.set(staff, staffSetupAfter(declaration, state.get(staff)));
   }
 }
 
 /** Replay the independent segment's opening over the preceding segment and restore any omitted defaults. */
-export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, StaffTuning>, opening: readonly Element[]): void {
-  const target = new Map<number, StaffTuning>();
+export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, StaffSetup>, opening: readonly Element[], version: ScoreProjectionVersion): void {
+  const target = new Map<number, StaffSetup>();
   applyStaffSetup(target, opening);
   for (const [staff, prior] of previous) {
     const patches = opening.filter(details => Number(details.getAttribute('number') ?? 1) === staff);
     const desired = target.get(staff);
     const lines = desired?.raw.length ?? 5;
-    const matches = (state: StaffTuning): boolean => {
+    const matches = (state: StaffSetup): boolean => {
       for (const patch of patches) {
         if (!child(patch, 'staff-lines') && childElements(patch, 'staff-tuning').some(tuning =>
           Number(tuning.getAttribute('line') ?? 1) > state.raw.length)) return false;
-        state = staffTuningAfter(patch, state);
+        state = staffSetupAfter(patch, state);
       }
       return state.raw.length === lines && state.raw.every((value, i) => value === desired?.raw[i]);
     };
@@ -210,17 +210,19 @@ export function restoreStaffEntry(setup: Element, previous: ReadonlyMap<number, 
     if (!matches(prior)) {
       // A tuning written before an explicit resize depends on the entry width, even if the final widths agree.
       const empty = Array.from<undefined>({ length: prior.raw.length });
-      defaultLines = prior.raw.length !== 5 && !matches({raw: empty, effective: empty, capo: prior.capo});
+      defaultLines = prior.raw.length !== 5 && !matches({...prior, raw: empty, effective: empty});
       reset = !defaultLines;
     }
     const clearCapo = prior.capo !== 0 && patches.every(patch => !child(patch, 'capo'));
-    if (!defaultLines && !reset && !clearCapo) continue;
+    const clearRole = version >= 2 && prior.alternate && patches.every(patch => !child(patch, 'staff-type'));
+    if (!defaultLines && !reset && !clearCapo && !clearRole) continue;
     let details = childElements(setup, 'staff-details').find(value => Number(value.getAttribute('number') ?? 1) === staff);
     if (!details) {
       details = appendElement(setup, 'staff-details');
       if (staff !== 1) details.setAttribute('number', String(staff));
       placeDeclaration(setup, details);
     }
+    if (clearRole) orderedChild(details, 'staff-type', detailOrder).textContent = 'regular';
     if (defaultLines) orderedChild(details, 'staff-lines', detailOrder).textContent = '5';
     if (reset) writeStaffTuningReset(details);
     if (clearCapo) orderedChild(details, 'capo', detailOrder).textContent = '0';

@@ -89,21 +89,21 @@ export function numberGeneratedTies(notes: ReadonlyMap<string, IndexedScoreNote>
 }
 
 /** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
-export function indexScoreTies(notes: Iterable<IndexedScoreNote>): ScoreTieIndex {
+export function indexScoreTies(notes: Iterable<IndexedScoreNote>, distinguishAlternate = true): ScoreTieIndex {
   const entries = [...notes];
   const connections = indexTieConnections(entries, (note, type) => {
     const number = tieNumber(note, type); if (number === undefined || note.view.kind === 'rest') return undefined;
     return JSON.stringify([...writtenBoundary(note, type), number]);
-  });
+  }, distinguishAlternate);
   const groups = new Map(connections.groups);
   for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);
   return { groups, ambiguous: connections.ambiguous };
 }
 
 /** Renditions keep recorded unisons independent, even when their written tie endpoints share a number. */
-export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings']): Map<string, string> {
+export function scoreSustainKeys(notes: ReadonlyMap<string, IndexedScoreNote>, bindings: ScoreDocumentV2['bindings'], distinguishAlternate = true): Map<string, string> {
   const bound = new Map(bindings.map(({ noteId, source }) => [noteId, JSON.stringify(['binding', source.groupId, source.sourceId])]));
-  const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)));
+  const written = indexScoreTies([...notes.values()].filter(note => !bound.has(note.view.id)), distinguishAlternate);
   for (const [id, group] of written.groups) bound.set(id, JSON.stringify(['note', group[0]!.view.id]));
   return bound;
 }
@@ -140,7 +140,7 @@ export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (no
   return { groups: connections.groups, uncertain };
 }
 
-function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined) {
+function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
   const entries = [...notes], boundaries = new Map<string, { starts: IndexedScoreNote[]; stops: IndexedScoreNote[] }>();
   const adjacent = new Map(entries.map(note => [note, new Set<IndexedScoreNote>()]));
   const ambiguous = new Set<string>(), incomplete = new Set<string>();
@@ -152,7 +152,18 @@ function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (no
       boundary[type === 'start' ? 'starts' : 'stops'].push(note); boundaries.set(key, boundary);
     }
   }
-  for (const { starts, stops } of boundaries.values()) {
+  // Match complete printed copies separately at a shared boundary. A unique tie can cross staves.
+  function separateCopies(boundary: {starts: IndexedScoreNote[]; stops: IndexedScoreNote[]}) {
+    if (distinguishAlternate && boundary.starts.length > 1 && boundary.stops.length > 1) {
+      const copies = [false, true].map(alternate => ({
+        starts:boundary.starts.filter(note => note.alternate === alternate),
+        stops:boundary.stops.filter(note => note.alternate === alternate),
+      }));
+      if (copies.every(copy => copy.starts.length && copy.stops.length)) return copies;
+    }
+    return [boundary];
+  }
+  for (const boundary of boundaries.values()) for (const { starts, stops } of separateCopies(boundary)) {
     if (!starts.length || !stops.length) { for (const note of [...starts, ...stops]) incomplete.add(note.view.id); continue; }
     const members = [...starts, ...stops], first = members[0]!;
     for (const note of members) {

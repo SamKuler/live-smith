@@ -1,21 +1,23 @@
 import { performancePosition } from './annotation-time.js';
-import { prepareWrittenWindowControls, repeatWrittenControls, type WrittenControlsTail } from './project-written-controls.js';
+import { restoreWindowControlRoles, prepareWrittenWindowControls, repeatWrittenControls, writtenControls, hasLocalSound, placeDisplacedSound, type WrittenControlsTail, type WrittenControl, type ControlPosition } from './project-written-controls.js';
+import { writeRoutedPedalBoundaries } from './project-written-pedals.js';
 import { playbackFine } from './playback-fine.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
+import type { WrittenPedalEdges } from './midi-export-mixed.js';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { playbackPasses } from './global-controls.js';
-import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote, type StaffTuning } from './index.js';
+import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote, type StaffSetup } from './index.js';
 import { applyStaffSetup, bindInheritedSetup, declarationCopy, localProjectAddress, measureDeclarations, projectXmlReferences, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
 import { fingeringFields } from './project-tab.js';
 import { alignScoreBoundaries } from './measure-structure.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { makeTimeClock, makeTimeInsertions, prepareGraceTiming } from './midi-export-grace.js';
 import { performanceNotes } from './midi-performance.js';
-import { playbackContext, playbackNoteOccurrences, playbackRuns } from './playback-clock.js';
-import { playbackContains, playbackItinerary } from './playback-itinerary.js';
+import { occurrenceEdges, playbackContext, playbackHasTail, playbackNoteOccurrences, playbackRuns, type PlaybackRun } from './playback-clock.js';
+import { comparePlaybackPoints, playbackContains, playbackItinerary } from './playback-itinerary.js';
 import { decimalText } from './rhythm-time.js';
-import { measureDivisions, movement, normalizeMeasureDivisions, setInitialDivisions } from './rhythm-xml.js';
+import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild, continuation } from './score-xml-structure.js';
 import { structuralTies } from './note-ties.js';
 import { scoreSustainKeys, tieNumber } from './ties.js';
@@ -31,13 +33,16 @@ export interface WrittenWindowMeasure {
 interface WindowNote { localId: string; cropOffset: Fraction; traversal: number; phase: number }
 interface TimedSliceNote { note: IndexedScoreNote; start: Fraction; end: Fraction }
 interface WindowSlice {
+  run:PlaybackRun;
+  naturalEnd:boolean;
+  controlEnd: Fraction;
   start: Fraction;
   end: Fraction;
   traversal: number;
   residuals: TimedSliceNote[];
   active(note: IndexedScoreNote): boolean;
   applies(note: IndexedScoreNote, passes: string | null): boolean;
-  appliesControl(measure: IndexedScoreMeasure, at:Fraction, element:Element, passes: string|null): boolean;
+  controlPosition(control: ReturnType<typeof writtenControls>[number]): { playable:boolean; position:ControlPosition };
   makeTime(note: IndexedScoreNote): Fraction | undefined;
 }
 type WrittenIndex = ReturnType<typeof indexMusicXml>;
@@ -69,11 +74,12 @@ function actualBindings(score: ScoreDocumentV2) {
   }));
 }
 
-export function writtenPlaybackClock(index: WrittenIndex, clock: Clock) {
+export function writtenPlaybackClock(index: WrittenIndex, clock: Clock, version: ScoreProjectionVersion = 2) {
   const itinerary = playbackItinerary(clock), runs = playbackRuns(itinerary), fine = playbackFine(index,clock,itinerary,runs.at(-1));
   const hasGrace = index.view.notes.some(note => note.grace);
   const played = hasGrace ? playbackNoteOccurrences(index, clock, itinerary) : [];
-  const insertions = makeTimeInsertions(played), mapTime = makeTimeClock(insertions);
+  const eligible = (notes: typeof played) => version >= 2 ? notes.filter(note => !note.source.alternate) : notes;
+  const insertions = makeTimeInsertions(eligible(played)), mapTime = makeTimeClock(insertions);
   function inverse(time: Fraction) {
     let shift = new Fraction(0);
     for (const insertion of insertions) {
@@ -83,6 +89,10 @@ export function writtenPlaybackClock(index: WrittenIndex, clock: Clock) {
       shift = shift.add(insertion.duration);
     }
     return time.sub(shift);
+  }
+  function writtenControlBeat(time: Fraction) {
+    const written = inverse(time);
+    return mapTime(written,true).equals(time) ? written : undefined;
   }
   function writtenBeat(time: Fraction) {
     const beat = inverse(time), shift = fine?.shift;
@@ -105,15 +115,19 @@ export function writtenPlaybackClock(index: WrittenIndex, clock: Clock) {
     const at=mapTime(i.at,true);
     return time.compare(at)>0 && time.compare(at.add(i.duration))<0;
   });
-  return { itinerary,runs,fine,hasGrace,played,insertions,mapTime,writtenBeat,performedBeat,insideGrace,end,unfolds };
+  function writtenOccurrences() {
+    const notes = hasGrace ? played.map(note => ({...note})) : playbackNoteOccurrences(index, clock, itinerary);
+    return { notes, made:prepareGraceTiming(eligible(notes)).made };
+  }
+  return { itinerary,runs,fine,hasGrace,writtenOccurrences,insertions,mapTime,writtenBeat,writtenControlBeat,performedBeat,insideGrace,end,unfolds };
 }
-function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock, left: Fraction, right: Fraction) {
-  const { itinerary,runs,fine,hasGrace,played,insertions,mapTime,writtenBeat } = writtenPlaybackClock(index,clock);
+function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock, left: Fraction, right: Fraction, version: ScoreProjectionVersion, naturalTail?:Fraction) {
+  const { itinerary,runs,fine,hasGrace,writtenOccurrences,insertions,mapTime,writtenBeat } = writtenPlaybackClock(index,clock,version);
   const grace = new Map<string, { start: Fraction; end: Fraction; insertion?: Fraction }>();
   const insertionsAt = new Map(insertions.map(item=>[item.at.toFraction(),item.duration]));
   if (hasGrace) {
-    const { made } = prepareGraceTiming(played);
-    for (const note of played) if (note.source.view.grace) {
+    const { notes, made } = writtenOccurrences();
+    for (const note of notes) if (note.source.view.grace) {
       const insert = made.get(note);
       const shift = insert ? mapTime(insert, true).sub(insert) : undefined;
       grace.set(JSON.stringify([note.runIndex, note.source.view.id]), {
@@ -141,9 +155,24 @@ function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock,
       const { measure, at } = notePosition(note, clock), point = itinerary.point(measure, at, note.element);
       return itinerary.applies(playbackPasses(passes), point, playbackContext(run,point));
     }
-    function appliesControl(measure:IndexedScoreMeasure, at:Fraction, element:Element, passes:string|null) {
+    const naturalEnd = playbackHasTail(itinerary,run);
+    const controlEnd = naturalTail && naturalEnd ? b.add(naturalTail) : b;
+    function controlPosition(control:ReturnType<typeof writtenControls>[number]) {
+      const {at,pass} = control;
+      const measure = version < 2 ? control.measure : clock.measureMap.get(measureKey(control.measure.partId,control.measure.measureIndex))!;
+      const element = version < 2 ? control.element : measure.entries[control.entryIndex]!.node as Element;
       const point=itinerary.point(measure,at,element);
-      return itinerary.applies(playbackPasses(passes),point,playbackContext(run,point));
+      const playable = itinerary.applies(playbackPasses(pass),point,playbackContext(run,point));
+      let position:ControlPosition;
+      if (version < 2) position = at.compare(a)<0 ? 'before' : at.compare(controlEnd)<0 ? 'inside' : 'after';
+      else {
+        const actual = mapTime(run.cursor.add(at.sub(run.start)),true);
+        if (comparePlaybackPoints(point,run.from)<0 || actual.compare(left)<0) position = 'before';
+        else if (actual.equals(right)) position = naturalTail && naturalEnd ? 'inside' : 'edge';
+        else if (actual.compare(right)>0 || !naturalEnd && !playbackContains(run,point)) position = 'after';
+        else position = 'inside';
+      }
+      return { playable,position };
     }
     function makeTime(note:IndexedScoreNote) {
       const insertion=grace.get(JSON.stringify([traversal,note.view.id]))?.insertion;
@@ -157,7 +186,7 @@ function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock,
       if (note.view.grace) {
         const span = grace.get(JSON.stringify([traversal,note.view.id]));
         return !!span && span.start.compare(right) < 0 &&
-          (note.view.cue ? span.start.compare(left) >= 0 : span.end.compare(left) > 0);
+          ((note.view.cue || version >= 2 && note.alternate) ? span.start.compare(left) >= 0 : span.end.compare(left) > 0);
       }
       const bound = bindings.get(note.view.id);
       const fineEnd = traversal===runs.length-1 ? fine?.ends.get(note.view.id) : undefined;
@@ -188,7 +217,7 @@ function windowSlices(score: ScoreDocumentV2, index: WrittenIndex, clock: Clock,
         const nearest = [...current].sort((x,y)=>x.start.sub(from).abs().compare(y.start.sub(from).abs()))[0]!;
         residuals.push({ note:nearest.note,start:from,end:to });
       }
-      slices.push({ start:a,end:b,traversal,residuals,active,applies,appliesControl,makeTime });
+      slices.push({ start:a,end:b,run,naturalEnd,controlEnd,traversal,residuals,active,applies,controlPosition,makeTime });
     }
   }
   return { slices, end:mapTime(fine?.terminal ?? itinerary.terminal.cursor,true) };
@@ -236,21 +265,34 @@ function detachNavigation(measure: Element) {
   for (const sound of Array.from(measure.getElementsByTagName('sound'))) for (const name of ['forward-repeat','segno','coda','dacapo','dalsegno','tocoda','fine']) sound.removeAttribute(name);
 }
 
-function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>, historicAttributes:boolean, version: ScoreProjectionVersion) {
+/** A split note carries an attack on its first performed fragment and a release on its last. */
+function writtenOccurrenceEdges(note:IndexedScoreNote, original:IndexedScoreNote, at:Fraction, originalAt:Fraction, slice:WindowSlice) {
+  const updates: {element:Element; field:'attack'|'release'; value:Fraction}[] = [];
+  const {run,traversal,naturalEnd} = slice;
+  const edges = occurrenceEdges(original,originalAt,run,traversal,naturalEnd);
+  const originalEnd = originalAt.add(original.view.duration);
+  const first = originalAt.compare(run.start)<0 ? run.start : originalAt;
+  const last = originalEnd.compare(run.end)>0 ? run.end : originalEnd;
+  for (const field of ['attack','release'] as const) {
+    if (!original.element.hasAttribute(field)) continue;
+    const owns = field==='attack' ? at.equals(first) : at.add(note.view.duration).equals(last);
+    if (!owns) continue;
+    const current = new Fraction(note.element.getAttribute(field) ?? 0).div(note.divisions);
+    if (!edges[field].equals(current)) updates.push({element:note.element,field,value:edges[field]});
+  }
+  return updates;
+}
+
+function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>, historicAttributes:boolean, version: ScoreProjectionVersion,
+  performedPedals:boolean) {
   const doc = parseMusicXml(xml,true), index = indexMusicXml(doc), clock = measureTimeline(index);
-  const owners = new Map<string,string>();
+  const owners = new Map<string,string>(), metronomes = new Set<string>();
   const controls = new Map<string, Parameters<typeof prepareWrittenWindowControls>[0]>();
-  for (const measure of index.measures) for (const entry of measure.entries) {
-    if (entry.node.nodeType!==1) continue;
-    const element=entry.node as Element, direction=element.localName==='direction' ? element : undefined;
-    const sound=direction ? child(direction,'sound') : element.localName==='sound' ? element : undefined;
-    if (!direction && !sound) continue;
-    const base=clock.start(measure).add(entry.before);
-    const at=performancePosition(sound??element,base,entry.divisions,direction);
-    const playable=slice.appliesControl(measure,at,element,sound?.getAttribute('time-only')??null);
+  for (const control of writtenControls(index.measures, clock, version)) {
+    const { measure } = control;
     const route = controls.get(measure.partId) ?? [];
-    route.push({ ...(direction ? {direction} : {}), ...(sound ? {sound} : {}), at, playable });
-    controls.set(measure.partId,route);
+    route.push({ ...control, ...slice.controlPosition(control) });
+    controls.set(measure.partId, route);
   }
   const existingIds = new Set(Array.from(doc.documentElement!.getElementsByTagName('*')).flatMap(node=>node.hasAttribute('id') ? [node.getAttribute('id')!] : []));
   let serial = 0;
@@ -265,6 +307,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
   }
   const nativeMeasures = new Map(index.measures.map(measure=>[measure.element,measure]));
   const aligned = indexMusicXml(doc), layout = measureTimeline(aligned), visible = new Map<Element,WrittenWindowMeasure>();
+  const alignedMeasures = new Map(aligned.measures.map(measure=>[measure.element,measure]));
   const routes = new Map<string,WindowNote>();
   const notes = new Map<string,IndexedScoreNote[]>();
   for (const note of aligned.notes.values()) {
@@ -272,16 +315,18 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
     list.push(note); notes.set(key,list);
   }
   const selected = new Map<string,Element[]>(), endings = new Map<string,WrittenControlsTail>();
+  const retainedControls = new Map<string, WrittenControl[]>();
   const inheritedCopies: Element[] = [];
-  const staffBounds = new Map<string, { opening: Element[]; tail: Map<number, StaffTuning> }>();
+  const staffBounds = new Map<string, { opening: Element[]; tail: Map<number, StaffSetup> }>();
   for (const part of aligned.view.parts) {
     const measures = aligned.measures.filter(measure => measure.partId === part.id);
     const kept: Element[] = [], real = new Map<string, { note: IndexedScoreNote; at: Fraction }[]>();
-    const declared = controls.get(part.id) ?? [], plan = prepareWrittenWindowControls(declared,slice.start,slice.end);
+    const declared = controls.get(part.id) ?? [], plan = prepareWrittenWindowControls(declared,slice.start,slice.controlEnd,version,performedPedals);
     const inactive = new Set(declared.filter(item=>!item.playable).map(item=>item.sound).filter((sound):sound is Element=>!!sound));
+    const history: WrittenControl[] = [];
     let tail: WrittenControlsTail | undefined;
     selected.set(part.id, kept);
-    for (const measure of measures) {
+    const bars = measures.flatMap(measure => {
       const start = layout.start(measure), zero = measure.span.equals(0);
       const ownNotes = notes.get(measureKey(part.id,measure.measureIndex)) ?? [];
       const left = start.compare(slice.start) >= 0, right = start.compare(slice.end);
@@ -289,15 +334,50 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         const prior = source.notes.get(owners.get(note.view.id) ?? note.view.id);
         return !!prior && note.view.grace && slice.active(prior) && new Fraction(note.view.at).equals(measure.start);
       });
-      if (!left || right > 0 || right === 0 && !graceOnly) continue;
+      return left && (right < 0 || graceOnly) ? [{measure,start,zero,ownNotes,right,graceOnly}] : [];
+    });
+    const retained = new Set(bars.map(bar=>bar.measure.element));
+    const retainedControlsInBars = new Set(bars.filter(bar=>!bar.graceOnly || bar.zero).map(bar=>bar.measure.element));
+    const displaced = new Map<IndexedScoreMeasure,{control:typeof declared[number]; offset:Fraction; fromEarlier:boolean}[]>();
+    if (version >= 2 && bars.length) for (const control of declared) {
+      if (!control.playable || control.alternate || control.position !== 'inside' || !hasLocalSound(control)) continue;
+      const owner = control.direction ?? control.sound!;
+      if (retainedControlsInBars.has(owner.parentNode as Element)) continue;
+      const fromEarlier = alignedMeasures.get(owner.parentNode as Element)!.measureIndex < bars[0]!.measure.measureIndex;
+      const target = layout.locate(part.id,control.at,fromEarlier ? 'end' : 'start',control.phase);
+      const measure = target.kind === 'measure' && retained.has(target.measure.element) ? target.measure :
+        (fromEarlier ? bars[0]! : bars.at(-1)!).measure;
+      const points = displaced.get(measure) ?? [];
+      points.push({control,offset:control.at.sub(layout.start(measure)),fromEarlier});
+      displaced.set(measure,points);
+    }
+    for (const {measure,start,zero,ownNotes,right,graceOnly} of bars) {
       const opening = !kept.length, removed = new Set<string>();
       const made = new Map(ownNotes.flatMap(note=> {
         const prior=source.notes.get(owners.get(note.view.id)??note.view.id);
         const make=prior?.view.grace && slice.active(prior) ? slice.makeTime(prior) : undefined;
         return make ? [[note.element,make] as const] : [];
       }));
-      const uniform = made.size || graceOnly ? measureDivisions(measure,[...made.values()]) : undefined;
-      if (uniform) normalizeMeasureDivisions(measure,uniform);
+      const edges = version < 2 ? [] : ownNotes.flatMap(note => {
+        const prior = source.notes.get(owners.get(note.view.id) ?? note.view.id);
+        if (!prior || prior.alternate || prior.view.cue || prior.view.kind==='rest' ||
+          !prior.element.hasAttribute('attack') && !prior.element.hasAttribute('release') || !slice.active(prior)) return [];
+        return writtenOccurrenceEdges(note,prior,layout.at(measure,new Fraction(note.view.at)),notePosition(prior,sourceClock).at,slice);
+      });
+      const moved = displaced.get(measure) ?? [];
+      const offsets = [...edges.flatMap(edge=>edge.value.equals(0) ? [] : [edge.value]), ...moved.map(point=>point.offset)];
+      const uniform = made.size || graceOnly || offsets.length ? measureDivisions(measure,[...made.values(),...offsets]) : undefined;
+      if (uniform) {
+        if (offsets.length) {
+          const next = layout.measureMap.get(measureKey(part.id,measure.measureIndex+1));
+          if (next) restoreInheritedDivisions(next);
+        }
+        normalizeMeasureDivisions(measure,uniform);
+      }
+      for (const {element,field,value} of edges) {
+        if (value.equals(0)) element.removeAttribute(field);
+        else element.setAttribute(field,decimalText(value.mul(uniform!)));
+      }
       const residuals = slice.residuals.filter(note=>note.note.view.partId===part.id &&
         start.compare(note.start)>=0 && start.add(measure.span).compare(note.end)<=0 && measure.span.compare(0)>0);
       for (const note of ownNotes) {
@@ -375,8 +455,16 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         } else sound.removeAttribute('time-only');
       }
       detachNavigation(measure.element);
-      if (opening) plan.open(measure.element);
-      if (version === 1) {
+      if (moved.length) {
+        const first = childElements(measure.element).find(value=>!['attributes','print','bookmark','link'].includes(value.localName!) &&
+          !(value.localName==='barline' && value.getAttribute('location')==='left')) ?? null;
+        const barline = childElements(measure.element,'barline').find(bar=>(bar.getAttribute('location')??'right')==='right') ?? null;
+        const cursor = graceOnly ? new Fraction(0) : measure.entries.at(-1)?.after ?? new Fraction(0);
+        for (const {control,offset,fromEarlier} of moved)
+          placeDisplacedSound(control,measure.element,fromEarlier ? first : barline,(fromEarlier ? offset : offset.sub(cursor)).mul(uniform!));
+      }
+      history.push(...plan.enter(measure, start, opening, graceOnly ? new Fraction(0) : measure.span));
+      if (version >= 1) {
         if (opening) {
           inheritedCopies.push(...inherited.filter(node => measure.element.contains(node)));
           staffBounds.set(part.id, { opening: writtenStaffDetails(measure, true), tail: new Map() });
@@ -389,7 +477,13 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
         divisions:uniform ?? last?.divisions ?? measure.divisions };
     }
     if (tail) {
-      plan.close(kept.at(-1)!,tail.cursor,tail.end,tail.divisions);
+      const close = slice.controlEnd.equals(slice.end) ? plan.close(kept.at(-1)!,tail.cursor,tail.end,tail.divisions) : undefined;
+      if (version >= 2) {
+        for (const id of restoreWindowControlRoles(declared, retained, kept.at(-1)!, tail, staffBounds.get(part.id)!.tail, slice.controlEnd)) metronomes.add(id);
+        history.push(...declared.filter(control => control.playable && !control.alternate && control.position === 'inside'));
+        if (close) history.push(close);
+        retainedControls.set(part.id, history);
+      }
       endings.set(part.id,tail);
     }
     for (const members of real.values()) {
@@ -397,8 +491,8 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       stripTie(members[0]!.note.element,'stop');
       for (let i=1; i<members.length; i++) {
         const prior=members[i-1]!, next=members[i]!;
-        const starts = structuralTies(prior.note.element).some(mark => mark.getAttribute('type') === 'start');
-        const stops = structuralTies(next.note.element).some(mark => mark.getAttribute('type') === 'stop');
+        const starts = version >= 2 && prior.note.alternate ? tieNumber(prior.note, 'start') !== undefined : structuralTies(prior.note.element).some(mark => mark.getAttribute('type') === 'start');
+        const stops = version >= 2 && next.note.alternate ? tieNumber(next.note, 'stop') !== undefined : structuralTies(next.note.element).some(mark => mark.getAttribute('type') === 'stop');
         if (prior.at.add(prior.note.view.duration).equals(next.at) && starts && stops &&
           tieNumber(prior.note, 'start') === tieNumber(next.note, 'stop')) continue;
         stripTie(prior.note.element,'start'); stripTie(next.note.element,'stop');
@@ -417,16 +511,20 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
     inheritedAddresses = bindInheritedSetup(inheritedCopies, measures, doc.documentElement!, fields);
   }
   const address = localProjectAddress(measures, id => `ls-window.${slice.traversal}.${id}`);
-  return { selected, visible, routes, endings, staffBounds, address, inheritedAddresses };
+  return { selected, visible, routes, endings, retainedControls, staffBounds, address, inheritedAddresses, metronomes };
 }
 
-export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), historicAttributes=false, version: ScoreProjectionVersion = 1) {
+export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), historicAttributes=false, version: ScoreProjectionVersion = 2, naturalTail?:Fraction,
+  performedPedals?:()=>Map<string,WrittenPedalEdges> | undefined) {
   const result = parseMusicXml(xml,true), source = indexMusicXml(result), sourceClock = measureTimeline(source);
-  const path = silent ? { slices:[],end:start } : windowSlices(score,source,sourceClock,start,end);
+  const path = silent ? { slices:[],end:start } : windowSlices(score,source,sourceClock,start,end,version,naturalTail);
   const slices = path.slices;
+  const channelResets = new Set<Element>();
   const notes = new Map<string,WindowNote>(), positions = new Map<Element,WrittenWindowMeasure>();
-  const sustains = scoreSustainKeys(source.notes, score.bindings);
-  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains,historicAttributes,version) }));
+  const sustains = scoreSustainKeys(source.notes, score.bindings, version >= 2);
+  const local = performedPedals && slices.length ? writtenControls(source.measures,sourceClock).filter(c=>!c.alternate) : [];
+  const pedalEdges = local.some(c=>c.specs.pedals.length) ? performedPedals?.() : undefined;
+  const slicePlans = slices.map(slice => ({slice,...cutWrittenSlice(xml,source,sourceClock,slice,sustains,historicAttributes,version,!!pedalEdges)}));
   const leading = start.compare(0) < 0 ? (end.compare(0) <= 0 ? end.sub(start) : start.neg()) : new Fraction(0);
   const first = start.add(leading);
   const stop = path.end.compare(end) < 0 ? path.end : end;
@@ -436,7 +534,7 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
     const id = part.getAttribute('id')!;
     for (const measure of childElements(part,'measure')) part.removeChild(measure);
     if (leading.compare(0) > 0) appendSpace(part,leading);
-    let previous: { copies: Element[]; tail: WrittenControlsTail; tuning: ReadonlyMap<number, StaffTuning> | undefined } | undefined;
+    let previous: { controls: WrittenControl[]; copies: Element[]; tail: WrittenControlsTail; staffSetup: ReadonlyMap<number, StaffSetup> | undefined } | undefined;
     for (const plan of slicePlans) {
       const measures = plan.selected.get(id)!;
       if (!measures.length) {
@@ -445,7 +543,7 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
       }
       const unique = (value: string) => `ls-window.${plan.slice.traversal}.${value}`;
       const declarations = new Set(Array.from(result.getElementsByTagName('score-instrument')).map(node => node.getAttribute('id')));
-      if (version === 1) {
+      if (version >= 1) {
         const list = child(result.documentElement!, 'part-list')!;
         for (const node of Array.from(list.getElementsByTagName('*'))) {
           for (const id of [node.getAttribute('id'), node.getAttribute('xml:id')]) if (id) declarations.add(id);
@@ -457,14 +555,14 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
         const imported = result.importNode(measure,true), origin = plan.visible.get(measure);
         if (origin) positions.set(imported,origin);
         const entries = Array.from(imported.getElementsByTagName('*'));
-        if (version === 1) entries.unshift(imported);
+        if (version >= 1) entries.unshift(imported);
         for (const entry of entries) {
           const raw = entry.getAttribute('id');
           if (raw && !declarations.has(raw)) {
             const key = unique(raw); entry.setAttribute('id',key);
             const note = plan.routes.get(raw); if (note) notes.set(key,note);
           }
-          if (version === 1) projectXmlReferences(entry, address);
+          if (version >= 1) projectXmlReferences(entry, address);
           else {
             const href = entry.getAttribute('href');
             if (href?.startsWith('#') && !declarations.has(href.slice(1))) entry.setAttribute('href','#'+unique(href.slice(1)));
@@ -472,10 +570,12 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
         }
         part.appendChild(imported); copies.push(imported);
       }
-      if (previous) repeatWrittenControls(part,copies[0]!,previous.copies,previous.tail);
+      const controls = plan.retainedControls.get(id) ?? [];
+      if (previous) repeatWrittenControls(part,copies[0]!,previous.copies,previous.tail, version >= 2 ?
+        {previous:previous.controls, opening:controls, at:plan.slice.start, address:id => id, channelResets,performedPedals:!!pedalEdges} : undefined);
       const bounds = plan.staffBounds.get(id);
-      if (previous?.tuning && bounds) restoreStaffEntry(childElements(copies[0]!, 'attributes')[0]!, previous.tuning, bounds.opening);
-      previous = { copies, tail:plan.endings.get(id)!, tuning:bounds?.tail };
+      if (previous?.staffSetup && bounds) restoreStaffEntry(childElements(copies[0]!, 'attributes')[0]!, previous.staffSetup, bounds.opening, version);
+      previous = { controls, copies, tail:plan.endings.get(id)!, staffSetup:bounds?.tail };
     }
     if (slack.compare(0)>0 || !childElements(part,'measure').length) appendSpace(part,slack.compare(0)>0 ? slack : end.sub(start));
   }
@@ -483,8 +583,24 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
   for (const plan of slicePlans) for (const [local, copy] of plan.inheritedAddresses ?? []) {
     inheritedAddresses.set(JSON.stringify([plan.slice.traversal,local]),plan.address(copy));
   }
-  const index = indexMusicXml(result);
-  return { root:result.documentElement!, index, clock:measureTimeline(index), notes, positions, inheritedAddresses };
+  let missingPedals:ReturnType<typeof writeRoutedPedalBoundaries> = [];
+  if (pedalEdges?.size) {
+    const before=indexMusicXml(result), clock=measureTimeline(before);
+    missingPedals=writeRoutedPedalBoundaries(result.documentElement!,before,clock,score.groups,pedalEdges,channelResets,
+      writtenPlaybackClock(before,clock,version).writtenControlBeat);
+  }
+  const index = indexMusicXml(result), clock = measureTimeline(index);
+  const metronomes = new Map<string,boolean>();
+  if (slicePlans.some(plan => plan.metronomes.size)) {
+    const originalDirections = new Map(source.annotations.directions.map(dir => [dir.view.id,dir]));
+    for (const {slice, address, metronomes:ids} of slicePlans) for (const id of ids) {
+      const original = originalDirections.get(id)!;
+      const target = performancePosition(original.element, sourceClock.start(original.measure).add(original.before), original.divisions, original.element);
+      const useAnchor = target.compare(slice.start) < 0 || target.compare(slice.controlEnd) > 0;
+      metronomes.set(address(id),useAnchor);
+    }
+  }
+  return { root:result.documentElement!, index, clock, notes, positions, inheritedAddresses, channelResets, metronomes, missingPedals };
 }
 
 function appendSpace(part: Element, span: Fraction) {

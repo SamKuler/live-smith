@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import Fraction from 'fraction.js';
 import type { MidiEvent } from 'midi-file';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
-import { throwIfAborted, yieldToHost } from '../runtime/host.js';
+import { throwIfAborted } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { carriesChannelAssociation, eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { IndexedScoreNote } from './index.js';
@@ -24,6 +24,7 @@ export interface PlaybackEvent {
   intervalIndex: number;
   source: string;
   controlOwner?: string;
+  writtenPedal?: {part:string; instrument:string; traversal:number; origin:'written'|'jump'|'entry'|'exit'};
   /** Original FF20 association of a metadata or device event, before tracks are sliced and merged. */
   association?: { channel: number | null; track: string; tick: number };
 }
@@ -91,7 +92,7 @@ export function sourceNoteProjector(xml: SourcePlaybackContext) {
     const end = !final && sourceEnd.compare(run.end) > 0 ? run.end : sourceEnd;
     if (end.compare(start) <= 0) return;
     const binding = xml.bindings.get(playbackBindingKey(groupId,sourceId));
-    if (binding?.cue) return;
+    if (binding?.alternate || binding?.cue) return;
     const active = (binding?.notes ?? []).flatMap(note => {
       const point = sourcePosition(note);
       return xml.itinerary.applies(playbackPasses(note.element.getAttribute('time-only')),point,playbackContext(run,point))
@@ -108,7 +109,7 @@ export function sourceNoteProjector(xml: SourcePlaybackContext) {
 }
 
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export async function projectSourceTrack(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml)): Promise<PlaybackTrack> {
+export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml)): Generator<void,PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
@@ -116,16 +117,16 @@ export async function projectSourceTrack(track: PlaybackTrack, xml: SourcePlayba
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
   let count = 0;
-  const checkpoint = async () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); if (count % 256 === 0) await yieldToHost(signal); };
+  const checkpoint = () => { if (++count > 400000) fail('Playback state resolution exceeds the 400000-step MIDI processing budget.'); return count % 256 === 0; };
   for (const [traversal, run] of xml.runs.entries()) {
-    await yieldToHost(signal);
+    yield;
     const final = playbackHasTail(xml.itinerary, run);
     const contains = (value: PlaybackEvent) => value.at.compare(run.start) >= 0 && (value.at.compare(run.end) < 0 || final && value.at.compare(run.end) >= 0 || run.start.equals(run.end) && value.at.equals(run.start));
     const copy = (value: PlaybackEvent, at = value.at, order = value.order): PlaybackEvent => ({ ...value, event: { ...value.event, id: `${value.event.id}@${traversal}` }, at: xml.mapTime(run.cursor.add(at.sub(run.start)), true), traversal, intervalIndex: run.firstInterval, order });
     if (traversal) {
       const wanted = new Map<string, PlaybackEvent>();
       for (const value of chronological) {
-        await checkpoint();
+        if (checkpoint()) yield;
         if (value.at.compare(run.start) >= 0) break;
         const key = playbackStateKey(value.event, value.port); if (key) wanted.set(key, value);
       }
@@ -148,7 +149,7 @@ export async function projectSourceTrack(track: PlaybackTrack, xml: SourcePlayba
       for (const [key, target] of wanted) if (!state.has(key) && !immediate.has(key)) { result.events.push(copy(target, run.start, -2)); state.set(key, target); }
     }
     for (const note of track.notes) {
-      await checkpoint();
+      if (checkpoint()) yield;
       const visit = projectNote(note.groupId, note.sourceId, note.on.at, note.off.at, traversal);
       if (!visit) continue;
       const {channel, velocity, release} = visit, on = copy(note.on), off = copy(note.off);
@@ -164,7 +165,7 @@ export async function projectSourceTrack(track: PlaybackTrack, xml: SourcePlayba
       result.events.push(on, off); result.notes.push({ ...note, on, off, releaseVelocity:release ?? note.releaseVelocity });
     }
     for (const value of controls) {
-      await checkpoint();
+      if (checkpoint()) yield;
       if (!contains(value) && !(isEnd(value.event) && final && value.at.compare(run.start) >= 0)) continue;
       if (isEnd(value.event) && !final) continue;
       const emitted = copy(value); result.events.push(emitted);

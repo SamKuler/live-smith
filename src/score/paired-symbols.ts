@@ -98,7 +98,7 @@ function durationType(note: IndexedScoreNote, adding: boolean): void {
   )
     n.removeChild(time);
 }
-function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 'stop', existing?: Element): Element {
+function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 'stop', existing?: Element, withSound = true): Element {
   const tag = kind === 'tie' ? 'tied' : kind === 'paired-tremolo' ? 'tremolo' : kind;
   if (kind === 'tie') {
     if (
@@ -108,7 +108,7 @@ function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 
       )
     )
       failAnnotation('This note already has a tie on that boundary.');
-    appendSoundTie(note.element, type);
+    if (withSound) appendSoundTie(note.element, type);
   }
   if (kind === 'paired-tremolo') {
     if (childElements(note.element, 'notations').some((n) => childElements(n, 'ornaments').some((o) => child(o, 'tremolo'))))
@@ -123,7 +123,7 @@ function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 
 }
 function detachNote(entry: IndexedAnnotation, kind: NoteSpanKind): void {
   if (kind === 'tie') {
-    const note = entry.note!.element, sound = editableTieSound(note, entry.element.getAttribute('type'));
+    const note = entry.note!.element, sound = editableTieSound(entry.note!, entry.element.getAttribute('type'));
     if (sound === false) failAnnotation('This sounding tie has independent playback conditions.');
     if (sound) note.removeChild(sound);
   } else if (kind === 'paired-tremolo') durationType(entry.note!, false);
@@ -232,10 +232,10 @@ export function updatePaired(document: Document, entry: IndexedAnnotation, chang
     const moves = ([start, end] as const).flatMap((e, i) =>
       e.note!.view.id === pair[i]!.view.id
         ? []
-        : [{ e, target: pair[i]!, type: i === 0 ? ('start' as const) : ('stop' as const) }]
+        : [{ e, target: pair[i]!, withSound:change.kind !== 'tie' || !!editableTieSound(e.note!, e.element.getAttribute('type')), type: i === 0 ? ('start' as const) : ('stop' as const) }]
     );
     for (const { e } of moves) detachNote(e, change.kind);
-    for (const { e, target, type } of moves) attachNote(target, change.kind, type, e.element);
+    for (const { e, target, type, withSound } of moves) attachNote(target, change.kind, type, e.element, withSound);
     if (change.kind === 'paired-tremolo' && change.strokes !== undefined)
       for (const e of ends) replaceText(e.element, String(change.strokes));
   }

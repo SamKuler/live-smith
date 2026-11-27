@@ -99,8 +99,8 @@ export function spanProperties(start: IndexedAnnotation, end: IndexedAnnotation)
     case 'tie': {
       if (start.note!.view.cue !== end.note!.view.cue) return { editableFields: [] };
       const editableFields: string[] = [];
-      if (editableTieSound(start.note!.element, 'start') !== false) editableFields.push('startNoteId');
-      if (editableTieSound(end.note!.element, 'stop') !== false) editableFields.push('endNoteId');
+      if (editableTieSound(start.note!, 'start') !== false) editableFields.push('startNoteId');
+      if (editableTieSound(end.note!, 'stop') !== false) editableFields.push('endNoteId');
       return { editableFields };
     }
     default:

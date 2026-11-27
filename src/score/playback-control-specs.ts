@@ -1,5 +1,36 @@
 import type { Element } from '@xmldom/xmldom';
-import { child, childElements } from './xml.js';
+import { playbackInteger, playbackNumber } from './playback-instruments.js';
+import { performancePosition } from './annotation-time.js';
+import { contextAt, type IndexedScoreMeasure } from './index.js';
+import type { MeasureTimeline } from './measure-timeline.js';
+import type Fraction from 'fraction.js';
+import { child, childElements, childText } from './xml.js';
+
+export function alternateControlStaff(clock: MeasureTimeline, origin: IndexedScoreMeasure, at: Fraction, direction?: Element): boolean {
+  const staff = direction && childText(direction, 'staff');
+  if (!staff) return false;
+  const offset = at.sub(clock.start(origin));
+  if (offset.compare(0) >= 0 && offset.compare(origin.span) < 0) return contextAt(origin, offset, Number(staff)).alternate;
+  const phase = clock.controlPhase(at, clock.intervalAt(origin, at) ?? (at.compare(0) < 0 ? -1 : clock.intervals.length));
+  if (offset.compare(0) > 0) {
+    const left = clock.locate(origin.partId, at, 'end', phase);
+    // A direction arriving from the previous bar can have its own terminal declaration
+    // before the next bar establishes a different staff context for its attacks.
+    if (left.kind === 'measure' && left.offset.equals(left.measure.span) && left.measure.entries.some(entry =>
+      entry.before.equals(left.offset) && entry.node.nodeType === 1 && entry.node.localName === 'attributes' &&
+      entry.node.namespaceURI === left.measure.element.namespaceURI && childElements(entry.node,'staff-details').some(details =>
+        Number(details.getAttribute('number') ?? 1) === Number(staff) && child(details,'staff-type'))))
+      return contextAt(left.measure, left.offset, Number(staff)).alternate;
+  }
+  const position = clock.locate(origin.partId, at, 'start', phase);
+  if (position.kind === 'measure') return contextAt(position.measure, position.offset, Number(staff)).alternate;
+  return position.before?.contexts.at(-1)?.staffSetups.get(Number(staff))?.alternate ?? false;
+}
+
+export function pedalMidiValue(value: number | string): number {
+  return typeof value === 'number' ? value : value === 'yes' ? 127 : value === 'no' ? 0 :
+    playbackInteger(Math.round(playbackNumber(value,'pedal percentage') * 1.27),0,127,'pedal percentage');
+}
 
 export interface PedalControlSpec { controller: number; value: string | number }
 /** Source controls that produce timed MIDI events; dynamics only affect notes. */
@@ -24,6 +55,25 @@ export function localPlaybackControlSpecs(direction: Element | undefined, sound:
     instruments: sound ? childElements(sound).filter(value => value.localName === 'midi-instrument') : [],
     invalidPedal,
   };
+}
+
+/** An inferred pedal follows its direction. Explicit sound instructions use the child sound's own offset. */
+export function localPlaybackPoints(element: Element, base: Fraction, divisions: Fraction, separateDirection = true) {
+  const direction = element.localName === 'direction' ? element : undefined;
+  const sound = direction ? child(direction,'sound') : element;
+  const at = performancePosition(sound ?? element, base, divisions, direction);
+  const pass = sound?.getAttribute('time-only') ?? null;
+  if (separateDirection && direction && sound && !sound.hasAttribute('damper-pedal')) {
+    const written = localPlaybackControlSpecs(direction, undefined);
+    if (written.pedals.length || written.invalidPedal) {
+      const markAt = performancePosition(direction, base, divisions, direction);
+      if (!markAt.equals(at)) return [
+        { direction, sound:undefined, specs:written, at:markAt, pass },
+        { direction, sound, specs:localPlaybackControlSpecs(undefined,sound), at, pass },
+      ];
+    }
+  }
+  return [{direction, sound, specs:localPlaybackControlSpecs(direction,sound), at, pass}];
 }
 
 /** Only an authored instrument field or a channel change projects that field onto a backing route. */

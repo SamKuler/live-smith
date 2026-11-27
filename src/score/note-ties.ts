@@ -1,3 +1,4 @@
+import type { IndexedScoreNote } from './index.js';
 import type { Element } from '@xmldom/xmldom';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { appendElement, child, childElements } from './xml.js';
@@ -35,9 +36,9 @@ export function isPlainSoundTie(tie: Element): boolean {
 }
 
 /** A cue visual tie can move without a sound mark. Imported playback conditions stay in place. */
-export function editableTieSound(note: Element, edge: string | null): Element | undefined | false {
-  const sound = childElements(note, 'tie').filter(tie => tie.getAttribute('type') === edge);
-  if (!sound.length && child(note, 'cue')) return undefined;
+export function editableTieSound(note: IndexedScoreNote, edge: string | null): Element | undefined | false {
+  const sound = childElements(note.element, 'tie').filter(tie => tie.getAttribute('type') === edge);
+  if (!sound.length && (note.alternate || note.view.cue)) return undefined;
   return sound.length === 1 && isPlainSoundTie(sound[0]!) ? sound[0]! : false;
 }
 

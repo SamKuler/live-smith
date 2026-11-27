@@ -1,24 +1,22 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { uiMessage } from '../i18n/ui-message.js';
-import { performancePosition } from './annotation-time.js';
 import type { indexMusicXml } from './index.js';
 import { playbackContains, playbackItinerary } from './playback-itinerary.js';
 import { globalControlsAt, playbackPasses } from './global-controls.js';
 import { measureTimeline } from './measure-timeline.js';
 import { playbackContext, playbackHasTail, playbackRuns, playbackNoteOccurrences } from './playback-clock.js';
-import { localPlaybackControlSpecs } from './playback-control-specs.js';
+import { alternateControlStaff, localPlaybackPoints } from './playback-control-specs.js';
 import { makeTimeInsertions, prepareGraceTiming, type GraceTimingNote } from './midi-export-grace.js';
 import { child } from './xml.js';
 import { ScoreError } from './types.js';
 
 /** Check shared insertions against surviving playback and the complete score clock. */
 export function assertRetainedGraceTime(index: ReturnType<typeof indexMusicXml>, partId: string, excluded: ReadonlySet<string>, playedParts: ReadonlySet<string> | undefined): void {
-  const notes = [...index.notes.values()].filter(note => !excluded.has(note.view.id) && (!playedParts || playedParts.has(note.view.partId)));
+  const notes = [...index.notes.values()].filter(note => !note.alternate && !excluded.has(note.view.id) && (!playedParts || playedParts.has(note.view.partId)));
   if (!notes.some(note => note.view.partId === partId && !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'))) return;
   const clock=measureTimeline(index),itinerary=playbackItinerary(clock);
-  const ids=new Set(notes.map(note=>note.view.id));
-  const played=playbackNoteOccurrences(index,clock,itinerary).filter(note=>ids.has(note.source.view.id));
+  const played=playbackNoteOccurrences(index,clock,itinerary,notes);
   const runs=playbackRuns(itinerary);
   const end=itinerary.terminal.cursor;
   const insertions = makeTimeInsertions(played), retained = makeTimeInsertions(played.filter(note => note.part !== partId));
@@ -43,20 +41,20 @@ export function assertRetainedGraceTime(index: ReturnType<typeof indexMusicXml>,
     if (entry.node.nodeType !== 1) continue;
     const element = entry.node as Element;
     if (element.namespaceURI !== measure.element.namespaceURI || !['direction', 'sound'].includes(element.localName!)) continue;
-    const direction = element.localName === 'direction' ? element : undefined, sound = direction ? child(direction, 'sound') : element;
-    const shared=clock.at(measure,performancePosition(sound ?? element,measure.start.add(entry.before),entry.divisions,direction));
-    const interval=clock.intervalAt(measure,shared);
-    const point=itinerary.point(measure,shared,element),context=playbackContext(occurrence,point);
-    if(interval===undefined?!playbackHasTail(itinerary,occurrence)||shared.compare(occurrence.end)<0:!playbackContains(occurrence,point))continue;
-    const at=occurrence.cursor.add(shared.sub(occurrence.start));
-    const affected = missing.find(value => at.compare(value.at) > 0);
-    if (!affected) continue;
-    const global = globalControlsAt(measure, entry);
-    if (global.some(value => itinerary.applies(value.pass,point,context))) conflict(affected.at);
-    if (measure.partId === partId || playedParts && !playedParts.has(measure.partId)) continue;
-    const local = localPlaybackControlSpecs(direction, sound);
-    if (!local.pedals.length && !local.instruments.length) continue;
-    const passes = playbackPasses(sound?.getAttribute('time-only') ?? null);
-    if (itinerary.applies(passes,point,context)) conflict(affected.at);
+    const controls = globalControlsAt(measure, entry).map(control => ({at:clock.at(measure, control.at), pass:control.pass}));
+    if (measure.partId !== partId && (!playedParts || playedParts.has(measure.partId))) {
+      for (const control of localPlaybackPoints(element, clock.start(measure).add(entry.before), entry.divisions)) {
+        if ((!control.specs.pedals.length && !control.specs.instruments.length) || alternateControlStaff(clock,measure,control.at,control.direction)) continue;
+        controls.push({at:control.at, pass:playbackPasses(control.pass)});
+      }
+    }
+    for (const {at:shared, pass} of controls) {
+      const interval=clock.intervalAt(measure,shared);
+      const point=itinerary.point(measure,shared,element),context=playbackContext(occurrence,point);
+      if (interval===undefined ? !playbackHasTail(itinerary,occurrence)||shared.compare(occurrence.end)<0 : !playbackContains(occurrence,point)) continue;
+      const at=occurrence.cursor.add(shared.sub(occurrence.start));
+      const affected=missing.find(value => at.compare(value.at)>0);
+      if (affected && itinerary.applies(pass,point,context)) conflict(affected.at);
+    }
   }
 }

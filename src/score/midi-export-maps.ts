@@ -8,7 +8,7 @@ import type { TimedEvent } from './midi-export.js';
 type PlaybackMap = Pick<TimedEvent, 'at' | 'event' | 'phase' | 'traversal' | 'sourceControl'>;
 
 /** Validate maps after their structural conditions have selected actual occurrences. */
-export async function validatePlaybackMaps(maps: readonly PlaybackMap[], signal?: AbortSignal, clock?: MeasureTimeline): Promise<void> {
+export function* playbackMapChecks(maps: readonly PlaybackMap[], signal?: AbortSignal, clock?: MeasureTimeline): Generator<void> {
   throwIfAborted(signal);
   const positions = new Map<string, { map: PlaybackMap; identity: string }>();
   let work = 0;
@@ -28,7 +28,11 @@ export async function validatePlaybackMaps(maps: readonly PlaybackMap[], signal?
     }
     positions.set(key, { map, identity });
     if (++work > 400000) throw new ScoreError('unsupported-musicxml', 'Playback map validation exceeds the 400000-step MIDI processing budget.');
-    if (work % 256 === 0) await yieldToHost(signal);
+    if (work % 256 === 0) yield;
   }
   throwIfAborted(signal);
+}
+
+export async function validatePlaybackMaps(maps: readonly PlaybackMap[], signal?: AbortSignal, clock?: MeasureTimeline): Promise<void> {
+  for (const _ of playbackMapChecks(maps, signal, clock)) await yieldToHost(signal);
 }

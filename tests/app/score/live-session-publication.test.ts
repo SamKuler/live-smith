@@ -473,3 +473,13 @@ test('each slot scan reads names once per eligible track and scene and observes 
   assert.deepEqual(counts,{scenes:2,trackNames:3,sceneNames:5,occupants:12});
   await assert.rejects(h.prepare(first[0]!.token));
 });
+
+test('publishing an explicit alternate staff keeps the original dual notation and writes one sounding Clip note', async t => {
+  const second = '<attributes><staves>2</staves><staff-details number="2"><staff-type>alternate</staff-type></staff-details></attributes>' +
+    playedNote('played') + '<backup><duration>1</duration></backup>' + playedNote('tab').replace('</note>','<staff>2</staff><lyric><text>low</text></lyric></note>');
+  const xml = score(second), h = await fixture(t,xml);
+  await h.publish();
+  await h.confirm();
+  assert.deepEqual(h.initial.notes.map(n=>[n.pitch,n.startTime,n.duration]),[[48,0,1]]);
+  assert.equal((await readScoreOriginal(h.dir,h.session.id,h.params().draftId))!.bytes.toString(),xml);
+});

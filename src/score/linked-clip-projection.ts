@@ -31,14 +31,14 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
   };
   for (const source of target.sources) {
     const binding = selected(groupId, source.id);
-    if (binding) result.push(binding.cue ? { ...source, muted: true } : source);
+    if (binding) result.push(binding.alternate || binding.cue ? { ...source, muted: true } : source);
   }
   for (const group of score.groups) {
     if (group.id === groupId) continue;
     if (group.kind === 'clip') {
       for (const source of group.sources) {
         const binding = selected(group.id, source.id);
-        if (!binding) continue;
+        if (!binding || binding.alternate) continue;
         const { id, selected: _selected, ...fields } = source;
         add({ ...fields, id: identity('ref', [group.id, id]), startTime: clipFractionNumber(clipNumberFraction(source.startTime).sub(clipRational(group.sourceOrigin)).add(origin)), selected: false,
           ...(binding.cue ? { muted: true } : {}) });
@@ -47,7 +47,7 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
       const ppq = group.performance.ticksPerQuarterNote;
       for (const source of performanceNotes(group.performance)) {
         const binding = selected(group.id, source.id);
-        if (!binding) continue;
+        if (!binding || binding.alternate) continue;
         add({
           id: identity('ref', [group.id, source.id]), pitch: source.pitch,
           startTime: clipFractionNumber(new Fraction(source.startTick, ppq).add(origin)), duration: clipFractionNumber(new Fraction(source.endTick - source.startTick, ppq)),

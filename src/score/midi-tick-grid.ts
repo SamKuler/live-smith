@@ -2,6 +2,29 @@ import Fraction from 'fraction.js';
 import { roundTick } from './rhythm-time.js';
 import { ScoreError } from './types.js';
 
+function fitsDivision(positions:readonly Fraction[], base:number) {
+  let division = new Fraction(base);
+  for (const at of positions) {
+    division = division.lcm(at.d);
+    if (division.compare(32767)>0) return false;
+  }
+  return true;
+}
+
+/** Keep the usual resolution when it can encode every beat, otherwise give the music its own grid. */
+export function preferredMidiDivision(positions:readonly Fraction[], base:number) {
+  return base === 1 || fitsDivision(positions,base) ? base : 1;
+}
+
+export function notationMidiTickGrid(positions:readonly Fraction[], end:Fraction, tempo:readonly Fraction[],
+  notes:readonly {start:Fraction; end:Fraction}[]) {
+  const preferred = preferredMidiDivision([...positions,end],480);
+  const music = midiTickGrid(positions,end,preferred);
+  if (tempo.every(at=>at.mul(music.division).divisible(1)) || !fitsDivision(tempo,1)) return music;
+  const conductor = midiTickGrid(positions,end,preferred,tempo);
+  return notes.some(note=>conductor.tick(note.end)<=conductor.tick(note.start)) ? music : conductor;
+}
+
 /** SMF supports a 15-bit PPQN; finer rational timing uses a bounded nearest-tick conversion. */
 export function midiTickGrid(
   positions: readonly Fraction[],

@@ -135,7 +135,7 @@ function durationContextOffsets(measure: IndexedScoreMeasure, staff: number, ori
         if (setting.namespaceURI || setting.localName === 'staff-tuning' || setting.localName === 'capo') return false;
         if (setting.localName !== 'staff-lines') return true;
         const prior = measure.contexts.findLast(context => context.at.compare(before) < 0);
-        return Number(setting.textContent) !== (prior?.tunings.get(scope)?.raw.length ?? 5);
+        return Number(setting.textContent) !== (prior?.staffSetups.get(scope)?.raw.length ?? 5);
       });
     });
     return affectsNotation ? [before] : [];

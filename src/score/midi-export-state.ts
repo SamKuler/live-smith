@@ -8,7 +8,6 @@ import { child } from './xml.js';
 import { ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { comparePlaybackPoints, type PlaybackPoint } from './playback-itinerary.js';
-import { yieldToHost } from '../runtime/host.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
 export interface SourceNoteState { instrument: Instrument; velocity: number; explicitVelocity: boolean }
@@ -87,16 +86,9 @@ export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreN
   } };
 }
 
-export async function resolveSourceTimeline(args:Parameters<typeof sourceTimelineSteps>,signal?:AbortSignal):Promise<SourceTimeline> {
-  const steps=sourceTimelineSteps(...args);
-  let result=steps.next();
-  while(!result.done) { await yieldToHost(signal); result=steps.next(); }
-  return result.value;
-}
-
 /** Track boundaries do not isolate channel state. Shared routes must express
  * the same effective program and controllers at every playback time. */
-export async function validateSharedChannels(timed: TimedEvent[], declarations: Map<string, Instrument[]>, signal?: AbortSignal, partLabel: (id: string) => string = id => id): Promise<void> {
+export function* sharedChannelChecks(timed: TimedEvent[], declarations: Map<string, Instrument[]>, partLabel: (id: string) => string = id => id): Generator<void> {
   const owners = new Map<string, Set<string>>(), ports = new Map<string, number>();
   for (const [part, values] of declarations) {
     ports.set(part, values[0]!.port);
@@ -131,7 +123,7 @@ export async function validateSharedChannels(timed: TimedEvent[], declarations: 
         const path = paths.get(owner)!; if (path.at(-1) !== amount) path.push(amount);
         parts.get(owner)!.set(field, amount); changed.add(route);
       }
-      if (++work % 256 === 0) await yieldToHost(signal);
+      if (++work % 256 === 0) yield;
     }
     for (const route of changed) {
       for (const paths of transitions.get(route)!.values()) {

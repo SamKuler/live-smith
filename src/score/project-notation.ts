@@ -6,7 +6,9 @@ import { bindFingeringCopies, projectFragmentTab, type FingeringCopy } from './p
 import type { Element } from '@xmldom/xmldom';
 import { projectMeterBars } from './meter-edit.js';
 import { effectiveMeters } from './project-timing.js';
-import { writeProjectTempo } from './project-tempo-notation.js';
+import { writtenProjectPlayback } from './midi-export-mixed.js';
+import { PlaybackBindingError } from './playback-bindings.js';
+import { writeProjectTempo, writeSourceTempos } from './project-tempo-notation.js';
 import { inspectEntryWindow } from './overwrite-entry.js';
 import type { ScorePosition, WrittenDuration } from './types.js';
 import { readNavigation, writeProjectedNavigation } from './symbol-read.js';
@@ -17,6 +19,7 @@ import Fraction from 'fraction.js';
 import { writtenPlaybackClock, writtenWindow, windowCanonicalId } from './project-written-window.js';
 import { uiMessage, type UiMessage } from '../i18n/ui-message.js';
 import { placedSourceNotation } from './project-source-tail.js';
+import { boundPartChannels } from './playback-instruments.js';
 import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText,rational } from './rhythm-time.js';
@@ -40,7 +43,7 @@ export interface ProjectNode {
 }
 
 /** Convert the actual visible rows, retaining the native representation of each source lane. */
-export function projectVisiblePitch(xml:string,scope:ProjectPitchContext|undefined,requested?:ScorePitchView,version:ScoreProjectionVersion = 1) {
+export function projectVisiblePitch(xml:string,scope:ProjectPitchContext|undefined,requested?:ScorePitchView,version:ScoreProjectionVersion = 2) {
   const project=(pitchView:ScorePitchView)=>({pitchView,xml:projectPitchXml(xml,pitchView,scope,version)});
   if (requested) return project(requested);
   try { return project('written'); } catch (written) {
@@ -65,19 +68,31 @@ function materialElements(root: Element): Element[] {
 }
 
 /** The rendered IDs and their owners are assigned together while copying written notation. */
-export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'legacy' = 'stable', legacyBody:boolean|'native-pitch'|'historical-pitch' = false, requested?:ScorePitchView, version: ScoreProjectionVersion = 1) {
+export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'legacy' = 'stable', legacyBody:boolean|'native-pitch'|'historical-pitch' = false, requested?:ScorePitchView, version: ScoreProjectionVersion = 2) {
+  const playbackDiagnostics = new Map<string,UiMessage>();
+  function readPlayback<T>(read:()=>T) {
+    try { return read(); }
+    catch (error) {
+      if (!(error instanceof PlaybackBindingError) && !(error instanceof ScoreError && error.code === 'unsupported-musicxml')) throw error;
+      playbackDiagnostics.set(error.message,error.displayMessage);
+    }
+  }
+  const playback = version>=2 ? writtenProjectPlayback(owner) : undefined;
+  const conductor = playback && readPlayback(playback.conductor);
   const partModes=new Map<string,ScorePitchView>();
   const nodes = new Map<string, ProjectNode>();
   const laneMaterial: {root:Element; occurrenceId:string; traversal:number|undefined}[] = [];
   const displays = new Map<string, Map<string, string>>();
   const diagnostics: UiMessage[] = [];
   const writtenNavigationIds=new Set<string>();
+  const channelResets = new Set<Element>();
+  const metronomes = new Map<string,boolean>();
   const inputs = new Map(owner.sources.map(source => {
     const notation=legacyBody===true?source.document.xml:placedSourceNotation(source.document).xml;
     const parsed=parseMusicXml(notation,true),root=parsed.documentElement!;
     const index = indexMusicXml(parsed), { notes, view, annotations } = index;
     const clock = measureTimeline(index);
-    const sustains = scoreSustainKeys(notes, source.document.bindings);
+    const sustains = scoreSustainKeys(notes, source.document.bindings, version >= 2);
     const navigation = new Map(annotations.annotations.flatMap(({view})=>view.kind==='navigation'?[[view.id,view] as const]:[]));
     const markingSustains = new Map<string, Set<string>>();
     for (const { view: marking, note } of [...annotations.endpoints, ...annotations.annotations]) {
@@ -103,7 +118,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       }
       return native;
     };
-    return [source.id, { root, index, nativeIndex, clock, notes, notation, navigation, starts, sustainStarts, document:source.document, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
+    return [source.id, { root, index, nativeIndex, clock, notes, notation, navigation, starts, sustainStarts, boundChannels:boundPartChannels(source.document.groups), document:source.document, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
   }));
   const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
   const root = xml.documentElement!, list = child(root, 'part-list')!;
@@ -117,7 +132,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   const laneIds = new Map<string, Set<string>>();
   const times = new Map<ReturnType<typeof indexMusicXml>,ReturnType<typeof writtenPlaybackClock>>();
   const timing = (index:ReturnType<typeof indexMusicXml>,clock:MeasureTimeline) => {
-    let time=times.get(index); if (!time) {time=writtenPlaybackClock(index,clock);times.set(index,time);} return time;
+    let time=times.get(index); if (!time) {time=writtenPlaybackClock(index,clock,version);times.set(index,time);} return time;
   };
   const terminalFines: {part:PlacedPart;
     marks:{duration:Fraction; voice?:string; staff?:number}[]}[]=[];
@@ -126,6 +141,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     toWritten:(local:Fraction)=>Fraction|undefined; toPerformed:(local:Fraction)=>Fraction}[] = [];
   const windows = new Map<string, ReturnType<typeof writtenWindow>>();
   const visits=[...occurrenceVisits(owner.occurrences)];
+  const projectSourceTempo = !owner.timing?.tempo && !!conductor?.points.length;
   function visitEnd(visit:typeof visits[number]) {
     const window=visitSourceWindow(visit),source=inputs.get(visit.sourceId)!;
     const span=visit.playLength ? rational(visit.playLength) : window ? window.end.sub(window.start) : timing(source.index,source.clock).end;
@@ -135,17 +151,22 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const source = inputs.get(occurrence.sourceId)!;
     const { sustains, markingSustains } = source;
     let window: ReturnType<typeof writtenWindow> | undefined;
-    let playbackSpan: Fraction | undefined;
+    let playbackSpan: Fraction | undefined, naturalTail:Fraction | undefined;
     let range = visitSourceWindow(occurrence);
     let localFine:ReturnType<typeof writtenPlaybackClock> | undefined, globalFine=false, compress=false, renderLength:Fraction|undefined;
-    if (!range && (owner.sections?.length || owner.timing)) {
+    if (!range && (owner.sections?.length || owner.timing || projectSourceTempo)) {
       const time=timing(source.index,source.clock);
       if (time.unfolds && time.end.compare(0)>0) {
-        range={ start:new Fraction(0),end:time.end };
-        playbackSpan=time.end;
+        const complete = conductor?.sourceEnd(occurrence.sourceId);
+        playbackSpan = complete && complete.compare(time.end)>0 ? complete : time.end;
+        if (!time.fine) naturalTail = playbackSpan.sub(time.end);
+        range={ start:new Fraction(0),end:playbackSpan };
         if (time.fine) {
           const onset=rational(occurrence.at??'0').add(time.fine.shift?.onset??0);
-          globalFine=!!time.fine.shift && visits.every(v=>v===occurrence || visitEnd(v).compare(onset)<=0);
+          // A lengthened final note leaves written tempo controls in its sounding tail.
+          // A natural ending uses the existing release and spacer projection for that interval.
+          const extendedTempoTail = version >= 2 && (projectSourceTempo || owner.timing?.tempo) && time.fine.terminal.compare(time.itinerary.terminal.cursor)>0;
+          globalFine=!extendedTempoTail && !!time.fine.shift && visits.every(v=>v===occurrence || visitEnd(v).compare(onset)<=0);
           if (!globalFine) {
             localFine=time;
             const difference=time.fine.terminal.sub(time.itinerary.terminal.cursor);
@@ -160,19 +181,24 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     if (range) {
       const { start, end } = range;
       playbackSpan ??= occurrence.playLength ? rational(occurrence.playLength) : end.sub(start);
-      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), renderLength?.toFraction()??occurrence.playLength]);
+      const key = JSON.stringify([occurrence.sourceId, start.toFraction(), end.toFraction(), renderLength?.toFraction()??occurrence.playLength,naturalTail?.toFraction()]);
       window = windows.get(key);
       if (!window) {
         const length = renderLength ?? (occurrence.playLength ? rational(occurrence.playLength) : undefined);
-        try { window = writtenWindow(source.notation,source.document,start,end,false,length,legacyBody==='historical-pitch',version); }
+        try { window = writtenWindow(source.notation,source.document,start,end,false,length,legacyBody==='historical-pitch',version,naturalTail,
+          playback && (()=>readPlayback(()=>playback.pedals(occurrence.sourceId,visitSourceWindow(occurrence))))); }
         catch (error) {
           if (!(error instanceof ScoreError) || error.code !== 'unsupported-musicxml') throw error;
           diagnostics.push(uiMessage('Source {source}, window {start}–{end}: {reason}',
             { source:source.title, start:start.toFraction(), end:end.toFraction(), reason:error.displayMessage }));
-          window = writtenWindow(source.notation,source.document,start,end,true,length,legacyBody==='historical-pitch',version);
+          window = writtenWindow(source.notation,source.document,start,end,true,length,legacyBody==='historical-pitch',version,naturalTail);
         }
         windows.set(key,window);
       }
+      for (const {part,event,reason} of window.missingPedals) diagnostics.push(uiMessage(reason==='time' ?
+        'Part {part}: the current MusicXML reader cannot place CC{controller} value {value} on MIDI port {port}, channel {channel} at playback beat {beat} exactly. The full project and MIDI retain it.' :
+        'Part {part}, playback beat {beat}: standalone MusicXML cannot independently restore CC{controller} to {value} on MIDI port {port}, channel {channel}. The full project and MIDI retain it.',
+        {part,beat:rational(occurrence.at??'0').add(event.at).toFraction(),controller:event.controller,value:event.value,port:event.port+1,channel:event.channel+1}));
     }
     const { root: input, index, clock } = window ?? source;
     // Storage IDs permit hyphens and exclude periods. The separator stays outside the encoded occurrence.
@@ -183,13 +209,16 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const partElements = childElements(input, 'part'), material = [...listElements, ...partElements];
     const listed = listElements.flatMap(materialElements);
     const laneAddresses = new Set(listed.flatMap(element => element.hasAttribute('id') ? [element.getAttribute('id')!] : []));
-    if (version === 1) for (const id of xmlAddressOwners([...listed, ...partElements.flatMap(materialElements)]).keys())
+    if (version >= 1) for (const id of xmlAddressOwners([...listed, ...partElements.flatMap(materialElements)]).keys())
       laneAddresses.add(id);
     const prefixFor = (id: string) => (laneAddresses.has(id) ? lanePrefix : prefix) + id;
     const address = localProjectAddress(material, prefixFor);
     const ids = new Map<string, string>();
     displays.set(occurrence.id, ids);
     for (const [key, target] of window?.inheritedAddresses ?? []) ids.set(key, prefixFor(target));
+    for (const [id,useAnchor] of window?.metronomes ?? []) {
+      metronomes.set(prefixFor(id),useAnchor);
+    }
     function recordDisplay(id: string, display: string, provenance = window && !laneAddresses.has(id) ? windowCanonicalId(id) : undefined) {
       const local = provenance?.localId ?? id;
       if (!ids.has(local)) ids.set(local, display);
@@ -201,8 +230,13 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
 
     for (const element of material) {
       const copy = xml.importNode(element, true);
+      if (window?.channelResets.size && element.localName === 'part') {
+        const originals = Array.from(element.getElementsByTagNameNS(element.namespaceURI,'midi-instrument'));
+        const copies = copy.getElementsByTagNameNS(copy.namespaceURI,'midi-instrument');
+        for (const [i,patch] of originals.entries()) if (window.channelResets.has(patch)) channelResets.add(copies[i]!);
+      }
       for (const node of [copy, ...Array.from(copy.getElementsByTagName('*'))]) {
-        if (version === 1) {
+        if (version >= 1) {
           const xmlId = node.getAttribute('xml:id');
           projectXmlReferences(node, address);
           if (xmlId) recordDisplay(xmlId, node.getAttribute('xml:id')!);
@@ -247,7 +281,9 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       }
       if (element.localName === 'part') {
         partModes.set(copy.getAttribute('id')!,nativePitchView(source.root));
-        const part: PlacedPart = { address, occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
+        const nativePart = element.getAttribute('id')!;
+        const channelSource = {measures:source.index.measures.filter(m => m.partId === nativePart), clock:source.clock, boundChannel:source.boundChannels.get(nativePart)};
+        const part: PlacedPart = { address, channelSource, occurrence: occurrence.id, element: copy, measures: index.measures.filter(m => m.partId === element.getAttribute('id')), clock, at: rational(occurrence.at ?? '0'), ...(window ? { window: { positions:window.positions, sourceClock:source.clock } } : {}), ...(playbackSpan ? { playbackSpan } : {}) };
         if (globalFine) {
           const original=timing(source.index,source.clock);
           if (original.fine?.shift) {
@@ -277,13 +313,15 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     writtenLanes.add(lane);
   }
   const reference = inputs.get(owner.sources[0]!.id)!;
-  const placed = placeProjectMeasures(parts, legacyBody===true, { measures: reference.index.measures, clock: reference.clock },legacyBody==='historical-pitch',version);
+  const placed = placeProjectMeasures(parts, legacyBody===true, { measures: reference.index.measures, clock: reference.clock },legacyBody==='historical-pitch',version,channelResets);
   function playbackEnd() {
     return regions.reduce((end,{part,time})=>{
       const stop=part.at.add(part.playbackSpan ?? time().end);
       return stop.compare(end)>0 ? stop : end;
     },new Fraction(0));
   }
+  const activeAt = (at:Fraction, region:typeof regions[number]) =>
+    at.compare(region.part.at)>=0 && at.compare(region.part.at.add(region.part.playbackSpan ?? region.time().end))<0;
   function locateProjectBeat(at:Fraction) {
       for (const {part,time,toWritten} of regions) {
         const local = at.sub(part.at), duration = part.playbackSpan ?? time().end;
@@ -292,7 +330,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
         if (!written || written.compare(part.clock.scoreEnd)>=0) continue;
         return { partId:part.element.getAttribute('id')!, at:placed.placement(part).add(written) };
       }
-      if (regions.some(({part,time})=>at.compare(part.at)>=0 && at.compare(part.at.add(part.playbackSpan??time().end))<0))
+      if (regions.some(region=>activeAt(at,region)))
         throw new ScoreError('invalid-edit','This section beat falls inside playback time without a written position.');
       return {at};
   }
@@ -312,7 +350,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       const placement=placed.placement(part);
       let beats=cached.get(index);
       if (!beats) {
-        try { beats=sectionNoteBeats(index,part.clock,time()); }
+        try { beats=sectionNoteBeats(time()); }
         catch (reason) { if (!(reason instanceof ScoreError)) throw reason; beats=new Map(); }
         cached.set(index,beats);
       }
@@ -354,7 +392,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     }
   }
   const fingeringVisit = (occurrenceId: string, traversal?: number) => JSON.stringify([occurrenceId, traversal]);
-  const canCopyFingerings = version === 1 && (windows.size > 0 || !!owner.timing?.meter) &&
+  const canCopyFingerings = version >= 1 && (windows.size > 0 || !!owner.timing?.meter) &&
     [...inputs.values()].some(source => source.index.view.notes.some(note => note.tab));
   function fingeringReaders() {
     const readers = new Map<string, Element[]>();
@@ -371,6 +409,9 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   let readers = canCopyFingerings && owner.timing?.meter ? fingeringReaders() : undefined;
   const timingGlyphs: Record<string, string> = {};
   let bars: ReturnType<typeof projectMeterBars> | undefined;
+  const missingTempo = (at:Fraction) => diagnostics.push(uiMessage(
+    'The current MusicXML reader cannot place the project tempo at playback beat {beat} exactly. The full project and MIDI retain it.',
+    {beat:at.toFraction()}));
   if (owner.timing) {
     const end = playbackEnd();
     if (
@@ -406,7 +447,13 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
         });
       }
     }
-    if (owner.timing.tempo) writeProjectTempo(xml, owner.timing.tempo, timingGlyphs, locateProjectBeat);
+    if (owner.timing.tempo) writeProjectTempo(xml, owner.timing.tempo, timingGlyphs, locateProjectBeat, metronomes, version >= 2 ? missingTempo : undefined,
+      at=>regions.find(region=>activeAt(at,region))?.part.element.getAttribute('id') ?? undefined, conductor?.positions);
+  }
+  if (projectSourceTempo && conductor) {
+    writeSourceTempos(xml, conductor.points, metronomes, missingTempo);
+  } else if (!owner.timing?.tempo && metronomes.size && conductor) {
+    writeSourceTempos(xml, [], metronomes, missingTempo);
   }
   function originalPosition<T extends { partId: string; measureIndex?: number; offset?: string; location?: string }>(
     p: T
@@ -496,6 +543,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
   const pitchContext:ProjectPitchContext={parts:partModes,segments};
   const assembled=serializeMusicXml(xml);
   const visible=legacyBody?{xml:assembled,pitchView:nativePitchView(root)}:projectVisiblePitch(assembled,pitchContext,requested,version);
+  diagnostics.push(...playbackDiagnostics.values());
   const view: ScoreDocumentView & {pitchView:ScorePitchView} = { ...visible, format: 'musicxml', version: 1, revision: owner.revision,
     ...(Object.keys(references).length ? { sourceFingerings: references } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
   let clock: MeasureTimeline | undefined;

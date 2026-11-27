@@ -47,6 +47,8 @@ export function resolvePlaybackNote(context: PlaybackNoteContext): ResolvedPlayb
   if (source.view.cue) return { ...context, velocity: 0, release: 64 };
   if (child(element, 'play') || element.getAttribute('pizzicato') === 'yes') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret explicit note playback techniques.');
   if (hasPlaybackPitch(source)) {
+    if (source.unsupportedPlayback === 'doubling') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret doubled instrument transposition.');
+    if (source.unsupportedPlayback === 'repeat') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet expand measure or beat repeat shorthand.');
     if (source.view.kind === 'unpitched') {
       if (pitch === undefined) throw new ScoreError('unsupported-musicxml', 'Unpitched notes require an explicit MIDI instrument note mapping.');
     } else if (!Number.isSafeInteger(pitch) || pitch! < 0 || pitch! > 127) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export cannot represent this {label}.', { label: uiMessage('sounding MIDI pitch') }));

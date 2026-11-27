@@ -1,5 +1,5 @@
 import Fraction from 'fraction.js';
-import { yieldToHost } from '../runtime/host.js';
+import { yieldPlayback } from './playback-steps.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { comparePlaybackEvents, initialPlaybackState, isEnd, playbackStateKey, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 import { ScoreError } from './types.js';
@@ -39,10 +39,10 @@ export function windowPlaybackMap(points: PlaybackEvent[], start: Fraction, end:
 type WindowTrack = { id: string; onsets: PlaybackEvent[]; releases: PlaybackEvent[]; events: PlaybackEvent[]; notes: PlaybackNote[] };
 type ChannelHistory = { prior: PlaybackEvent[]; present: PlaybackEvent[]; notes: PlaybackNote[]; outputs: Set<WindowTrack> };
 
-export function createPlaybackWindowProjector(projection: boolean, signal?: AbortSignal) {
+export function playbackWindowSteps(projection: boolean) {
   const crops = projection ? new Map<string, PlaybackTrack[]>() : undefined;
   let scanWork = 0;
-  return async (tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string) => {
+  return function* (tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string) {
     const key = JSON.stringify([source, start.toFraction(), end.toFraction()]);
     const cached = crops?.get(key);
     if (cached) return cached;
@@ -51,18 +51,23 @@ export function createPlaybackWindowProjector(projection: boolean, signal?: Abor
       for (const track of tracks) scanWork += 2 * track.events.length + track.notes.length;
       if (scanWork > 400000) throw new ScoreError('unsupported-musicxml', 'Playback state resolution exceeds the 400000-step MIDI processing budget.');
     }
-    const result = await cropPlaybackTracks(tracks, start, end, source, signal);
+    const result = yield* cropPlaybackTracks(tracks, start, end, source);
     crops?.set(key, result);
     return result;
   };
 }
 
+export function createPlaybackWindowProjector(projection: boolean, signal?: AbortSignal) {
+  const crop = playbackWindowSteps(projection);
+  return (...args:Parameters<typeof crop>) => yieldPlayback(crop(...args),signal);
+}
+
 /** Crop paired endpoints after resolving the source's passes, expression and real clock. */
-async function cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string, signal?: AbortSignal) {
+function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Fraction, source: string) {
   const span = end.sub(start);
   let lastTraversal = 0, work = 0;
   for (const track of tracks) for (const point of track.events) {
-    if (++work % 256 === 0) await yieldToHost(signal);
+    if (++work % 256 === 0) yield;
     lastTraversal = Math.max(lastTraversal, point.traversal);
   }
   const terminal = lastTraversal + 3;
@@ -85,7 +90,7 @@ async function cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end:
     const output: WindowTrack = { id: track.id, onsets: [], releases: [], events: [], notes: [] };
     const paired = new Set<PlaybackEvent>();
     for (const note of track.notes) {
-      if (++work % 256 === 0) await yieldToHost(signal);
+      if (++work % 256 === 0) yield;
       paired.add(note.on); paired.add(note.off);
       const history = routeFor(channel(note.on)!); history.notes.push(note);
       if (note.off.at.compare(start) <= 0 || note.on.at.compare(end) >= 0) continue;
@@ -101,7 +106,7 @@ async function cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end:
       output.notes.push({ ...note, on, off });
     }
     for (const point of track.events) {
-      if (++work % 256 === 0) await yieldToHost(signal);
+      if (++work % 256 === 0) yield;
       if (paired.has(point) || isEnd(point.event) || point.at.compare(end) >= 0) continue;
       const before = point.at.compare(start) < 0;
       if (point.event.kind === 'sysex' && before) opaquePorts.add(point.port);
@@ -165,11 +170,13 @@ async function cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end:
     const program = [...entry.values()].find(isProgram);
     if (program) for (const value of effectiveState(history.prior.filter(point => isBank(point) && comparePlaybackEvents(point, program) < 0)).values()) values.add(value);
     for (const [order, point] of [...values].sort(comparePlaybackEvents).entries()) {
-      output.events.push({ ...copy(point, start, 0), source: 'window-entry:' + route, intervalIndex: 0, order });
+      output.events.push({ ...copy(point, start, 0), source: 'window-entry:' + route, intervalIndex: 0, order,
+        ...(point.writtenPedal ? {writtenPedal:{...point.writtenPedal,origin:'entry'}} : {}) });
     }
     const outgoing = effectiveState([...history.prior, ...history.present.sort(comparePlaybackEvents)]);
     for (const point of outgoing.values()) if ((isControl(point,64) || isControl(point,66)) && down(point)) {
-      output.events.push({ ...copy(initialPlaybackState(point)!, end, terminal), source: 'window-end:' + route, intervalIndex: 0, order: 0 });
+      output.events.push({ ...copy(initialPlaybackState(point)!, end, terminal), source: 'window-end:' + route, intervalIndex: 0, order: 0,
+        ...(point.writtenPedal ? {writtenPedal:{...point.writtenPedal,origin:'exit'}} : {}) });
     }
   }
   return outputs.map(({ id, events, notes }): PlaybackTrack => {

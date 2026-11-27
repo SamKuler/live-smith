@@ -153,7 +153,7 @@ export interface ProjectPitchContext {
   parts: ReadonlyMap<string, ScorePitchView>;
   segments: ReadonlyMap<string, SustainPitchContext>;
 }
-export function projectPitchXml(xml: string, target: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 1): string {
+export function projectPitchXml(xml: string, target: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 2): string {
   const doc = parseMusicXml(xml, true);
   return projectPitchDocument(doc, target, scope, undefined, version === 0) ? serializeMusicXml(doc) : xml;
 }

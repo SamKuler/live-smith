@@ -8,6 +8,8 @@ import {
   appendScoreSource,
   projectFromLeaf,
   exportScoreOwnerXml,
+  scoreOwnerView,
+  type ScoreOwnerDocument,
   importPortableScore,
 } from '../../src/score/project.js';
 import { exportProjectMidi } from '../../src/score/midi-export-mixed.js';
@@ -15,8 +17,9 @@ import { exportProjectMidi } from '../../src/score/midi-export-mixed.js';
 import Fraction from 'fraction.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
+import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { scoreWorkspaceState } from '../../src/score/workspace-state.js';
-import { parseMusicXml, serializeMusicXml } from '../../src/score/xml.js';
+import { parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
 const leaf = importScoreDocument(
   '<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration></note></measure><measure number="2"><note id="b"><pitch><step>D</step><octave>4</octave></pitch><duration>4</duration></note></measure></part></score-partwise>'
@@ -481,6 +484,9 @@ for (const rawCC of [false, true])
       .slice(1)
       .reduce((s, v, i) => s + (v.at.sub(changes[i]!.at).valueOf() * changes[i]!.period) / 1e6, 0);
     assert.ok(Math.abs(seconds - end.valueOf() * Math.log(2)) < 0.01);
+    const {reopened,standard} = reopenedTempoProject(result.document);
+    const expected = await tempoState(result.document);
+    for (const material of [reopened,standard]) assert.deepEqual(await tempoState(material),expected);
     if (rawCC)
       assert.deepEqual(
         events.flatMap(({ at, event }) =>
@@ -575,4 +581,212 @@ test('an extremely short representable ramp retains both authored tempos when an
     ['0', Math.round(60000000 / 72)],
     ['1/32767', Math.round(60000000 / 144)],
   ]);
+  const {reopened,standard} = reopenedTempoProject(changed.document);
+  for (const material of [reopened,standard]) assert.deepEqual(await tempoState(material),{tempos,end:8});
+});
+
+const tempoLeaf = (...bars: string[]) => importScoreDocument(
+  '<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P">' +
+  bars.map((bar,i) => '<measure number="' + (i+1) + '">' + bar + '</measure>').join('') + '</part></score-partwise>');
+const quarter = '<note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note>';
+const authority = tempoLeaf('<sound tempo="72"/>' + quarter, '<sound tempo="100"/>' + quarter, quarter, quarter, '<sound tempo="150"/>' + quarter);
+
+function projectWithVisible(visible:Parameters<typeof projectFromLeaf>[0], conductor:Parameters<typeof projectFromLeaf>[0] = authority) {
+  const project = projectFromLeaf(conductor);
+  project.sources.push({id:'visible',document:scorePerformanceView(visible)});
+  project.occurrences = [{id:'take',sourceId:'visible'}];
+  return project;
+}
+
+function reopenedTempoProject(project:ReturnType<typeof projectFromLeaf>) {
+  const full = exportScoreOwnerXml(project), xml = parseMusicXml(full,true);
+  for (const field of scoreProjectFields(xml.documentElement!)) field.parentNode!.removeChild(field);
+  const reopened = importPortableScore(importScoreDocument(full));
+  assert.ok(reopened.version === 3);
+  assert.deepEqual(reopened.sources,project.sources);
+  assert.deepEqual(reopened.occurrences,project.occurrences);
+  return {reopened,standard:importScoreDocument(serializeMusicXml(xml)),xml};
+}
+
+async function tempoState(material:ScoreOwnerDocument) {
+  const output = timedMidi(await exportScoreMidi(material));
+  const periods = new Map<string,number>([['0',500000]]);
+  for (const {at,event} of output) if (event.type==='setTempo') periods.set(at.toFraction(),event.microsecondsPerBeat);
+  const sorted = [...periods].sort(([a],[b])=>new Fraction(a).compare(b));
+  return {
+    tempos: sorted.filter(([,period],i) => !i || sorted[i-1]![1]!==period),
+    end: Math.max(...output.filter(p=>p.event.type==='endOfTrack').map(p=>p.at.valueOf())),
+  };
+}
+
+test('an unplaced tempo authority plays through ordinary, cropped and repeated takes with and without engraved marks', async () => {
+  const mark = '<direction><direction-type><metronome id="metric"><beat-unit>quarter</beat-unit><beat-unit>eighth</beat-unit></metronome></direction-type><sound tempo="90"><offset>5</offset></sound></direction>';
+  for (const glyph of [false,true]) {
+    const project = projectWithVisible(tempoLeaf((glyph?mark:'')+quarter,quarter));
+    Object.assign(project.occurrences[0]!,{sourceStart:'0',sourceEnd:'2'});
+    for (const repeat of [false,true]) {
+      if (repeat) Object.assign(project.occurrences[0]!, {sourcePadding:'1/2',sourceEnd:'3/2',repeatFrom:'1/2',playLength:'3'});
+      const {reopened,standard,xml} = reopenedTempoProject(project);
+      if (glyph) assert.ok(xml.getElementById('take-ls-window.0.metric'));
+      for (const document of [project,reopened,standard])
+        assert.deepEqual(await tempoState(document), {tempos:[['0',833333],['1',600000]],end:repeat?3:2});
+    }
+  }
+});
+
+test('the global tempo stays at its project beat when the authoritative printed mark moves and repeats on a staff',async()=>{
+  const metric = '<direction><direction-type><metronome id="mark"><beat-unit>quarter</beat-unit><per-minute>72</per-minute></metronome></direction-type></direction>';
+  const project = projectFromLeaf(tempoLeaf(metric+quarter,'<sound tempo="100"/>'+quarter));
+  project.occurrences = [{id:'first',sourceId:project.sources[0]!.id,at:'1',laneId:'lane'},
+    {id:'second',sourceId:project.sources[0]!.id,at:'3',laneId:'lane'}];
+  const {reopened,standard,xml} = reopenedTempoProject(project);
+  for (const id of ['first-mark','second-mark']) assert.equal(xml.getElementById(id)?.getElementsByTagName('per-minute')[0]?.textContent,'72');
+  for (const material of [project,reopened,standard])
+    assert.deepEqual(await tempoState(material),{tempos:[['0',833333],['1',600000]],end:5});
+});
+
+test('natural note and pedal tails include their terminal tempo while later unplaced events stay outside the arrangement',async()=>{
+  const conductor = tempoLeaf('<sound tempo="72"/>'+quarter,quarter,'<sound tempo="100"/>'+quarter,'<sound tempo="150"/>'+quarter);
+  for (const [bar,hasTail] of [[quarter,false],['<sound soft-pedal="yes"><offset>2</offset></sound>'+quarter,true],
+    [quarter.replace('<note>','<note release="1">'),true]] as const) {
+    const project = projectWithVisible(tempoLeaf(bar),conductor), {reopened,standard} = reopenedTempoProject(project);
+    for (const material of [project,reopened,standard]) assert.deepEqual(await tempoState(material),
+      {tempos:hasTail?[['0',833333],['2',600000]]:[['0',833333]],end:hasTail?2:1});
+  }
+});
+
+test('a fractional grace crop writes the representable changes and reports only the unreachable playback beat',async()=>{
+  const grace = '<note><grace make-time="2"/><pitch><step>D</step><octave>4</octave></pitch></note>';
+  const conductor = tempoLeaf('<sound tempo="72"/>'+quarter,'<sound tempo="100"/>'+quarter,'<sound tempo="96"/>'+quarter);
+  for (const explicit of [false,true]) {
+    const project = projectWithVisible(tempoLeaf(grace+quarter),conductor);
+    Object.assign(project.occurrences[0]!,{sourceStart:'1/2',sourceEnd:'3'});
+    if (explicit) project.timing = {tempo:[{id:'opening',at:'0',bpm:72},{id:'inner',at:'1',bpm:100},{id:'later',at:'2',bpm:96}]};
+    const beats = scoreOwnerView(project).diagnostics?.map(message=>typeof message==='object' && message.values.beat);
+    assert.deepEqual(beats,['1']);
+    const {reopened,standard} = reopenedTempoProject(project);
+    for (const material of [project,reopened])
+      assert.deepEqual(await tempoState(material),{tempos:[['0',833333],['1',600000],['2',625000]],end:2.5});
+    assert.deepEqual(await tempoState(standard),{tempos:[['0',833333],['2',625000]],end:2.5});
+  }
+});
+
+test('playback-only errors from an unwindowed source tail leave the project available for notation edits',async()=>{
+  const project = projectWithVisible(tempoLeaf('<sound pizzicato="yes"/>'+quarter));
+  const {reopened} = reopenedTempoProject(project);
+  const editor = await createScoreOwnerEditor(reopened);
+  assert.ok(editor.documentView().diagnostics?.length);
+  const noteId = inspectScoreDocument(editor.documentView('visible')).notes[0]!.id;
+  await editor.apply([{type:'set-lyric',noteId,verse:'1',text:'mi'}],0,{sourceId:'visible'});
+  await assert.rejects(exportScoreMidi(editor.snapshot()),/pizzicato/i);
+});
+
+test('a textual tempo rate remains visible and editable in placed and retained sources',async()=>{
+  const text = tempoLeaf('<direction><direction-type><metronome id="rate"><beat-unit>quarter</beat-unit><per-minute>ca. 84</per-minute></metronome></direction-type></direction>'+quarter);
+  for (const placed of [false,true]) {
+    const project = placed ? projectFromLeaf(text) : projectWithVisible(tempoLeaf(quarter),text);
+    assert.ok(scoreOwnerView(project).diagnostics?.length);
+    const {reopened} = reopenedTempoProject(project), id = reopened.sources[0]!.id;
+    const editor = await createScoreOwnerEditor(reopened);
+    const source = editor.documentView(id);
+    assert.equal(parseMusicXml(source.xml,true).getElementById('rate')?.getElementsByTagName('per-minute')[0]?.textContent,'ca. 84');
+    if (placed) assert.equal(parseMusicXml(editor.documentView().xml,true).getElementsByTagName('per-minute')[0]?.textContent,'ca. 84');
+    await assert.rejects(exportScoreMidi(reopened),/numeric metronome/);
+    const noteId = inspectScoreDocument(source).notes[0]!.id;
+    const change = await editor.apply([{type:'set-lyric',noteId,verse:'1',text:'mi'}],0,{sourceId:id});
+    assert.ok(change.document.version===3);
+    const saved = reopenedTempoProject(change.document).reopened;
+    assert.equal(parseMusicXml(scoreOwnerView(saved,id).xml,true).getElementsByTagName('text')[0]?.textContent,'mi');
+  }
+});
+
+test('a full repeat retains the project tempo across its backward jump and a natural control tail',async()=>{
+  for (const tail of [false,true]) {
+    const start='<barline location="left"><repeat direction="forward"/></barline>';
+    const end='<barline location="right"><repeat direction="backward"/></barline>';
+    const pedal = '<sound soft-pedal="yes"><offset>1</offset></sound>';
+    const project = projectFromLeaf(tempoLeaf(start+quarter,'<sound tempo="90"/>'+quarter+end+(tail?pedal:'')));
+    const {standard,reopened} = reopenedTempoProject(project);
+    for (const material of [project,reopened,standard]) {
+      assert.deepEqual(await tempoState(material),{tempos:[['0',500000],['1',666667]],end:tail?5:4});
+      const controls = timedMidi(await exportScoreMidi(material)).flatMap(({at,event})=>
+        event.type==='controller' && event.controllerType===67 && event.value>0 ? [[at.toFraction(),event.value]] : []);
+      assert.deepEqual(controls,tail?[['5',127]]:[]);
+    }
+  }
+});
+
+test('an extended Fine keeps a project tempo in the sounding tail of the last written note',async()=>{
+  const half = quarter.replace('<duration>1','<duration>2');
+  const phrase = tempoLeaf(half+'<sound fine="3"/>',half+'<sound dacapo="yes"/>');
+  const conductor = tempoLeaf('<sound tempo="72"/>'+half,half,half,'<sound tempo="144"><offset>.5</offset></sound>'+quarter);
+  for (const explicit of [false,true]) {
+    const project = projectWithVisible(phrase,conductor);
+    if (explicit) project.timing = {tempo:[{id:'first',at:'0',bpm:72},{id:'tail',at:'13/2',bpm:144}]};
+    const {standard,reopened} = reopenedTempoProject(project);
+    for (const material of [project,reopened,standard]) {
+      assert.deepEqual(await tempoState(material),{tempos:[['0',833333],['13/2',416667]],end:7});
+      const releases = timedMidi(await exportScoreMidi(material)).flatMap(({at,event})=>event.type==='noteOff'?[at.toFraction()]:[]);
+      assert.deepEqual(releases,['2','4','7']);
+    }
+  }
+});
+
+test('recorded tempo changes keep their exact tick fractions when the preferred leaf resolution cannot fit',async()=>{
+  for (const ppq of [127,960]) {
+    const bytes = Uint8Array.from(writeMidi({header:{format:0,ticksPerBeat:ppq,numTracks:1},tracks:[[
+      {type:'setTempo',deltaTime:0,microsecondsPerBeat:810123},{type:'noteOn',deltaTime:0,channel:0,noteNumber:67,velocity:70},
+      {type:'setTempo',deltaTime:1,microsecondsPerBeat:620321},{type:'noteOff',deltaTime:ppq-1,channel:0,noteNumber:67,velocity:0},
+      {type:'endOfTrack',deltaTime:0},
+    ]]}));
+    const recorded = (await importMidiScore(bytes,{title:'Recorded tempo'})).document;
+    const project = projectWithVisible(tempoLeaf(quarter,quarter),recorded), {reopened,standard} = reopenedTempoProject(project);
+    for (const material of [project,reopened,standard])
+      assert.deepEqual(await tempoState(material),{tempos:[['0',810123],['1/'+ppq,620321]],end:2});
+  }
+});
+
+test('unfolding a repeat keeps note offsets inside each transfer and lets the final release sound past the score',async()=>{
+  const start = '<barline location="left"><repeat direction="forward"/></barline>';
+  const back = '<barline location="right"><repeat direction="backward"/></barline>';
+  const two = quarter.replace('<duration>1','<duration>2');
+  for (const release of ['0.5','-0.5']) {
+    const ending = two.replace('<note>','<note release="'+release+'">').replace('<step>C','<step>D');
+    const project = projectFromLeaf(tempoLeaf(start+two,'<sound tempo="90"/>'+ending+back));
+    const {standard,reopened} = reopenedTempoProject(project);
+    for (const material of [project,reopened,standard]) {
+      const endpoints = timedMidi(await exportScoreMidi(material)).flatMap(({at,event})=>
+        (event.type==='noteOn'||event.type==='noteOff') && event.noteNumber===62 ? [[event.type,at.toFraction()]] : []);
+      assert.deepEqual(endpoints,[['noteOn','2'],['noteOff',release==='0.5'?'4':'7/2'],['noteOn','6'],['noteOff',release==='0.5'?'17/2':'15/2']]);
+    }
+  }
+
+  const early = quarter.replace('<note>','<note attack="-0.5">').replace('<step>C','<step>D');
+  const project = projectFromLeaf(tempoLeaf('<sound tempo="90"/>'+quarter,start+early+back));
+  const {standard,reopened} = reopenedTempoProject(project);
+  for (const material of [project,reopened,standard]) {
+    const attacks = timedMidi(await exportScoreMidi(material)).flatMap(({at,event})=>event.type==='noteOn' && event.noteNumber===62?[at.toFraction()]:[]);
+    assert.deepEqual(attacks,['1/2','2']);
+  }
+});
+
+test('incommensurate notation keeps a feasible MIDI duration and the project end on the quantized grid',async()=>{
+  const units = (value:number) => '<attributes><divisions>'+value+'</divisions></attributes>';
+  const skip = (duration:number) => '<forward><duration>'+duration+'</duration></forward>';
+  const compare = async (source:ReturnType<typeof tempoLeaf>, expectedEnd:number, expectedNotes:number[][]) => {
+    const project = projectFromLeaf(source), {reopened,standard} = reopenedTempoProject(project);
+    for (const material of [source,project,reopened,standard]) {
+      const bytes = await exportScoreMidi(material), ppqn = parseMidi(bytes).header.ticksPerBeat!;
+      assert.equal(ppqn,32760);
+      const events = timedMidi(bytes);
+      const notes = events.flatMap(({at,event})=>event.type==='noteOn'||event.type==='noteOff'?[[event.noteNumber,at.mul(ppqn).valueOf()]]:[]);
+      assert.deepEqual(notes,expectedNotes);
+      assert.equal(Math.max(...events.filter(({event})=>event.type==='endOfTrack').map(({at})=>at.mul(ppqn).valueOf())),expectedEnd);
+    }
+  };
+  await compare(tempoLeaf(units(241)+'<sound tempo="72"/>'+quarter+skip(240)+units(251)+quarter),32891,[[60,0],[60,136],[60,32760],[60,32891]]);
+  for (const tempo of ['', '<sound tempo="72"/>','<sound tempo="72"><offset>3</offset></sound>']) {
+    const source = tempoLeaf(units(60000)+tempo+skip(2)+quarter.replace('<duration>1','<duration>2')+skip(59999));
+    await compare(source,32762,[[60,1],[60,2]]);
+  }
 });

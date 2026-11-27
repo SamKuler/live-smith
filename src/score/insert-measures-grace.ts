@@ -21,7 +21,7 @@ const lane = (note: IndexedScoreNote) => JSON.stringify([note.view.partId,note.v
 const identity = (note: Occurrence) => JSON.stringify([note.source.view.id,note.ordinal]);
 function occurrences(index: Index, lanes: ReadonlySet<string>) {
   const timeline=measureTimeline(index),itinerary=playbackItinerary(timeline);
-  const played=playbackNoteOccurrences(index,timeline,itinerary).filter(value=>lanes.has(lane(value.source)));
+  const played=playbackNoteOccurrences(index,timeline,itinerary,[...index.notes.values()].filter(note=>!note.alternate && lanes.has(lane(note))));
   if(played.length>=MAX_STANDARD_MIDI_EVENTS)throw new ScoreError('invalid-edit','Expanded score exceeds the MIDI event processing budget.');
   return {played,itinerary};
 }
@@ -30,7 +30,7 @@ function occurrences(index: Index, lanes: ReadonlySet<string>) {
 export function captureInsertGrace(index:Index,boundary:Fraction) {
   const timeline=measureTimeline(index),boundaryIds=new Set([...index.notes.values()].filter(note=>{
     const measure=timeline.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!;
-    return note.view.grace&&timeline.at(measure,new Fraction(note.view.at)).equals(boundary);
+    return !note.alternate&&note.view.grace&&timeline.at(measure,new Fraction(note.view.at)).equals(boundary);
   }).map(note=>note.view.id));
   if(!boundaryIds.size)return undefined;
   const lanes=new Set([...boundaryIds].map(id=>lane(index.notes.get(id)!))),{played}=occurrences(index,lanes);
