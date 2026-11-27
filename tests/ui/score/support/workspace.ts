@@ -47,7 +47,7 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
-        return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}) } } : {}) };
+        return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.tupletSelection ? { tupletSelection: result.tupletSelection } : {}) } } : {}) };
       } catch (reason) {
         throw wireError(reason);
       }

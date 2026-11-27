@@ -6,7 +6,7 @@ import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/ed
 import { appendScoreSource } from '../../../src/score/project.js';
 import { indexMusicXml } from '../../../src/score/index.js';
 import { measureDeclarations } from '../../../src/score/measure-declarations.js';
-import { childElements, parseMusicXml } from '../../../src/score/xml.js';
+import { child, childElements, parseMusicXml } from '../../../src/score/xml.js';
 import type { ScoreEdit } from '../../../src/score/types.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
@@ -1972,6 +1972,159 @@ test('creating a triplet in the score Edit menu starts normal keyboard entry on 
     [60,'0','1/3'],[62,'1/3','1/3'],[64,'2/3','1/3'],
   ]);
 });
+
+async function tripletProperties(t: Parameters<typeof harness>[0]) {
+  const editor = await createScoreEditor(blankScore());
+  const unit = { value: 'eighth', dots: 0 } as const;
+  const position = { partId: 'P1', voice: '1', staff: 1, measureIndex: 0, offset: '0' };
+  const created = await editor.apply([{ type: 'create-tuplet', position, actual: 3, normal: 2, unit }], 0);
+  let cursor = created.cursor!;
+  for (const step of ['C', 'E', 'G'] as const) {
+    const revision = editor.snapshot().revision;
+    const result = await editor.apply([{
+      type: 'insert-event', position: cursor, duration: unit,
+      content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step, octave: 4 } }] },
+    }], revision);
+    cursor = result.cursor!;
+  }
+  const h = await harness(t, editor.snapshot(), editor);
+  const document = h.dom.window.document;
+  const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!;
+  const start = () => parseMusicXml(editor.snapshot().xml).getElementById(created.tupletSelection!);
+  const pitched = () => inspectScoreDocument(editor.snapshot()).notes.filter(note => note.kind === 'pitched');
+  const ratio = () => Array.from(parseMusicXml(editor.snapshot().xml).getElementsByTagName('time-modification'))
+    .map(value => [child(value, 'actual-notes')?.textContent, child(value, 'normal-notes')?.textContent]);
+  const open = () => {
+    h.control('Edit tuplet…').click();
+    return h.view.element.querySelector<HTMLFormElement>('.score-tuplet-properties')!;
+  };
+  const applyRatio = (form: HTMLFormElement) => {
+    change(h, 'tuplet-actual', '5').focus();
+    change(h, 'tuplet-normal', '4');
+    form.requestSubmit(h.control('Apply tuplet ratio'));
+  };
+  await h.view.whenIdle();
+  await h.clickNote(pitched()[0]!.id);
+  return { ...h, document, canvas, start, pitched, ratio, open, applyRatio, id: created.tupletSelection! };
+}
+
+test('tuplet ratio, bracket and dissolve restore score shortcuts and share the same undo history', async t => {
+  const h = await tripletProperties(t);
+  const original = h.pitched().map(note => [note.id, note.midiPitch, note.at, note.duration]);
+  const undo = async (revision: number, ctrlKey = false) => {
+    const active = h.document.activeElement;
+    assert.equal(active?.hasAttribute('data-canvas'), true, `Expected score focus, got ${active?.tagName}`);
+    const key = new h.dom.window.KeyboardEvent('keydown', { key: 'z', metaKey: !ctrlKey, ctrlKey, bubbles: true, cancelable: true });
+    active!.dispatchEvent(key); await h.view.whenIdle();
+    assert.equal(key.defaultPrevented, true);
+    assert.equal(h.editor.snapshot().revision, revision);
+    assert.deepEqual(h.pitched().map(note => [note.id, note.midiPitch, note.at, note.duration]), original);
+    assert.deepEqual(h.ratio(), Array(3).fill(['3', '2']));
+    assert.equal(h.decoration().tupletId, h.id);
+  };
+
+  const ratioForm = h.open(); h.applyRatio(ratioForm); await h.view.whenIdle();
+  assert.equal(ratioForm.isConnected, false);
+  assert.equal(h.editor.snapshot().revision, 5);
+  assert.deepEqual(h.ratio(), Array(5).fill(['5', '4']));
+  assert.deepEqual(h.pitched().map(note => [note.midiPitch, note.at, note.duration]), [[60, '0', '2/5'], [64, '2/5', '2/5'], [67, '4/5', '2/5']]);
+  assert.equal(h.decoration().tupletId, h.id);
+  await undo(6);
+
+  const bracketForm = h.open(), bracket = h.control('Hide tuplet bracket');
+  bracket.focus(); bracket.click(); await h.view.whenIdle();
+  assert.equal(bracketForm.isConnected, false);
+  assert.equal(h.start()?.getAttribute('bracket'), 'no');
+  await undo(8, true);
+  assert.equal(h.start()?.getAttribute('bracket'), 'yes');
+
+  const dissolveForm = h.open(), dissolve = h.control('Dissolve tuplet');
+  dissolve.focus(); dissolve.click(); await h.view.whenIdle();
+  assert.equal(dissolveForm.isConnected, false);
+  assert.equal(h.start(), null);
+  await undo(10);
+});
+
+test('a rejected tuplet edit retains its original form and field for a corrected retry', async t => {
+  const h = await tripletProperties(t);
+  const form = h.open();
+  change(h, 'tuplet-actual', '2');
+  const normal = change(h, 'tuplet-normal', '2');
+  normal.focus();
+  // A pointer activation can leave focus on the form itself before submitting.
+  form.focus();
+  form.requestSubmit(h.control('Apply tuplet ratio')); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 4);
+  assert.equal(form.isConnected, true);
+  assert.equal(h.document.activeElement, normal);
+  assert.equal(normal.value, '2');
+  h.applyRatio(form); await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision, 5);
+  assert.equal(form.isConnected, false);
+  assert.equal(h.document.activeElement, h.canvas);
+});
+
+test('canceling tuplet properties by button or Escape returns score focus without editing', async t => {
+  const h = await tripletProperties(t);
+  const form = h.open();
+  form.querySelector<HTMLButtonElement>('[data-label=Cancel]')!.click();
+  assert.equal(form.isConnected, false);
+  assert.equal(h.document.activeElement, h.canvas);
+  const reopened = h.open();
+  h.document.activeElement!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  assert.equal(reopened.isConnected, false);
+  assert.equal(h.document.activeElement, h.canvas);
+  assert.equal(h.editor.snapshot().revision, 4);
+});
+
+test('a tuplet broadcast can close the form before its receipt restores focus', async t => {
+  const h = await tripletProperties(t);
+  h.pushBeforeReply();
+  const reply = Promise.withResolvers<void>();
+  h.setReplyGate(reply.promise);
+  const form = h.open();
+  const closed = new Promise<void>(resolve => {
+    const observer = new h.dom.window.MutationObserver(() => {
+      if (form.isConnected) return;
+      observer.disconnect(); resolve();
+    });
+    observer.observe(form.parentElement!, { childList: true });
+    t.after(() => observer.disconnect());
+  });
+  h.applyRatio(form);
+  await closed;
+  assert.equal(h.editor.snapshot().revision, 5);
+  assert.equal(h.document.activeElement, h.document.body);
+  reply.resolve(); await h.view.whenIdle();
+  assert.equal(h.document.activeElement, h.canvas);
+  assert.equal(h.decoration().tupletId, h.id);
+});
+
+for (const change of ['external', 'external then blurred', 'cancel', 'reload', 'dispose'] as const) {
+  test(`a delayed tuplet edit leaves focus alone after ${change}`, async t => {
+    const h = await tripletProperties(t);
+    const gate = Promise.withResolvers<void>();
+    h.setGate(gate.promise);
+    const form = h.open();
+    h.applyRatio(form);
+    const outside = h.document.createElement('input');
+    h.document.body.append(outside);
+    if (change === 'external' || change === 'external then blurred') {
+      outside.focus();
+      if (change === 'external then blurred') outside.blur();
+    } else if (change === 'cancel') {
+      h.view.cancelDraft();
+    } else if (change === 'reload') {
+      h.view.update({ document: { ...blankScore(), revision: 4 }, canUndo: false, canRedo: false });
+    } else {
+      h.view.dispose();
+    }
+    gate.resolve(); await h.view.whenIdle();
+    assert.equal(h.editor.snapshot().revision, 5);
+    assert.equal(form.isConnected, false);
+    assert.equal(h.document.activeElement, change === 'external' ? outside : h.document.body);
+  });
+}
 
 test('pointer entry uses the clicked staff position and chosen duration, supports chords and undo', async t => {
   const h = await harness(t, blankScore());

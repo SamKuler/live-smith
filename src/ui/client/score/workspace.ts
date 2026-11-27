@@ -1978,16 +1978,41 @@ export function createScoreWorkspace(options: {
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
   insertMeasuresButton.addEventListener('click', openInsert);
+  async function submitTupletChange(form: NonNullable<typeof tupletDraft>, tupletId: string, change: ScoreTupletEdit['change'], focusedControl: HTMLElement | undefined) {
+    if (form !== tupletDraft || busy || readOnly || historyPending || disposed) return;
+    const revision = state.document.revision, view = viewGeneration, intent = contextIntent;
+    const ownsFocus = form.element.contains(document.activeElement);
+    if (ownsFocus) form.element.focus({ preventScroll: true });
+    const focus = ownsFocus ? watchScoreFocus() : undefined;
+    let operation: typeof activeOperation;
+    try {
+      const accepted = await run(() => {
+        operation = activeOperation;
+        return submitEdits([{ type: 'edit-tuplet', tupletId, change }], revision);
+      });
+      if (disposed || readOnly || view !== viewGeneration || intent !== contextIntent ||
+          operation?.invalidated || !canvas.element.isConnected || !focus?.isHeld()) return;
+      if (accepted && state.document.revision === revision + 1 && !tupletDraft && document.activeElement === document.body) {
+        canvas.element.focus({ preventScroll: true });
+      } else if (tupletDraft === form && document.activeElement === form.element) {
+        if (focusedControl) focusedControl.focus({ preventScroll: true });
+        else form.focus();
+      }
+    } finally {
+      focus?.dispose();
+    }
+  }
   function openTuplet(group?: ScoreTupletGroup, choices:ScoreTupletGroup[]=group?[group]:[]) {
     const target=inputPosition(); if ((!target && !group) || busy || readOnly) return;
     const unit=group?.unit ?? (entering ? chosenDuration() : undefined) ?? {value:'eighth',dots:0} as const;
     closeContextDrafts(); stopEntry();
     if (group) selection={kind:'tuplet',id:group.id};
     const initial={actual:group?.actual??3,normal:group?.normal??2,unit};
+    let focusedControl: HTMLElement | undefined;
     const changeTuplet = (change:ScoreTupletEdit['change']) => {
-      if (group) edit([{type:'edit-tuplet',tupletId:group.id,change}]);
+      if (group) void submitTupletChange(form, group.id, change, focusedControl);
     };
-    tupletDraft=createTupletProperties(initial,{t,field,button}, async value => {
+    const form=createTupletProperties(initial,{t,field,button}, async value => {
       if (group) { changeTuplet({kind:'ratio',actual:value.actual,normal:value.normal}); return; }
       if (await run(async () => await submitEdits([{type:'create-tuplet',position:target!,...value}],state.document.revision))) {
         noteValue.value=value.unit.value; dots.value=String(value.unit.dots); toggleEntry(true); canvas.element.focus({preventScroll:true});
@@ -1996,7 +2021,15 @@ export function createScoreWorkspace(options: {
     group && {bracket:group.bracket,canReshape:group.canReshape,edit:changeTuplet,choices:choices.map(g=>({id:g.id,
       label:t('Level {level} · {ratio}',{level:String(g.depth+1),ratio:`${g.actual}:${g.normal}`})})),selected:group.id,
       choose:id=>openTuplet(tuplets.get(id)?.view,choices)});
-    propertyRow.append(tupletDraft.element); render(); tupletDraft.focus();
+    if (group) {
+      // Button activation can focus the form, which also stays focusable while its controls are disabled.
+      form.element.tabIndex = -1;
+      form.element.addEventListener('focusin', ({ target }) => {
+        if (target instanceof HTMLElement && target !== form.element) focusedControl = target;
+      });
+    }
+    tupletDraft = form;
+    propertyRow.append(form.element); render(); form.focus();
   }
   createTuplet.addEventListener('click', () => openTuplet());
   editTuplet.addEventListener('click', () => { const groups=selectedTuplets(); if (groups.length) openTuplet(groups[0],groups); });
