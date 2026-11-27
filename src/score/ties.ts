@@ -2,7 +2,7 @@ import { playbackPasses } from './global-controls.js';
 import { hasPlaybackPitch, type PlaybackNoteContext } from './playback-note.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
-import { TIE_EDGES, visualTies, type TieEdge } from './note-ties.js';
+import { appendVisualTie, TIE_EDGES, visualTies, type TieEdge } from './note-ties.js';
 import type { IndexedScoreNote } from './index.js';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
@@ -10,9 +10,7 @@ import { ScoreError, type ScoreDocumentV2 } from './types.js';
 function percussionInstruments(note: IndexedScoreNote): string[] | { unspecified: string } {
   const explicit = childElements(note.element, 'instrument').map(element => element.getAttribute('id')!);
   if (explicit.length) return [...new Set(explicit)].sort();
-  const partList = child(note.element.ownerDocument!.documentElement!, 'part-list');
-  const part = partList && childElements(partList, 'score-part').find(part => part.getAttribute('id') === note.view.partId);
-  const declared = part ? childElements(part, 'score-instrument').map(element => element.getAttribute('id')!) : [];
+  const declared = childElements(note.partDeclaration, 'score-instrument').map(element => element.getAttribute('id')!);
   return declared.length <= 1 ? declared : { unspecified: note.view.id };
 }
 
@@ -59,32 +57,37 @@ function writtenBoundary(note: IndexedScoreNote, edge: TieEdge) {
   return [note.view.partId, note.view.voice, note.view.kind, tiePitchIdentity(note), time];
 }
 
-/** Reserve the written and sounding ties already present before numbering newly spelled connections. */
-export function numberGeneratedTies(notes: ReadonlyMap<string, IndexedScoreNote>, pairs: readonly [Element, Element][]) {
+export type SoundTieBoundaries = Map<Element, Partial<Record<TieEdge,Set<string>>>>;
+
+/** A connection must be unique both in the written score and at every performed MIDI boundary. */
+export function numberGeneratedTies(notes: ReadonlyMap<string, IndexedScoreNote>, pairs: readonly [Element, Element][], sound: SoundTieBoundaries) {
   if (!pairs.length) return;
-  const generated = { start: new Set(pairs.map(([start]) => start)), stop: new Set(pairs.map(([, stop]) => stop)) };
-  const boundaries = new Map<string, { pairs: [Element, Element][]; used: Set<number> }>();
-  for (const pair of pairs) {
-    const note = notes.get(pair[0].getAttribute('id')!)!;
-    const key = JSON.stringify(writtenBoundary(note, 'start'));
-    const boundary = boundaries.get(key) ?? { pairs: [], used: new Set<number>() };
-    boundary.pairs.push(pair);
-    boundaries.set(key, boundary);
+  const generated = {start:new Set(pairs.map(pair => pair[0])), stop:new Set(pairs.map(pair => pair[1]))};
+  const used = new Map<string, Set<number>>();
+  function keys(note: IndexedScoreNote, edge: TieEdge) {
+    return [JSON.stringify(writtenBoundary(note,edge)), ...(sound.get(note.element)?.[edge] ?? [])];
   }
+  const connections = pairs.map(([start,stop]) => {
+    const domains = new Set([...keys(notes.get(start.getAttribute('id')!)!,'start'),...keys(notes.get(stop.getAttribute('id')!)!,'stop')]);
+    for (const domain of domains) if (!used.has(domain)) used.set(domain,new Set());
+    return {start,stop,domains};
+  });
   for (const note of notes.values()) for (const edge of TIE_EDGES) {
     if (generated[edge].has(note.element)) continue;
-    const number = tieNumber(note, edge);
-    if (number !== undefined) boundaries.get(JSON.stringify(writtenBoundary(note, edge)))?.used.add(Number(number));
+    const number = tieNumber(note,edge);
+    if (number !== undefined) for (const domain of keys(note,edge)) used.get(domain)?.add(Number(number));
   }
-  for (const { pairs, used } of boundaries.values()) for (const [start, stop] of pairs) {
-    const head = visualTies(start).find(mark => mark.getAttribute('type') === 'start')!;
-    const preferred = Number(head.getAttribute('number') ?? 1);
-    if (!used.has(preferred)) { used.add(preferred); continue; }
-    const number = Array.from({ length: 16 }, (_, i) => i + 1).find(value => !used.has(value));
-    if (number === undefined) throw new ScoreError('invalid-edit', 'All tie numbers are occupied at this boundary.');
-    head.setAttribute('number', String(number));
-    visualTies(stop).find(mark => mark.getAttribute('type') === 'stop')!.setAttribute('number', String(number));
-    used.add(number);
+  for (const {start,stop,domains} of connections) {
+    const head = visualTies(start).find(mark => mark.getAttribute('type') === 'start');
+    const preferred = Number(head?.getAttribute('number') ?? 1);
+    const available = (number:number) => [...domains].every(domain => !used.get(domain)!.has(number));
+    const number = available(preferred) ? preferred : Array.from({length:16},(_,i) => i+1).find(available);
+    if (number === undefined) throw new ScoreError('invalid-edit','All tie numbers are occupied at this boundary.');
+    if (number !== preferred) {
+      (head ?? appendVisualTie(start,'start')).setAttribute('number',String(number));
+      (visualTies(stop).find(mark => mark.getAttribute('type') === 'stop') ?? appendVisualTie(stop,'stop')).setAttribute('number',String(number));
+    }
+    for (const domain of domains) used.get(domain)!.add(number);
   }
 }
 

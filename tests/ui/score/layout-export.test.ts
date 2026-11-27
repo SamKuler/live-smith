@@ -5,6 +5,8 @@ import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project.js';
+import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { documentInfoScore } from '../../score/support/document-info.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
 import type { ScoreLayout } from '../../../src/score/types.js';
 import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
@@ -262,4 +264,55 @@ test('concert and written layouts render their bound note and key in SVG and the
   assert.ok(rendered[1]!.staffOffset > rendered[0]!.staffOffset);
   assert.equal(rendered[0]!.clefOffset, rendered[1]!.clefOffset);
   assert.ok(rendered[0]!.keyGlyphs > rendered[1]!.keyGlyphs);
+});
+
+test('SVG and PDF paint retain authored flags beside automatic beams',async t=>{
+  const {window,api}=harness(t);
+  const xml='<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'+['C','D','E','F'].map((step,i)=>'<note><pitch><step>'+step+'</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type>'+(i<2?'<?live-smith-beaming flag?>':'')+'</note>').join('')+'</measure></part></score-partwise>';
+  const paths=(node:ParentNode)=>[node.querySelectorAll('path.vf-flag').length,node.querySelectorAll('path.vf-beam').length];
+  const svg=await api.createMusicXmlScoreFile(xml,'svg','Flags');
+  assert.deepEqual(paths(new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes),'image/svg+xml')),[2,1]);
+  let painted:number[]=[];
+  Object.defineProperty(window.SVGElement.prototype,'getBBox',{value(this:SVGElement){return {x:0,y:0,width:(this.textContent??'').length*8,height:12};}});
+  Object.defineProperty(window.document,'fonts',{value:{get ready(){painted=paths(window.document);return Promise.resolve();}}});
+  const pdf=await api.createMusicXmlScoreFile(xml,'pdf','Flags');
+  assert.equal(new TextDecoder().decode(pdf.bytes.slice(0,5)),'%PDF-'); assert.deepEqual(painted,[2,1]);
+});
+
+
+test('edited identification reaches paginated engraving, SVG and PDF including both composers and copyright', async t => {
+  const { window, api } = harness(t);
+  const owner = await createScoreOwnerEditor(importScoreDocument(documentInfoScore));
+  const changes = { title: 'Revised\nTitle', subtitle: 'Programme subtitle', composers: ['Alice New', 'Dorothy Reed'],
+    lyricists: ['Mina May'], copyright: 'Copyright 2040' };
+  await owner.apply([{ type: 'set-document-info', changes }], 0);
+  const view = owner.documentView();
+  const canvas = api.createScoreCanvas();
+  window.document.body.append(canvas.element); t.after(() => canvas.dispose());
+  const lines = (root: ParentNode) => [...root.querySelectorAll('svg text')].map(text => text.textContent?.trim());
+  function check(root: ParentNode) {
+    const painted = lines(root);
+    for (const value of ['Revised', 'Title', changes.subtitle, ...changes.composers, ...changes.lyricists, changes.copyright])
+      assert.equal(painted.filter(text => text === value).length, 1, `painted ${value}: ${painted.join(' | ')}`);
+    assert.ok(!painted.includes('Original') && !painted.includes('Ada Bell') && !painted.includes('Second movement'));
+  }
+  await canvas.update(view, [], { pageView: true });
+  check(canvas.element);
+
+  const svg = await api.createMusicXmlScoreFile(view.xml, 'svg', 'Revised Title');
+  const drawing = new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes), 'image/svg+xml');
+  check(drawing);
+
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  let pdfPaint: string[] | undefined;
+  Object.defineProperty(window.document, 'fonts', { value: { get ready() {
+    const print = window.document.querySelector('[aria-hidden=true][inert]') ?? window.document.querySelector('body > div[aria-hidden=true]')!;
+    pdfPaint = lines(print).filter((value): value is string => !!value);
+    return Promise.resolve();
+  } } });
+  const pdf = await api.createMusicXmlScoreFile(view.xml, 'pdf', 'Revised Title');
+  assert.equal(new TextDecoder().decode(pdf.bytes.slice(0, 5)), '%PDF-');
+  assert.deepEqual(pdfPaint, lines(drawing).filter(Boolean));
 });

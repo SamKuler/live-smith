@@ -1,6 +1,6 @@
 import { NOTE_VALUES, type ScorePart } from '../../../score/types.js';
 import { noteValueLabel, scorePartLabel, writtenPitchLabel } from './labels.js';
-import { createScorePropertyFields } from './property-fields.js';
+import { createScorePropertyFields, setScoreFieldChoices as setChoices, scoreFindVoiceChoices, scoreFindVoiceCriteria } from './property-fields.js';
 import type { FindNoteValue, ScoreNoteFindCriteria, ScoreNoteFindEntry } from './note-find.js';
 
 export type ScoreNoteFindAction = 'previous' | 'next' | 'select' | 'filter' | 'close';
@@ -19,25 +19,6 @@ interface Status {
 function t(key: string, values?: Record<string, string>): string {
   return window.LiveSmithI18n?.t(key, values)
     ?? Object.entries(values ?? {}).reduce((text, [field, value]) => text.replaceAll(`{${field}}`, value), key);
-}
-
-function setChoices(control: HTMLSelectElement, choices: readonly Choice[]) {
-  const selected = control.value;
-  const selectedOption = control.selectedOptions.item(0);
-  const options = selectedOption && selected && !choices.some(([value]) => value === selected)
-    ? [...choices, [selected, selectedOption.textContent ?? selected] as const]
-    : choices;
-  if (options.length === control.options.length && options.every(([value, label], index) =>
-    control.options[index]?.value === value && control.options[index]?.textContent === label)) return;
-  const fragment = document.createDocumentFragment();
-  for (const [value, label] of options) {
-    const option = document.createElement('option');
-    option.value = value;
-    option.textContent = label;
-    fragment.append(option);
-  }
-  control.replaceChildren(fragment);
-  control.value = selected;
 }
 
 export function createScoreNoteFindPanel(options: {
@@ -95,7 +76,7 @@ export function createScoreNoteFindPanel(options: {
     setChoices(kind, [['', t('Notes and rests')], ['note', t('Notes')], ['rest', t('Rests')]]);
     setChoices(part, [any, ...parts.map(part => [part.id, scorePartLabel(parts, part.id)] as const)]);
     setChoices(staff, [any, ...staves.map(staff => [String(staff), String(staff)] as const)]);
-    setChoices(voice, [any, ...voices.map(voice => [JSON.stringify(voice), voice] as const)]);
+    setChoices(voice, [any, ...scoreFindVoiceChoices(voices)]);
     setChoices(pitch, [any, ...[...pitches].sort(([, left], [, right]) =>
       left.octave - right.octave || 'CDEFGAB'.indexOf(left.step) - 'CDEFGAB'.indexOf(right.step)
       || (left.alter ?? 0) - (right.alter ?? 0)).map(([key, note]) => [key, writtenPitchLabel(note)] as const)]);
@@ -141,7 +122,7 @@ export function createScoreNoteFindPanel(options: {
         ...(kind.value ? { kind: kind.value as 'note' | 'rest' } : {}),
         ...(part.value ? { partId: part.value } : {}),
         ...(staff.value ? { staff: Number(staff.value) } : {}),
-        ...(voice.value ? { voice: JSON.parse(voice.value) as string } : {}),
+        ...scoreFindVoiceCriteria(voice.value),
         ...(pitch.value ? { pitch: pitch.value } : {}),
         ...(value.value ? { value: value.value as FindNoteValue } : {}),
         ...(dots.value ? { dots: Number(dots.value) } : {}),

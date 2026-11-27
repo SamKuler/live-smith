@@ -158,7 +158,7 @@ test('a cross-staff tuplet retires only when its members are fully replaced on t
   const text = (await createScoreEditor(from)).prepareClipboard(ids, ids[0]!, 0).text;
   const mappings = parseScoreClipboard(text).lanes.map(l => ({ lane: l.id, to: { ...lane, staff: l.staff } }));
   const editor = await createScoreEditor(old);
-  await assert.rejects(editor.pasteClipboard(text, position, mappings.map(m => ({...m, to: {...m.to, staff: 2}})), 0), /compatible destination/);
+  await assert.rejects(editor.pasteClipboard(text, {...position,staff:2}, mappings.map(m => ({...m, to: {...m.to, staff: 2}})), 0), /compatible destination/);
   assert.deepEqual(editor.snapshot(), old);
   assert.equal(editor.canUndo, false);
   const result = await editor.pasteClipboard(text, position, mappings, 0);

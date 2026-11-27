@@ -1,6 +1,10 @@
-import { cloneScoreMaterial, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
-import type { ScoreOwnerDocument } from '../score/project.js';
-import { scoreOriginalReferences } from './score-drafts.js';
+import { cloneScoreMaterial, readScoreArtifact, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
+import { serializeScoreDocument } from './score-content.js';
+import { captureScorePassage } from '../score/clipboard-fragment.js';
+import { parseScoreClipboard } from '../score/clipboard-validation.js';
+import { ScoreError } from '../score/types.js';
+import { projectSource, type ScoreOwnerDocument } from '../score/project.js';
+import { readScoreDraftInTransaction, scoreOriginalReferences } from './score-drafts.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from "node:util";
@@ -11,12 +15,12 @@ import { cloneAudioMaterial, isAudioMaterialMedia, retainAudioMaterial, type Aud
 import { audioArtifactFileName, openVerifiedStoredStream, readStoredWaveform, type SessionFileExport } from "./file-export.js";
 import { createStorageId, isSafeStorageId } from "./id.js";
 import {
-  isMaterialOrigin, matchesMaterialContent, materialIdentity, type LibraryImportSource, type MaterialOrigin,
+  isMaterialOrigin, matchesMaterialContent, materialIdentity, publishMaterialOwner, type MaterialContentIdentity, type LibraryImportSource, type MaterialOrigin,
 } from "./material-reference.js";
 import { cloneMidiMaterial, midiArtifactVersion, readRetainedMidiMaterial, retainMidiMaterial, type MidiArtifact, type ParsedMidiArtifact } from "./midi-artifacts.js";
 import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from "./persistence.js";
 import { listSessions } from "./sessions.js";
-import { listStoredChildren, readStoredBytes, readStoredText, removeStoredTree, storedEntry, writeStoredJson } from "./sqlite.js";
+import { listStoredChildren, readStoredBytes, readStoredText, removeStoredTree, storedEntry, writeStoredBytes, writeStoredJson } from "./sqlite.js";
 import { cloneToolMaterial, listRetainedToolPresets, retainToolMaterial, type ToolArtifact, type ToolPresetSummary } from "./tool-artifacts.js";
 
 export const MATERIAL_LIBRARY_ROOT = "live-smith-material-library";
@@ -24,7 +28,7 @@ export const MATERIAL_PAGE_SIZE = 24;
 const maxMetadataBytes = 32 * 1024;
 const entryIdPattern = /^material_([a-f0-9]{64})_[A-Za-z0-9_-]+$/u;
 
-export type MaterialKind = Exclude<ArtifactRef["kind"], "device-parameters">;
+export type MaterialKind = Exclude<ArtifactRef["kind"], "device-parameters"> | "passage";
 export type MaterialArtifactRef = ArtifactRef & { kind: MaterialKind };
 
 export function isMaterialArtifactRef(value: unknown): value is MaterialArtifactRef {
@@ -40,6 +44,7 @@ interface MaterialBase {
 }
 
 export type MaterialSummary = MaterialBase & (
+  | { kind: "passage"; passage: PassageSummary }
   | { kind: "score"; score: ScoreArtifactSummary }
   | { kind: "midi"; midi: { noteCount: number; durationBeats: number } }
   | { kind: "audio"; audio: Omit<AudioMaterialMedia, "sha256"> }
@@ -47,6 +52,7 @@ export type MaterialSummary = MaterialBase & (
 );
 
 export type MaterialDetail =
+  | { entry: MaterialSummary & { kind: "passage" } }
   | { entry: MaterialSummary & { kind: "score" }; score: { artifact: ScoreArtifact; document: ScoreOwnerDocument; originals?: import('./score-drafts.js').ScoreOriginalFile[] } }
   | { entry: MaterialSummary & { kind: "midi" }; midi: ParsedMidiArtifact }
   | { entry: MaterialSummary & { kind: "audio" } }
@@ -54,7 +60,12 @@ export type MaterialDetail =
 
 export interface MaterialPage { entries: MaterialSummary[]; total: number; offset: number; query?: string; kind?: MaterialKind }
 
+interface PassageSummary { sourceName: string; eventCount: number; laneCount: number }
+interface PassageOwner { kind: 'draft' | 'artifact'; id: string }
+type PassageIdentity = { sourceSessionId: string; sourceArtifactId: string; ownerKind: PassageOwner['kind']; documentRevision: number; sourceId?: string; selectionKey: string };
+type PassageRecord = PassageIdentity & { kind: 'passage'; passage: PassageSummary; content: MaterialContentIdentity };
 type MaterialRecord = MaterialBase & { sourceSessionId: string; sourceArtifactId: string } & (
+  | PassageRecord
   | { kind: "score"; artifact: ScoreArtifact }
   | { kind: "midi"; artifact: MidiArtifact }
   | { kind: "audio"; media: AudioMaterialMedia }
@@ -91,10 +102,19 @@ async function readRecord(directory: string, key: string): Promise<MaterialRecor
   try { record = JSON.parse(await readStoredText(directory, meta)); }
   catch { throw new MaterialLibraryError(); }
   if (!record || typeof record !== "object" || keyForId(record.id) !== key || !isArtifactLabel(record.label) ||
-      !isMaterialArtifactRef({ kind: record.kind, id: record.sourceArtifactId }) || !isSafeStorageId(record.sourceSessionId) ||
-      sourceKey(record.sourceSessionId, { kind: record.kind, id: record.sourceArtifactId }) !== key ||
+      !isSafeStorageId(record.sourceArtifactId) || !isSafeStorageId(record.sourceSessionId) ||
       !Number.isSafeInteger(record.version) || record.version < 1 || !Number.isFinite(Date.parse(record.savedAt)) ||
       !isMaterialOrigin(record.origin)) throw new MaterialLibraryError();
+  if (record.kind === 'passage') {
+    if (!/^[0-9a-f]{64}$/u.test(record.selectionKey) || !['draft', 'artifact'].includes(record.ownerKind) ||
+        !Number.isSafeInteger(record.documentRevision) || record.documentRevision < 0 || record.sourceId !== undefined && !isSafeStorageId(record.sourceId) ||
+        passageKey(record) !== key || !record.content || !/^[a-f0-9]{64}$/u.test(record.content.sha256) ||
+        !Number.isSafeInteger(record.content.byteLength) || record.content.byteLength < 1 || record.content.byteLength > 1024 * 1024 ||
+        !record.passage || !isArtifactLabel(record.passage.sourceName) || ![record.passage.eventCount, record.passage.laneCount].every(n => Number.isSafeInteger(n) && n > 0 && n <= 4096)) throw new MaterialLibraryError();
+    return record;
+  }
+  const ref = { kind: record.kind, id: record.sourceArtifactId };
+  if (!isMaterialArtifactRef(ref) || sourceKey(record.sourceSessionId, ref) !== key) throw new MaterialLibraryError();
   const content = record.kind === "audio" ? record.media : record.artifact;
   if (!content || !Number.isSafeInteger(content.byteLength) || content.byteLength < 1 || !/^[0-9a-f]{64}$/u.test(content.sha256) ||
       record.kind === "audio" && !isAudioMaterialMedia(record.media) ||
@@ -110,6 +130,7 @@ async function readRecord(directory: string, key: string): Promise<MaterialRecor
 function summarize(record: MaterialRecord): MaterialSummary {
   const { id, label, version, savedAt, origin, kind } = record;
   const base = { id, label, version, savedAt, origin };
+  if (kind === "passage") return { ...base, kind, passage: record.passage };
   if (kind === "score") return { ...base, kind, score: scoreArtifactSummary(record.artifact) };
   if (kind === "midi") {
     const { noteCount, durationBeats } = record.artifact;
@@ -123,10 +144,69 @@ function summarize(record: MaterialRecord): MaterialSummary {
   return { ...base, kind, tool: { description, inputKind, presetCount: record.presetCount } };
 }
 
-async function requireSession(directory: string, sessionId: string, projectKey?: string): Promise<void> {
-  if (!(await listSessions(directory, projectKey)).some(session => session.id === sessionId && !session.archivedAt)) {
-    throw new MaterialLibraryError("Choose an active chat in this Live Set.");
-  }
+export async function requireLibrarySession(directory: string, sessionId: string, projectKey?: string) {
+  const session = (await listSessions(directory, projectKey)).find(value => value.id === sessionId && !value.archivedAt);
+  if (!session) throw new MaterialLibraryError("Choose an active chat in this Live Set.");
+  return session;
+}
+
+function passageKey(record: PassageIdentity) {
+  return materialIdentity([record.sourceSessionId, 'passage', record.ownerKind, record.sourceArtifactId, String(record.documentRevision), record.sourceId ?? '', record.selectionKey]);
+}
+
+export async function saveLibraryPassage(directory: string, input: {
+  sessionId: string; projectKey: string; owner: PassageOwner; expectedRevision: number; sourceId?: string;
+  noteIds: readonly string[]; anchorNoteId: string; label: string; signal: AbortSignal; assertCurrent: CurrentCheck;
+}) {
+  const { sessionId, owner, sourceId, expectedRevision, signal } = input;
+  const label = input.label.trim();
+  if (!isArtifactLabel(label) || !isSafeStorageId(owner.id) || sourceId !== undefined && !isSafeStorageId(sourceId)) throw new MaterialLibraryError();
+  const check = () => { throwIfAborted(signal); input.assertCurrent(); };
+  return withStorageTransaction(directory, async transaction => {
+    const session = await requireLibrarySession(directory, sessionId, input.projectKey);
+    check();
+    const source = owner.kind === 'draft' ? await readScoreDraftInTransaction(transaction, directory, sessionId, owner.id, input) :
+      await readScoreArtifact(directory, sessionId, owner.id, signal);
+    const { document } = source;
+    if (document.revision !== expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
+    const leaf = document.version === 3 && sourceId ? projectSource(document, sourceId).document : !sourceId && document.version !== 3 ? document : undefined;
+    if (!leaf) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
+    const { text, identity, sourceTitle } = captureScorePassage(leaf, input.noteIds, input.anchorNoteId);
+    const sourceFields = { sourceSessionId: sessionId, sourceArtifactId: owner.id, ownerKind: owner.kind, documentRevision: expectedRevision,
+      ...(sourceId ? { sourceId } : {}), selectionKey: materialIdentity([
+        'artifact' in source ? source.artifact.sha256 : serializeScoreDocument(document).sha256,
+        input.anchorNoteId, JSON.stringify(identity),
+      ]) };
+    const key = passageKey(sourceFields), previous = await readRecord(directory, key);
+    if (previous) { await readLibraryPassage(directory, previous.id, signal); check(); return summarize(previous); }
+    const fragment = parseScoreClipboard(text);
+    const bytes = Buffer.from(text), paths = keys(key);
+    const version = 'artifact' in source ? source.artifact.version.number : 1;
+    const caption = (value: string) => value.replace(/[\u0000-\u001f\u007f]/gu,' ').trim().slice(0,120);
+    const sourceName = caption(sourceTitle) || 'Untitled score';
+    const ownerTitle = document.version === 3 ? document.title : 'artifact' in source ? source.artifact.label : source.summary.title;
+    const sourceLabel = [...new Set([sourceName, caption(ownerTitle), caption(session.title)].filter(Boolean))].join(' · ');
+    const entry: MaterialRecord = { ...sourceFields, kind: 'passage', id: createStorageId(`material_${key}`), label, version, savedAt: new Date().toISOString(),
+      passage: { sourceName, eventCount: fragment.events.length, laneCount: fragment.lanes.length }, content: { byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
+      origin: { sessionId, artifactId: owner.id, version, createdAt: 'artifact' in source ? source.artifact.createdAt : source.summary.updatedAt, sourceLabel } };
+    await publishMaterialOwner(directory, paths.meta, entry, async () => {
+      await removeStoredTree(directory, root(key), check);
+      await writeStoredBytes(directory, paths.content, bytes, { storage: 'file', createOnly: true, assertCurrent: check });
+    }, () => removeStoredTree(directory, root(key)), check);
+    return summarize(entry);
+  });
+}
+
+export async function readLibraryPassage(directory: string, id: string, signal: AbortSignal, sourceSessionId?: string) {
+  const record = await requireRecord(directory, id);
+  if (record.kind !== 'passage' || sourceSessionId !== undefined && record.sourceSessionId !== sourceSessionId) throw new MaterialLibraryError();
+  const path = keys(keyForId(id)).content;
+  if (!matchesMaterialContent(await storedEntry(directory, path), record.content)) throw new MaterialLibraryError();
+  const bytes = await readStoredBytes(directory, path);
+  if (bytes.length !== record.content.byteLength || createHash('sha256').update(bytes).digest('hex') !== record.content.sha256) throw new MaterialLibraryError();
+  await requireRecord(directory, id);
+  throwIfAborted(signal);
+  return bytes.toString('utf8');
 }
 
 export async function findLibraryFavorite(directory: string, sessionId: string, artifact: MaterialArtifactRef): Promise<string | undefined> {
@@ -150,7 +230,7 @@ export async function saveLibraryMaterial(directory: string, input: {
   const key = sourceKey(sessionId, ref);
   return withStorageTransaction(directory, async transaction => {
     const assertSource = async () => {
-      await requireSession(directory, sessionId, projectKey);
+      await requireLibrarySession(directory, sessionId, projectKey);
       throwIfAborted(signal);
       assertCurrent();
     };
@@ -212,7 +292,7 @@ export async function saveLibraryMaterial(directory: string, input: {
 }
 
 export async function listLibraryMaterials(directory: string, input: {
-  offset: number; query?: string; kind?: MaterialKind; signal: AbortSignal;
+  offset: number; query?: string; kind?: MaterialKind; sourceSessionId?: string; signal: AbortSignal;
 }): Promise<MaterialPage> {
   const { offset, kind, signal } = input;
   const query = normalizeSearchQuery(input.query ?? "");
@@ -221,7 +301,7 @@ export async function listLibraryMaterials(directory: string, input: {
     throwIfAborted(signal);
     if (!/^[a-f0-9]{64}$/u.test(key)) continue;
     const record = await readRecord(directory, key);
-    if (!record || kind && record.kind !== kind) continue;
+    if (!record || kind && record.kind !== kind || input.sourceSessionId !== undefined && record.sourceSessionId !== input.sourceSessionId) continue;
     if (query && ![record.label, record.origin.sourceLabel, `v${record.version}`,
       record.kind === "tool" ? record.artifact.description : ""].some(text => searchTextMatches(text, query))) continue;
     entries.push(summarize(record));
@@ -248,6 +328,7 @@ export async function inspectLibraryMaterial(directory: string, id: string, sign
   } else if (entry.kind === "tool" && record.kind === "tool") {
     detail = { entry, presets: await listRetainedToolPresets(directory, presets, record.sourceArtifactId, MATERIAL_PAGE_SIZE) };
   } else if (entry.kind === "audio") detail = { entry };
+  else if (entry.kind === "passage") detail = { entry };
   else throw new MaterialLibraryError();
   await requireRecord(directory, id);
   throwIfAborted(signal);
@@ -295,9 +376,10 @@ export async function cloneLibraryMaterial(directory: string, input: {
   const { content, original, presets } = keys(keyForId(id));
   return withStorageTransaction(directory, async transaction => {
     const record = await requireRecord(directory, id);
+    if (record.kind === 'passage') throw new MaterialLibraryError('Choose a score destination for this passage.');
     const identity = record.kind === "audio" ? record.media : record.artifact;
     const assertCurrent = async () => {
-      await requireSession(directory, sessionId, projectKey);
+      await requireLibrarySession(directory, sessionId, projectKey);
       if (!isDeepStrictEqual(await requireRecord(directory, id), record) ||
           !matchesMaterialContent(await storedEntry(directory, content), identity)) throw new MaterialLibraryError();
       throwIfAborted(signal);

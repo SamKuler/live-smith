@@ -79,7 +79,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   let searchTimer: number | undefined;
   let composing = false;
   let query = "";
-  let kind: ArtifactRef["kind"] | undefined;
+  let kind: ArtifactRef["kind"] | "passage" | undefined;
   let selectedKey: string | undefined;
   let queryNeedsRead = false;
   let busy = false;
@@ -139,8 +139,8 @@ function createArtifactLibraryView(deps: Dependencies) {
   content.addEventListener("keydown", (event) => { if (event.key === "Escape" && !chooser.hidden && workspace.classList.contains("catalog-open")) { event.preventDefault(); event.stopPropagation(); showCatalog(false); chooser.focus(); } });
   const filters = element("div", "artifact-filters"); filters.setAttribute("role", "group");
   bindings.attribute(filters, "aria-label", () => t("Artifact type"));
-  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["score", "Score"], ["tool", "Tools"]] as const) {
-    const filter = element("button", "secondary", () => t(title)); filter.type = "button"; filter.dataset.artifactKind = value;
+  for (const [value, title] of [["", "All"], ["device-parameters", "Parameters"], ["audio", "Audio"], ["midi", "MIDI"], ["score", "Score"], ["passage", "Passages"], ["tool", "Tools"]] as const) {
+    const filter = element("button", "secondary", () => t(title)); filter.type = "button"; filter.dataset.artifactKind = value; filter.hidden = value === "passage";
     filter.setAttribute("aria-pressed", String(value === ""));
     filter.addEventListener("click", () => {
       if (kind === (value || undefined)) return;
@@ -268,7 +268,7 @@ function createArtifactLibraryView(deps: Dependencies) {
         }
         libraryPage = result.page;
       } else {
-        const result = await deps.read({ sessionId: id, offset, ...(requestedQuery ? { query: requestedQuery } : {}), ...(requestedKind ? { kind: requestedKind } : {}) }, controller.signal);
+        const result = await deps.read({ sessionId: id, offset, ...(requestedQuery ? { query: requestedQuery } : {}), ...(requestedKind && requestedKind !== "passage" ? { kind: requestedKind } : {}) }, controller.signal);
         if (!isCurrentRead()) return;
         if (!isSessionArtifacts(result) || result.sessionId !== id || (result.query ?? "") !== requestedQuery || result.kind !== requestedKind || result.offset !== offset) throw new Error(t("Saved artifacts are unavailable."));
         snapshot = result;
@@ -347,18 +347,18 @@ function createArtifactLibraryView(deps: Dependencies) {
     if (value === scope) return;
     scope = value;
     scopeButtons.forEach((tab, index) => tab.setAttribute("aria-pressed", String(index === (value === "chat" ? 0 : 1))));
-    for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.hidden = value === "library" && filter.dataset.artifactKind === "device-parameters";
+    for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.hidden = value === "library" ? filter.dataset.artifactKind === "device-parameters" : filter.dataset.artifactKind === "passage";
     cancelSearchTimer(); cancelListRead(); revealRead?.abort(); revealRead = undefined;
     if (selectedKey) rows.get(selectedKey)?.close();
     for (const row of rows.values()) row.dispose();
     rows.clear(); selectedKey = undefined;
     clearMaterialPreview(); materialRows.clear(); choices.replaceChildren(); detail.replaceChildren(emptyDetail);
-    if (kind === "device-parameters") kind = undefined;
+    if (kind === "device-parameters" || kind === "passage") kind = undefined;
     for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.setAttribute("aria-pressed", String((filter.dataset.artifactKind || undefined) === kind));
     snapshot = undefined; libraryPage = undefined; revealedArtifact = undefined; renderSnapshot();
     if (refresh) void read();
   }
-  const materialKindLabel = (entry: MaterialSummary) => t(artifactKindLabel(entry.kind));
+  const materialKindLabel = (entry: MaterialSummary) => t(entry.kind === "passage" ? "Score passage" : artifactKindLabel(entry.kind));
   function renderMaterials() {
     const entries = libraryPage?.entries ?? [];
     const present = new Set(entries.map(entry => entry.id));
@@ -466,9 +466,13 @@ function createArtifactLibraryView(deps: Dependencies) {
     const use = button(entry.kind === "score" ? "Edit in this chat" : "Use in this chat", () => { void changeMaterial("use"); });
     const remove = button("Remove from Library", () => { void changeMaterial("remove"); });
     use.dataset.artifactWrite = ""; remove.dataset.artifactWrite = "";
-    actions.append(use, remove);
+    if (entry.kind !== "passage") actions.append(use);
+    actions.append(remove);
     body.replaceChildren(actions, actionStatus);
-    if (entry.kind === "audio") {
+    if (entry.kind === "passage") {
+      body.append(element("p", "field-hint", () => t("{events} events · {lanes} voices", { events: String(entry.passage.eventCount), lanes: String(entry.passage.laneCount) })),
+        element("p", "field-hint", () => t("In a score, choose Edit → Insert passage from Library…")));
+    } else if (entry.kind === "audio") {
       body.append(element("h3", "artifact-preview-heading", () => t("Audio preview")), element("p", "field-hint",
         `${entry.audio.durationSeconds.toFixed(1)} s · ${entry.audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));
       materialPlayer = deps.createAudioPlayer(owner, { ...entry.audio, fileName: entry.label }, deps.libraryAudioUrl(owner, entry.id),

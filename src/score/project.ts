@@ -1,3 +1,4 @@
+import { readScoreDocumentInfo, scoreDocumentInfoFields, snapshotProjectDocumentInfo } from './document-info.js';
 import { routeProjectEdits } from './project-edits.js';
 import { nativePitchView, projectPitchXml } from './layout-pitch.js';
 import { isStaffTuningReset } from './staff-tuning.js';
@@ -10,7 +11,7 @@ import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './pr
 import { cloneJsonValue } from '../model/json-clone.js';
 import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
 import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
-import type {ScoreLayout,ScoreProjectTiming} from './types.js';
+import type {ScoreDocumentInfo,ScoreLayout,ScoreProjectTiming} from './types.js';
 import {navigationMarker} from './symbol-read.js';
 import { isScoreSymbolElement } from './symbol-identity.js';
 import { Buffer } from 'node:buffer';
@@ -52,6 +53,7 @@ export interface ScoreProjectV3 {
   version: 3;
   revision: number;
   title: string;
+  documentInfo?: ScoreDocumentInfo;
   sources: ScoreProjectSource[];
   occurrences: ScoreProjectOccurrence[];
   sections?: ScoreSection[];
@@ -97,7 +99,8 @@ function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOw
   const sections = value.sections?.map(scoreSection);
   if (sections && !hasUniqueStorageIds(sections)) invalid();
   const timing=snapshotProjectTiming(value.timing);
-  const project:ScoreProjectV3 = { ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  const documentInfo = snapshotProjectDocumentInfo(value.documentInfo);
+  const project:ScoreProjectV3 = { ...(documentInfo ? { documentInfo } : {}), ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
   if (value.layouts !== undefined) {
     const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projectNotation(project,'stable','native-pitch',undefined,version).view.xml,true).documentElement!));
     if (layouts.length) project.layouts=layouts;
@@ -173,7 +176,10 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
   const key = options.currentSourceId ?? (options.originals?.addition ? 'source_' + options.originals.addition + '_base' : undefined);
   const source = makeProjectSource(document,key,options.originals?.current);
   const parsed = parseMusicXml(document.xml);
-  const project:ScoreProjectV3 = { format:'score-project',version:3,revision:document.revision,title:indexMusicXml(parsed).view.title,
+  const { title, ...sourceInfo } = readScoreDocumentInfo(parsed.documentElement!);
+  const documentInfo = scoreDocumentInfoFields(sourceInfo);
+  const project:ScoreProjectV3 = { format:'score-project',version:3,revision:document.revision,title,
+    ...(documentInfo ? { documentInfo } : {}),
     ...(child(parsed.documentElement!,'defaults') ? {layoutDefaultsSourceId:source.id} : {}),
     sources:[source],occurrences:[makeOccurrence(source,options.placement?.shift,options.playback?.current)] };
   if (document.layouts?.length) {

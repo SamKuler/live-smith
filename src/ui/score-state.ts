@@ -1,3 +1,4 @@
+import type { ScoreShortcutPreferences } from '../score/shortcuts.js';
 import type { UiLanguage, UiLocale } from '../i18n/languages.js';
 import type { ScoreInstrumentPresetId } from '../score/instrument-presets.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
@@ -20,6 +21,7 @@ export interface ScoreWindowSnapshot {
   workspace: ScoreWorkspaceState;
   saveState: 'saved' | 'unsaved';
   uiLanguage: UiLanguage;
+  shortcutPreferences: ScoreShortcutPreferences;
   live?: ScoreLiveView;
 }
 
@@ -28,6 +30,8 @@ export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
   staffTuning?: ScoreStaffTuningInspection;
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
+  passagePage?: Awaited<ReturnType<typeof import('../app/score/passage-library.js').listPassages>>;
+  passageSources?: { sourceId: string; noteIds: string[]; anchorNoteId: string }[];
   favoriteId?: string;
   liveClips?: ScoreLiveClipChoice[];
   publicationSlots?: ScorePublishSlotChoice[];

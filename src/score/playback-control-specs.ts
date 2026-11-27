@@ -76,6 +76,15 @@ export function localPlaybackPoints(element: Element, base: Fraction, divisions:
   return [{direction, sound, specs:localPlaybackControlSpecs(direction,sound), at, pass}];
 }
 
+/** Local controls in playing staves, with offsets in the source part's clock. */
+export function soundingPlaybackPoints(measure: IndexedScoreMeasure, entry: IndexedScoreMeasure['entries'][number], clock: MeasureTimeline) {
+  if (entry.node.nodeType !== 1 || entry.node.namespaceURI !== measure.element.namespaceURI) return [];
+  const element = entry.node as Element;
+  if (element.localName !== 'sound' && element.localName !== 'direction') return [];
+  return localPlaybackPoints(element,measure.start.add(entry.before),entry.divisions)
+    .filter(point => !alternateControlStaff(clock,measure,clock.at(measure,point.at),point.direction));
+}
+
 /** Only an authored instrument field or a channel change projects that field onto a backing route. */
 export function projectsInstrumentField(patch: Element, field?: string): boolean {
   if (child(patch, 'midi-channel')) return true;

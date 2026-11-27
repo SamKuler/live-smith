@@ -1,3 +1,4 @@
+import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createScoreWorkspace, type ScoreWorkspaceActions } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
@@ -23,6 +24,7 @@ export function createToolScoreEditor(options: {
   const button = (label: string) => { const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node; };
   const publish = button('Save version'), save = button('Retry save'), reload = button('Reload saved score'), cancel = button('Cancel export');
   const status = document.createElement('output');
+  let shortcutPreferences: ScoreShortcutPreferences | undefined;
   let state: ToolScoreState | undefined, workspace: ReturnType<typeof createScoreWorkspace> | undefined;
   let disposed = false, disconnected = false, unsubscribe: (() => void) | undefined, exporting: AbortController | undefined, busy = false;
   const listeners = new Set<(state: ToolScoreState) => void>();
@@ -66,7 +68,7 @@ export function createToolScoreEditor(options: {
       const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
       workspace?.dispose();
       const { draftId, editorId } = state;
-      workspace = createScoreWorkspace({ initial: state.workspace, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu },
+      workspace = createScoreWorkspace({ initial: state.workspace, ...(shortcutPreferences ? { shortcutPreferences } : {}), ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu },
         actions: {
           async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
             const result = await options.call('scoreSourceView', {
@@ -172,7 +174,11 @@ export function createToolScoreEditor(options: {
   publish.addEventListener('click', () => action(() => handle.saveVersion(state!.workspace.document.revision)));
   save.addEventListener('click', () => action(() => handle.save(state!.workspace.document.revision)));
   reload.addEventListener('click', () => action(() => handle.reload())); cancel.addEventListener('click', () => exporting?.abort());
-  return { handle: Object.freeze(handle), translate, cancelDraft() { workspace?.cancelDraft(); }, disconnect() {
+  return {
+    updateShortcutPreferences(next: ScoreShortcutPreferences) {
+      if (shortcutPreferences && next.revision <= shortcutPreferences.revision) return;
+      shortcutPreferences = next; workspace?.updateShortcutPreferences(next);
+    }, handle: Object.freeze(handle), translate, cancelDraft() { workspace?.cancelDraft(); }, disconnect() {
     if (disposed || disconnected) return; disconnected = true; exporting?.abort(); controls.inert = true;
     workspace?.setReadOnly(true); if (workspace) workspace.element.inert = true;
     showError(new Error('The score editor has disconnected. Reopen it to continue.'));

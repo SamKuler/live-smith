@@ -20,6 +20,19 @@
 .score-shortcut-help dd { color: var(--color-muted); text-align: end; }
 .score-shortcut-help kbd { font-family: inherit; font-variant-numeric: tabular-nums; }
 
+.score-shortcut-actions, .score-shortcut-editor { display: flex; align-items: center; flex-wrap: wrap; gap: var(--spacing-2); margin-top: var(--spacing-3); }
+.score-shortcut-editor label, .score-shortcut-editor [role="alert"] { flex-basis: 100%; margin: 0; }
+.score-shortcut-editor label { display: grid; gap: var(--spacing-2); }
+.score-shortcut-editor textarea { width: 100%; font-family: monospace; }
+.score-shortcut-binding {
+  display: grid;
+  grid-template-columns: auto var(--spacing-control-compact);
+  align-items: center;
+  justify-items: end;
+  gap: var(--spacing-2);
+}
+.score-shortcut-status { margin-bottom: 0; }
+
 .score-workspace {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto auto;
@@ -267,11 +280,20 @@
 .score-file-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); }
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
-.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-shortcut-dialog .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-export-menu .score-menu-icon { display: flex; align-items: center; gap: var(--spacing-2); }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
+.score-passage-properties { width: 100%; }
+.score-passage-properties label { min-width: 0; max-width: 100%; }
+.score-passage-properties input, .score-passage-properties select { width: 16em; }
+.score-passage-results { flex: 1 1 18em; }
+.score-passage-properties select[name='passage-results'] {
+  width: 100%; height: auto; background-image: none; padding: var(--spacing-1) var(--spacing-2);
+}
+.score-passage-properties output { flex-basis: 100%; overflow-wrap: anywhere; color: var(--color-muted); font-size: var(--text-label); }
+.score-passage-properties output:empty { display: none; }
 .score-note-find { border-bottom: 1px solid var(--color-divider); }
 .score-note-find .score-property-group { max-width: 100%; margin-inline-start: 0; }
 .score-note-find label { min-width: 0; max-width: 100%; }
@@ -386,6 +408,8 @@
 .score-canvas-scroll[data-score-entry='true'] :is([data-note-id], .score-note-hit-area) { cursor: crosshair; }
 .score-canvas [data-clef-part-id] { cursor: pointer; }
 .score-canvas [data-clef-part-id]:focus-visible { outline: 1px solid var(--color-focus); outline-offset: 3px; }
+.score-document-info-properties > label { flex: 1 1 11rem; min-width: 0; }
+.score-document-info-properties textarea { width: 100%; min-height: 3rem; resize: vertical; }
 .score-layout-properties { align-items: flex-start; }
 .score-layout-properties > .score-property-group { flex-basis: 100%; }
 .score-layout-properties details { min-width: 0; max-width: 100%; }

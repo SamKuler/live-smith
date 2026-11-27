@@ -2,7 +2,7 @@ import type { Element } from '@xmldom/xmldom';
 import type { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
 import { DEFAULT_SCORE_PAGE, scorePageDimensions, scorePageTenths, validateScorePageGeometry, type ScorePageGeometry } from '../../../score/layouts.js';
 import { firstPageMargins, firstPrintPageFields } from '../../../score/layout-xml.js';
-import { ScoreError } from '../../../score/types.js';
+import { ScoreError, type ScoreDocumentInfo } from '../../../score/types.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
 
 const defaults = DEFAULT_SCORE_PAGE;
@@ -44,7 +44,7 @@ export const pageEngravingOptions = {
 } as const;
 
 /** Four OSMD spaces span a normal staff, each ten engraving pixels at zoom 1. */
-export function configureScorePage(engine:OpenSheetMusicDisplay,host:HTMLElement,page:ScorePageGeometry) {
+export function configureScorePage(engine:OpenSheetMusicDisplay,host:HTMLElement,page:ScorePageGeometry, info: ScoreDocumentInfo & { title: string }) {
   const paperPixels=Math.max(1,Math.round(page.width*(96/25.4)));
   if (!Number.isFinite(paperPixels)) throw new ScoreError('invalid-edit','Choose a finite paper size.');
   host.style.width=paperPixels+'px';
@@ -66,4 +66,17 @@ export function configureScorePage(engine:OpenSheetMusicDisplay,host:HTMLElement
   rules.AutoBeamTabs=true;
   rules.TupletNumbersInTabs=true;
   rules.TabTimeSignatureRendered=true;
+  rules.RenderCopyright = true;
+  const sheet = engine.Sheet;
+  const labels = [
+    ['TitleString', info.title], ['SubtitleString', info.subtitle], ['ComposerString', info.composers?.join('\n')],
+    ['LyricistString', info.lyricists?.join('\n')], ['CopyrightString', info.copyright],
+  ] as const;
+  // The generic reader resolves one creator per role and may prefer print credits to identification.
+  let changed = false;
+  for (const [label, value] of labels) if (value && sheet[label] !== value) {
+    sheet[label] = value;
+    changed = true;
+  }
+  if (changed) engine.updateGraphic();
 }

@@ -1,36 +1,9 @@
-import type { Element } from '@xmldom/xmldom';
-import { childElements, childText } from './xml.js';
 import Fraction from 'fraction.js';
 import { throwIfAborted } from '../runtime/host.js';
-import { instrumentPort } from './playback-instruments.js';
 import { ScoreError } from './types.js';
 import { comparePlaybackEvents, type PlaybackTrack } from './source-playback.js';
 
-/** Reserve explicit channels before assigning the remaining MusicXML instrument declarations. */
-export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true, visible?: ReadonlySet<string>, changes?: ReadonlyMap<string,Element[]>) {
-  const parts = childElements(list, 'score-part').filter(part => !visible || visible.has(part.getAttribute('id')!)), occupied = new Set<string>();
-  const bodies=new Map(childElements(list.parentNode as Element,'part').map(part=>[part.getAttribute('id'),part]));
-  for (const part of parts) {
-    const body=bodies.get(part.getAttribute('id'));
-    const patches = changes ? changes.get(part.getAttribute('id')!) ?? [] : Array.from(body?.getElementsByTagNameNS(body.namespaceURI,'midi-instrument')??[]);
-    const definitions=[...childElements(part,'midi-instrument'),...patches];
-    for (const definition of definitions) {
-      const channel = childText(definition, 'midi-channel');
-      if (channel !== undefined) occupied.add(`${instrumentPort(part)}:${Number(channel) - 1}`);
-    }
-  }
-  const channels = new Map<Element, number>();
-  let logicalChannel = 16;
-  for (const part of parts) {
-    const definitions = childElements(part, 'midi-instrument'), fallback = bound.get(part.getAttribute('id')!), port = instrumentPort(part);
-    for (const definition of definitions.length ? definitions : [part]) {
-      const explicit = childText(definition, 'midi-channel');
-      const channel = explicit !== undefined ? Number(explicit) - 1 : fallback ?? (physical ? Array.from({ length: 16 }, (_, i) => i).find(i => i !== 9 && !occupied.has(`${port}:${i}`)) : logicalChannel++);
-      if (channel !== undefined) { channels.set(definition, channel); occupied.add(`${port}:${channel}`); }
-    }
-  }
-  return { channels, occupied };
-}
+export { declaredInstrumentChannels } from './playback-instruments.js';
 
 export interface PlaybackLaneNote {
   start: Fraction; end: Fraction; pitch: number; port: number; channel: number;

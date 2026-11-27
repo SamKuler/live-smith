@@ -1,3 +1,7 @@
+import { readScoreDocumentInfo } from '../../../score/document-info.js';
+import { beamMarkAddress } from './beam-engraving.js';
+import { beamLevel } from '../../../score/rhythm-beams.js';
+import { hasBeamFlag } from '../../../score/beam-flags.js';
 import { materializeSilentBars, planRestRanges, writeRestRanges } from '../../../score/layout-rests.js';
 import { tupletEntryGrid, markedTuplets, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import Fraction from 'fraction.js';
@@ -10,17 +14,20 @@ import { alignScoreBoundaries } from '../../../score/measure-structure.js';
 import { insertedMeasureDeclarations, declarationCopy } from '../../../score/measure-declarations.js';
 import { appendOrderedNoteChild, cloneStructure } from '../../../score/score-xml-structure.js';
 import type { ScoreIndex, ScoreNote } from '../../../score/types.js';
-import { appendElement, child, childElements, childText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
+import { appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
 
 export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
+  documentInfo: ReturnType<typeof readScoreDocumentInfo>;
   restRanges: {start:number;end:number}[];
   index: ScoreIndex;
   tuplets: ScoreTupletGroup[];
   entryGrid:ReturnType<typeof tupletEntryGrid>;
   xml: string;
   voices: Map<string, Map<number, string>>;
+  ordinaryCueSizeVoices: Map<string, Set<number>>;
   renderIndex: ScoreIndex;
+  beamMarks: Map<string, 'flag' | Map<number,string>>;
   rehearsalMarks: Map<number, RehearsalMark[]>;
   fragments: Map<string, { note: ScoreNote; fragmentOffset: string; sharedAt: string }>;
   intervals: readonly { start: Fraction; end: Fraction; groupIndex: number }[];
@@ -188,6 +195,20 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   }
   rendered = indexMusicXml(document); renderTimeline = measureTimeline(rendered);
   const renderIndex = rendered.view;
+  const beamMarks: ScoreEngravingSource['beamMarks'] = new Map();
+  for (const { element, view } of rendered.notes.values()) {
+    const beams = childElements(element,'beam'), flag = hasBeamFlag(element);
+    if (!flag && !beams.length) continue;
+    // The engraver reads canonical numbers, including MusicXML's default primary level.
+    for (const beam of beams) beam.setAttribute('number',String(beamLevel(beam)));
+    if (view.chord || view.grace) continue;
+    const secondary = new Map(beams.filter(b => beamLevel(b) > 1)
+      .map(b => [beamLevel(b),directText(b).trim()]));
+    const mark = flag ? 'flag' : secondary.size ? secondary : undefined;
+    if (!mark) continue;
+    const measure = renderTimeline.measureMap.get(measureKey(view.partId,view.measureIndex))!;
+    beamMarks.set(beamMarkAddress(view.partId,view.measureIndex,view.staff,view.voice,view.cue,new Fraction(view.at).sub(measure.start).toFraction()),mark);
+  }
   const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
   const rehearsalTypes = new Set<XmlElement>();
   for (const { element, view } of rendered.annotations.annotations) {
@@ -232,7 +253,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
     if (mapped === undefined) { mapped = String(groups.size + 1); groups.set(token, mapped); }
     group.setAttribute('number', mapped);
   }
-  const voices = new Map<string, Map<number, string>>();
+  const voices = new Map<string, Map<number, string>>(), ordinaryCueSizeVoices = new Map<string,Set<number>>();
   for (const part of childElements(document.documentElement!, 'part')) {
     const forward = new Map<string, number>(), inverse = new Map<number, string>();
     for (const voice of Array.from(part.getElementsByTagName('voice'))) {
@@ -242,7 +263,8 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
       voice.textContent = String(normalized);
     }
     // Omitted voices are voice 1 in MusicXML and must share its explicit representation.
-    for (const note of Array.from(part.getElementsByTagName('note'))) {
+    const writtenNotes = Array.from(part.getElementsByTagName('note'));
+    for (const note of writtenNotes) {
       if (childElements(note, 'voice').length) continue;
       let normalized = forward.get('1');
       if (normalized === undefined) { normalized = forward.size + 1; forward.set('1', normalized); inverse.set(normalized, '1'); }
@@ -250,7 +272,23 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
       const before = childElements(note).find(entry => ['type', 'dot', 'accidental', 'time-modification', 'stem', 'notehead', 'staff', 'beam', 'notations', 'lyric'].includes(entry.localName ?? ''));
       note.insertBefore(voice, before ?? null);
     }
-    voices.set(part.getAttribute('id')!, inverse);
+    const partId = part.getAttribute('id')!;
+    // OSMD's IsCueNote includes ordinary notes with a cue-sized type. Give real cues in those
+    // voices a distinct disposable voice identity, preserving both their size and written voice.
+    const small = new Set(writtenNotes.filter(note => !child(note,'cue') && child(note,'type')?.getAttribute('size') === 'cue')
+      .map(note => Number(childText(note,'voice'))));
+    if (small.size) {
+      ordinaryCueSizeVoices.set(partId,small);
+      const cueAliases = new Map<number,number>();
+      for (const note of writtenNotes) if (child(note,'cue')) {
+        const voice = child(note,'voice')!, raw = Number(directText(voice));
+        if (!small.has(raw)) continue;
+        let alias = cueAliases.get(raw);
+        if (alias === undefined) { alias = inverse.size + 1; inverse.set(alias,inverse.get(raw)!); cueAliases.set(raw,alias); }
+        voice.textContent = String(alias);
+      }
+    }
+    voices.set(partId, inverse);
   }
   // OSMD reads parallel parts by column and stops when an instrument runs out of measures.
   // Pad only the engraving input; note bindings and source durations use the original measures.
@@ -265,12 +303,17 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
     }
   }
   materializeSilentBars(rendered);
-  return { restRanges, index, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  const documentInfo = readScoreDocumentInfo(document.documentElement!);
+  return { documentInfo, restRanges, index, beamMarks, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+}
+
+export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {
+  return note.IsCueNote && !source.ordinaryCueSizeVoices.get(note.ParentStaff.ParentInstrument.IdString)?.has(note.ParentVoiceEntry.ParentVoice.VoiceId);
 }
 
 const fraction = (value: OsmdFraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
-type Signature = { part: string; measure: number; staff: number; voice: string; at: string; grace: boolean; duration: string | null };
-const bucket = (value: Signature) => JSON.stringify([value.part, value.measure, value.staff, value.voice, value.at, value.grace, value.duration]);
+type Signature = { part: string; measure: number; staff: number; voice: string; at: string; grace: boolean; cue: boolean; duration: string | null };
+const bucket = (value: Signature) => JSON.stringify([value.part, value.measure, value.staff, value.voice, value.at, value.grace, value.cue, value.duration]);
 const key = (value: Signature, rest: boolean, pitch: readonly (string | number)[] | null) => JSON.stringify([bucket(value), rest, pitch]);
 function collect<T>(map: Map<string, T[]>, id: string, value: T) { const entries = map.get(id) ?? []; entries.push(value); map.set(id, entries); }
 
@@ -278,7 +321,7 @@ function collect<T>(map: Map<string, T[]>, id: string, value: T) { const entries
 export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEngravingSource, container: HTMLElement, pitchClass: typeof Pitch): {
   bindings: ScoreHeadBinding[]; unresolved: ScoreNote[];
 } {
-  const canonical = new Map<string, ScoreNote[]>(), rendered = new Map<string, Note[]>(), unpitched = new Set<string>();
+  const canonical = new Map<string, ScoreNote[]>(), rendered = new Map<string, Note[]>(), unpitched = new Set<string>(), otherKinds = new Set<string>();
   const starts = new Map(source.renderIndex.parts.map(part => [part.id, part.measures.map(measure => measure.at)]));
   const folded=new Set<number>();
   for (const range of source.restRanges) if (renderer.GraphicSheet.MeasureList[range.start]?.some(measure=>measure?.isMultiRestMeasure())) {
@@ -287,9 +330,10 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
   for (const note of source.renderIndex.notes) {
     if (note.kind==='rest' && folded.has(note.measureIndex)) continue;
     const signature: Signature = { part: note.partId, measure: note.measureIndex, staff: note.staff, voice: note.voice,
-      at: new Fraction(note.at).sub(starts.get(note.partId)![note.measureIndex]!).toFraction(), grace: note.grace, duration: note.grace ? null : note.duration };
+      at: new Fraction(note.at).sub(starts.get(note.partId)![note.measureIndex]!).toFraction(), grace: note.grace, cue: note.cue, duration: note.grace ? null : note.duration };
     if (note.kind === 'unpitched') unpitched.add(bucket(signature));
-    const pitch = note.pitch ? [note.pitch.step, note.pitch.octave, note.pitch.alter ?? 0] : null;
+    if (!note.percussion) otherKinds.add(bucket(signature));
+    const pitch = note.percussion ? ['instrument',note.percussion.instrumentId] : note.pitch ? [note.pitch.step, note.pitch.octave, note.pitch.alter ?? 0] : null;
     collect(canonical, key(signature, note.kind === 'rest', pitch), note);
   }
   const seen = new Set<Note>();
@@ -301,9 +345,14 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
       const originalVoice = source.voices.get(part)?.get(note.ParentVoiceEntry.ParentVoice.VoiceId);
       if (originalVoice === undefined || note.ParentVoiceEntry.GraceAfterMainNote) continue;
       const signature: Signature = { part, measure: note.SourceMeasure.measureListIndex, staff: note.ParentStaff.Id, voice: originalVoice,
-        at: fraction(note.ParentVoiceEntry.Timestamp), grace: !!note.IsGraceNote, duration: note.IsGraceNote ? null : fraction(note.Length) };
-      // Unpitched display pitches are ordinary Pitch objects in OSMD; this bucket loses its kind evidence.
-      if (unpitched.has(bucket(signature))) continue;
+        at: fraction(note.ParentVoiceEntry.Timestamp), grace: !!note.IsGraceNote, cue: writtenCueClass(source,note), duration: note.IsGraceNote ? null : fraction(note.Length) };
+      // OSMD retains explicit instrument references but also represents unpitched display positions as Pitch.
+      // The reference identifies a drum head only in a bucket containing exclusively mapped percussion.
+      if (unpitched.has(bucket(signature))) {
+        if (!otherKinds.has(bucket(signature)) && note.PlaybackInstrumentId)
+          collect(rendered,key(signature,false,['instrument',note.PlaybackInstrumentId]),note);
+        continue;
+      }
       const pitch = note.Pitch ? [pitchClass.getNoteEnumString(note.Pitch.FundamentalNote), note.Pitch.Octave + pitchClass.OctaveXmlDifference, note.Pitch.AccidentalHalfTones] : null;
       collect(rendered, key(signature, note.isRest(), pitch), note);
     }

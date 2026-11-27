@@ -28,7 +28,15 @@ port.onmessage = event => {
   if (message?.type === 'disconnected') {
     if (!disposed) teardown(true, Array.isArray(message.handedOff) ? message.handedOff : []); return;
   }
-  if (message?.type === 'init') { localization.configure(message.locale); state = message.state; start(message.state); queueMicrotask(() => component.translate()); return; }
+  if (message?.type === 'shortcuts') { component.updateShortcutPreferences(message.scoreShortcuts); return; }
+  if (message?.type === 'init') {
+    if (message.scoreShortcuts) component.updateShortcutPreferences(message.scoreShortcuts);
+    localization.configure(message.locale);
+    state = message.state;
+    start(message.state);
+    queueMicrotask(() => component.translate());
+    return;
+  }
   if (message?.type === 'locale') { localization.configure(message.locale); component.translate(); return; }
   if (message?.type === 'cancelDraft') { component.cancelDraft(); port.postMessage({ type: 'cancelDraftDone', id: message.id }); return; }
   if (message?.type === 'state') { state = message.state; for (const listener of listeners) listener(message.state); return; }

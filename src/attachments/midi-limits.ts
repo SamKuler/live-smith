@@ -1,0 +1,1 @@
+export const MAX_STANDARD_MIDI_EVENTS = 200_000;

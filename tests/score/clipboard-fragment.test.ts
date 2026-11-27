@@ -3,12 +3,20 @@ import test from 'node:test';
 import { writeMidi } from 'midi-file';
 import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
-import { inspectScoreDocument } from '../../src/score/document.js';
-import { prepareScoreClipboard } from '../../src/score/clipboard-fragment.js';
+import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
+import { captureScorePassage, prepareScoreClipboard } from '../../src/score/clipboard-fragment.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { decodeScoreClipboard } from '../../src/score/clipboard-codec.js';
 
 interface Captured { anchor: string; events: { segments: { id: string; at: string; xml: string }[]; source?: { group: string; note: string } }[]; groups: { kind: string; notes: Record<string, unknown>[]; routes?: { id: string; channel: number }[] }[] }
+
+test('an untitled passage names only selected parts in native score order', () => {
+  const parts = ['Drums', 'Bass', 'Flute'];
+  const declarations = parts.map(name => `<score-part id="${name}"><part-name>${name}</part-name></score-part>`).join('');
+  const bodies = parts.map(name => `<part id="${name}"><measure><attributes><divisions>1</divisions></attributes><note id="attack-${name}"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part>`).join('');
+  const document = importScoreDocument(`<score-partwise><part-list>${declarations}</part-list>${bodies}</score-partwise>`);
+  assert.equal(captureScorePassage(document,['attack-Flute','attack-Bass'],'attack-Bass').sourceTitle, 'Bass / Flute');
+});
 
 test('capture includes only selected MIDI notes and retains source performance properties', async () => {
   const bytes = Uint8Array.from(writeMidi({ header: { format: 0, numTracks: 1, ticksPerBeat: 100 }, tracks: [[

@@ -255,6 +255,14 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const stave = row.measure.getVFStave(), lines = stave.getNumLines();
       const top = stave.getYForLine(0) / library.unitInPixels, bottom = stave.getYForLine(lines - 1) / library.unitInPixels;
       const middle = (top + bottom) / 2;
+      if (controls.input.kind === 'unpitched') {
+        if (row.partId !== controls.cursor?.partId || row.measure.isTabMeasure) continue;
+        const {displayStep,displayOctave} = controls.input;
+        const pitch = {step:displayStep,octave:displayOctave};
+        const degree = (displayOctave - 4) * 7 + ['C','D','E','F','G','A','B'].indexOf(displayStep) - 2;
+        const y = yFor(row,best.offset,pitch) ?? (lines === 5 ? bottom - (bottom - top) * degree / 8 : middle);
+        return {row, target:{...position,...controls.input}, x:best.x, y};
+      }
       if (row.measure.isTabMeasure) {
         const spacing = (stave.getYForLine(1) - stave.getYForLine(0)) / library.unitInPixels;
         const string = Math.round((p.y - top) / spacing) + 1;
@@ -323,7 +331,8 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       const spacing = (bottom - top) / 4;
       for (let ledger = top - spacing; ledger >= y - .01; ledger -= spacing) line(x - 9, x + 9, ledger, ledger);
       for (let ledger = bottom + spacing; ledger <= y + .01; ledger += spacing) line(x - 9, x + 9, ledger, ledger);
-      add('ellipse', { cx: x, cy: y, rx: 6, ry: 4, transform: `rotate(-16 ${x} ${y})` });
+      if (target.kind === 'unpitched' && target.notehead === 'x') { line(x - 4, y - 4, x + 4, y + 4); line(x - 4, y + 4, x + 4, y - 4); }
+      else add('ellipse', { cx: x, cy: y, rx: 6, ry: 4, transform: `rotate(-16 ${x} ${y})` });
     }
     row.svg.append(layer);
     layers.push(layer);

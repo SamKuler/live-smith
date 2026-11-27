@@ -40,14 +40,21 @@ export async function scoreWindowFixture(t: Pick<TestContext, 'after'>, initial:
   const session = await createSession(directory, { title: 'Score fixture', projectKey: 'score-fixture', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   let bridge: Awaited<ReturnType<typeof startScoreWindowBridge>> | undefined;
   let assertCurrent = () => {};
-  const options = { ...initial, storageDirectory: directory, sessionId: session.id, projectKey: 'score-fixture', uiLanguage: 'en' as const,
+  const options = { ...initial, storageDirectory: directory, sessionId: session.id, projectKey: 'score-fixture', uiLanguage: 'en' as const, observeShortcutPreferences: true as const,
     changed: () => bridge?.publish(), assertCurrent: () => assertCurrent() };
-  const state = await createScoreWindowState(options);
-  bridge = await startScoreWindowBridge({ state, sessionId: session.id, native: false, render });
-  t.after(async () => { await bridge!.close(); await rm(directory, { recursive: true, force: true }); });
-  const response = await fetch(bridge.url), html = await response.text();
-  const configuration = JSON.parse(html.match(/window\.__LIVE_SMITH_SCORE__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!) as ScoreDocumentConfiguration;
-  return { directory, session, state, bridge, options, html, configuration, setAuthorityCheck(check: () => void) { assertCurrent = check; } };
+  async function openWindow() {
+    const state = await createScoreWindowState(options);
+    const opened = await startScoreWindowBridge({ state, sessionId: session.id, native: false, render });
+    bridge = opened;
+    const response = await fetch(opened.url), html = await response.text();
+    const configuration = JSON.parse(html.match(/window\.__LIVE_SMITH_SCORE__=(.*?);window\.__LIVE_SMITH_BRIDGE__/s)![1]!) as ScoreDocumentConfiguration;
+    return { state, bridge: opened, html, configuration };
+  }
+  t.after(async () => { await bridge?.close(); await rm(directory, { recursive: true, force: true }); });
+  const initialWindow = await openWindow();
+  return { directory, session, ...initialWindow, options, setAuthorityCheck(check: () => void) { assertCurrent = check; },
+    async reopen() { await bridge!.close(); return { directory, session, options, ...await openWindow() }; } };
+
 }
 
 export interface ScoreReply { id?: string; result?: ScoreWindowCommandResult; error?: UiMessage; state?: ScoreWindowSnapshot }

@@ -11,8 +11,9 @@ import { fileURLToPath } from 'node:url';
 import { createSessionLifecycle } from '../../src/app/session/session-lifecycle.js';
 import { sessionSummaries } from '../../src/app/context/session-context.js';
 import { createHostAbortController } from '../../src/runtime/host.js';
-import { createScoreDocument } from '../../src/score/document.js';
+import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { appendScoreSource } from '../../src/score/project.js';
+import { readScoreArtifact, saveScoreArtifact, SCORE_ARTIFACT_ROOT } from '../../src/storage/score-artifacts.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import type { ScoreDocument } from '../../src/score/types.js';
@@ -55,6 +56,31 @@ test('repeated project reads revalidate changed content and summary at the same 
   await assert.rejects(read, /overlap/);
   await write(summary, project);
   assert.deepEqual((await read()).document, project);
+});
+
+test('legacy movement-title summaries reopen in draft and version storage', async t => {
+  const h = await setup(t), id = 'draft-1';
+  const document = importScoreDocument(emptyScore().xml.replace(
+    '<work-title>Sketch</work-title></work>', '<work-number>12</work-number></work><movement-title>Movement only</movement-title>',
+  ));
+  const summary = await createScoreDraft(h.directory, h.session.id, { id, document });
+  const artifact = await saveScoreArtifact(h.directory, h.session.id, { document, label: 'Movement', source: { kind: 'editor' } });
+  assert.equal(summary.title, 'Movement only');
+  assert.equal(artifact.title, 'Movement only');
+  // Records written before movement-title fallback carried an empty title; their bodies and hashes are identical.
+  const draftPath = draftKey(h.session.id, id);
+  const artifactPath = `${SCORE_ARTIFACT_ROOT}/${h.session.id}/versions/${artifact.id}.json`;
+  await writeStoredBytes(h.directory, draftPath, Buffer.from(JSON.stringify({ ...summary, title: '' }) + '\n' + JSON.stringify(document)));
+  await writeStoredBytes(h.directory, artifactPath, Buffer.from(JSON.stringify({ ...artifact, title: '' })));
+  const reopened = await readScoreDraft(h.directory, h.session.id, id);
+  assert.equal(reopened.document.version, 1);
+  assert.equal(inspectScoreDocument(reopened.document).title, 'Movement only');
+  assert.deepEqual((await readScoreArtifact(h.directory, h.session.id, artifact.id)).document, document);
+  const editor = await createScoreEditor(reopened.document);
+  const changed = await editor.apply([{ type: 'set-document-info', changes: { title: 'New movement' } }], reopened.document.revision);
+  const saved = await saveScoreDraft(h.directory, h.session.id, id, { expectedRevision: reopened.document.revision, document: changed.document });
+  assert.equal(saved.title, 'New movement');
+  assert.equal((await readScoreDraft(h.directory, h.session.id, id)).summary.title, 'New movement');
 });
 
 test('original score storage accepts byte views from the extension host realm', async t => {

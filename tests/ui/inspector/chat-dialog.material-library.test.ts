@@ -166,6 +166,22 @@ test("Library score views keep source parts separate and retain the chosen part 
   } finally { h.close(); }
 });
 
+test("the passage filter selects a saved phrase and removal applies only to its Library entry", async () => {
+  const passage: MaterialSummary = { id:id("d"),kind:"passage",label:"Opening",savedAt:date,version:1,origin,passage:{sourceName:'Guitar',eventCount:3,laneCount:2} };
+  const {h,requests,click,waitButton,detail} = await setup([toolMaterial,passage]);
+  try {
+    await waitButton("Save to Library"); click("Material Library"); await waitButton("Use in this chat");
+    h.click('[data-artifact-kind="passage"]');
+    await waitForCondition(() => requests.some(request => request.action === "list" && request.kind === "passage"),"Expected passage page");
+    await waitForCondition(() => !!h.document.querySelector('[aria-label="Opening · v1"]'),"Expected passage row");
+    h.click('[aria-label="Opening · v1"]');
+    await waitForCondition(() => detail().textContent?.includes("3 events · 2 voices"),"Expected passage metadata");
+    click("Remove from Library"); h.click("#appConfirmationAccept");
+    await waitForCondition(() => requests.some(request => request.action === "remove" && request.id === passage.id),"Expected confirmed passage removal");
+    assert.deepEqual(requests.filter(request=>request.action==="use"),[]);
+  } finally { h.close(); }
+});
+
 test("Library filters and search bind audio and tool previews to the selected favorite and remove only that entry", async () => {
   const { h, requests, click, waitButton, detail, waveforms } = await setup([audioMaterial, toolMaterial], "zh-CN");
   try {

@@ -58,6 +58,10 @@ export function notePitchLabel(index: ScoreIndex, note: ScoreNote): string {
     const pitch = displayedScorePitch(index, noteViewPosition(index, note), note.pitch);
     if (pitch) return writtenPitchLabel(pitch);
   }
+  if (note.percussion) {
+    const drum = index.parts.find(part => part.id === note.partId)?.percussion?.find(item => item.id === note.percussion!.instrumentId);
+    if (drum) return (window.LiveSmithI18n?.t(drum.name) ?? drum.name) + (drum.key === undefined ? '' : ' · MIDI ' + drum.key);
+  }
   const label = note.kind === 'rest' ? 'Rest' : note.kind === 'pitched' ? 'Pitch' : 'Unpitched';
   return window.LiveSmithI18n?.t(label) ?? label;
 }

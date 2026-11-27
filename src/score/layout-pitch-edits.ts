@@ -37,19 +37,20 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
     const bar = index.measures.find(bar => bar.partId === item.partId && bar.measureIndex === item.measureIndex)!;
     return viewInterval(bar, new Fraction(item.at).sub(bar.start), item.staff, native, target!);
   }
-  function input(item: ScoreNoteInput, value: PitchViewInterval): ScoreNoteInput {
-    return item.kind === 'pitched' ? { ...item, pitch: mapViewPitch(item.pitch, value, true) } : item;
+  function input(item: ScoreNoteInput, interval: () => PitchViewInterval): ScoreNoteInput {
+    return item.kind === 'pitched' ? { ...item, pitch: mapViewPitch(item.pitch, interval(), true) } : item;
   }
   function pitchClass(p: PitchClass, value: PitchViewInterval): PitchClass {
     const pitch = mapViewPitch({ ...p, octave: 4 }, value, true); return { step: pitch.step, alter: pitch.alter ?? 0 };
   }
   switch (edit.type) {
     case 'set-pitch': return { ...edit, pitch: mapViewPitch(edit.pitch, note(edit.noteId), true) };
-    case 'add-chord-note': return { ...edit, input: input(edit.input, note(edit.noteId)) };
+    case 'add-chord-note': return { ...edit, input: input(edit.input, () => note(edit.noteId)) };
     case 'insert-event': {
       if (edit.content.kind === 'rest') return edit;
-      const value = contextViewInterval(pitchPosition(index, edit.position, true), native, target);
-      return { ...edit, content: { ...edit.content, notes: edit.content.notes.map(n => input(n, value)) } };
+      let value: PitchViewInterval | undefined;
+      const interval = () => value ??= contextViewInterval(pitchPosition(index, edit.position, true), native, target);
+      return { ...edit, content: { ...edit.content, notes: edit.content.notes.map(n => input(n, interval)) } };
     }
     case 'set-key-signature': {
       const context = pitchPosition(index, edit), current = contextViewInterval(context, native, target);

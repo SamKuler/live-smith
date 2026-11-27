@@ -1,3 +1,5 @@
+import { readScoreShortcutPreferences, saveScoreShortcutPreferences, subscribeScoreShortcutPreferences } from '../../storage/score-shortcuts.js';
+import { DEFAULT_SCORE_SHORTCUTS, type ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { activeProjectClipTargets, projectTargetId } from '../../storage/score-live-project.js';
 import { Validator } from '@cfworker/json-schema';
 import { parseScoreInsertion, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
@@ -41,7 +43,9 @@ import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
 import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
-import { saveLibraryMaterial } from '../../storage/material-library.js';
+import { listPassages } from './passage-library.js';
+import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
+import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import type { NewScoreOptions, ScorePublicationInput, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
@@ -98,11 +102,12 @@ function draftView(summary: ScoreDraftSummary): ScoreWindowDraft {
 /** A trusted window keeps one edit history; accepted storage writes drain before its lifetime ends. */
 export async function createScoreWindowState(options: {
   storageDirectory: string; sessionId: string; projectKey: string; source?: { kind: 'draft' | 'artifact'; id: string };
-  uiLanguage?: UiLanguage; changed?(): void; assertCurrent?(): void;
+  uiLanguage?: UiLanguage; observeShortcutPreferences?: true; changed?(): void; assertCurrent?(): void;
   live?: ScoreLiveDependencies; initialClip?: ScoreClipCapture;
 }, initializationSignal?: AbortSignal) {
   throwIfAborted(initializationSignal);
   const { storageDirectory, sessionId, projectKey } = options;
+  let shortcutPreferences: ScoreShortcutPreferences = { revision: 0, config: DEFAULT_SCORE_SHORTCUTS };
   let language = options.uiLanguage ?? 'system', closing = false, sequence = 0, tail = Promise.resolve();
   let live: ScoreLiveWindow | undefined;
   let liveGeneration = 0;
@@ -163,7 +168,7 @@ export async function createScoreWindowState(options: {
     const workspace = scoreWorkspaceState(editor, sourceId, pitchView, layoutId);
     if (opening?.draftId === summary.id) workspace.openingPitchView = opening.pitchView;
     return { sequence, sessionId, draft: { ...draftView(summary), ...(summary.originalManifest ? { originals: files } : {}), revision: workspace.document.revision }, drafts: drafts.map(draftView), workspace,
-      saveState: savedRevision === workspace.document.revision ? 'saved' : 'unsaved', uiLanguage: language, ...(live ? { live: live.view() } : {}) };
+      saveState: savedRevision === workspace.document.revision ? 'saved' : 'unsaved', uiLanguage: language, shortcutPreferences, ...(live ? { live: live.view() } : {}) };
   }
   function remember(value: ScoreDraftSummary) {
     summary = value; savedRevision = value.revision;
@@ -311,6 +316,32 @@ export async function createScoreWindowState(options: {
     }
   }
   function operate(method: string, value: unknown, authority?: () => void, assertConnection?: () => void): Promise<ScoreWindowCommandResult> {
+      if (method === 'passage_list' || method === 'passage_sources' || method === 'passage_inspect') {
+        return (async () => {
+          const fields = method === 'passage_list' ? ['query', 'offset'] : method === 'passage_sources' ? ['noteIds', 'anchorNoteId'] : ['id', 'target'];
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], method === 'passage_sources' ? [] : method === 'passage_inspect' ? ['sourceId', 'lanes'] : ['sourceId']);
+          const check = () => { throwIfAborted(preparation.signal); options.assertCurrent?.(); assertConnection?.(); authority?.(); selected(input); };
+          await tail;
+          await ensureOwner();
+          check();
+          if (input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
+          if (method === 'passage_list') {
+            if (typeof input.query !== 'string' || input.query.length > MAX_SEARCH_QUERY_LENGTH || !Number.isSafeInteger(input.offset) || Number(input.offset) < 0) throw invalid();
+            const passagePage = await listPassages(storageDirectory, { sessionId, projectKey, query: input.query, offset: Number(input.offset), signal: preparation.signal, assertCurrent: check });
+            return { ...snapshot(), passagePage };
+          }
+          if (method === 'passage_sources') {
+            if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
+            return { ...snapshot(), passageSources: editor.passageSourceSelections(input.noteIds, input.anchorNoteId, Number(input.expectedRevision)) };
+          }
+          if (!isSafeStorageId(input.id)) throw invalid();
+          clipboardTarget(input.target, input.lanes);
+          const text = await readLibraryPassage(storageDirectory, input.id, preparation.signal);
+          await ensureOwner();
+          check();
+          return { ...snapshot(), clipboard: inspectScoreClipboard(editor.leaf(input.sourceId as string | undefined), text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined) };
+        })();
+      }
       if (method === 'source_view' || method === 'staff_tuning') {
         return (async () => {
           const tuning = method === 'staff_tuning';
@@ -338,7 +369,7 @@ export async function createScoreWindowState(options: {
       let clipboard: ScoreWindowCommandResult['clipboard'];
       let responseSource: string | undefined;
       let responsePitchView: ScorePitchView | undefined;
-      if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'clipboard_cut')) live?.stop();
+      if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'passage_paste' || method === 'clipboard_cut')) live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
@@ -355,7 +386,7 @@ export async function createScoreWindowState(options: {
           if (typeof id !== 'string') throw invalid();
           work.sourceId = id; responseSource = id;
         }
-        if (method.startsWith('clipboard_')) authority?.();
+        if (method.startsWith('clipboard_') || method.startsWith('passage_')) authority?.();
         switch (method) {
           case 'state': record(params, []); live?.refresh(); drafts = await listScoreDrafts(storageDirectory, sessionId); return;
           case 'edit': {
@@ -379,6 +410,20 @@ export async function createScoreWindowState(options: {
             else await saveEdits();
             return;
           }
+          case 'passage_save': {
+            const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', 'label', ...viewField]);
+            selected(input);
+            const { label, noteIds, anchorNoteId } = input;
+            if (typeof label !== 'string' || !Array.isArray(noteIds) || !noteIds.every(id => typeof id === 'string') || typeof anchorNoteId !== 'string') throw invalid();
+            await save();
+            const entry = await mutateMaterialLibrary(storageDirectory, () => saveLibraryPassage(storageDirectory, {
+              sessionId, projectKey, owner: { kind: 'draft', id: summary.id }, expectedRevision: Number(input.expectedRevision),
+              ...(work.sourceId ? { sourceId: work.sourceId } : {}), label, noteIds, anchorNoteId, signal: preparation.signal,
+              assertCurrent: () => { work.assertCurrent?.(); authority?.(); selected(input); },
+            }));
+            favoriteId = entry.id;
+            return;
+          }
           case 'clipboard_prepare': case 'clipboard_cut': {
             const input = record(params, ['draftId', 'expectedRevision', 'noteIds', 'anchorNoteId', ...(method==='clipboard_cut' && !!params && typeof params==='object' && Object.hasOwn(params,'insertion')?['insertion']:[]), ...viewField]); selected(input);
             if (!Array.isArray(input.noteIds) || !input.noteIds.every(id => typeof id === 'string') || typeof input.anchorNoteId !== 'string') throw invalid();
@@ -387,12 +432,15 @@ export async function createScoreWindowState(options: {
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await saveEdits(); return;
           }
-          case 'clipboard_inspect': case 'clipboard_paste': {
-            const input = record(params, ['draftId', 'expectedRevision', 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : []), ...viewField]); selected(input);
-            if (typeof input.text !== 'string') throw invalid();
+          case 'passage_paste': case 'clipboard_inspect': case 'clipboard_paste': {
+            const passage = method.startsWith('passage_');
+            const input = record(params, ['draftId', 'expectedRevision', passage ? 'id' : 'text', 'target', ...(Object.hasOwn(params as object, 'lanes') ? ['lanes'] : []), ...viewField]); selected(input);
+            if (passage ? !isSafeStorageId(input.id) : typeof input.text !== 'string') throw invalid();
+            const text = passage ? await readLibraryPassage(storageDirectory, input.id as string, preparation.signal) : input.text as string;
+            authority?.();
             clipboardTarget(input.target, input.lanes);
-            if (method === 'clipboard_inspect') { clipboard = inspectScoreClipboard(editor.leaf(work.sourceId), input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
-            const result = await editor.pasteClipboard(input.text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number, work);
+            if (method.endsWith('_inspect')) { clipboard = inspectScoreClipboard(editor.leaf(work.sourceId), text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined); return; }
+            const result = await editor.pasteClipboard(text, input.target as ScorePasteTarget, input.lanes as ClipboardLaneMapping[] | undefined, input.expectedRevision as number, work);
             edit = { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}) };
             await saveEdits(); return;
           }
@@ -511,6 +559,20 @@ export async function createScoreWindowState(options: {
       changed: () => { sequence++; options.changed?.(); } });
     await attachDraft(options.initialClip);
   }
+  let stopShortcutUpdates: (() => void) | undefined;
+  if (options.observeShortcutPreferences) {
+    stopShortcutUpdates = subscribeScoreShortcutPreferences(storageDirectory, next => {
+      shortcutPreferences = next;
+      sequence++; options.changed?.();
+    });
+    try {
+      const loaded = await readScoreShortcutPreferences(storageDirectory);
+      if (shortcutPreferences.revision <= loaded.revision) shortcutPreferences = loaded;
+    } catch (error) {
+      stopShortcutUpdates();
+      throw error;
+    }
+  }
   return {
     snapshot,
     revokeLive() { liveGeneration++; live?.stop(); },
@@ -529,6 +591,12 @@ export async function createScoreWindowState(options: {
         if (generation !== liveGeneration || closing) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
       };
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
+      if (method === 'save_shortcuts' && options.observeShortcutPreferences) return run(async () => {
+        const { config, expectedRevision } = record(value, ['config', 'expectedRevision']);
+        if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalid();
+        await ensureOwner(); authority();
+        await saveScoreShortcutPreferences(storageDirectory, expectedRevision, config, authority);
+      });
       if (!method.startsWith('live_') || method === 'live_enable' || method === 'live_confirm') return operate(method, value, authority, assertConnection);
       if (!live) return Promise.reject(invalid());
       try {
@@ -759,6 +827,7 @@ export async function createScoreWindowState(options: {
       if (closeWork) await closeWork.catch(() => {});
       if ((await listSessions(storageDirectory)).some(session => session.id === sessionId)) throw new UiMessageError(uiMessage('The owning Session still exists. Save this score before closing.'));
       closing = true; liveGeneration++; preparation.abort(); await live?.close(); await tail;
+      stopShortcutUpdates?.();
       pendingCreation = undefined; pendingSave = undefined; unsavedGesture = undefined; savedRevision = editor.documentView().revision;
     },
     close(): Promise<void> {
@@ -769,6 +838,7 @@ export async function createScoreWindowState(options: {
       closeWork = (async () => {
         await tail; await liveClosed;
         if (savedRevision !== editor.documentView().revision) await save();
+        stopShortcutUpdates?.();
       })().catch(error => {
         live?.reopen(); closing = false; preparation = createHostAbortController(); sequence++; options.changed?.(); throw error;
       }).finally(() => { closeWork = undefined; });
@@ -780,7 +850,7 @@ export async function createScoreWindowState(options: {
 export function scoreWindowError(error: unknown): UiMessage {
   if (error instanceof UiMessageError) return error.displayMessage;
   if (error instanceof ScoreDraftRevisionError) return uiMessage('Another window changed this score. Reload the saved version or export your changes.');
-  if (error instanceof AttachmentProcessingError || error instanceof StaffScoreError) return uiMessage(error.message);
+  if (error instanceof MaterialLibraryError || error instanceof AttachmentProcessingError || error instanceof StaffScoreError) return uiMessage(error.message);
   return uiMessage('The score operation could not finish. Try again.');
 }
 export type ScoreWindowState = Awaited<ReturnType<typeof createScoreWindowState>>;

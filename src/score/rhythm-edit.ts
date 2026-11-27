@@ -1,5 +1,5 @@
 import { captureNoteSpans } from './annotation-spans.js';
-import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
+import { removeOverwrittenGraces, discardOverwrittenAttack, overwriteIntervals, preserveOverwriteReferences, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
 import { inspectOverwriteIntervals, type OverwriteInterval } from './overwrite-intervals.js';
 import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
 import { checkDiscardedTupletLayer, discardRetiredTuplet, writeCopiedTuplet } from './tuplet-boundary-copy.js';
@@ -16,10 +16,14 @@ import { contextAt, indexMusicXml, pitchToMidi, readPitch, type IndexedScoreMeas
 import { appendElement, child, childElements, localReferenceId, replaceText, xmlAddressOwners } from './xml.js';
 import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
+import { percussionAt } from './percussion-position.js';
+import { writePercussionInput, requirePercussionInstrument, requireUniqueDrum } from './percussion.js';
 import { measureMemberChanges, retainWrittenMember, type RetainedNotes, type RetainedNotesObserver } from './retained-note-segments.js';
 import { entryNotePitch, fretForPitch } from './note-input-pitch.js';
+import { setBeamFlag } from './beam-flags.js';
 import { cloneStructure, transferRhythmMarks } from './note-structure.js';
-import { numberGeneratedTies, tiedNotes } from './ties.js';
+import { captureStructuralDrumTies, finishGeneratedTies } from './tie-playback-routes.js';
+import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import { decimalText, durationBeats, onWrittenGrid, rational, spellDuration } from './rhythm-time.js';
 import { movement, measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { resolveEventTransform, transformedSource, writeTransformTarget, transformError, assignTransformTabs } from './event-transform.js';
@@ -83,6 +87,7 @@ function updateWritten(plan: PlannedNote, divisions: Fraction): void {
   replaceText(child(note, 'duration') ?? appendOrderedNoteChild(note, 'duration'),decimalText(plan.duration.mul(divisions)));
   if (plan.written) {
     replaceText(child(note, 'type') ?? appendOrderedNoteChild(note, 'type'),plan.written.value);
+    if (durationBeats({ value: plan.written.value, dots: 0 }).compare(1) >= 0) setBeamFlag(note,false);
     const dots=childElements(note,'dot');
     for(const dot of dots.slice(plan.written.dots)){checkDiscardedContent(dot);if(dot.attributes.length)throw new ScoreError('unsupported-musicxml','The split cannot retain the imported note engraving.');note.removeChild(dot);}
     for(let i=dots.length;i<plan.written.dots;i++)appendOrderedNoteChild(note,'dot');
@@ -93,6 +98,7 @@ function updateWritten(plan: PlannedNote, divisions: Fraction): void {
 function checkRemovable(note: Element, survivingEnd?: Element): void {
   const allowed = new Set(['cue', 'chord', 'pitch', 'unpitched', 'rest', 'duration', 'tie', 'voice', 'type', 'dot', 'time-modification', 'staff', 'instrument', 'notations']);
   for (const element of childElements(note)) {
+    if (element.localName === 'notehead' && child(note,'unpitched') && survivingEnd && child(survivingEnd,'notehead')?.isEqualNode(element)) continue;
     if (element.namespaceURI !== note.namespaceURI || !allowed.has(element.localName!)) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
     if (element.localName === 'cue' && (element.attributes.length || !isEmptyScoreMark(element))) throw new ScoreError('unsupported-musicxml', 'An ending segment carries annotations that need an explicit destination before shortening.');
     if (element.localName === 'notations') for (const mark of childElements(element)) {
@@ -103,6 +109,7 @@ function checkRemovable(note: Element, survivingEnd?: Element): void {
   }
   for (const { name, value } of Array.from(note.attributes)) {
     if (notePrintAttributes.has(name) && survivingEnd?.getAttribute(name) === value) continue;
+    if (name === 'time-only' && survivingEnd?.getAttribute(name) === value) continue;
     if (!['id', 'release', 'attack', 'default-x', 'default-y', 'relative-x', 'relative-y'].includes(name))
       throw new ScoreError('unsupported-musicxml', 'An ending segment carries attributes that need an explicit destination before shortening.');
   }
@@ -160,9 +167,10 @@ interface ExternalRhythmSource {
 }
 
 export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeers?: (id: string) => readonly string[] | undefined,
-  externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView, onRetained?: RetainedNotesObserver): RhythmEffect {
+  externalSource?: ExternalRhythmSource, pitchView?: import('./types.js').ScorePitchView, playbackGroups: readonly import('./types.js').ScorePerformanceGroup[] = [], onRetained?: RetainedNotesObserver): RhythmEffect {
   const placeTuplet = edit.type === 'transform-events' && edit.mode === 'copy' ? placeCopiedTupletBoundary : placeTupletBoundary;
   let index = indexMusicXml(document);
+  const structuralDrumTies = captureStructuralDrumTies(index);
   let notes = [...index.notes.values()];
   let retiredTuplets: ReadonlySet<string> | undefined;
   let rhythmIndex: {notes:IndexedScoreNote[]; resolve:ReturnType<typeof memberTuplets>} | undefined;
@@ -292,25 +300,22 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     if (!measure || offset.compare(0) < 0 || offset.compare(measure.span) >= 0) throw new ScoreError('invalid-edit', 'Choose a beat inside the measure.');
     const start = measure.start.add(offset), { tuplet, ratio, end } = entryRhythm(notes, position.partId, position.voice, start, edit.duration,position.staff);
     if (edit.content.kind === 'chord' && (!edit.content.notes.length || edit.content.notes.length > 128)) throw new ScoreError('invalid-edit', 'Choose one or more chord pitches.');
-    changes.push({ originals: [], source: 'create', after: { start, end }, written: edit.duration, partId: position.partId, voice: position.voice, staff: position.staff, kind: edit.content.kind === 'rest' ? 'rest' : 'pitched', input: edit.content, ratio, ...(tuplet ? { tuplet } : {}) });
+    changes.push({ originals: [], source: 'create', after: { start, end }, written: edit.duration, partId: position.partId, voice: position.voice, staff: position.staff, kind: edit.content.kind === 'rest' ? 'rest' : edit.content.notes[0]?.kind === 'unpitched' ? 'unpitched' : 'pitched', input: edit.content, ratio, ...(tuplet ? { tuplet } : {}) });
   } else if (edit.type === 'set-duration' || edit.type === 'split-event') for (const id of edit.type === 'set-duration' ? edit.noteIds : [edit.noteId]) {
     if (selected.has(id)) continue;
     const source = lookup(id);
-    if (source.view.grace || source.view.kind === 'unpitched') throw new ScoreError('unsupported-musicxml', 'Choose a pitched note or rest with measured duration.');
+    if (source.view.grace) throw new ScoreError('unsupported-musicxml', 'Choose a note or rest with measured duration.');
     const peers = source.view.kind === 'rest' ? [source] : targetPeers?.(id)?.map(lookup) ?? tiedNotes(source, notes);
     peers.sort((a, b) => new Fraction(a.view.at).compare(b.view.at)); peers.forEach(note => selected.add(note.view.id));
+    if (source.view.kind === 'unpitched') assertCompleteSourceTies(peers);
     const root = peers[0]!, start = new Fraction(root.view.at), beforeEnd = endOf(peers.at(-1)!);
     const tuplet = rhythmAt( root.view.partId, root.view.voice, start,root.view.staff), ratio = ratioFor(tuplet);
     const end = edit.type === 'set-duration' ? start.add(durationBeats(edit.duration).mul(ratio)) : beforeEnd;
     const split = edit.type === 'split-event' ? start.add(rational(edit.offset)) : undefined;
     if (split && (split.compare(start) <= 0 || split.compare(end) >= 0)) throw new ScoreError('invalid-edit', 'Choose a split point strictly inside the sustained event.');
-    changes.push({ originals: peers, source: 'retain', before: { start, end: beforeEnd }, after: { start, end }, ...(split ? { split } : {}), ...(edit.type === 'set-duration' ? { written: edit.duration } : {}), partId: root.view.partId, voice: root.view.voice, staff: root.view.staff, kind: root.view.kind as 'pitched' | 'rest', ratio, ...(tuplet ? { tuplet } : {}) });
+    changes.push({ originals: peers, source: 'retain', before: { start, end: beforeEnd }, after: { start, end }, ...(split ? { split } : {}), ...(edit.type === 'set-duration' ? { written: edit.duration } : {}), partId: root.view.partId, voice: root.view.voice, staff: root.view.staff, kind: root.view.kind, ratio, ...(tuplet ? { tuplet } : {}) });
   }
   const overwrite = edit.type === 'insert-event' && edit.placement === 'overwrite' ? changes[0] : undefined;
-  const exactStaff=!!overwrite || edit.type==='transform-events' || edit.type==='create-tuplet' || edit.type==='edit-tuplet' ||
-    ('insertion' in edit && !!edit.insertion) || changes.some(change=>change.tuplet || notes.some(n=>
-      n.view.partId===change.partId && n.view.voice===change.voice && n.view.staff!==change.staff && child(n.element,'time-modification') &&
-      overlaps(change.after.start,change.after.end,new Fraction(n.view.at),endOf(n))));
   const overwritten = new Set<string>();
   if (!changes.length) throw new ScoreError('invalid-edit', 'Choose notes before changing their duration.');
   if (edit.type === 'insert-event' || edit.type === 'create-tuplet') for (const change of changes) requireStaffAcrossSpan(index.measures, change);
@@ -322,7 +327,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
       sourceSegments.push(...extendScore(document,change.partId,change.staff,end));
       index = indexMusicXml(document); notes = [...index.notes.values()];
     }
-    for (const other of notes) if (!change.transform && !(reshape && selected.has(other.view.id)) && other.view.partId === change.partId && other.view.voice === change.voice && (!exactStaff || other.view.staff === change.staff) &&
+    for (const other of notes) if (!change.transform && !(reshape && selected.has(other.view.id)) && other.view.partId === change.partId && other.view.voice === change.voice && other.view.staff === change.staff &&
       (child(other.element,'time-modification') || edit.type==='create-tuplet' && childElements(other.element,'notations').some(annotations=>child(annotations,'tuplet'))) && overlaps(change.after.start, change.after.end, new Fraction(other.view.at), endOf(other))) {
       const group = rhythmAt( other.view.partId, other.view.voice, new Fraction(other.view.at),other.view.staff);
       if (edit.type==='create-tuplet') {
@@ -490,7 +495,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     const tieNumber = originals.flatMap(note => childElements(note.element, 'notations').flatMap(container => childElements(container, 'tied'))).find(mark => ['start', 'stop'].includes(mark.getAttribute('type') ?? ''))?.getAttribute('number');
     for (const [i, plan] of output.entries()) {
       if (!child(plan.element, 'pitch') && !child(plan.element, 'unpitched')) continue;
-      if ((overwrite || externalSource) && i > 0) generatedTies.push([output[i - 1]!.element, plan.element]);
+      if (i > 0) generatedTies.push([output[i - 1]!.element, plan.element]);
       const sound = childElements(plan.element, 'tie'), visual = visualTies(plan.element);
       const types: TieEdge[] = [];
       if (i > 0) types.push('stop');
@@ -543,11 +548,16 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   for (const change of changes) {
     const members = change.input?.kind === 'chord' ? change.input.notes : [undefined];
     const group = change.originals[0]?.chordLeaderId ?? newId();
-    const occupied = new Set<number>(), pitches = new Set<number>();
+    const occupied = new Set<number>(), pitches = new Set<number>(), drums = new Set<string>();
     for (const [memberIndex,input] of members.entries()) {
       const measure = index.measures.find(value => value.partId === change.partId && change.after.start.compare(value.start) >= 0 && change.after.start.compare(value.start.add(value.span)) < 0)!;
       const template = change.originals[0]?.element ?? blankNote(document, change.voice, change.staff);
-      if (input) {
+      if (input?.kind === 'unpitched') {
+        const drum = requirePercussionInstrument(percussionAt(index,{partId:change.partId,measureIndex:measure.measureIndex,offset:change.after.start.sub(measure.start).toFraction()}),input);
+        requireUniqueDrum(drums,drum.id);
+        drums.add(drum.id);
+        writePercussionInput(template,input);
+      } else if (input) {
         const context = contextAt(measure, change.after.start.sub(measure.start), change.staff);
         const {sounding, pitch} = entryNotePitch(context,input);
         if (pitches.has(sounding)) throw new ScoreError('invalid-edit', 'Choose distinct sounding pitches for this chord.'); pitches.add(sounding);
@@ -580,7 +590,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
         }
       }
       if (edit.type === 'set-duration') durationSelections.set(change, ids);
-      if (change.kind === 'pitched') effects.push({ segmentIds: ids, after: { start: change.after.start.toFraction(), end: change.after.end.toFraction() }, ...(change.source === 'create' ? { source: { kind: 'create' as const } } : { source: { kind: change.source, segmentIds: change.originals.map(note => note.view.id) }, before: { start: change.before!.start.toFraction(), end: change.before!.end.toFraction() } }) });
+      if (child(template,'pitch')) effects.push({ segmentIds: ids, after: { start: change.after.start.toFraction(), end: change.after.end.toFraction() }, ...(change.source === 'create' ? { source: { kind: 'create' as const } } : { source: { kind: change.source, segmentIds: change.originals.map(note => note.view.id) }, before: { start: change.before!.start.toFraction(), end: change.before!.end.toFraction() } }) });
     }
     if (change.source !== 'copy') for (const note of change.originals) { removed.add(note.view.id); touched.add(index.measures.find(measure => measure.partId === note.view.partId && measure.measureIndex === note.view.measureIndex)!); }
   }
@@ -633,7 +643,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     return rhythmAt(partId, voice, at, staff);
   };
   const sameLane = (a: ScoreEventLane, b: ScoreEventLane) =>
-    a.partId === b.partId && a.voice === b.voice && (!exactStaff || a.staff === b.staff);
+    a.partId === b.partId && a.voice === b.voice && a.staff === b.staff;
   for (const [i, span] of destinations.entries()) {
     const { change } = span;
     const retainsChord = !change.transform || change.source === 'retain' && change.after.start.equals(change.before!.start) &&
@@ -699,6 +709,7 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   const targetBeams = projectBeams(destinationBeams, writtenByMember, { removed, replacements: replacementCarriers });
   const copiedBeams = edit.type === 'transform-events' && edit.mode === 'copy'
     ? projectBeams(originalBeams, writtenByMember, { copies: transformXml!.noteCopies }) : [];
+  const checkBeamReferences = targetBeams.length ? preserveOverwriteReferences(document) : undefined;
   const beamRepairs = repairBeams(targetBeams, copiedBeams);
   const sharedRhythms=new Map<string,{start:Fraction;end:Fraction}[]>();
   const reserveGroup=(events:(ScoreEventLane & {at:Fraction;end:Fraction})[])=>{
@@ -731,10 +742,10 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   for(const change of changes)if(change.originals.length>1 && !externalSource)reserveGroup(writtenRhythm([change]));
   // Materialize the edited voice's remaining silence, including gaps represented only by cursor movements.
   for (const measure of [...touched]) {
-    const voiceChanges = new Map(intervals.filter(span => span.partId === measure.partId && overlaps(span.start, span.end, measure.start, measure.start.add(measure.span))).map(span => [exactStaff?JSON.stringify([span.voice,span.staff]):span.voice, span]));
+    const voiceChanges = new Map(intervals.filter(span => span.partId === measure.partId && overlaps(span.start, span.end, measure.start, measure.start.add(measure.span))).map(span => [JSON.stringify([span.voice,span.staff]), span]));
     for (const change of voiceChanges.values()) {
       let gaps = [[measure.start, measure.start.add(measure.span)]];
-      const occupants = [...notes.filter(note => !removed.has(note.view.id) && note.view.partId === change.partId && note.view.voice === change.voice && (!exactStaff || note.view.staff===change.staff)).map(note => [new Fraction(note.view.at), endOf(note)]), ...plans.filter(plan => plan.measure.partId === change.partId && plan.voice === change.voice && (!exactStaff || plan.staff===change.staff)).map(plan => [plan.at, plan.at.add(plan.duration)])];
+      const occupants = [...notes.filter(note => !removed.has(note.view.id) && note.view.partId === change.partId && note.view.voice === change.voice && note.view.staff===change.staff).map(note => [new Fraction(note.view.at), endOf(note)]), ...plans.filter(plan => plan.measure.partId === change.partId && plan.voice === change.voice && plan.staff===change.staff).map(plan => [plan.at, plan.at.add(plan.duration)])];
       for(const span of sharedRhythms.get(JSON.stringify([change.partId,change.voice,change.staff]))??[])occupants.push([span.start,span.end]);
       for (const [left, right] of occupants) gaps = gaps.flatMap(([start, end]) => !overlaps(start!, end!, left!, right!) ? [[start!, end!]] : [[start!, min(end!, left!)], [max(start!, right!), end!]].filter(([a, b]) => a!.compare(b!) < 0));
       const availableGaps = gaps.flatMap(([start, end]) => {
@@ -859,8 +870,11 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
   for (const measure of touched) rewriteMeasure(measure, plans.filter(plan => plan.measure === measure), removed, common, notes);
   if (externalSource) reconcileOverwriteSpans(document, noteSpans);
   transformXml?.finish(fixedAddresses);
+  checkBeamReferences?.();
   const after = indexMusicXml(document);
-  numberGeneratedTies(after.notes, generatedTies);
+  const planned = new Set(generatedTies.map(([start]) => start));
+  const structural = structuralDrumTies(after,sourceSegments,false).filter(([start]) => !planned.has(start));
+  finishGeneratedTies(after,[...generatedTies,...structural],playbackGroups);
   if (retained?.size) onRetained!(retained);
   if (edit.type === 'transform-events') {
     const anchorChange = changes.find(change => change.originals.some(note => note.view.id === edit.anchorNoteId))!;

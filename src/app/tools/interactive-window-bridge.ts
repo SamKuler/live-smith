@@ -1,3 +1,4 @@
+import { readScoreShortcutPreferences, subscribeScoreShortcutPreferences } from '../../storage/score-shortcuts.js';
 import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
 import { ToolScoreOperationError } from './interactive-scores.js';
 import { scoreWindowError } from '../score/window-state.js';
@@ -116,6 +117,7 @@ export async function startInteractiveWindowBridge(options: {
       client.on('close', () => { if (socket === client) { socket = undefined; components.clear(); options.state.scores.retire(); if (!closing) { if (options.state.scores.hasOwners) armDeadline(15_000); else void close().catch(() => {}); } } });
       client.on('error', () => { client.terminate(); });
       const reply = (value: unknown) => { if (socket === client && client.readyState === 1) client.send(JSON.stringify(value)); };
+      void readScoreShortcutPreferences(options.storageDirectory).then(scoreShortcuts => reply({ scoreShortcuts })).catch(() => {});
       const inFlight = new Set<string>();
       client.on('message', bytes => {
         if (socket !== client || closing) return;
@@ -156,6 +158,8 @@ export async function startInteractiveWindowBridge(options: {
   origin = `http://127.0.0.1:${address.port}`;
   try { sandbox = await startPluginAppSandbox(origin); registration = sandbox.register(undefined, `${origin}/score-component/`); }
   catch (error) { await close(); throw error; }
+  const stopShortcutUpdates = subscribeScoreShortcutPreferences(options.storageDirectory, scoreShortcuts => send({ scoreShortcuts }));
+  void closed.then(stopShortcutUpdates);
   armDeadline(30_000);
   return { url: `${origin}/tool?token=${token}`, ready, closed, close,
     publishScore(state: ToolScoreState) { send({ scoreState: state }); },

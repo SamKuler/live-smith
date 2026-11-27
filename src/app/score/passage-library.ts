@@ -1,0 +1,54 @@
+import type { Schema } from '@cfworker/json-schema';
+import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
+import { MAX_SCORE_EDIT_COMMANDS, SCORE_PASTE_TARGET_SCHEMA } from '../../score/commands.js';
+import { listLibraryMaterials, requireLibrarySession } from '../../storage/material-library.js';
+import { throwIfAborted } from '../../runtime/host.js';
+
+const id: Schema = { type: 'string', minLength: 1 };
+const offset: Schema = { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
+const source = { artifactRef: id, sourceId: id, expectedRevision: offset };
+const lane: Schema = {
+  type: 'object', additionalProperties: false, required: ['partId', 'staff', 'voice'],
+  properties: { partId: id, staff: { type: 'integer', minimum: 1 }, voice: id, instrumentId: id },
+};
+const destination = {
+  ...source, id, target: SCORE_PASTE_TARGET_SCHEMA,
+  lanes: { type: 'array', maxItems: MAX_SCORE_EDIT_COMMANDS, items: {
+    type: 'object', additionalProperties: false, required: ['lane', 'to'], properties: { lane: id, to: lane },
+  } },
+} satisfies Record<string, Schema>;
+function action(name: string, properties: Record<string, Schema>, required: string[]): Schema {
+  return { type: 'object', additionalProperties: false, required: ['action', ...required], properties: { action: { const: name }, ...properties } };
+}
+export const passageTool = { type: 'function' as const, function: {
+  name: 'score_passage_library',
+  description: 'Save named selected score events to the Material Library or reuse a passage. List by name with query and offset. Save from an exact Session score version with noteIds and anchorNoteId. Projects require a native sourceId. Inspect an item at the destination to obtain lane IDs, then paste at the explicit target to publish a new destination version. Multiple lanes need explicit part, voice and staff mapping. Paste overwrites by default. Set target.insertion.scope to voice, part or score to shift time. A locked score source must match artifactRef. External MCP clients can use passages saved from their authorized Session.',
+  parameters: { type: 'object', oneOf: [
+    action('list', { query: { type: 'string', maxLength: MAX_SEARCH_QUERY_LENGTH }, offset }, []),
+    action('save', {
+      ...source, label: { type: 'string', minLength: 1, maxLength: 120 }, anchorNoteId: id,
+      noteIds: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, uniqueItems: true, items: id },
+    }, ['artifactRef', 'expectedRevision', 'label', 'noteIds', 'anchorNoteId']),
+    action('inspect', { ...destination, offset }, ['artifactRef', 'expectedRevision', 'id', 'target']),
+    action('paste', destination, ['artifactRef', 'expectedRevision', 'id', 'target']),
+  ] } satisfies Schema,
+} };
+
+interface PassageAccess { sessionId: string; projectKey: string; signal: AbortSignal; assertCurrent(): void }
+
+export async function requirePassageSession(directory: string, input: PassageAccess) {
+  await requireLibrarySession(directory, input.sessionId, input.projectKey);
+  throwIfAborted(input.signal);
+  input.assertCurrent();
+}
+
+export async function listPassages(directory: string, input: PassageAccess & { query?: string; offset: number; sourceSessionId?: string }) {
+  await requirePassageSession(directory, input);
+  const page = await listLibraryMaterials(directory, { ...input, kind: 'passage' });
+  await requirePassageSession(directory, input);
+  return { offset: page.offset, total: page.total,
+    entries: page.entries.flatMap(entry => entry.kind === 'passage' ? [{
+      id: entry.id, label: entry.label, ...entry.passage, savedAt: entry.savedAt,
+      sourceLabel: entry.origin.sourceLabel,
+    }] : []) };
+}

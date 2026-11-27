@@ -1,4 +1,4 @@
-import { serializeScoreDocument } from './score-content.js';
+import { matchesLegacyLeafTitle, scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -66,7 +66,7 @@ export function scoreArtifactSummary(artifact: ScoreArtifact): ScoreArtifactSumm
 }
 function summary(document: ScoreOwnerDocument): ScoreArtifactSummary {
   const { title, parts, noteCount } = scoreOwnerStructure(document);
-  return { title: Array.from(title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join(''),
+  return { title: scoreSummaryTitle(title),
     partCount: parts.length, measureCount: Math.max(0, ...parts.map(part => part.measures.length)), noteCount, documentRevision: document.revision };
 }
 function digest(bytes: Uint8Array): string { return createHash('sha256').update(bytes).digest('hex'); }
@@ -153,7 +153,9 @@ async function readRetainedScoreDocument(directory: string, key: string, artifac
   try { parsed = JSON.parse(bytes.toString('utf8')); } catch { throw new ScoreArtifactStorageError(); }
   const document = snapshotScoreOwner(parsed);
   const { original: _original, originalManifest: _manifest, ...expected } = scoreArtifactSummary(artifact);
-  if (!isDeepStrictEqual(summary(document), expected)) throw new ScoreArtifactStorageError();
+  const actual = summary(document);
+  if (actual.title !== expected.title && matchesLegacyLeafTitle(document, expected.title)) actual.title = expected.title;
+  if (!isDeepStrictEqual(actual, expected)) throw new ScoreArtifactStorageError();
   return document;
 }
 export async function readRetainedScoreMaterial(directory: string, paths: { document: string; original: string }, artifact: ScoreArtifact, signal?: AbortSignal) {

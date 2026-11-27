@@ -1,3 +1,5 @@
+import { percussionAtNote } from './percussion-position.js';
+import { requirePercussionInstrument, writePercussionInput } from './percussion.js';
 import { nativePitchView, sustainPitch, viewTransposition } from './layout-pitch-interval.js';
 import { writeAccidental, writeNotationPitch } from './pitch-notation.js';
 import Fraction from 'fraction.js';
@@ -7,11 +9,12 @@ import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type Ind
 import { child, childElements, directText, ensureElement, replaceText, setChildText } from './xml.js';
 import { shiftedPitch } from './pitch-arithmetic.js';
 import { ScoreError, type ScoreSourceEdit, type ScorePitchView, type WrittenPitch } from './types.js';
+import { finishGeneratedTies } from './tie-playback-routes.js';
 import { assertCompleteSourceTies, tiedNotes } from './ties.js';
 import type { SoundTiePair } from './note-ties.js';
 import { setCue } from './cue-edit.js';
 import { notationChildren } from './notations.js';
-import { addChordNote, deleteNote, occupiedTabStrings } from './note-structure.js';
+import { addChordNote, deleteNote, occupiedTabStrings, requireAvailableDrum } from './note-structure.js';
 
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 export { appendOrderedNoteChild } from './score-xml-structure.js';
@@ -73,7 +76,7 @@ function assertTabStringAvailable(note: IndexedScoreNote, notes: Iterable<Indexe
 }
 
 export interface NoteEditEffect { removedNoteIds: string[]; insertedNoteIds: string[]; retainsNoteTarget?: true; restoredSoundTies?: SoundTiePair[] }
-export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[], pitchView?:ScorePitchView): NoteEditEffect {
+export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSourceEdit,{noteId:string}>,{type:'split-event'}> & { requestedTabString?: number }, sourcePeerIds?: readonly string[], pitchView?:ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []): NoteEditEffect {
   const index = indexMusicXml(document);
   const entry = index.notes.get(edit.noteId);
   if (!entry) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
@@ -96,11 +99,39 @@ export function applyScoreEdit(document: Document, edit: Exclude<Extract<ScoreSo
       return peer.view.pitch;
     return sustainPitch(pitch,sourceContext,peerContext,native,mode);
   }
+  function numberSustain(ids:string[]) {
+    if (ids.length < 2) return;
+    const after = indexMusicXml(document);
+    const elements = ids.map(id => after.notes.get(id)!.element);
+    finishGeneratedTies(after,elements.slice(1).map((stop,i) => [elements[i]!,stop]),groups);
+  }
   const retained: NoteEditEffect = { removedNoteIds: [], insertedNoteIds: [], retainsNoteTarget: true };
   switch (edit.type) {
     case 'set-cue': return { ...retained, restoredSoundTies: setCue(peers(), edit.enabled) };
+    case 'set-unpitched': {
+      const group = peers();
+      if (edit.input.instrumentId !== undefined) {
+        for (const peer of group) {
+          requirePercussionInstrument(percussionAtNote(index,peer), edit.input);
+          requireAvailableDrum(peer,edit.input.instrumentId,index.notes.values(),true);
+        }
+      }
+      if (entry.view.kind === 'pitched') throw new ScoreError('invalid-edit','Choose an unpitched note or rest.');
+      if (entry.view.kind === 'unpitched') assertCompleteSourceTies(group.sort((a,b) => new Fraction(a.view.at).compare(b.view.at)));
+      for (const peer of group) writePercussionInput(peer.element,edit.input);
+      if (edit.input.instrumentId !== undefined || edit.input.displayStep !== undefined || edit.input.displayOctave !== undefined) numberSustain(group.map(note => note.view.id));
+      return retained;
+    }
     case 'add-chord-note': {
       const input = edit.input, insertedNoteIds: string[] = [];
+      if (input.kind === 'unpitched') {
+        const group = peers();
+        for (const peer of group) requirePercussionInstrument(percussionAtNote(index,peer),input);
+        assertCompleteSourceTies(group.sort((a,b) => new Fraction(a.view.at).compare(b.view.at)));
+        for (const peer of group) insertedNoteIds.push(addChordNote(peer,input,index.notes.values()));
+        numberSustain(insertedNoteIds);
+        return {removedNoteIds:[], insertedNoteIds};
+      }
       const midi = noteInputSoundingPitch(entry, input);
       const group = peers(), tabPeers = group.filter(peer => peer.clef === 'TAB');
       const requestedString = input.string;

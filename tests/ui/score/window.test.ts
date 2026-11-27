@@ -98,7 +98,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
     sequence: ++sequence, sessionId: 'session', draft: { id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
     drafts: [{ id: 'first', sessionId: 'session', title: 'Theme & variation 🎵', revision: editor.snapshot().revision, updatedAt: '2026-11-13T00:00:00Z' },
       { id: 'second', sessionId: 'session', title: 'Another score', revision: 0, updatedAt: '2026-11-13T00:00:00Z' }],
-    workspace: scoreWorkspaceState(editor), saveState: 'saved', uiLanguage: 'en', ...overrides,
+    workspace: scoreWorkspaceState(editor), saveState: 'saved', uiLanguage: 'en', shortcutPreferences: { revision: 0, config: { version: 1, overrides: {} } }, ...overrides,
   });
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
@@ -1547,4 +1547,25 @@ test('standalone notation export keeps the clicked pitch and layout across delay
   assert.equal(pending.options.signal?.aborted, true);
   assert.equal(h.files.length, 2);
   assert.equal(h.dom.window.document.title, 'Another score — Live Smith');
+});
+
+test('rebound clipboard chords cancel the browser edit on the score and retain native text editing', async t => {
+  const h = await harness(t,false,true);
+  await h.clickNote('bass');
+  h.socket.receive({state:h.state({shortcutPreferences:{revision:1,config:{version:1,overrides:{
+    copy:[{key:'J'}],cut:[{key:'H'}],paste:[{key:'K'}],
+  }}}})});
+  const doc = h.dom.window.document, head = await h.note('bass');
+  await wait(()=>doc.querySelector('[data-score-command=cut]')?.getAttribute('aria-keyshortcuts')==='H');
+  const press = (target:Element,key:string,metaKey:boolean) => target.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key,metaKey,bubbles:true,cancelable:true}));
+  const before = h.requests.length;
+  for (const key of ['x','c','v']) assert.equal(press(head,key,true),false);
+  assert.equal(h.requests.length,before);
+  h.button('Score information…').click();
+  const text = doc.querySelector<HTMLTextAreaElement>('[name=document-info-title]')!;
+  for (const key of ['x','c','v']) assert.equal(press(text,key,true),true);
+  text.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  assert.equal(press(head,'h',false),false);
+  const prepare = await h.next('clipboard_prepare');
+  assert.deepEqual(prepare.params.noteIds,['bass']);
 });

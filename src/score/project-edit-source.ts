@@ -58,13 +58,17 @@ export function projectEditSource(document: ScoreDocumentV2, pitchView: ScorePit
     const {notes} = leaf.readNotation().index, clock = currentClock();
     // Leaf entry feedback keeps input order and lists every written segment for each head.
     const attacks = created.map(id => notes.get(id)).filter(note => note && writtenNoteBeat(clock,note).equals(at));
-    return inputs.every((input,i) => input.string === undefined || attacks[i]?.view.tab?.string === input.string);
+    return inputs.every((input,i) => input.kind === 'unpitched' || input.string === undefined || attacks[i]?.view.tab?.string === input.string);
   }
   function applyChordAlias(created: readonly string[], edit: Extract<ScoreEdit,{type:'add-chord-note'}>, host: ProjectNode) {
     const member = chordMemberAt(created,host);
     if (!member) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
     const {offset} = member;
     const input = edit.input;
+    if (input.kind === 'unpitched') {
+      leaf.applyOne({ type: 'set-unpitched', noteId: member.id, input });
+      return;
+    }
     const correction: RoutedPitchEdit & {requestedTabString?: number} = input.kind === 'pitched'
       ? { type: 'set-pitch', noteId: member.id, pitch: input.pitch, ...(input.string !== undefined ? {requestedTabString: input.string} : {}),
         ...(!offset.equals(0) ? {sourcePitchOffset: offset.toFraction()} : {}) }

@@ -184,9 +184,18 @@ export function reconcileRemovedNoteSpans(document: Document, before: IndexedAnn
   const affected=new Set(removed.map(entry=>(entry.view as AnnotationEndpoint).spanId));
   const unresolved=removed.find(entry=>!(entry.view as AnnotationEndpoint).spanId);
   if(unresolved) failAnnotation((unresolved.view as AnnotationEndpoint).spanKind==='slur' ? 'Resolve the slur endpoints before removing this note.' : 'Resolve the marking endpoints before removing this note.');
-  for(const entry of before) {
-    const view=entry.view as AnnotationEndpoint;
-    if(!affected.has(view.spanId)) continue;
-    if(surviving.has(entry.element) || view.spanKind==='paired-tremolo' && current.notes.has(view.noteId!)) removePairedEndpoint(entry);
+  // Note-to-rest conversion can erase several endpoints together while the note keeps its rhythm.
+  const retiredNotes = new Set<string>();
+  for (const entry of removed) {
+    const view = entry.view as AnnotationEndpoint;
+    if (view.spanKind !== 'paired-tremolo' || retiredNotes.has(view.noteId!)) continue;
+    const note = current.notes.get(view.noteId!);
+    if (note) {
+      removePairedEndpoint({ ...entry, note });
+      retiredNotes.add(note.view.id);
+    }
+  }
+  for (const entry of before) {
+    if (affected.has((entry.view as AnnotationEndpoint).spanId) && surviving.has(entry.element)) removePairedEndpoint(entry);
   }
 }

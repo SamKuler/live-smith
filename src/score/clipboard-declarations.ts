@@ -4,7 +4,7 @@ import { indexMusicXml } from './index.js';
 import { appendOrderedNoteChild } from './operations.js';
 import { appendElement, child, childElements } from './xml.js';
 import { transformInstrument } from './event-transform.js';
-import { ScoreError, type ScoreEventLaneMapping } from './types.js';
+import { ScoreError, type ScoreEventLane, type ScoreEventLaneMapping } from './types.js';
 import type { ScoreClipboardFragment } from './clipboard-fragment.js';
 import type { clipboardSourceDocument } from './clipboard-source.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
@@ -13,9 +13,13 @@ const fail = (message: string): never => { throw new ScoreError('invalid-edit', 
 const fresh = () => `ls-instrument-${randomUUID()}`;
 const references = (note: Element) => childElements(note).filter(element => ['instrument', 'play'].includes(element.localName!) && element.hasAttribute('id'));
 
-/** Prepare all mapped lanes together on private DOMs before either inspection or paste. */
-export function prepareClipboardDeclarations(document: Document, fragment: ScoreClipboardFragment,
-  source: ReturnType<typeof clipboardSourceDocument>, mappings: readonly ClipboardLaneMapping[]): ScoreEventLaneMapping[] {
+/** Resolve partial inspection or complete paste mappings against the same cursor and private document. */
+export function prepareClipboardLanes(document: Document, fragment: ScoreClipboardFragment,
+  source: ReturnType<typeof clipboardSourceDocument>, mappings: readonly ClipboardLaneMapping[], target: ScoreEventLane) {
+  const anchorLane = fragment.events.flatMap(event => event.segments).find(segment => segment.id === fragment.anchor)!.lane;
+  const anchor = mappings.find(mapping => mapping.lane === anchorLane)?.to;
+  if (anchor && (anchor.partId !== target.partId || anchor.staff !== target.staff || anchor.voice !== target.voice))
+    fail('Map the anchor to the part, staff and voice at the cursor.');
   const partList = child(document.documentElement!, 'part-list')!, targetIndex = indexMusicXml(document);
   const lanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   const byLane = new Map(fragment.lanes.map(lane => [lane.id, [] as ScoreClipboardFragment['events'][number]['segments']]));
@@ -92,7 +96,7 @@ export function prepareClipboardDeclarations(document: Document, fragment: Score
     }
     result.push({ from: { partId: lane.part, voice: lane.voice, staff: lane.staff }, to: { ...mapping.to } });
   }
-  return result;
+  return { anchorLane, lanes: result };
 }
 
 export function clipboardInstrumentRequired(document: Document, fragment: ScoreClipboardFragment,

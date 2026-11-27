@@ -1,3 +1,4 @@
+import { writeProjectDocumentInfo } from './document-info.js';
 import { croppedPitchContext, type SustainPitchContext } from './layout-pitch-interval.js';
 import { projectPitchXml, projectDeclarationDocument, nativePitchView, type ProjectPitchContext } from './layout-pitch.js';
 import { localProjectAddress, projectXmlReferences } from './measure-declarations.js';
@@ -23,7 +24,7 @@ import { boundPartChannels } from './playback-instruments.js';
 import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText,rational } from './rhythm-time.js';
-import { indexMusicXml } from './index.js';
+import { indexMusicXml, scoreSourceTitle } from './index.js';
 import { scoreSustainKeys } from './ties.js';
 import type { ScoreProjectV3 } from './project.js';
 import { PitchViewError, ScoreError, type ScoreDocumentView, type ScoreTransformTarget } from './types.js';
@@ -118,15 +119,15 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       }
       return native;
     };
-    return [source.id, { root, index, nativeIndex, clock, notes, notation, navigation, starts, sustainStarts, boundChannels:boundPartChannels(source.document.groups), document:source.document, sustains, markingSustains, title: view.title || view.parts[0]?.name || '' }] as const;
+    return [source.id, { root, index, nativeIndex, clock, notes, notation, navigation, starts, sustainStarts, boundChannels:boundPartChannels(source.document.groups), document:source.document, sustains, markingSustains, title: scoreSourceTitle(view.title, view.parts.slice(0, 1)) }] as const;
   }));
-  const xml = parseMusicXml('<score-partwise><work/><part-list/></score-partwise>');
+  const xml = parseMusicXml('<score-partwise><part-list/></score-partwise>');
   const root = xml.documentElement!, list = child(root, 'part-list')!;
-  appendElement(child(root, 'work')!, 'work-title', owner.title);
+  writeProjectDocumentInfo(root, owner.title, owner.documentInfo);
   if (owner.layoutDefaultsSourceId) {
     const source = inputs.get(owner.layoutDefaultsSourceId)!;
     const defaults = child(source.root,'defaults');
-    if (defaults) root.insertBefore(xml.importNode(defaults,true),list);
+    if (defaults) root.insertBefore(xml.importNode(defaults,true),child(root, 'credit') ?? list);
   }
   const parts: PlacedPart[] = [], writtenLanes = new Set<string>();
   const laneIds = new Map<string, Set<string>>();

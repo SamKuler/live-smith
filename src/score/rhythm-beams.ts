@@ -1,32 +1,70 @@
 import Fraction from 'fraction.js';
+import { hasBeamFlag } from './beam-flags.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreNote } from './index.js';
 import type { PlannedNote } from './rhythm-edit.js';
 import { appendOrderedNoteChild, checkDiscardedContent } from './score-xml-structure.js';
-import { NOTE_VALUES, type ScoreEventLane, type WrittenDuration } from './types.js';
+import { durationBeats } from './rhythm-time.js';
+import { timeModificationRatio } from './rhythm-tuplets.js';
+import { NOTE_VALUES, ScoreError, type ScoreEventLane, type WrittenDuration } from './types.js';
 import { child, childElements, childText, directText, replaceText } from './xml.js';
 
+/** Written type determines beam count. MusicXML can omit it when divisions and dots already specify the note. */
+export function beamDepth(element: Element, beats: Fraction, value = childText(element,'type')): number {
+  const eighth = NOTE_VALUES.indexOf('eighth');
+  if (value !== undefined) return NOTE_VALUES.indexOf(value.trim() as WrittenDuration['value']) - eighth + 1;
+  const dots = childElements(element,'dot').length;
+  if (dots > 3) return 0;
+  const written = beats.div(timeModificationRatio(child(element,'time-modification')));
+  return NOTE_VALUES.slice(eighth).findIndex(candidate => durationBeats({value:candidate,dots}).equals(written)) + 1;
+}
+
+export function beamLevel(beam: Element): number {
+  return Number(beam.getAttribute('number') ?? 1);
+}
+
+/** A fan has an outgoing connection. Preserve its owner when rewriting or retiring a beam boundary. */
+export function writeBeamValue(beam: Element, value: string | null): void {
+  if (beam.hasAttribute('fan') && value !== 'begin' && value !== 'continue')
+    throw new ScoreError('invalid-edit','Move the fanned beam before changing its boundary.');
+  if (value !== null) {
+    replaceText(beam,value);
+    return;
+  }
+  checkDiscardedContent(beam);
+  if (Array.from(beam.attributes).some(a=>!['number','color','id','repeater'].includes(a.name)) || childElements(beam).length)
+    throw new ScoreError('invalid-edit','Move the attached MusicXML content before removing this beam.');
+  beam.parentNode?.removeChild(beam);
+}
+
+/** A partial beam points into its supporting run. An interior note may retain either authored side. */
+export function supportedHook(support: string, previous?: string): 'forward hook' | 'backward hook' {
+  if (support === 'begin' || support === 'forward hook') return 'forward hook';
+  if (support === 'end' || support === 'backward hook') return 'backward hook';
+  return previous === 'begin' || previous === 'forward hook' ? 'forward hook' : 'backward hook';
+}
+
 interface BeamGroup {
-  number: string;
+  number: number;
   members: IndexedScoreNote[];
 }
 type WrittenBeamMember = ScoreEventLane & { element: Element; at: Fraction; end: Fraction; value: string | undefined };
 interface WrittenBeamGroup {
-  number: string;
+  number: number;
   members: WrittenBeamMember[];
 }
 const endOf = (note: IndexedScoreNote) => new Fraction(note.view.at).add(note.view.duration);
 
 export function beamGroups(notes: IndexedScoreNote[]): BeamGroup[] {
   type Mark = { note: IndexedScoreNote; follows: boolean; continues: boolean };
-  const onsets = new Map<string, { at: Fraction; number: string; marks: Mark[] }>();
-  const key = (note: IndexedScoreNote, number: string, at: Fraction) =>
-    JSON.stringify([note.view.partId, note.view.voice, number, at.toFraction()]);
+  const onsets = new Map<string, { at: Fraction; number: number; marks: Mark[] }>();
+  const key = (note: IndexedScoreNote, number: number, at: Fraction) =>
+    JSON.stringify([note.view.partId, note.view.voice, note.view.cue, number, at.toFraction()]);
   for (const note of notes) {
     if (note.view.chord || note.view.grace) continue;
     for (const beam of childElements(note.element, 'beam')) {
       const at = new Fraction(note.view.at),
-        number = beam.getAttribute('number') ?? '1',
+        number = beamLevel(beam),
         id = key(note, number, at);
       const onset = onsets.get(id) ?? { at, number, marks: [] };
       const type = directText(beam).trim();
@@ -89,6 +127,7 @@ function replacesBeamSlots(plan: WrittenBeamMember, group: BeamGroup): boolean {
   return (
     first.view.partId === plan.partId &&
     first.view.voice === plan.voice &&
+    first.view.cue === !!child(plan.element,'cue') &&
     plan.at.compare(first.view.at) >= 0 &&
     plan.end.compare(endOf(group.members.at(-1)!)) <= 0 &&
     group.members.every(
@@ -107,8 +146,8 @@ export function projectBeams(
   const replacementSlots = 'replacements' in target ? target.replacements.map(plannedMember) : [];
   // Reconsider higher beams on unchanged notes when their supporting group is projected.
   const touched = new Map<number, Set<string>>();
-  for (const group of [...groups].sort((a,b) => Number(a.number) - Number(b.number))) {
-    const level = Number(group.number), below = touched.get(level - 1);
+  for (const group of [...groups].sort((a,b) => a.number - b.number)) {
+    const level = group.number, below = touched.get(level - 1);
     if (!group.members.some(n => affected.has(n.view.id) || below?.has(n.view.id))) continue;
     if ('removed' in target) {
       const ids = touched.get(level) ?? new Set<string>();
@@ -143,57 +182,71 @@ export function projectBeams(
 export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGroup[]): WrittenBeamGroup[] {
   const repaired: WrittenBeamGroup[] = [];
   const owners = new Map<number, Map<Element, WrittenBeamMember[]>>();
-  for (const group of [...copies, ...targets].sort((a, b) => Number(a.number) - Number(b.number))) {
-    const level = Number(group.number), parent = owners.get(level - 1);
-    const owned = owners.get(level) ?? new Map<Element, WrittenBeamMember[]>();
-    owners.set(level, owned);
-    const events = group.members.filter(note => !owned.has(note.element)).sort(
-      (a, b) => a.partId.localeCompare(b.partId) || a.voice.localeCompare(b.voice) || a.at.compare(b.at)
-    );
-    const prior = new Map<string, Element>();
-    for (const note of events)
-      for (const beam of childElements(note.element, 'beam'))
-        if ((beam.getAttribute('number') ?? '1') === group.number) {
-          prior.set(note.element.getAttribute('id')!, beam);
+  const byLevel = new Map<number, WrittenBeamGroup[]>();
+  for (const group of [...copies,...targets]) {
+    const groups = byLevel.get(group.number) ?? [];
+    groups.push(group);
+    byLevel.set(group.number,groups);
+  }
+  for (const [level,groups] of [...byLevel].sort(([a],[b]) => a-b)) {
+    const parent = owners.get(level-1), owned = new Map<Element,WrittenBeamMember[]>();
+    owners.set(level,owned);
+    const originals = new Map<Element,Element>();
+    const isolated = new Map<Element,WrittenBeamMember>();
+    function write(run: WrittenBeamMember[], hook?: string) {
+      for (const [i,note] of run.entries()) {
+        const original = originals.get(note.element);
+        const slot = appendOrderedNoteChild(note.element,'beam');
+        const beam = original ?? slot;
+        if (original) note.element.replaceChild(original,slot);
+        else beam.setAttribute('number',String(level));
+        writeBeamValue(beam,hook ?? (i === 0 ? 'begin' : i === run.length-1 ? 'end' : 'continue'));
+        owned.set(note.element,run);
+      }
+      repaired.push({number:level,members:run});
+    }
+    function hookFor(note: WrittenBeamMember, previous?: string) {
+      const support = childElements(note.element,'beam').find(mark => beamLevel(mark) === level-1)!;
+      return supportedHook(directText(support).trim(),previous);
+    }
+    for (const group of groups) {
+      const events = group.members.filter(note => !owned.has(note.element)).sort(
+        (a,b) => a.partId.localeCompare(b.partId) || a.voice.localeCompare(b.voice) || a.at.compare(b.at)
+      );
+      let run: WrittenBeamMember[] = [];
+      const flush = () => {
+        if (run.length > 1) write(run);
+        else if (run.length) {
+          const note = run[0]!, mark = originals.get(note.element);
+          const previous = mark && directText(mark).trim();
+          if (previous === 'forward hook' || previous === 'backward hook')
+            write(run,level === 1 ? previous : hookFor(note,previous));
+          else if (level > 1) isolated.set(note.element,note);
+        }
+        run = [];
+      };
+      for (const note of events) {
+        for (const beam of childElements(note.element,'beam')) if (beamLevel(beam) === level) {
+          originals.set(note.element,beam);
           note.element.removeChild(beam);
         }
-    let run: typeof events = [];
-    const emit = () => {
-      if (run.length > 1) {
-        repaired.push({ number: group.number, members: run });
-        for (const [i, note] of run.entries()) {
-          owned.set(note.element, run);
-          const beam = prior.get(note.element.getAttribute('id')!) ?? note.element.ownerDocument!.createElement('beam');
-          beam.setAttribute('number', group.number);
-          const type = i === 0 ? 'begin' : i === run.length - 1 ? 'end' : 'continue';
-          replaceText(beam, type);
-          note.element.replaceChild(beam, appendOrderedNoteChild(note.element, 'beam'));
-        }
-      } else if (run.length === 1) {
-        const note = run[0]!,
-          hook = prior.get(note.element.getAttribute('id')!);
-        if ((level === 1 || parent?.has(note.element)) && hook && ['forward hook', 'backward hook'].includes(directText(hook).trim())) {
-          note.element.replaceChild(hook, appendOrderedNoteChild(note.element, 'beam'));
-          owned.set(note.element, run);
-          repaired.push({ number: group.number, members: run });
-        }
+        const previous = run.at(-1);
+        if (previous && (previous.partId !== note.partId || previous.voice !== note.voice || !previous.end.equals(note.at) ||
+            parent?.get(previous.element) !== parent?.get(note.element))) flush();
+        const supported = beamDepth(note.element,note.end.sub(note.at),note.value);
+        if (!hasBeamFlag(note.element) && supported >= level && (level === 1 || parent?.has(note.element)) &&
+            (child(note.element,'pitch') || child(note.element,'unpitched'))) run.push(note);
+        else flush();
       }
-      run = [];
-    };
-    for (const note of events) {
-      const supported = NOTE_VALUES.indexOf(note.value as WrittenDuration['value']) - NOTE_VALUES.indexOf('eighth') + 1;
-      if (
-        run.length &&
-        (run.at(-1)!.partId !== note.partId || run.at(-1)!.voice !== note.voice || !run.at(-1)!.end.equals(note.at) ||
-         parent?.get(run.at(-1)!.element) !== parent?.get(note.element))
-      )
-        emit();
-      if (supported >= level && (level === 1 || parent?.has(note.element)) && (child(note.element, 'pitch') || child(note.element, 'unpitched')))
-        run.push(note);
-      else emit();
+      flush();
     }
-    emit();
-    for (const beam of prior.values()) if (!beam.parentNode) checkDiscardedContent(beam);
+    // A copied fragment may lose its original partners and join an existing destination beam.
+    // Give connected runs both opportunities before writing the remaining isolated partials.
+    for (const [element,note] of isolated) if (!owned.has(element)) {
+      const original = originals.get(element);
+      write([note],hookFor(note,original && directText(original).trim()));
+    }
+    for (const beam of originals.values()) if (!beam.parentNode) writeBeamValue(beam,null);
   }
   return repaired;
 }

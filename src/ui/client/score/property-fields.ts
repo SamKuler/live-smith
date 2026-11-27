@@ -1,5 +1,31 @@
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
+export function scoreFindVoiceChoices(voices: readonly string[]) {
+  return voices.map(voice => [JSON.stringify(voice), voice || t('Empty voice')] as const);
+}
+export function scoreFindVoiceCriteria(value: string): { voice?: string } {
+  return value === '' ? {} : { voice: JSON.parse(value) as string };
+}
+
+export function setScoreFieldChoices(control: HTMLSelectElement, choices: readonly (readonly [string, string])[]) {
+  const selected = control.value;
+  const selectedOption = control.selectedOptions.item(0);
+  const options = selectedOption && selected && !choices.some(([value]) => value === selected)
+    ? [...choices, [selected, selectedOption.textContent ?? selected] as const]
+    : choices;
+  if (options.length === control.options.length && options.every(([value, label], index) =>
+    control.options[index]?.value === value && control.options[index]?.textContent === label)) return;
+  const fragment = document.createDocumentFragment();
+  for (const [value, label] of options) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    fragment.append(option);
+  }
+  control.replaceChildren(fragment);
+  control.value = selected;
+}
+
 /** Field construction is shared; each property form owns validation and draft state. */
 export function createScorePropertyFields(parent: HTMLElement, prefix: string) {
   const controls: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [];

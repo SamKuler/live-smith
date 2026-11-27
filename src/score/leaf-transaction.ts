@@ -1,3 +1,4 @@
+import { editBeaming } from './manual-beaming.js';
 import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
 import { nativePitchEdit, staffKeyEdits } from './layout-pitch-edits.js';
@@ -42,7 +43,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
       : createClipScoreTransaction(group.id, { ...group, partId: '', bindings }, next);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
-  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults,working.meterProjections,pitchView);
+  const sourceTransaction = createSourceScoreTransaction<import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends, defaults,working.meterProjections,pitchView,working.groups);
   let hasFeedback = false;
   let annotationSelection: string | undefined, declarationSelection: string | undefined;
   const removedNoteIds = new Set<string>();
@@ -132,6 +133,14 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     }
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
+    if (edit.type === 'set-beaming') {
+      retainedSelection.clear();
+      const verify = preserveOverwriteReferences(next);
+      editBeaming(indexMusicXml(next), edit);
+      verify();
+      effect = { removedNoteIds: [], sustains: [], selection: edit.noteIds };
+      feedback?.({ selection: effect.selection }); return;
+    }
     if (isAnnotationEdit(edit)) {
       retainedSelection.clear();
       const touched = tieEditNotes(next,edit);

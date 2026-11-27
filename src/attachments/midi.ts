@@ -5,7 +5,8 @@ import { AttachmentProcessingError, MAX_MIDI_ATTACHMENT_BYTES } from "./contract
 import { BoundedDocumentTextBuilder, type ExtractedDocumentText } from "./document-text.js";
 
 export const MAX_MIDI_ATTACHMENT_TRACKS = 256;
-export const MAX_STANDARD_MIDI_EVENTS = 200_000;
+import { MAX_STANDARD_MIDI_EVENTS } from './midi-limits.js';
+export { MAX_STANDARD_MIDI_EVENTS };
 export const MAX_MIDI_ATTACHMENT_NOTES = 100_000;
 const MAX_TEXT_EVENT_BYTES = 4 * 1024;
 const MAX_RETAINED_TEXT_BYTES = 256 * 1024;

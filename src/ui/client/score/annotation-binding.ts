@@ -62,6 +62,12 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
   }
   const byId = new Map(annotations.map(value => [value.id, value]));
   for (const glyph of expressions) {
+    if ('tremolo' in glyph) {
+      const start = noteIds.get(glyph.tremolo.startNote), end = noteIds.get(glyph.tremolo.stopNote);
+      add(glyph.element, annotations.filter(value => value.kind === 'paired-tremolo'
+        && 'noteId' in value.start && 'noteId' in value.end && value.start.noteId === start && value.end.noteId === end));
+      continue;
+    }
     const candidates = 'expression' in glyph ? tempoCandidates(glyph.expression) : glyph.ids.flatMap(id => byId.get(id) ?? []);
     add(glyph.element, candidates);
   }

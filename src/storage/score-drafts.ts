@@ -1,5 +1,5 @@
 import type { ToolMidiScoreSource } from '../tools/score-contract.js';
-import { serializeScoreDocument } from './score-content.js';
+import { matchesLegacyLeafTitle, scoreSummaryTitle, serializeScoreDocument } from './score-content.js';
 import { isArtifactLabel, isArtifactVersion, type ArtifactVersion } from '../agent/artifact-contracts.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
@@ -383,7 +383,7 @@ let lastVerifiedProject: { digest: string; title: string } | undefined;
 function draftTitle(document: ScoreOwnerDocument, body?: Buffer): string {
   const digest = document.version === 3 ? hash(body ?? Buffer.from(JSON.stringify(document))) : undefined;
   if (digest && lastVerifiedProject?.digest === digest) return lastVerifiedProject.title;
-  const title = Array.from(scoreOwnerStructure(document).title.replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim()).slice(0, 256).join('');
+  const title = scoreSummaryTitle(scoreOwnerStructure(document).title);
   if (digest) lastVerifiedProject = { digest, title };
   return title;
 }
@@ -423,7 +423,8 @@ async function readDraftRecord(directory: string, sessionId: string, id: string)
   const summary = parseSummary(parseJson(bytes.subarray(0, split)), sessionId, id);
   const body = bytes.subarray(split + 1);
   const document = snapshotScoreOwner(parseJson(body));
-  if (summary.revision !== document.revision || summary.title !== draftTitle(document, body)) throw new ScoreDraftStorageError();
+  if (summary.revision !== document.revision ||
+      (summary.title !== draftTitle(document, body) && !matchesLegacyLeafTitle(document, summary.title))) throw new ScoreDraftStorageError();
   // A publication reservation identifies the stored body before XML admission normalizes it.
   if (summary.pendingPublication && summary.pendingPublication.sha256 !== hash(body)) throw new ScoreDraftStorageError();
   return { summary, document };

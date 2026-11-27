@@ -7,10 +7,10 @@ import { DEFAULT_SCORE_VELOCITY } from './playback-note.js';
 import { child } from './xml.js';
 import { ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { comparePlaybackPoints, type PlaybackPoint } from './playback-itinerary.js';
+import { comparePlaybackPoints, type PlaybackPoint } from './playback-traversal.js';
 
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
-export interface SourceNoteState { instrument: Instrument; velocity: number; explicitVelocity: boolean }
+export interface SourceNoteState { instrument: Instrument; velocity: number; explicitVelocity: boolean; routeOrigin?:SourceEvent }
 export interface SourceTimeline {
   notes: Map<string, SourceNoteState>;
   controls: SourceEvent[];
@@ -24,22 +24,21 @@ function initialEvent(key: string): MidiEvent {
   return kind === 'program' ? { type: 'programChange', deltaTime: 0, channel, programNumber: 0 }
     : { type: 'controller', deltaTime: 0, channel, controllerType, value: controllerType === 7 ? 100 : controllerType === 10 ? 64 : 0 };
 }
-/** Each effective condition set walks the sorted source once. Notes, emitted controls and
- * jump snapshots share this resolved state rather than rescanning controls. */
-export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
-  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Generator<void, SourceTimeline> {
+/** Advance the same ordered source controls for an authored position or a played note. */
+export function sourceStateCursor(events: SourceEvent[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
+  applyInstrument: (element:Element, prior:Instrument) => Instrument, instrumentEvents: (value:Instrument) => MidiEvent[] = () => []) {
   const current = new Map(declarations.map(value => [value.id, value]));
-  const resolved = new Map<string, SourceNoteState>(), controls: SourceEvent[] = [];
+  const controls: SourceEvent[] = [], routeOrigins = new Map<string,SourceEvent>();
   let sequence = 0, globalDynamic: { value: number; sequence: number } = { value: DEFAULT_SCORE_VELOCITY, sequence: -1 };
   const staffDynamics = new Map<number, { value: number; sequence: number }>();
   const applicable = events.filter(applies);
-  const ordered = notes.map(note => ({ note, ...notePosition(note) })).sort((a, b) => a.at.compare(b.at)||a.intervalIndex-b.intervalIndex);
   let next = 0, work = 0;
   const consume = (event: SourceEvent): void => {
     if (event.instrumentPatch) {
       const id = event.instrumentPatch.getAttribute('id')!, prior = current.get(id);
       if (!prior) fail('A playback instrument change references an unknown instrument.');
       const value = applyInstrument(event.instrumentPatch, prior!); current.set(id, value);
+      if (value.port !== prior!.port || value.channel !== prior!.channel || value.unpitched !== prior!.unpitched) routeOrigins.set(id,event);
       for (const midi of instrumentEvents(value)) controls.push({ ...event, event: midi, instrumentId: value.id });
     } else if (event.pedal) {
       for (const value of current.values()) {
@@ -50,19 +49,40 @@ export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreN
       if (event.staff === undefined) globalDynamic = state; else staffDynamics.set(event.staff, state);
     } else if (event.event) controls.push(event);
   };
-  for (const { note, at, intervalIndex } of ordered) {
-    while (next < applicable.length && (applicable[next]!.at.compare(at)<0||applicable[next]!.at.equals(at)&&(applicable[next]!.intervalIndex??0)<=intervalIndex)) {
-      consume(applicable[next++]!); if (++work % 256 === 0) yield;
+  function* advance(position?:{at:Fraction;intervalIndex:number}): Generator<void> {
+    while (next < applicable.length) {
+      const event = applicable[next]!;
+      if (position && (event.at.compare(position.at) > 0 || event.at.equals(position.at) && (event.intervalIndex ?? 0) > position.intervalIndex)) break;
+      consume(event); next++;
+      if (++work % 256 === 0) yield;
     }
+  }
+  function forNote(note:IndexedScoreNote): SourceNoteState {
     const id = !note.view.cue && child(note.element, 'instrument')?.getAttribute('id');
     if (!id && !note.view.cue && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
     const value = id ? current.get(id) : current.values().next().value;
     if (!value) fail('A note references an unknown playback instrument.');
     const local = staffDynamics.get(note.view.staff), dynamic = local && local.sequence > globalDynamic.sequence ? local : globalDynamic;
-    resolved.set(note.view.id, { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0 });
+    const routeOrigin = routeOrigins.get(value!.id);
+    return { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0, ...(routeOrigin ? {routeOrigin} : {}) };
+  }
+  return {advance, forNote, instruments:current, controls};
+}
+
+/** Each effective condition set walks the sorted source once. Notes, emitted controls and
+ * jump snapshots share this resolved state rather than rescanning controls. */
+export function* sourceTimelineSteps(events: SourceEvent[], notes: IndexedScoreNote[], declarations: Instrument[], applies: (event: SourceEvent) => boolean,
+  applyInstrument: (element: Element, prior: Instrument) => Instrument, instrumentEvents: (value: Instrument) => MidiEvent[], notePosition: (note: IndexedScoreNote) => {at:Fraction;intervalIndex:number}, eventPosition: (event: SourceEvent) => PlaybackPoint): Generator<void, SourceTimeline> {
+  const cursor = sourceStateCursor(events,declarations,applies,applyInstrument,instrumentEvents);
+  const controls = cursor.controls, resolved = new Map<string,SourceNoteState>();
+  const ordered = notes.map(note => ({note,...notePosition(note)})).sort((a,b) => a.at.compare(b.at) || a.intervalIndex-b.intervalIndex);
+  let work = 0;
+  for (const {note,at,intervalIndex} of ordered) {
+    yield* cursor.advance({at,intervalIndex});
+    resolved.set(note.view.id,cursor.forNote(note));
     if (++work % 256 === 0) yield;
   }
-  while (next < applicable.length) { consume(applicable[next++]!); if (++work % 256 === 0) yield; }
+  yield* cursor.advance();
   // Histories retain the exact author point and source of each effective state change.
   const histories = new Map<string, { field: string; instrumentId: string; initial?: MidiEvent; values: { point: PlaybackPoint; event: MidiEvent; sourceControl: SourceEvent }[] }>();
   const add = (event: MidiEvent, instrumentId?: string, sourceControl?: SourceEvent) => {

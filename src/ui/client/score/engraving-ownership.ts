@@ -1,12 +1,14 @@
+import { applyWrittenBeamLevels, beamMarkAddress, type WrittenBeamStems } from './beam-engraving.js';
 import { octaveClefEngraver } from '../notation/octave-clefs.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
 import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
 import type { VexFlowPedal } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/Graphical/VexFlow/VexFlowPedal.js';
-import type { GraphicalLabel, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { GraphicalLabel, GraphicalVoiceEntry, MusicSystem, SourceMeasure, OpenSheetMusicDisplay, StaffLine, VexFlowGraphicalNote, VexFlowMeasure } from 'opensheetmusicdisplay';
+import type { TremoloBetweenNotes } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Note.js';
 import type { NoteSpanKind } from '../../../score/symbol-types.js';
-import type { ScoreEngravingSource } from './binding.js';
+import { writtenCueClass, type ScoreEngravingSource } from './binding.js';
 
 type VexNote = VexFlowGraphicalNote['vfnote'][0];
 interface Drawable {
@@ -32,7 +34,7 @@ export interface EngravingGlyph {
   noteSpan?: NoteSpanKind;
 }
 
-export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] });
+export type DrawnExpression = { element: Element } & ({ expression: InstantaneousTempoExpression } | { ids: readonly string[] } | { tremolo: TremoloBetweenNotes });
 export interface DrawnDeclaration {
   element: Element;
   kind: 'clef' | 'key-signature' | 'time-signature';
@@ -56,6 +58,18 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
     [library.TieTypes.PULLOFF, 'pull-off'], [library.TieTypes.SLIDE, 'slide'],
   ]);
   return class extends octaveClefEngraver(library) {
+    private writtenBeamLevels: WrittenBeamStems = new WeakMap();
+    private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
+    override async load(...args: Parameters<OpenSheetMusicDisplay['load']>) {
+      const auto = this.EngravingRules.AutoBeamNotes;
+      const flags = getSource?.()?.beamMarks;
+      if (!flags || ![...flags.values()].includes('flag')) return super.load(...args);
+      // OSMD prepares its initial graphical notes during load. Start without auto-beam ownership,
+      // then register explicit flags before the first layout that draws the score.
+      this.EngravingRules.AutoBeamNotes = false;
+      try { return await super.load(...args); }
+      finally { this.EngravingRules.AutoBeamNotes = auto; }
+    }
     override render() {
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
         calculateRehearsalMark(measure: SourceMeasure): void;
@@ -66,6 +80,29 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
+      if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
+        if (!measure) continue;
+        const part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;
+        for (const entry of measure.staffEntries) for (const voice of entry.graphicalVoiceEntries) {
+          if (this.manualBeamStems.has(voice)) continue;
+          const heads = voice.notes as VexFlowGraphicalNote[];
+          // OSMD orders chord heads by pitch. The XML beam belongs to its written carrier.
+          const owner = heads.find(head => head.sourceNote.NoteBeam);
+          const note = owner ?? heads[0];
+          if (!note || note.sourceNote.IsGraceNote) continue;
+          const native = note.sourceNote, actual = source.voices.get(part)?.get(native.ParentVoiceEntry.ParentVoice.VoiceId);
+          const at = entry.relInMeasureTimestamp;
+          if (actual === undefined) continue;
+          const mark = source.beamMarks.get(beamMarkAddress(part,column,measure.ParentStaff.Id,actual,writtenCueClass(source,native),new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction()));
+          if (!mark) continue;
+          this.manualBeamStems.add(voice);
+          if (mark === 'flag') {
+            const single = new library.Beam();
+            single.addNoteToBeam(native);
+            (measure as VexFlowMeasure).handleBeam(note,single);
+          } else if (owner) this.writtenBeamLevels.set(voice,{owner,levels:mark});
+        }
+      }
       // A temporary interior cut is not a pickup: its following authored meter remains visible.
       if (source) for (const column of source.internalTimeColumns) {
         const previous = this.GraphicSheet.MeasureList[column - 1]?.[0]?.parentSourceMeasure;
@@ -167,7 +204,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
     }
     protected override createOrRefreshRenderBackend(pageWidth?: number) {
       super.createOrRefreshRenderBackend(pageWidth);
-      const drawer = this.Drawer, drawSheet = drawer.drawSheet;
+      const drawer = this.Drawer, drawSheet = drawer.drawSheet, written = this.writtenBeamLevels;
       drawer.drawSheet = function (sheet) {
         glyphs.length = 0; declarations.length = 0;
         const restore: (() => void)[] = [], seen = new Set<Drawable>();
@@ -199,6 +236,27 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           }).map(value => value.id);
         }
         try {
+          if (captureGlyphs) {
+            // OSMD draws alternating tremolos directly on the SVG backend, outside VexFlow note modifiers.
+            const native = drawer as unknown as {
+              drawTremoloBetweenTwoNotes(pair: TremoloBetweenNotes, end: VexFlowGraphicalNote, measure: VexFlowMeasure, ordinal: number): number;
+            };
+            const draw = native.drawTremoloBetweenTwoNotes;
+            native.drawTremoloBetweenTwoNotes = function(pair,end,measure,ordinal) {
+              const context = measure.getVFStave().getContext() as ReturnType<Drawable['getContext']>;
+              const group = context.openGroup('score-tremolo');
+              try {
+                const next = draw.call(this,pair,end,measure,ordinal);
+                if (group instanceof Element) {
+                  if (next > ordinal) expressions.push({ element: group, tremolo: pair });
+                  else group.remove();
+                }
+                return next;
+              } finally { context.closeGroup(); }
+            };
+            restore.push(() => { native.drawTremoloBetweenTwoNotes = draw; });
+          }
+          if (getSource?.()?.beamMarks.size) applyWrittenBeamLevels(sheet,written,restore);
           if (captureGlyphs) for (const page of sheet.MusicPages) for (const system of page.MusicSystems) for (const line of system.StaffLines) {
             const part = line.ParentStaff.ParentInstrument.IdString, staff = line.ParentStaff.Id;
             for (const value of line.OctaveShifts as import('opensheetmusicdisplay').VexFlowOctaveShift[]) {

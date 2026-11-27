@@ -119,6 +119,8 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 fflate 负责编码，pako 以有界输出检查流结束、截断和尾随数据。接纳同时检查文本预算、
 解压后大小、结构与音乐语义。
 
+打击乐片段以选中持续音实际演奏的通道与键位生成分部声明。同一来源鼓件在不同起音换键时，各事件引用对应的片段声明。`clipboard-percussion.ts` 与延音检查共用每遍演奏的音符状态，保留反复、跳转和按遍次生效的乐器变化。一个书写事件的各遍演奏必须可用同一声明表达。
+
 `clipboard-paste.ts` 分别索引源与目标，复用节奏、音高、六线谱和关系处理。
 `clipboard-declarations.ts` 为全部目标映射建立一次声明计划，保留目标原有的隐式乐器含义。
 `overwrite-intervals.ts` 按分部、谱表和声部计算实际记谱区间的补集，普通录入与粘贴通过 `overwrite-entry.ts` 复用同一裁切。连续的存活片段在逻辑持续音层重组，原起音／释音端保留表现残差，内部断点独立起音。提前检查和真实写入使用同一共享拍位映射，实际来源补写仍经 `sourceSegments` 追溯。
@@ -209,6 +211,8 @@ D.C./D.S. 重入按 after-jump 选择重新反复或最终遍结尾。同步倚�
 
 `src/score/project.ts` 保存非递归的 V3 工程。每份来源持有完整的 V2 记谱和演奏数据，
 出现项用稳定 ID 引用来源，`at` 指定非负的工程四分音符拍位，缺省为零。`laneId` 指定目的谱表组，缺省为该出现项的 ID。相同来源可在一组谱表上依次摆放，也可占用独立谱表。
+`document-info.ts` 读取和原位更新原生 MusicXML 的标题、指定角色作者、通用版权及第一页的简单文字 credit。更新文字匹配的印刷副本时沿用原文字节点的排版属性。工程在初建时从叶谱取得资料，之后由既有 `title` 和可选 `documentInfo` 独立持有，通过标准头部进入总谱及各分谱。显式来源视图写入该来源的工作谱。资料事务及其撤销、重做沿用同一修订和历史，保持演奏状态。分页画布与 PDF、SVG 共用 OSMD 标签投影，保留多位作者及标题换行。
+
 乐谱所有者持久化 `layouts`，同一音乐文档供总谱和命名分谱共享。视图用规范分部 ID 筛选记谱节点，工程来源视图沿用来源自己的 ID。窗口持有当前布局选择和连续／分页状态。布局修改通过独立的所有者事务保存，共享历史。仅排版变化跳过 Live 演奏发布。画布、PDF、SVG 从投影后的标准 MusicXML 读取整页几何与换行／分页。分谱 MusicXML 归档可见音乐和本布局，工程总谱携带完整工程及布局信息。
 
 `ScorePitchView` 表示书写或实音视图。`layout-pitch.ts` 从规范来源的 `transpose`、`for-part`、替代谱号和拍位上下文生成可见 MusicXML，同时保留稳定对象身份。工程先确定实际出现项的时间窗和布局可见分部，再按规范来源的继承上下文分别投影，统一全谱音高声明。原生叶谱和来源的默认读取沿用文件表示，工程总谱与命名分谱优先采用书写表示；遇到标准记谱范围限制时采用可表达的统一实音，并报告实际 `pitchView`。`scoreOwnerStructure` 提供规范排布的标题、分部与统计，供草稿、产物和 Live 绑定读取；来源身份、布局接纳、演奏和旧文件恢复独立于显示投影。纯八度乐器沿用记谱惯例，复合移调按完整音程处理。
@@ -284,7 +288,7 @@ XML 原生拍号、偏离基线的修改及各来源明确的速度/拍号
 共用小节线、编号与拍号的排版适配。单音符干与符尾跟随音头，
 跨事件的共享符梁按完整选区高亮；和弦各音的升降号、附点与延音线保持独立归属。
 弦品控件消费索引中的有效调弦与谱号，休止符输入使用同一 `set-tab` 命令。和弦输入的
-`ScoreNoteInput` 明确区分书写音高与弦品；自动指法为完整持续音选择共同可用的琴弦，
+`ScoreNoteInput` 分为书写音高、弦品和无固定音高打击乐。鼓音使用原生分部的乐器 ID、谱位和符头。工程各出现项通过原生身份核对同一来源的输入，演奏按拍位生效的乐器映射确定通道与键位。自动指法为完整持续音选择共同可用的琴弦，
 各延音片段依自己的调弦计算品位。声部间实际重叠的占弦参与校验，已有指法保持原值。
 工程裁切续音按可见位置的有效空弦生成品位。该位置无法表示原音时，生成副本保留带括号的来源指法，`ScoreDocumentView.sourceFingerings` 按可见音符 ID 提供精确来源定位。布局只保留可见记录，发布产物沿用持久快照字段。弦品编辑从片段求实音后映射回来源起音，在别名归并及执行中保持同一目标；宿主从规范来源独立校验。属性栏分开显示只读来源参考和显式目的值，并按修改的字段组提交，来源动作沿异步查询和焦点所有权定位原音符。
 连续输入队列按已确认的修订与游标逐项提交。`ScoreEditResult` 按编辑结果提供存活选择和下一输入位置，
@@ -310,6 +314,8 @@ XML 原生拍号、偏离基线的修改及各来源明确的速度/拍号
 属性编辑和销毁时清除。异步保存采用手势开始时的焦点归属。
 
 `action-menu.ts` 与 `command-presentation.ts` 统一菜单焦点、快捷键说明和帮助。`command-search.ts` 消费各工作区及宿主实际挂载的菜单条目，在激活时核对成员身份、可见性与忙碌状态。普通操作沿用原按钮，剪贴板操作由菜单和搜索共享接收真实激活事件的处理器，保留可信手势和修订检查。搜索按当前翻译源与规范名称匹配，通过既有焦点所有权恢复 HTML 控件或 SVG 音头；实际执行后的新表单接管焦点。`note-input-tools.ts`、`symbol-palette.ts` 使用同一 OSMD 生成按可见性加载的符号图形，`sidebar.ts` 组合工程和符号两个视图。`symbol-properties.ts` 分派已有标注、声明、记谱符号与工程时间字段，共用工作区的修订、草稿和恢复生命周期。直接音符属性按完成的字段变化提交，复杂位置和端点表单保留明确的提交操作。
+`score/shortcuts.ts` 定义命令 ID、默认键位与版本化覆盖格式。独立乐谱窗口通过可信 RPC 将整份已验证的覆盖写入私有 SQLite 偏好记录，修订核对和写入共用存储事务。现有窗口应用已提交的更新，内嵌乐谱通过可信父页面的组件 MessagePort 接收只读投影。快捷键更新独立于乐谱修订和 Tool SDK 的乐谱快照。
+
 来源缓存保存完整来源快照，工程所有者仅更新共享历史状态；工程时间事件及其印刷别名留在工程视图。`octave-context.ts` 在一、二个八度的明确线条范围内换算显示音高和来源音高，未解析区间保持可恢复的输入限制。
 
 `annotation-binding.ts` 使用 OSMD 的源对象与已唯一绑定的音符建立标注图形归属。
@@ -1564,6 +1570,8 @@ boundary. Storage usage counts these objects with media, and Session
 reclaim estimates treat Library references as independent retention. Exact
 tool favorites retain a runnable definition and presets. MIDI and audio
 favorites retain portable bytes and historical provenance.
+
+Score passages use the same global catalog, exact entry IDs, publication order and media ownership. The host captures a native selection through the validated ScoreClipboard codec. Passage identity includes the source Session, draft or artifact, owner revision, source part document, anchor and logical selection. The capture takes its source name from the native document title or the selected parts in score order and retains the project and Session titles as context. Generated fragment IDs remain local to each capture. The saved payload retains the selected events and their performance metadata. Import originals, Live bindings and unrelated events remain with the source score. The source navigator resolves project occurrence IDs to native notes before confirmation. Destination edits use the owner's clipboard paste transaction and carry their own note and performance identities. Clipboard inspection and paste bind the anchor to the cursor's exact part, staff and voice while preserving the lane's explicit instrument mapping. External MCP access is scoped to passages originating in the client's authorized Session.
 
 Using a favorite binds the active Session and Live Set. Destination IDs
 derive from the immutable favorite snapshot and the destination Session.

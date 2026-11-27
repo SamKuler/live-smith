@@ -79,8 +79,9 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
       }
       await engine.load(engraving?.xml ?? xml); throwIfAborted(signal);
-      if (geometry) configureScorePage(engine,host,geometry);
+      if (geometry) configureScorePage(engine,host,geometry,engraving!.documentInfo);
       engine.render();
+      const documentTitle = engraving?.documentInfo.title || title;
       const pages = [...host.querySelectorAll<SVGSVGElement>('svg')];
       if (!pages.length) throw new StaffScoreError('The score could not be exported. Try again.');
       // SVG permits pt/em sizes; svg2pdf accepts px. Resolve using the browser's
@@ -96,7 +97,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         documentSvg.setAttribute('width', geometry ? paper.width+'mm' : String(width));
         documentSvg.setAttribute('height', geometry ? paper.height*pages.length+'mm' : String(height));
         documentSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-        const description = document.createElementNS(ns, 'title'); description.textContent = title; documentSvg.append(description);
+        const description = document.createElementNS(ns, 'title'); description.textContent = documentTitle; documentSvg.append(description);
         const background = document.createElementNS(ns, 'rect'); background.setAttribute('width', String(width)); background.setAttribute('height', String(height));
         background.setAttribute('fill', '#ffffff'); documentSvg.append(background);
         let y = 0;
@@ -111,7 +112,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         const orientation = paper.width > paper.height ? 'landscape' : 'portrait';
         const dimensions: [number, number] = [paper.width, paper.height];
         const pdf = new jsPDF({ orientation, unit: 'mm', format: dimensions, compress: true });
-        pdf.setProperties({ title, creator: 'Live Smith' });
+        pdf.setProperties({ title: documentTitle, creator: 'Live Smith' });
         for (const [index, page] of pages.entries()) {
           throwIfAborted(signal); if (index) pdf.addPage(dimensions, orientation);
           preparePdfPaint(page);

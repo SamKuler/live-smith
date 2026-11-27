@@ -7,7 +7,7 @@ import { createClipScoreTransaction } from './clip-sync.js';
 import { measureTimeline } from './measure-timeline.js';
 import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
-import { prepareClipboardDeclarations } from './clipboard-declarations.js';
+import { prepareClipboardLanes } from './clipboard-declarations.js';
 import { parseScoreClipboard } from './clipboard-validation.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
 import { applyRhythmEdit, type ClipboardClearEnvelope } from './rhythm-edit.js';
@@ -31,13 +31,13 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     mappings = [{ lane: fragment.lanes[0]!.id, to: { partId: target.partId, voice: target.voice, staff: target.staff } }];
   } else mappings = lanes.map(value => ({ lane: value.lane, to: { ...value.to } }));
   if (mappings.length !== fragment.lanes.length || new Set(mappings.map(value => value.lane)).size !== mappings.length || mappings.some(value => !sourceLanes.has(value.lane))) return fail('Map each source lane to a destination.');
-  const transformLanes = prepareClipboardDeclarations(document, fragment, source, mappings);
+  const { lanes: transformLanes } = prepareClipboardLanes(document, fragment, source, mappings, target);
   const eventPeers = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event.segments.map(value => value.id)] as const)));
   const backends=working.groups.map(group=>{
     const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
     return group.kind==='midi'?createMidiScoreTransaction(group.id,{...group,bindings},document,group.routing==='part'):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
   });
-  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections);
+  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections,undefined,working.groups);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {
@@ -65,7 +65,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     effect = applyRhythmEdit(document, {
       type: 'transform-events', mode: 'copy', noteIds: fragment.events.map(event => event.segments[0]!.id),
       anchorNoteId: fragment.anchor, target, lanes: transformLanes,
-    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) });
+    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) }, undefined,working.groups);
     return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
   });
   const reconciled=transaction.finish();

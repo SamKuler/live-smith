@@ -113,6 +113,7 @@ export interface ScoreNote {
   grace: boolean;
   cue: boolean;
   pitch?: WrittenPitch;
+  percussion?: Pick<ScorePercussionInput, 'kind' | 'instrumentId'> & Partial<Pick<ScorePercussionInput, 'displayStep' | 'displayOctave' | 'notehead'>>;
   midiPitch?: number;
   tab?: { string: number; fret: number };
 }
@@ -122,11 +123,18 @@ export interface ScoreMeasure {
   duration: string;
   meter: ScoreMeter | null;
 }
-export interface ScorePart { id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[] }
+export interface ScorePart {
+  id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[];
+  percussion?: { id: string; name: string; key?: number; keys?: number[]; gmChannel: boolean }[];
+}
 export interface ScoreIndex { declarations: ScoreDeclaration[]; title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
 export const SCORE_ARTICULATIONS = ['staccato', 'tenuto', 'accent', 'strong-accent', 'detached-legato'] as const;
 export type ScoreArticulation = typeof SCORE_ARTICULATIONS[number];
+export const SCORE_NOTEHEADS = ['normal','x','circle-x','diamond','triangle','slash','square','cross','plus','inverted triangle','arrow down','arrow up','back slashed','circled','slashed','cluster','circle dot','left triangle','rectangle','none','do','re','mi','fa','fa up','so','la','ti','other'] as const;
+export interface ScorePercussionInput { kind:'unpitched'; instrumentId:string; displayStep:WrittenPitch['step']; displayOctave:number; notehead:typeof SCORE_NOTEHEADS[number] }
+export type ScorePercussionChange = Pick<ScorePercussionInput,'kind'> & Partial<Omit<ScorePercussionInput,'kind'>>;
 export type ScoreNoteInput =
+  | ScorePercussionInput
   | { kind: 'pitched'; pitch: WrittenPitch; string?: number }
   | { kind: 'tab'; string: number; fret: number };
 export const NOTE_VALUES = ['maxima', 'long', 'breve', 'whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th', '128th', '256th', '512th', '1024th'] as const;
@@ -165,13 +173,16 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'bracket'; visible: boolean }
   | { kind:'ratio'; actual: number; normal: number }
   | { kind:'dissolve' } };
-export type ScoreEdit = ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
+export type ScoreBeamChange = { kind: 'auto' | 'group' } | { kind: 'split-primary' | 'split-secondary'; beforeNoteId: string };
+export type ScoreBeamEdit = { type: 'set-beaming'; noteIds: string[]; change: ScoreBeamChange };
+export type ScoreEdit = ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform | ScoreIntervalEdit
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }
   | { type: 'insert-event'; insertion?: ScoreInsertion; placement?: 'empty' | 'overwrite'; position: ScorePosition; duration: WrittenDuration; content: { kind: 'rest' } | { kind: 'chord'; notes: ScoreNoteInput[] } }
   | { type: 'split-event'; noteId: string; offset: string }
+  | { type: 'set-unpitched'; noteId:string; input:ScorePercussionChange }
   | { type: 'set-pitch'; noteId: string; pitch: WrittenPitch }
   | { type: 'set-cue'; noteId: string; enabled: boolean }
   | { type: 'add-chord-note'; noteId: string; input: ScoreNoteInput }
@@ -217,7 +228,15 @@ export type ScoreArrangementEdit = ScoreSectionEdit | ScoreTimingEdit
   | { type: 'set-occurrence-window'; occurrenceId: string; sourceStart: string | null; sourceEnd: string | null }
   | { type: 'move-occurrence'; occurrenceId: string; at: string }
   | { type: 'remove-occurrence'; occurrenceId: string };
-export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit | ScoreLayoutEdit;
+export interface ScoreDocumentInfo {
+  subtitle?: string;
+  composers?: string[];
+  lyricists?: string[];
+  copyright?: string;
+}
+export type ScoreDocumentInfoChanges = ScoreDocumentInfo & { title?: string };
+export type ScoreDocumentInfoEdit = { type: 'set-document-info'; changes: ScoreDocumentInfoChanges };
+export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
   return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
@@ -227,7 +246,7 @@ export interface ScoreEditFeedback { projectTimingSelection?:string; selection: 
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

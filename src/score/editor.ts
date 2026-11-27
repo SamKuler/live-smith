@@ -1,9 +1,11 @@
+import { applyNativeScoreDocumentInfo, normalizeScoreDocumentInfoChanges, scoreDocumentInfoFields } from './document-info.js';
+import { snapshotScoreDocument } from './snapshot.js';
 import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
 import { editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
-import { parseMusicXml } from './xml.js';
+import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { measureTimeline } from './measure-timeline.js';
 import { writtenPlaybackClock } from './project-written-window.js';
 import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
@@ -100,7 +102,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   };
   let prepared = await Promise.resolve(prepare(score,work));
   assertWorkCurrent(work);
-  const history: ScoreOwnerDocument[] = [], future: ScoreOwnerDocument[] = [];
+  type HistoryEntry = { document: ScoreOwnerDocument; documentInfoOnly?: true };
+  const history: HistoryEntry[] = [], future: HistoryEntry[] = [];
   const snapshot = () => cloneJsonValue(score);
   let publishing = false;
   function current(revision: number) {
@@ -129,7 +132,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return {...prepared.view};
     return scoreOwnerView(score,sourceId,pitchView);
   }
-  function publish(candidate: ScoreOwnerDocument, view: ReturnType<typeof prepare>, work: ScoreEditorWork) {
+  function publish(candidate: ScoreOwnerDocument, view: ReturnType<typeof prepare>, work: ScoreEditorWork, documentInfoOnly?: true) {
     const previous = score;
     score = candidate;
     prepared = view;
@@ -139,10 +142,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
         const {layouts:_layouts,revision:_revision,...source}=owner;
         return source;
       };
-      work.revisionAccepted(score.revision,!isDeepStrictEqual(sourceContent(previous),sourceContent(score)));
+      work.revisionAccepted(score.revision,!documentInfoOnly && !isDeepStrictEqual(sourceContent(previous),sourceContent(score)));
     }
   }
-  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, save?: (document: D) => Promise<void>, inspect?: (view: ReturnType<typeof prepare>)=>void) {
+  async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, options: { save?: (document: D) => Promise<void>; inspect?: (view: ReturnType<typeof prepare>) => void; documentInfoOnly?: true } = {}) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate,work));
     if (candidate.version===3 && candidate.layouts) {
@@ -150,13 +153,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (layouts.length) candidate.layouts=layouts;
       else delete candidate.layouts;
     }
-    inspect?.(candidateView);
+    options.inspect?.(candidateView);
     assertWorkCurrent(work); current(expectedRevision);
-    if (save) {
+    if (options.save) {
       publishing = true;
-      try { await save(candidate); } finally { publishing = false; }
+      try { await options.save(candidate); } finally { publishing = false; }
     }
-    history.push(score); future.length = 0; publish(candidate, candidateView, work);
+    history.push({ document: score, ...(options.documentInfoOnly ? { documentInfoOnly: true } : {}) });
+    future.length = 0; publish(candidate, candidateView, work, options.documentInfoOnly);
   }
   async function edit<Result extends ScoreEditResult>(old: ScoreDocument, result: Result, revision: number, work: ScoreEditorWork, alwaysChanged = false) {
     if (alwaysChanged || comparable(old) !== comparable(result.document)) {
@@ -167,14 +171,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const { document: _leaf, ...feedback } = result;
     return { ...feedback, document: snapshot() };
   }
-  async function restore(from: ScoreOwnerDocument[], into: ScoreOwnerDocument[], revision: number, work: ScoreEditorWork) {
+  async function restore(from: HistoryEntry[], into: HistoryEntry[], revision: number, work: ScoreEditorWork) {
     assertWorkCurrent(work); current(revision);
     const restored = from.at(-1);
     if (restored === undefined) return snapshot();
-    const candidate = { ...restored, revision: nextRevision() };
+    const candidate = { ...restored.document, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate,work));
     assertWorkCurrent(work); current(revision);
-    from.pop(); into.push(score); publish(candidate, candidateView, work);
+    from.pop(); into.push({ ...restored, document: score }); publish(candidate, candidateView, work, restored.documentInfoOnly);
     return snapshot();
   }
   function apply(edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[], revision: number, work?: ScoreEditorWork): Promise<{ document: ScoreOwnerDocument } & ScoreEditFeedback>;
@@ -182,6 +186,30 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   async function apply(edits: readonly ScoreOwnerEdit[], revision: number, work: ScoreEditorWork = {}) {
     assertWorkCurrent(work); current(revision);
     const commands = Array.isArray(edits) && edits.length === 0 ? [] : parseScoreOwnerEdits(edits);
+    const documentInfoEdits = commands.filter(edit => edit.type === 'set-document-info');
+    if (documentInfoEdits.length) {
+      if (commands.length !== 1) throw new ScoreError('invalid-edit', 'Apply score information in a separate edit.');
+      const changes = normalizeScoreDocumentInfoChanges(documentInfoEdits[0]!.changes);
+      const options = { documentInfoOnly: true } as const;
+      if (score.version === 3 && work.sourceId === undefined) {
+        const { title = score.title, ...fields } = changes;
+        const documentInfo = scoreDocumentInfoFields({ ...score.documentInfo, ...fields });
+        if (title !== score.title || !isDeepStrictEqual(documentInfo, score.documentInfo)) {
+          const { documentInfo: _previous, ...base } = score;
+          await commit({ ...base, title, ...(documentInfo ? { documentInfo } : {}) }, revision, work, options);
+        }
+      } else {
+        const sourceDocument = leaf(work.sourceId);
+        const xml = parseMusicXml(sourceDocument.xml, true);
+        if (applyNativeScoreDocumentInfo(xml.documentElement!, changes)) {
+          const document = snapshotScoreDocument({ ...sourceDocument, xml: serializeMusicXml(xml) });
+          const candidate = score.version === 3 ? { ...score, sources: score.sources.map(source =>
+            source.id === work.sourceId ? { ...source, document: scorePerformanceView(document) } : source) } : document;
+          await commit(candidate, revision, work, options);
+        }
+      }
+      return { document: snapshot() };
+    }
     const layoutEdits=commands.filter(isLayoutEdit);
     if (layoutEdits.length) {
       if (work.sourceId!==undefined || commands.length!==layoutEdits.length) throw new ScoreError('invalid-edit','Edit layouts together in a separate score transaction.');
@@ -198,14 +226,14 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (score.version !== 3 && !promotes || work.sourceId !== undefined || commands.length !== arrangement.length) throw new ScoreError('invalid-edit', 'Use the full-score view for a separate project edit.');
       const project = score.version === 3 ? score : projectFromLeaf(score,work.promotion);
       const candidate = await arrangeScore(project, arrangement,work.signal);
-      if (!isDeepStrictEqual(project.timing,candidate.timing) || !isDeepStrictEqual(project.occurrences,candidate.occurrences) || !isDeepStrictEqual(project.sections,candidate.sections)) await commit(candidate, revision, work, promotes ? work.savePromotion : undefined);
+      if (!isDeepStrictEqual(project.timing,candidate.timing) || !isDeepStrictEqual(project.occurrences,candidate.occurrences) || !isDeepStrictEqual(project.sections,candidate.sections)) await commit(candidate, revision, work, promotes && work.savePromotion ? { save: work.savePromotion } : {});
       const last = arrangement.at(-1)!;
       const selected = last.type === 'add-section' ? candidate.sections?.at(-1)?.id : last.type === 'update-section' ? last.sectionId : undefined;
       const timingEvent=last.type==='set-project-meter' || last.type==='set-project-tempo'
         ? candidate.timing?.[last.type==='set-project-meter'?'meter':'tempo']?.find(e=>e.at===rational(last.at).toFraction()) : undefined;
       return { document: snapshot(), selection: [], ...(timingEvent ? {projectTimingSelection:timingEvent.id}:{}), ...(selected ? { annotationSelection:sectionMarkId(selected) } : {}) };
     }
-    const notation = commands.filter(edit => !isArrangementEdit(edit) && !isLayoutEdit(edit));
+    const notation = commands.filter(edit => edit.type !== 'set-document-info' && !isArrangementEdit(edit) && !isLayoutEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
       if (!work.pitchView && 'pitchError' in prepared) throw prepared.pitchError;
@@ -233,9 +261,9 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       let feedback:Partial<ScoreEditFeedback>;
       if (changed) {
         const candidate={...score,sources};
-        await commit(candidate,revision,work,undefined,view=>{
+        await commit(candidate,revision,work,{ inspect(view) {
           if ('resolve' in view) feedback=projectedFeedback(view,routed,leaves);
-        });
+        } });
       } else {
         await Promise.resolve(); assertWorkCurrent(work); current(revision);
         feedback=projectedFeedback(projection,routed,leaves);
@@ -263,7 +291,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       current(revision);
       const candidate = score.version === 3 ? { ...score, sources: score.sources.map(source =>
         source.id === sourceId ? {...source, document:scorePerformanceView(document)} : source) } : document;
-      await commit(candidate,revision,work,save);
+      await commit(candidate,revision,work,{ save });
     },
     async importLocators(sections: ScoreSection[], revision: number, save: (project:ScoreProjectV3)=>Promise<void>, work: ScoreEditorWork) {
       assertWorkCurrent(work); current(revision);
@@ -272,15 +300,29 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       const known = new Set(project.sections?.map(s=>s.id));
       const additions = sections.filter(s=>!known.has(s.id) && rational(s.at).compare(0)>=0 && rational(s.at).compare(end)<0).map(scoreSection);
       if (!additions.length) return false;
-      await commit({...project,sections:[...project.sections ?? [],...additions]},revision,work,save);
+      await commit({...project,sections:[...project.sections ?? [],...additions]},revision,work,{ save });
       return true;
     },
     async append(document: ScoreDocument, revision: number, save: (candidate: ScoreProjectV3) => Promise<void>, work: ScoreEditorWork = {}, options?: AppendScoreSourceOptions) {
       assertWorkCurrent(work); current(revision);
-      await commit(appendScoreSource(score, document, options), revision, work, save);
+      await commit(appendScoreSource(score, document, options), revision, work, { save });
     },
     get canUndo() { return history.length > 0; },
     get canRedo() { return future.length > 0; },
+    passageSourceSelections(noteIds: readonly string[], anchorNoteId: string, revision: number) {
+      current(revision);
+      if (!('resolve' in prepared) || !noteIds.length || noteIds.length > 4096 || !noteIds.includes(anchorNoteId)) throw new ScoreError('invalid-edit','Choose up to 4096 score events.');
+      const groups = new Map<string, { ids: Set<string>; anchor?: string }>();
+      for (const id of noteIds) {
+        const node = prepared.sourceNode(id);
+        if (!node || !prepared.sourceNativeIndex(node.sourceId).index.notes.has(node.localId)) throw new ScoreError('invalid-edit','Select source notes in the score.');
+        let group = groups.get(node.sourceId);
+        if (!group) { group = { ids: new Set() }; groups.set(node.sourceId, group); }
+        group.ids.add(node.localId);
+        if (id === anchorNoteId) group.anchor = node.localId;
+      }
+      return [...groups].map(([sourceId, group]) => ({ sourceId, noteIds: [...group.ids], anchorNoteId: group.anchor ?? [...group.ids][0]! }));
+    },
     prepareClipboard(noteIds: readonly string[], anchorNoteId: string, revision: number, sourceId?: string) {
       current(revision); return prepareScoreClipboard(leaf(sourceId), noteIds, anchorNoteId);
     },

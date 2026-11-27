@@ -15,7 +15,7 @@ export type ScorePartTemplateInput = { id: string } & (LegacyScorePartTemplate |
 interface ScorePartTemplate {
   id: string;
   name: string;
-  clefs: readonly (ScoreClef | 'tab')[];
+  clefs: readonly (ScoreClef | 'tab' | 'percussion')[];
   preset?: typeof SCORE_INSTRUMENT_PRESETS[number];
 }
 
@@ -34,6 +34,20 @@ export function appendScorePartDeclaration(list: Element, part: ScorePartTemplat
   const preset = part.preset;
   if (!preset) return;
   appendElement(declaration, 'part-abbreviation', preset.abbreviation);
+  if ('drums' in preset) {
+    const kit = preset.drums.map(drum => ({ drum, id: `ls-instrument-${randomUUID()}` }));
+    for (const {drum, id} of kit) {
+      const instrument = appendElement(declaration, 'score-instrument');
+      instrument.setAttribute('id', id);
+      appendElement(instrument, 'instrument-name', drum.name);
+    }
+    for (const {drum, id} of kit) {
+      const midi = appendElement(declaration, 'midi-instrument');
+      midi.setAttribute('id', id);
+      appendElement(midi, 'midi-channel', '10');
+      appendElement(midi, 'midi-unpitched', String(drum.key + 1));
+    }
+  }
   if ('sound' in preset) {
     const id = `ls-instrument-${randomUUID()}`;
     const instrument = appendElement(declaration, 'score-instrument');
@@ -68,15 +82,16 @@ function appendInitialKey(attributes: Element, native: ScorePitchView, toConcert
 
 export function appendScorePartSetup(attributes: Element, part: ScorePartTemplate, native: ScorePitchView, reference?: PartKeyReference): void {
   const transpose = part.preset && 'transpose' in part.preset ? part.preset.transpose : undefined;
-  appendInitialKey(attributes, native, native === 'written' && transpose ? transpose : unison, reference);
+  if (!part.preset || !('drums' in part.preset)) appendInitialKey(attributes, native, native === 'written' && transpose ? transpose : unison, reference);
   if (part.clefs.length > 1) appendElement(attributes, 'staves', String(part.clefs.length));
   for (const [index, type] of part.clefs.entries()) {
-    const notation = type === 'tab' ? { sign: 'TAB', line: 5 } : SCORE_CLEF_NOTATION[type];
+    const notation = type === 'tab' ? { sign: 'TAB', line: 5 } : type === 'percussion' ? {sign:'percussion', line:2} : SCORE_CLEF_NOTATION[type];
     const clef = appendElement(attributes, 'clef');
     if (part.clefs.length > 1) clef.setAttribute('number', String(index + 1));
     appendElement(clef, 'sign', notation.sign);
     appendElement(clef, 'line', String(notation.line));
   }
+  if (part.clefs.includes('percussion')) appendElement(appendElement(attributes,'staff-details'),'staff-lines','5');
   if (part.clefs.includes('tab')) {
     const details = appendElement(attributes, 'staff-details');
     appendElement(details, 'staff-lines', String(STANDARD_GUITAR_TUNING.length));

@@ -4,12 +4,13 @@ import { XMLSerializer, type Element } from '@xmldom/xmldom';
 import { prepareTransformXml } from './event-transform-xml.js';
 import { assignedTupletStartId } from './rhythm-tuplets.js';
 import { resolveTransformSelection } from './event-transform-plan.js';
-import { indexMusicXml } from './index.js';
+import { indexMusicXml, scoreSourceTitle } from './index.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { performanceNotes } from './midi-performance.js';
 import { snapshotScoreDocument } from './snapshot.js';
-import { child, childElements, parseMusicXml } from './xml.js';
+import { child, childElements, childText, orderedChild, parseMusicXml, replaceText } from './xml.js';
 import { appendOrderedNoteChild } from './operations.js';
+import { clipboardDrumRoutes } from './clipboard-percussion.js';
 import { encodeScoreClipboard } from './clipboard-codec.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 
@@ -30,9 +31,23 @@ export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly 
 
 /** Capture only selected logical events and the source data they consume. */
 export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
-  const { source, xml, index, selection, bound } = selectScoreClipboard(document, noteIds, anchorNoteId);
+  return captureSelection(selectScoreClipboard(document, noteIds, anchorNoteId), noteIds, anchorNoteId);
+}
+
+export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
+  const selected = selectScoreClipboard(document, noteIds, anchorNoteId);
+  const fragment = captureSelection(selected, noteIds, anchorNoteId);
+  const explicit = new Set(noteIds);
+  const identity = [...selected.selection.selected].sort().map(id => [id, selected.index.notes.get(id)!.view.kind === 'rest' && !explicit.has(id)]);
+  const parts = new Set(selected.selection.events.map(notes => notes[0]!.view.partId));
+  const sourceTitle = scoreSourceTitle(selected.index.view.title, selected.index.view.parts.filter(part => parts.has(part.id)));
+  return { text: encodeScoreClipboard(fragment).text, identity, sourceTitle };
+}
+
+function captureSelection({ source, xml, index, selection, bound }: ReturnType<typeof selectScoreClipboard>, noteIds: readonly string[], anchorNoteId: string) {
   const clock=measureTimeline(index);
   const sharedAt=(note:typeof selection.anchor)=>clock.at(clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!,new Fraction(note.view.at));
+  const drumRoutes = clipboardDrumRoutes(index,clock,selection.events,source.groups);
   const prepared = prepareTransformXml(xml, index, selection.selected, 'copy');
   // Keep admission-assigned starts recognizable while the fragment is a temporary source document.
   for (const [original,copy] of prepared.elementCopies) {
@@ -48,10 +63,24 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
     const id = `part-${parts.length + 1}`; partIds.set(sourcePart, id);
     const declaration = childElements(child(xml.documentElement!, 'part-list')!, 'score-part').find(value => value.getAttribute('id') === sourcePart)!;
     const instrumentDefs = childElements(declaration).filter(value => ['score-instrument', 'midi-instrument'].includes(value.localName!));
+    const declaredMidi = new Map(childElements(declaration,'midi-instrument').map(item => [item.getAttribute('id'),item]));
     const playerDefs = childElements(declaration, 'player');
-    const instrumentIds = new Map<string, string>(), playerIds = new Map<string, string>();
+    const mappedInstruments = new Map<string,{original:string; id:string; route?:{key:number;channel:number}}>();
+    const playerIds = new Map<string, string>();
     const selected = [...selection.selected].map(noteId => index.notes.get(noteId)!).filter(note => note.view.partId === sourcePart);
-    const instrument = (original: string) => { let mapped = instrumentIds.get(original); if (!mapped) { mapped = `instrument-${parts.length + 1}-${instrumentIds.size + 1}`; instrumentIds.set(original, mapped); } return mapped; };
+    function instrument(original:string, note:typeof selected[number]) {
+      const played = original === note.view.percussion?.instrumentId ? drumRoutes.get(note.view.id) : undefined;
+      const midi = declaredMidi.get(original);
+      const route = played && midi && (Number(childText(midi,'midi-unpitched')) !== played.key + 1 ||
+        Number(childText(midi,'midi-channel')) !== played.channel + 1) ? played : undefined;
+      const key = JSON.stringify([original,route?.key,route?.channel]);
+      let entry = mappedInstruments.get(key);
+      if (!entry) {
+        entry = {original,id:`instrument-${parts.length + 1}-${mappedInstruments.size + 1}`,...(route ? {route} : {})};
+        mappedInstruments.set(key,entry);
+      }
+      return entry.id;
+    }
     const player = (original: string) => { let mapped = playerIds.get(original); if (!mapped) { mapped = `player-${parts.length + 1}-${playerIds.size + 1}`; playerIds.set(original, mapped); } return mapped; };
     for (const note of selected) {
       const clone = prepared.noteCopies.get(note.view.id)!;
@@ -63,17 +92,28 @@ export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: 
       }
       for (const element of walk(clone)) {
         for (const attr of Array.from(element.attributes)) if ((attr.namespaceURI || element.namespaceURI) && /(?:ref|refs|href)$/iu.test(attr.localName ?? attr.name)) throw new ScoreError('unsupported-musicxml', 'This selection contains an opaque XML reference.');
-        if (!element.namespaceURI && ['instrument', 'play'].includes(element.localName!) && element.hasAttribute('id')) element.setAttribute('id', instrument(element.getAttribute('id')!));
+        if (!element.namespaceURI && ['instrument', 'play'].includes(element.localName!) && element.hasAttribute('id')) element.setAttribute('id', instrument(element.getAttribute('id')!,note));
         if (!element.namespaceURI && ['assess', 'wait', 'other-listen'].includes(element.localName!) && element.hasAttribute('player')) element.setAttribute('player', player(element.getAttribute('player')!));
       }
     }
-    const instruments = instrumentDefs.filter(definition => instrumentIds.has(definition.getAttribute('id')!)).map(definition => {
-      const clone = definition.cloneNode(true) as Element; clone.setAttribute('id', instrumentIds.get(definition.getAttribute('id')!)!); return serializer.serializeToString(clone);
+    const instruments = [...mappedInstruments.values()].flatMap(({original,id,route}) => {
+      const definitions = instrumentDefs.filter(definition => definition.getAttribute('id') === original);
+      if (!definitions.length) throw new ScoreError('invalid-edit','The selected note refers to an undeclared instrument or player.');
+      return definitions.map(definition => {
+        const clone = definition.cloneNode(true) as Element;
+        clone.setAttribute('id',id);
+        if (route && clone.localName === 'midi-instrument') {
+          const order = ['midi-channel','midi-name','midi-bank','midi-program','midi-unpitched','volume','pan','elevation'];
+          replaceText(orderedChild(clone,'midi-channel',order),String(route.channel + 1));
+          replaceText(orderedChild(clone,'midi-unpitched',order),String(route.key + 1));
+        }
+        return serializer.serializeToString(clone);
+      });
     });
     const players = playerDefs.filter(definition => playerIds.has(definition.getAttribute('id')!)).map(definition => {
       const clone = definition.cloneNode(true) as Element; clone.setAttribute('id', playerIds.get(definition.getAttribute('id')!)!); return serializer.serializeToString(clone);
     });
-    if ([...instrumentIds.keys()].some(key => !instrumentDefs.some(value => value.getAttribute('id') === key)) || [...playerIds.keys()].some(key => !playerDefs.some(value => value.getAttribute('id') === key))) throw new ScoreError('invalid-edit', 'The selected note refers to an undeclared instrument or player.');
+    if ([...playerIds.keys()].some(key => !playerDefs.some(value => value.getAttribute('id') === key))) throw new ScoreError('invalid-edit', 'The selected note refers to an undeclared instrument or player.');
     parts.push({ id, name: index.view.parts.find(value => value.id === sourcePart)!.name, instruments, players });
   }
   const laneIds = new Map<string, string>(), lanes: { id: string; part: string; voice: string; staff: number }[] = [];

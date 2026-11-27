@@ -17,7 +17,7 @@ import { removeGrace } from './note-symbols.js';
 import { appendOrderedNoteChild, checkDiscardedContent, migrateEnd, notePrintAttributes, placeTupletBoundary } from './score-xml-structure.js';
 import { assertCompleteSourceTies, indexScoreTies, requireTiedNotes } from './ties.js';
 import { SCORE_ARTICULATIONS, ScoreError } from './types.js';
-import { child, childElements, localReferenceId, xmlAddressOwners } from './xml.js';
+import { child, childElements, localReferenceId, XML_NAMESPACE, xmlReferenceTokens, xmlAddressOwners } from './xml.js';
 
 type RenderFragment = (note: IndexedScoreNote, from: Fraction, to: Fraction, keepAttack: boolean) => PlannedNote[];
 
@@ -218,21 +218,27 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
 }
 
 export function preserveOverwriteReferences(doc: Document) {
-  const root = doc.documentElement!, elements = Array.from(root.getElementsByTagName('*'));
-  const referenced = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute => {
-    const id = localReferenceId(attribute);
-    return id ? [{ el, id }] : [];
-  }));
-  const original = referenced.length ? xmlAddressOwners([root, ...elements]) : undefined;
-  const references = referenced.flatMap(({el,id}) => original?.has(id) ? [{el, id, owner: original.get(id)}] : []);
+  const root = doc.documentElement!, elements = [root, ...Array.from(root.getElementsByTagName('*'))];
+  const referenced = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute =>
+    xmlReferenceTokens(el,attribute).map(({id}) => ({el,attribute,id}))));
+  const original = referenced.length ? xmlAddressOwners(elements) : undefined;
+  const references = referenced.flatMap(({el,attribute,id}) => original?.has(id)
+    ? [{el,attribute,id,owner:original.get(id)}] : []);
   const bookmarks = elements.filter(el => el.namespaceURI === root.namespaceURI && el.localName === 'bookmark' && bookmarkTarget(el));
   return () => {
     const current = references.length ? xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]) : undefined;
-    if (references.some(({el,id,owner}) => root.contains(el) && (owner ? current?.get(id) !== owner : !current?.has(id))) ||
+    if (references.some(({el,attribute,id,owner}) => {
+      if (!root.contains(el) || (owner ? current?.get(id) === owner : current?.has(id))) return false;
+      // Copies retain foreign plain id/ref payloads verbatim. Their original target must still survive.
+      if ((el.namespaceURI || attribute.namespaceURI) && owner?.namespaceURI && root.contains(owner) && owner.getAttribute('id') === id &&
+          owner.getAttributeNS(XML_NAMESPACE,'id') !== id && !localReferenceId(attribute)) return false;
+      const surviving = el.getAttributeNodeNS(attribute.namespaceURI,attribute.localName!);
+      return !!surviving && xmlReferenceTokens(el,surviving).some(token => token.id === id);
+    }) ||
         bookmarks.some(el => root.contains(el) && !bookmarkTarget(el)))
       throw new ScoreError(
         'unsupported-musicxml',
-        'Move the MusicXML reference to a surviving note or marking before overwriting this interval.'
+        'Move the MusicXML reference to a surviving note or marking before editing.'
       );
   };
 }

@@ -1193,6 +1193,7 @@ for (const phase of ['initial', 'final'] as const) test(`tool notation export ca
   await waitForCondition(() => Boolean(fixture.state.snapshot().input));
   const { ui, sdk, channels } = await connectAuthoredSdk(t, dom, fixture);
   await sdk.ready();
+  await waitForCondition(() => Boolean(sdk.getState().input));
   const editor = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'midi-input', artifactRef: sdk.getState().input!.ref.id } });
   const opened = await editor.ready(); t.after(() => editor.dispose());
   const note = inspectScoreDocument(opened.workspace.document).notes.find(node => !!node.pitch)!;
@@ -1513,6 +1514,43 @@ test('two authored score mounts inspect and edit a project source through the pu
   assert.deepEqual(inspectScoreDocument(b.getState().workspace.document).notes.map(n => n.midiPitch), [60, 65]);
   await assert.rejects(a.getSourceView(right!.id, 0));
   a.dispose(); b.dispose();
+});
+
+test('embedded score shortcuts follow saved preferences through the private component channel', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const { importScoreDocument } = await import('../../../src/score/document.js');
+  const { saveScoreShortcutPreferences } = await import('../../../src/storage/score-shortcuts.js');
+  const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
+  const owner = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
+  const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'shortcut-score', document: owner, projectKey: 'fixture' });
+  const config = (key: string) => ({ version: 1, overrides: { transposeUp: [{ key, shift: true }] } });
+  await saveScoreShortcutPreferences(fixture.directory, 0, config('H'), () => {});
+
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready();
+  const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
+  const before = await handle.ready(); t.after(() => handle.dispose());
+  const pane = scoreDoc(handle.element), child = pane.defaultView!;
+  const first = inspectScoreDocument(before.workspace.document).notes.find(note => note.pitch)!;
+  const note = () => [...pane.querySelectorAll<SVGElement>('[data-note-id]')].find(item => item.dataset.noteId === first.id);
+  const hint = () => pane.querySelector('[data-score-command=transposeUp]')?.getAttribute('aria-keyshortcuts');
+  await waitForCondition(() => Boolean(note()) && hint() === 'Shift+H');
+  assert.equal(Object.hasOwn(before, 'shortcutPreferences'), false);
+  let notices = 0;
+  handle.onStateChange(() => { notices++; });
+
+  await saveScoreShortcutPreferences(fixture.directory, 1, config('J'), () => {});
+  await waitForCondition(() => hint() === 'Shift+J');
+  assert.deepEqual(handle.getState(), before);
+  assert.equal(notices, 0);
+  const hit = () => note()!;
+  hit().dispatchEvent(new child.MouseEvent('click', { bubbles: true }));
+  hit().focus();
+  const key = (name: string, shiftKey = false) => hit().dispatchEvent(new child.KeyboardEvent('keydown', { key: name, shiftKey, bubbles: true, cancelable: true }));
+  assert.equal(key('ArrowUp'), true);
+  assert.equal(key('H', true), true);
+  assert.equal(key('J', true), false);
+  await waitForCondition(() => inspectScoreDocument(handle.getState().workspace.document).notes.find(note => note.id === first.id)?.midiPitch === first.midiPitch! + 1);
 });
 
 test('embedded tuning reads stay private and Apply supports project history in the current layout', async t => {

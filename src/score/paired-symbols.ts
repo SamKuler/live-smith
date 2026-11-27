@@ -1,82 +1,37 @@
-import Fraction from 'fraction.js';
+import { spanKind } from './symbol-span-index.js';
+import { notePair, tremoloDuration } from './note-span-rhythm.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import type { IndexedAnnotation } from './annotation-index.js';
 import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 import { assignSpanNumber, moveDirectionEndpoint, spanEndpoints } from './annotation-spans.js';
 import { createDirection, failAnnotation, identify, removeAnnotationElement, setPlacement } from './annotation-xml.js';
-import { appendElement, child, childElements, childText, replaceText } from './xml.js';
+import { appendElement, child, childElements, replaceText } from './xml.js';
 import { notationContainer } from './note-symbols.js';
 import { placeBarChild, removeBarChild } from './navigation-symbols.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { appendSoundTie, editableTieSound } from './note-ties.js';
-import { NOTE_VALUES } from './types.js';
-import { durationBeats } from './rhythm-time.js';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
-import { tiePitchIdentity } from './ties.js';
 import type { NoteSpanKind, SymbolChange, SymbolInsert } from './symbol-types.js';
 
 type Paired = Extract<SymbolInsert, { startNoteId: string } | { start: unknown }>;
 type PairedChange = Extract<SymbolChange, { kind: Paired['kind'] }>;
-function notePair(document: Document, kind: NoteSpanKind, first: string, last: string) {
-  const index = indexMusicXml(document);
-  const a = index.notes.get(first),
-    b = index.notes.get(last);
-  if (
-    !a ||
-    !b ||
-    a.view.partId !== b.view.partId ||
-    a.view.voice !== b.view.voice ||
-    a.view.kind === 'rest' ||
-    b.view.kind === 'rest' ||
-    new Fraction(a.view.at).compare(b.view.at) >= 0
-  )
-    failAnnotation('Choose two successive notes in the same part and voice.');
-  if (kind === 'tie' || kind === 'paired-tremolo') {
-    if (!new Fraction(a.view.at).add(a.view.duration).equals(b.view.at))
-      failAnnotation('Choose adjoining notes for this span.');
-    if (
-      kind === 'tie' &&
-      (a.view.kind !== b.view.kind || JSON.stringify(tiePitchIdentity(a)) !== JSON.stringify(tiePitchIdentity(b)))
-    )
-      failAnnotation('A tie joins two notes with the same sounding pitch.');
-    if (kind === 'tie' && a.view.cue !== b.view.cue)
-      failAnnotation('Choose two cue notes or two ordinary notes to add a tie.');
-    if (
-      kind === 'paired-tremolo' &&
-      (a.view.staff !== b.view.staff ||
-        a.view.duration !== b.view.duration ||
-        [a, b].some(
-          (n) => n.view.chord || [...index.notes.values()].some((other) => other !== n && other.chordLeaderId === n.view.id)
-        ))
-    )
-      failAnnotation('Choose two adjacent single notes of equal duration on one staff for the tremolo.');
-  }
-  return [a, b] as const;
-}
 function container(note: Element, kind: NoteSpanKind) {
   return notationContainer(
     note,
     kind === 'paired-tremolo' ? 'ornaments' : kind === 'hammer-on' || kind === 'pull-off' ? 'technical' : undefined
   );
 }
-function durationType(note: IndexedScoreNote, adding: boolean): void {
-  const n = note.element,
-    tm = child(n, 'time-modification'),
-    actual = Number((tm && childText(tm, 'actual-notes')) || 1),
-    normal = Number((tm && childText(tm, 'normal-notes')) || 1);
-  const dots = childElements(n, 'dot').length;
-  const written =
-    childText(n, 'type') ??
-    NOTE_VALUES.find((value) => durationBeats({ value, dots }).mul(normal).div(actual).equals(note.view.duration));
-  if (!adding && !tm) failAnnotation('This imported double-note tremolo has no written rhythm ratio.');
-  const original = NOTE_VALUES.findIndex((v) => v === written),
-    next = NOTE_VALUES[original + (adding ? -1 : 1)];
-  if (original < 0 || !next || !Number.isSafeInteger(actual) || actual <= 0 || !Number.isSafeInteger(normal) || normal <= 0)
-    failAnnotation('Choose a note value that supports double-note tremolo notation.');
-  if (!durationBeats({ value: NOTE_VALUES[original]!, dots }).mul(normal).div(actual).equals(note.view.duration))
-    failAnnotation('The tremolo note has an independent written duration.');
-  const afterActual = adding ? actual * 2 : actual % 2 === 0 ? actual / 2 : actual,
-    afterNormal = !adding && actual % 2 === 1 ? normal * 2 : normal;
+function durationType(note: IndexedScoreNote, operation: 'attach' | Element): void {
+  const adding = operation === 'attach';
+  const { next, afterActual, afterNormal } = tremoloDuration(note, adding);
+  if (!adding) {
+    // A note shared by adjacent tremolos keeps its written ratio until its last endpoint leaves.
+    const stillPaired = childElements(note.element, 'notations').some(notations =>
+      childElements(notations, 'ornaments').some(ornaments => childElements(ornaments, 'tremolo')
+        .some(endpoint => endpoint !== operation && spanKind(endpoint) === 'paired-tremolo')));
+    if (stillPaired) return;
+  }
+  const n = note.element, tm = child(n, 'time-modification');
   replaceText(child(n, 'type') ?? appendOrderedNoteChild(n, 'type'), next);
   const time = tm ?? appendOrderedNoteChild(n, 'time-modification');
   const setCount = (tag: string, count: number) => replaceText(child(time, tag) ?? appendElement(time, tag), String(count));
@@ -113,7 +68,7 @@ function attachNote(note: IndexedScoreNote, kind: NoteSpanKind, type: 'start' | 
   if (kind === 'paired-tremolo') {
     if (childElements(note.element, 'notations').some((n) => childElements(n, 'ornaments').some((o) => child(o, 'tremolo'))))
       failAnnotation('This note already has a tremolo.');
-    durationType(note, true);
+    durationType(note, 'attach');
   }
   const group = container(note.element, kind),
     el = existing ?? identify(appendElement(group, tag));
@@ -126,7 +81,7 @@ function detachNote(entry: IndexedAnnotation, kind: NoteSpanKind): void {
     const note = entry.note!.element, sound = editableTieSound(entry.note!, entry.element.getAttribute('type'));
     if (sound === false) failAnnotation('This sounding tie has independent playback conditions.');
     if (sound) note.removeChild(sound);
-  } else if (kind === 'paired-tremolo') durationType(entry.note!, false);
+  } else if (kind === 'paired-tremolo') durationType(entry.note!, entry.element);
   removeAnnotationElement(entry.element);
 }
 function validateScopes(value: Extract<Paired, { kind: 'octave-shift' | 'pedal' }>) {
@@ -149,7 +104,7 @@ function validateEnding(value: Extract<Paired, { kind: 'ending' }>) {
 export function insertPaired(document: Document, value: Paired): string {
   let start: Element, end: Element;
   if ('startNoteId' in value) {
-    const [a, b] = notePair(document, value.kind, value.startNoteId, value.endNoteId);
+    const [a, b] = notePair(indexMusicXml(document), value.kind, value.startNoteId, value.endNoteId);
     start = attachNote(a, value.kind, 'start');
     end = attachNote(b, value.kind, 'stop');
     if (value.kind === 'paired-tremolo') for (const el of [start, end]) replaceText(el, String(value.strokes));
@@ -224,7 +179,7 @@ export function updatePaired(document: Document, entry: IndexedAnnotation, chang
     if (change.kind === 'octave-shift' && change.shift) start.element.setAttribute('type', change.shift);
   } else {
     const pair = notePair(
-      document,
+      indexMusicXml(document),
       change.kind,
       change.startNoteId ?? start.note!.view.id,
       change.endNoteId ?? end.note!.view.id

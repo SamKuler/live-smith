@@ -540,6 +540,25 @@ test('cross-system slur and wedge glyphs select a complete span without painting
   await h.canvas.update(document, [], { annotationId: 'w-start' }); assert.ok(wedges.every(value => value.element.getAttribute('aria-pressed') === 'true'));
 });
 
+test('tremolo selection highlights both native marks and focuses the requested symbol', async t => {
+  const h = harness(t);
+  const tremolo = (id: string, type: string) => `<notations><ornaments><tremolo id="${id}" type="${type}">3</tremolo></ornaments></notations>`;
+  const document = score(note('a', 'D', {extra:tremolo('single','single')})
+    + note('b', 'C', {extra:tremolo('pair','start')}) + note('c', 'E', {extra:tremolo('stop','stop')}));
+  await h.canvas.update(document, [], { annotationIds: ['single','pair'] });
+  const bindings = h.canvas.annotationBindings();
+  for (const id of ['single','pair']) {
+    const glyph = bindings.glyphs.find(value => value.ids.includes(id));
+    assert.ok(glyph,id);
+    assert.ok([...glyph.element.querySelectorAll<SVGElement>('path')].some(path => path.style.fill === 'rgb(255, 159, 26)'), id);
+    assert.equal(glyph.element.getAttribute('aria-pressed'),'true');
+    assert.equal(h.canvas.focusAnnotation?.(id), true);
+    assert.equal(h.dom.window.document.activeElement, glyph.element);
+  }
+  assert.equal(h.head('b').getAttribute('aria-pressed'),'false');
+  assert.equal(h.canvas.focusAnnotation?.('stop'),false);
+});
+
 test('identical numeric tempi at different beats keep source timing and hidden or unpaired annotations stay in the list', async t => {
   const h = harness(t);
   const tempo = (id: string) => `<direction><direction-type><metronome id="${id}"><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>`;
@@ -1338,6 +1357,27 @@ function entryFixture(t: test.TestContext) {
   };
 }
 
+test('percussion paper clicks commit the chosen drum at the clicked beat and resolve its entered head', async t => {
+  const h = entryFixture(t);
+  const doc = createScoreDocument({title:'Kit',parts:[{id:'D',presetId:'drum-kit'}],measures:1,meter:{beats:4,beatType:4}});
+  const id = inspectScoreDocument(doc).parts[0]!.percussion!.find(item => item.key === 42)!.id;
+  const input = {kind:'unpitched' as const,instrumentId:id,displayStep:'G' as const,displayOctave:5,notehead:'x' as const};
+  const position = {partId:'D',staff:1,voice:'1',measureIndex:0,offset:'0'};
+  h.controls.input = input; h.controls.cursor = position;
+  await h.update(doc);
+  const measure = h.engine().GraphicSheet.MeasureList[0]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = measure.getVFStave();
+  assert.equal(stave.getNumLines(),5);
+  h.fire('click',measure.getSVGGElement(),stave.getNoteStartX()+1,stave.getYForLine(4));
+  assert.deepEqual(h.hits,[{...input,partId:'D',staff:1,measureIndex:0,offset:'0'}]);
+  const editor = await createScoreEditor(doc);
+  const result = await editor.apply([{type:'insert-event',position,placement:'overwrite',duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[input]}}],0);
+  await h.update(result.document);
+  h.setActive(false);
+  h.click(result.selection![0]!);
+  assert.deepEqual(h.selections.at(-1),{noteId:result.selection![0],additive:false,range:false});
+});
+
 test('pointer entry agrees with the drawn written pitch, blocks selection and drag, and clears during a stale render', async t => {
   const h = entryFixture(t);
   const doc = score(note('start', 'B') + note('second', 'B'),
@@ -2047,4 +2087,94 @@ test('engraved note names track locale and music while the selected head stays a
   await h.canvas.update(editor.documentView(),['upper']);
   assert.match(h.head('upper').getAttribute('aria-label')!, /小节.*B♭4/);
   assert.equal(h.head('upper').getAttribute('aria-pressed'),'true');
+});
+
+test('two separated eighths retain individual flags across reopen and auto-beam again on reset',async t=>{
+  const eighth=(id:string)=>note(id,'D',{type:'eighth',duration:2});
+  const editor=await createScoreEditor(score(eighth('a')+eighth('b')+eighth('c')+eighth('d')));
+  const h=harness(t), owners=()=>Array.from(h.notes()).map(n=>(n.vfnote[0] as unknown as {beam?:{getNotes():unknown[]}}).beam?.getNotes().length ?? 0);
+  await h.canvas.update(editor.documentView(),[]);
+  assert.deepEqual(owners(),[2,2,2,2]);
+  await editor.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'split-primary',beforeNoteId:'b'}}],0);
+  await h.canvas.update(importScoreDocument(editor.documentView().xml),[]);
+  const flags=()=>Array.from(h.notes()).map(n=>!!n.getFlagSVG());
+  assert.deepEqual(owners(),[0,0,2,2]); assert.deepEqual(flags(),[true,true,false,false]);
+  h.resize(680); await h.canvas.update(editor.documentView(),[]);
+  assert.deepEqual(owners(),[0,0,2,2]); assert.deepEqual(flags(),[true,true,false,false]);
+  await editor.undo(1); await h.canvas.update(editor.documentView(),[]); assert.deepEqual(owners(),[2,2,2,2]);
+  await editor.redo(2); await h.canvas.update(editor.documentView(),[]); assert.deepEqual(flags(),[true,true,false,false]);
+  await editor.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'auto'}}],3);
+  await h.canvas.update(editor.documentView(),[]); assert.deepEqual(owners(),[2,2,2,2]);
+});
+
+test('written third-level breaks leave the sixteenth beam continuous and a secondary single draws its forward hook', async t=>{
+  const primary=['begin','continue','continue','end'], tertiary=['begin','end','begin','end'];
+  const source=score(primary.map((v,i)=>note('n'+i,'C',{duration:1,type:'32nd',extra:'<beam>'+v+'</beam><beam number="2">'+v+'</beam><beam number="3">'+tertiary[i]+'</beam>'})).join(''),'',attributes.replace('<divisions>4','<divisions>8'));
+  const editor=await createScoreEditor(source), h=harness(t);
+  await h.canvas.update(editor.documentView(),[]);
+  const paths=()=>Array.from(h.notes(),n=>Array.from(n.getBeamSVGs(),e=>e.matches('path')?e:e.querySelector('path')!));
+  assert.deepEqual(paths().map(a=>a.length),[3,0,1,0]);
+  await editor.apply([{type:'set-beaming',noteIds:['n0','n1','n2','n3'],change:{kind:'split-secondary',beforeNoteId:'n1'}}],0);
+  await h.canvas.update(editor.documentView(),[]);
+  assert.deepEqual(paths().map(a=>a.length),[3,2,1,0]);
+  for(const hook of paths()[0]!.slice(1)) {
+    const points=hook.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number);
+    assert.ok(points[4]!>points[0]!,'a forward partial beam extends to the right of its starting stem');
+  }
+});
+
+test('loading explicit flags scopes the temporary auto-beam setting to the score and restores it after a rejected load',async t=>{
+  const notes=note('a','C',{type:'eighth',duration:2})+note('b','D',{type:'eighth',duration:2});
+  const editor=await createScoreEditor(score(notes));
+  await editor.apply([{type:'set-beaming',noteIds:['a','b'],change:{kind:'split-primary',beforeNoteId:'b'}}],0);
+  let reject!: (reason:Error)=>void;
+  const gate=new Promise<void>((_,no)=>{reject=no;});
+  const waiting=harness(t,{},gate), other=harness(t);
+  const loading=waiting.canvas.update(editor.documentView(),[]);
+  await waiting.started;
+  await other.canvas.update(score(notes),[]);
+  assert.equal(other.globals.scoreEngines[0]!.EngravingRules.AutoBeamNotes,true);
+  assert.equal(waiting.globals.scoreEngines[0]!.EngravingRules.AutoBeamNotes,false);
+  reject(new Error('Load interrupted')); await assert.rejects(loading,/Load interrupted/);
+  assert.equal(waiting.globals.scoreEngines[0]!.EngravingRules.AutoBeamNotes,true);
+});
+
+test('tertiary breaks follow the XML beam carrier of a chord with a higher leading pitch through reflow',async t=>{
+  const group=['begin','continue','continue','end'], split=['begin','end','begin','end'];
+  const xml=score(group.map((v,i)=>note('g'+i,'G',{duration:1,type:'32nd',extra:'<beam number="01">'+v+'</beam><beam number="02">'+v+'</beam><beam number="3">'+split[i]+'</beam>'})+
+    note('c'+i,'C',{duration:1,type:'32nd',chord:true})).join(''),'',attributes.replace('<divisions>4','<divisions>8'));
+  const h=harness(t), owners=()=>Array.from(h.notes()).filter(n=>n.sourceNote.NoteBeam).map(n=>n.getBeamSVGs().length);
+  await h.canvas.update(xml,[]); assert.deepEqual(owners(),[3,0,1,0]);
+  h.resize(740); await h.canvas.update(xml,[]); assert.deepEqual(owners(),[3,0,1,0]);
+});
+
+test('a cue beam break leaves coincident regular beams in the same voice continuous',async t=>{
+  const marks=['begin','continue','continue','end'];
+  const phrase=(cue:boolean)=>marks.map((v,i)=>note((cue?'q':'n')+i,cue?'G':'C',{duration:1,type:'32nd',extra:'<beam>'+v+'</beam><beam number="2">'+v+'</beam><beam number="3">'+v+'</beam>'})
+    .replace('<pitch>',cue?'<cue/><pitch>':'<pitch>')).join('');
+  const source=score(phrase(false)+'<backup><duration>4</duration></backup>'+phrase(true),'',attributes.replace('<divisions>4','<divisions>8'));
+  const owner=await createScoreEditor(source), h=harness(t);
+  const lengths=(cue:boolean)=>Array.from(h.notes()).filter(n=>n.sourceNote.IsCueNote===cue).map(n=>n.getBeamSVGs().length);
+  await h.canvas.update(owner.documentView(),[]); assert.deepEqual(lengths(false),[3,0,0,0]);
+  await owner.apply([{type:'set-beaming',noteIds:['q0','q1','q2','q3'],change:{kind:'split-secondary',beforeNoteId:'q2'}}],0);
+  await h.canvas.update(owner.documentView(),[]);
+  assert.deepEqual(lengths(false),[3,0,0,0]); assert.deepEqual(lengths(true),[3,0,2,0]);
+});
+
+for (const kind of ['pitched','unpitched'] as const) test('coincident cue-sized and semantic cue '+kind+' notes keep separate selectable heads and beam intervals',async t=>{
+  const edges=['begin','continue','continue','end'];
+  const phrase=(cue:boolean)=>edges.map((v,i)=>note((cue?'q':'n')+i,'C',{duration:1,type:'32nd',extra:'<beam>'+v+'</beam><beam number="2">'+v+'</beam><beam number="3">'+v+'</beam>'})
+    .replace('<pitch>',cue?'<cue/><pitch>':'<pitch>').replace('<type>',cue?'<type>':'<type size="cue">')).join('');
+  const src=score(phrase(false)+'<backup><duration>4</duration></backup>'+phrase(true),'',attributes.replace('<divisions>4','<divisions>8'));
+  const drum = '<score-instrument id="hat"><instrument-name>Hi-hat</instrument-name></score-instrument><midi-instrument id="hat"><midi-channel>10</midi-channel><midi-unpitched>43</midi-unpitched></midi-instrument>';
+  const initial = kind === 'pitched' ? src : importScoreDocument(src.xml.replace('</score-part>',drum+'</score-part>')
+    .replaceAll('<pitch><step>C</step><octave>4</octave></pitch>','<unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched>')
+    .replaceAll('</duration><voice>','</duration><instrument id="hat"/><voice>'));
+  const editor=await createScoreEditor(initial), h=harness(t);
+  await editor.apply([{type:'set-beaming',noteIds:['n0','n1','n2','n3'],change:{kind:'split-secondary',beforeNoteId:'n2'}}],0);
+  await h.canvas.update(editor.documentView(),[]);
+  assert.ok(h.head('n2')); assert.ok(h.head('q2'));
+  h.click('q2'); h.click('n2'); assert.deepEqual(h.selections.map(s=>'noteId' in s && s.noteId),['q2','n2']);
+  const paths=(id:string)=>h.notes().find(n=>Array.from(n.getNoteheadSVGs()).some(el=>el===h.head(id) as unknown as HTMLElement))!.getBeamSVGs();
+  assert.equal(paths('n2').length,2); assert.equal(paths('q2').length,0);
 });

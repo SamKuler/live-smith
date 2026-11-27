@@ -138,7 +138,10 @@ export async function startScoreWindowBridge(options: {
         track((async () => {
           try {
             const result = await options.state.trustedOperate(request.method, request.params, assertConnection);
-            const response = request.method === 'clipboard_prepare' || request.method === 'clipboard_inspect' ? result.clipboard : result;
+            const response = request.method === 'clipboard_prepare' || request.method === 'clipboard_inspect' ? result.clipboard
+              : request.method === 'passage_list' ? { passagePage: result.passagePage }
+              : request.method === 'passage_inspect' ? { clipboard: result.clipboard }
+              : request.method === 'passage_sources' ? { passageSources: result.passageSources } : result;
             const serialized = JSON.stringify({ id, result: response });
             if (request.method === 'clipboard_prepare' && Buffer.byteLength(serialized) > 1024 * 1024) throw new UiMessageError(uiMessage('The score clipboard fragment exceeds the 1 MiB request limit.'));
             if (client.readyState === 1) client.send(serialized);

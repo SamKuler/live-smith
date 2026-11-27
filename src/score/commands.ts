@@ -1,11 +1,12 @@
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
+import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
 import { SCORE_LAYOUT_SCHEMA } from './layouts.js';
 import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { SCORE_CLEFS } from './clefs.js';
-import { NOTE_VALUES, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -13,7 +14,10 @@ const pitch: Schema = { type: 'object', additionalProperties: false, required: [
   step: { enum: [...WRITTEN_PITCH_STEPS] }, octave: { type: 'integer', minimum: 0, maximum: 9 }, alter: { type: 'number' },
 } };
 const string: Schema = { type: 'integer', minimum: 1 }, fret: Schema = { type: 'integer', minimum: 0 };
-const input: Schema = { oneOf: [
+const unpitched: Schema = {type:'object', additionalProperties:false, required:['kind','instrumentId','displayStep','displayOctave','notehead'],
+  properties:{kind:{const:'unpitched'}, instrumentId:{...noteId,description:'ID of a mapped percussion instrument declared in the selected part.'},
+    displayStep:{enum:[...WRITTEN_PITCH_STEPS]}, displayOctave:{type:'integer',minimum:0,maximum:9}, notehead:{enum:[...SCORE_NOTEHEADS]}}};
+const input: Schema = { oneOf: [unpitched,
   { type: 'object', additionalProperties: false, required: ['kind', 'pitch'], properties: { kind: { const: 'pitched' }, pitch, string: { ...string, description: 'Use this tablature string for the written pitch.' } } },
   { type: 'object', additionalProperties: false, required: ['kind', 'string', 'fret'], properties: { kind: { const: 'tab' }, string, fret } },
 ] };
@@ -24,6 +28,10 @@ const position: Schema = { type: 'object', additionalProperties: false, required
 } };
 const timeScope: Schema = { enum: ['voice','part','score'] };
 const insertion: Schema = { type:'object', additionalProperties:false, required:['scope'], properties:{scope:timeScope} };
+export const SCORE_PASTE_TARGET_SCHEMA: Schema = { type: 'object', additionalProperties: false,
+  required: ['partId','voice','staff'], oneOf: [{required:['measureIndex','offset'], not:{required:['sharedAt']}},
+    {required:['sharedAt'], not:{anyOf:[{required:['measureIndex']},{required:['offset']}]}}],
+  properties: {...position.properties, sharedAt:rational, insertion} };
 const validateInsertion = new Validator(insertion);
 export function parseScoreInsertion(value:unknown):import('./types.js').ScoreInsertion {
   if(!validateInsertion.validate(value).valid)throw new ScoreError('invalid-edit','Choose a valid insertion scope.');
@@ -45,6 +53,7 @@ const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'o
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning'>, Record<string, Schema>> = {
   'set-layout': {layout:SCORE_LAYOUT_SCHEMA},
+  'set-document-info': { changes: SCORE_DOCUMENT_INFO_CHANGES_SCHEMA },
   'remove-layout': {layoutId:noteId},
   'set-project-meter': {eventId:noteId,at:rational,groups:meterGroups,symbol:{enum:['normal','common','cut']},pickup:{anyOf:[rational,{type:'null'}]},firstBarLength:{anyOf:[rational,{type:'null'}]}},
   'set-project-tempo': {eventId:noteId,at:rational,bpm,ramp:{type:'object',additionalProperties:false,required:['endAt','endBpm'],properties:{endAt:rational,endBpm:bpm}}},
@@ -77,6 +86,10 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
     }])) } },
     pitch: { type: 'object', additionalProperties: false, required: ['basis', 'chromatic', 'diatonic'], properties: { basis: { enum: ['sounding', 'written'] }, chromatic: { type: 'number' }, diatonic: { type: 'integer' } } },
   },
+  'set-beaming': { noteIds: { ...noteIds, minItems: 2, description: 'Select consecutive measured, beamable chord events within the same voice, staff and measure, including complete existing beam groups.' }, change: { oneOf: [
+    { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { enum: ['group', 'auto'] } } },
+    { type: 'object', additionalProperties: false, required: ['kind','beforeNoteId'], properties: { kind: { enum: ['split-primary','split-secondary'] }, beforeNoteId: noteId } },
+  ] } },
   'create-tuplet': { position, actual, normal, unit:duration },
   'edit-tuplet': { tupletId:noteId, change:{oneOf:[
     {type:'object',additionalProperties:false,required:['kind','visible'],properties:{kind:{const:'bracket'},visible:{type:'boolean'}}},
@@ -92,6 +105,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
     { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'rest' } } },
     { type: 'object', additionalProperties: false, required: ['kind', 'notes'], properties: { kind: { const: 'chord' }, notes: { type: 'array', minItems: 1, maxItems: 128, items: input } } },
   ] } },
+  'set-unpitched': {noteId,input:{...unpitched,required:['kind'],minProperties:2}},
   'set-pitch': { noteId, pitch },
   'set-cue': { noteId, enabled: { type: 'boolean', description: 'Set the complete sustained note to a silent MusicXML cue.' } },
   'add-chord-note': { noteId, input },
@@ -104,7 +118,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
 /** One schema is consumed by trusted-window admission and model tool declarations. */
 export const SCORE_EDITS_SCHEMA: Schema = {
   type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS,
-  description: 'Submit layout edits together in their own owner-level batch. Use a separate batch for musical notation or project arrangement.',
+  description: 'Submit layout edits together in their own owner-level batch. Submit a document information edit separately. Use a separate batch for musical notation or project arrangement.',
   items: { oneOf: [...ANNOTATION_EDIT_SCHEMAS, staffTuningEdit, {
     type: 'object', additionalProperties: false, required: ['type', 'partId', 'presetId', 'referencePartId', 'referenceStaff'],
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
@@ -133,6 +147,7 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
 
 export function parseScoreEdits(value: unknown): ScoreEdit[] {
   return parseScoreOwnerEdits(value).map(edit => {
+    if (edit.type === 'set-document-info') throw new ScoreError('invalid-edit', 'Use the score owner to edit score information.');
     if (isLayoutEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit layouts.');
     if (isArrangementEdit(edit)) throw new ScoreError('invalid-edit', 'Choose a score project to arrange occurrences.');
     return edit;

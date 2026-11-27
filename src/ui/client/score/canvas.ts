@@ -1,3 +1,5 @@
+import { selectsFocusedScoreItem } from '../../../score/shortcuts.js';
+import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
@@ -97,7 +99,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const accent = theme.getPropertyValue('--color-accent').trim() || root.getPropertyValue('--color-accent').trim();
     refreshAccessibleNames();
     if (onSelect) for (const binding of bindings) binding.element.setAttribute('aria-pressed', String(selected.has(binding.note.id)));
-    const selectedAnnotations = new Set([...(decoration.annotationId ? [decoration.annotationId] : []), ...(decoration.projectSymbolIds ?? [])]);
+    const selectedAnnotations = new Set([...(decoration.annotationId ? [decoration.annotationId] : []), ...(decoration.projectSymbolIds ?? []), ...(decoration.annotationIds ?? [])]);
     const direction = source?.index.directions.find(value => value.id === decoration.annotationId);
     if (direction) for (const annotation of source!.index.annotations) if (direction.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => direction.childIds.includes(endpoint.id))) selectedAnnotations.add(annotation.id);
     for (const glyph of annotationBindings.glyphs) glyph.element.setAttribute('aria-pressed', String(glyph.ids.some(id => selectedAnnotations.has(id))));
@@ -307,8 +309,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     if (target) select(target, event);
   };
   const keydown = (event: KeyboardEvent) => {
-    const target = matching(event.target); if (!target || event.isComposing) return;
-    if (event.key === 'Enter' || event.key === ' ') {
+    const target = matching(event.target); if (!target || event.defaultPrevented || isImeKeyboardEvent(event)) return;
+    if (selectsFocusedScoreItem(event.key, options.keyboardCommand?.(event))) {
       if (!target.rest && !target.clef && !target.declaration && options.entry?.active() && !(target.note && options.entry.current()?.symbol?.noteOwned)) return;
       event.preventDefault(); event.stopPropagation(); select(target, event);
     }
@@ -480,7 +482,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         }
         if (pageView) {
           if (reload || !page) page = resolveScorePageGeometry(current.xml);
-          configureScorePage(engine,canvas,page);
+          configureScorePage(engine,canvas,page,source!.documentInfo);
         } else canvas.style.width = '';
         engine.EngravingRules.RenderMeasureNumbers = true;
         const focusToRestore=matching(document.activeElement) ??
@@ -563,6 +565,14 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     restDisplay:()=>({available:!!source?.restRanges.length,expanded:expandedRests}),
     refreshEntry,
     cancelInteraction,
+    focusAnnotation(id) {
+      const target = focusTargets.find(item => item.annotation?.ids.includes(id));
+      if (!target) return false;
+      setRoving(target.key);
+      target.element.focus({ preventScroll: true });
+      target.element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      return true;
+    },
     focusNote(id, sharedAt) {
       cancelFocusRequest();
       const owner=id && source?.index.notes.find(note=>note.id===id);

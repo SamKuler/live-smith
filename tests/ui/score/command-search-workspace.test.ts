@@ -41,6 +41,17 @@ function search(h: Awaited<ReturnType<typeof scoreWorkspaceHarness>>, language: 
   };
 }
 
+test('command search opens the symbol query in the selected language', async t => {
+  const h = await scoreWorkspaceHarness(t, undefined, undefined, { locale: 'zh-CN' });
+  await h.view.whenIdle();
+  const c = search(h, 'zh-CN');
+  c.open(); c.type('查找符号');
+  assert.equal(c.title(c.active()), '查找符号…');
+  c.key(c.query, 'Enter');
+  assert.equal(c.document.activeElement, h.view.element.querySelector('[name=score-symbol-find-kind]'));
+  assert.equal(h.view.element.querySelector('[role=search]')?.getAttribute('aria-label'), '查找符号');
+});
+
 test('the Help menu opens search, arrow navigation runs the same command and yields focus to its form', async t => {
   const h = await scoreWorkspaceHarness(t); await h.view.whenIdle();
   const c = search(h);

@@ -27,6 +27,7 @@ export interface AnnotationIndex {
   directions: IndexedDirection[];
   endpoints: IndexedAnnotation[];
   ambiguousIds: Set<string>;
+  chordLeaders: ReadonlySet<string>;
 }
 export const diagnostic = (code: string, message: string): AnnotationDiagnostic => ({ code, message: uiMessage(message) });
 /** Text content belongs to the standard leaf; foreign child payload remains independently retained. */
@@ -275,5 +276,5 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
   }
   annotations.push(...endpoints.filter(entry => !(entry.view as AnnotationEndpoint).spanId));
   annotations.sort((a, b) => a.order - b.order);
-  return { annotations, directions, endpoints, ambiguousIds };
+  return { annotations, directions, endpoints, ambiguousIds, chordLeaders };
 }

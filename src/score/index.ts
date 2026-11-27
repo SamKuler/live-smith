@@ -1,3 +1,5 @@
+import { scoreTitle } from './document-info.js';
+import { percussionInstruments, readPercussionInput } from './percussion.js';
 import { readMeterGroups, indexDeclarations, type IndexedDeclaration } from './declaration-index.js';
 import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
@@ -17,7 +19,13 @@ export function indexScoreView(score: Pick<ScoreDocument, 'xml'>, projected = fa
   return indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
 }
 
+/** A native score title takes precedence over the names of the parts being presented. */
+export function scoreSourceTitle(title: string, parts: readonly { name: string }[]): string {
+  return title.trim() || parts.map(part => part.name.trim()).filter(Boolean).join(' / ');
+}
+
 export interface IndexedScoreNote {
+  partDeclaration: Element;
   view: ScoreNote;
   element: Element;
   alternate: boolean;
@@ -187,8 +195,7 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
   const declarations = childElements(partList, 'score-part');
   const declared = new Map(declarations.map(part => [part.getAttribute('id'), part]));
   if (declared.size !== declarations.length || declared.has(null) || declared.has('')) throw new ScoreError('invalid-musicxml', 'MusicXML part IDs must be unique and nonempty.');
-  const work = child(root, 'work');
-  const view: ScoreIndex = { title: work ? childText(work, 'work-title') ?? '' : childText(root, 'movement-title') ?? '', parts: [], notes: [], annotations: [], directions: [], declarations: [] };
+  const view: ScoreIndex = { title: scoreTitle(root), parts: [], notes: [], annotations: [], directions: [], declarations: [] };
   const indexed = new Map<string, IndexedScoreNote>(), measures: IndexedScoreMeasure[] = [];
   const seenParts = new Set<string>();
   for (const part of childElements(root, 'part')) {
@@ -197,7 +204,11 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
     seenParts.add(id);
     const declaration = declared.get(id)!;
     const name = child(declaration, 'part-name'), abbreviation = child(declaration, 'part-abbreviation');
-    const result: ScoreIndex['parts'][number] = { id, name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
+    const percussion = percussionInstruments(declaration,part);
+    const percussionIds = new Set(percussion.map(instrument => instrument.id));
+    const definitions = childElements(declaration,'score-instrument');
+    const implicitDrum = definitions.length === 1 ? definitions[0]!.getAttribute('id') ?? undefined : undefined;
+    const result: ScoreIndex['parts'][number] = { id, ...(percussion.length ? {percussion} : {}), name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
     const staffSetups = new Map<number, StaffSetup>(), transpositions = new Map<number, InstrumentTransposition>();
@@ -268,8 +279,12 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
             string: integer(stringValue, 1, 'TAB string'), fret: integer(fretValue, 0, 'TAB fret', 0),
           } } : {}),
         };
+        if (unpitched) {
+          const input = readPercussionInput(entry, percussionIds, implicitDrum);
+          if (input) note.percussion = input;
+        }
         if (!chord) chordLeaderId = note.id;
-        const indexedNote: IndexedScoreNote = { view: note, element: entry, alternate: false, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction(), chordLeaderId };
+        const indexedNote: IndexedScoreNote = { view: note, element: entry, partDeclaration: declaration, alternate: false, tuning: undefined, transpose: 0, clef: undefined, divisions: divisions.toFraction(), chordLeaderId };
         const declaredString = Number(stringValue);
         if (Number.isSafeInteger(declaredString) && declaredString > 0) indexedNote.declaredString = declaredString;
         view.notes.push(note); indexed.set(note.id, indexedNote);

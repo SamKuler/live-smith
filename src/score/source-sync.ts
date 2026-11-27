@@ -4,6 +4,7 @@ import { mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
 import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
+import { captureStructuralDrumTies, finishGeneratedTies } from './tie-playback-routes.js';
 import { applyScoreEdit } from './operations.js';
 import type { RetainedNotesObserver } from './retained-note-segments.js';
 import { applyRhythmEdit, isRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
@@ -68,7 +69,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView) {
+export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -97,6 +98,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
   }
   function createFromNotation(index:ReturnType<typeof indexMusicXml>,ids:readonly string[],inherited?:SourceHandle) {
     const first=index.notes.get(ids[0]!)!.view;
+    if (first.kind !== 'pitched') return;
     const local=sourceSpans(ids.map(noteId=>({noteId,sourceIds:['new']})),index).get('new')!;
     if(inherited)return create({...first,at:local.start,duration:new Fraction(local.end).sub(local.start).toFraction()},inherited);
     if(!defaults.has(first.partId))return undefined;
@@ -224,7 +226,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       return result;
     },
     insertMeasures(document: Document, edit: InsertMeasures): InsertMeasuresEffect {
-      const beforeIndex=indexMusicXml(document), timeline=measureTimeline(beforeIndex);
+      const beforeIndex=indexMusicXml(document), timeline=measureTimeline(beforeIndex), drumTies=captureStructuralDrumTies(beforeIndex);
       const ids=new Map([...active].map((source,i)=>[source,String(i)]));
       const sourceBindings=()=>[...bindings].map(([noteId,source])=>({noteId,sourceIds:[ids.get(source)!]}));
       const before=sourceSpans(sourceBindings(),beforeIndex);
@@ -236,7 +238,9 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       }
       const effect=insertScoreMeasures(document,edit,new Map([...bindings].map(([noteId,source])=>[noteId,ids.get(source)!]))), boundary=new Fraction(effect.boundaryBeat);
       for(const segment of effect.sourceSegments) { const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source); }
-      const after=sourceSpans(sourceBindings(),indexMusicXml(document));
+      const afterIndex=indexMusicXml(document);
+      finishGeneratedTies(afterIndex,drumTies(afterIndex,effect.sourceSegments),groups);
+      const after=sourceSpans(sourceBindings(),afterIndex);
       for(const source of active) {
         const id=ids.get(source)!, span=shared.get(id)!;
         byGroup.get(source.groupId)!.shiftEndpoints(source,{start:new Fraction(span.start).compare(boundary)>=0?effect.durationBeats:'0',end:new Fraction(span.end).compare(boundary)>0||new Fraction(span.start).compare(boundary)>=0?effect.durationBeats:'0'},before.get(id)!,after.get(id)!);
@@ -257,7 +261,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
         const local=sourceSpans([...bindings].map(([noteId,source])=>({noteId,sourceIds:[sourceIds.get(source)!]})),index);
         return new Map([...groups].map(([source,ids])=>[source,{local:local.get(sourceIds.get(source)!)!,shared:sharedSpan(index,ids,timeline)}]));
       };
-      const previous=capture(before,clock);
+      const previous=capture(before,clock), drumTies=captureStructuralDrumTies(before);
       const meters=change.scope==='score'&&meterProjections?.length?projectedMeterMaps(serializeMusicXml(document)):undefined;
       const segments=mapScoreTime(document,change);
       if(meters)for(const projection of meterProjections!){
@@ -266,6 +270,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       }
       for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const after=reconcile(document);prune();sustainIdentity=undefined;
+      finishGeneratedTies(after,drumTies(after,segments),groups);
       for(const [source,current] of capture(after,measureTimeline(after))){
         const old=previous.get(source)!;
         const delta={start:new Fraction(current.shared.start).sub(old.shared.start).toFraction(),end:new Fraction(current.shared.end).sub(old.shared.end).toFraction()};
@@ -276,13 +281,13 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     },
     apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>, onRetained?: RetainedNotesObserver): RhythmEffect {
       if (isRhythmEdit(edit)) {
-        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, onRetained));
+        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, groups, onRetained));
       }
       const before = indexMusicXml(document), selected = before.notes.get(edit.noteId);
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');
       const source = bindings.get(edit.noteId);
       let peers = peersFor(edit.noteId);
-      if (!source && (edit.type === 'set-pitch' || edit.type === 'set-tab' || edit.type === 'set-cue')) {
+      if (!source && (edit.type === 'set-pitch' || edit.type === 'set-tab' || edit.type === 'set-unpitched' || edit.type === 'set-cue')) {
         if (!sustainIdentity) {
           const ties = indexScoreTies([...before.notes.values()].filter(note => !bindings.has(note.view.id)));
           const identities = new Map([...new Set(ties.groups.values())].map(group => [group, group.map(note => note.view.id)]));
@@ -296,7 +301,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
           assertUnambiguousTie(ties, edit.noteId); peers = ties.groups.get(edit.noteId)?.map(note => note.view.id);
         }
       }
-      const result = applyScoreEdit(document, edit, peers,pitchView), after = reconcile(document);
+      const result = applyScoreEdit(document, edit, peers,pitchView,groups), after = reconcile(document);
       const effect: RhythmEffect = { removedNoteIds: result.removedNoteIds, sustains: [], selection: result.insertedNoteIds.length ? result.insertedNoteIds : after.notes.has(edit.noteId) ? [edit.noteId] : [],
         ...(result.retainsNoteTarget ? { retainsNoteTarget: true } : {}) };
       if (result.restoredSoundTies?.length) effect.restoredSoundTies = result.restoredSoundTies;
@@ -318,9 +323,11 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       const ids = new Map([...active].map((source, i) => [source, String(i)]));
       const sourceBindings = () => [...bindings].map(([noteId, source]) => ({ noteId, sourceIds: [ids.get(source)!] }));
       const before = sourceSpans(sourceBindings(), beforeIndex);
+      const drumTies = captureStructuralDrumTies(beforeIndex);
       const segments=mutate(new Map([...bindings].map(([noteId, source]) => [noteId, source.groupId])));
       for(const segment of segments??[]){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const afterIndex = reconcile(document); prune(); sustainIdentity = undefined;
+      finishGeneratedTies(afterIndex,drumTies(afterIndex,segments ?? []),groups);
       const after = sourceSpans(sourceBindings(), afterIndex);
       for (const source of active) {
         const id = ids.get(source)!;

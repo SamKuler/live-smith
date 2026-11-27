@@ -1,14 +1,22 @@
 import Fraction from 'fraction.js';
 import { ScoreError } from './types.js';
-import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
+import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi-limits.js';
 import { playbackPasses } from './global-controls.js';
 import type { IndexedScoreNote,indexMusicXml } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
-import { comparePlaybackPoints, playbackContains, type PlaybackPoint, type PlaybackVisit, type PlaybackItinerary } from './playback-itinerary.js';
+import { comparePlaybackPoints, playbackContains, type PlaybackPoint, type PlaybackVisit, type PlaybackItinerary } from './playback-traversal.js';
 
 export interface PlaybackRun {
   start: Fraction; end: Fraction; cursor: Fraction; firstInterval: number; lastInterval: number;
   from: PlaybackPoint; to: PlaybackPoint; visits: PlaybackVisit[];
+}
+
+/** At a navigation entry a held note uses the instrument state at its first played beat. */
+export function notePositionInRun(clock: MeasureTimeline, note: IndexedScoreNote, run: PlaybackRun) {
+  const measure = clock.measureMap.get(JSON.stringify([note.view.partId,note.view.measureIndex]))!;
+  const at = clock.at(measure,new Fraction(note.view.at)), intervalIndex = clock.intervalAt(measure,at)!;
+  return at.compare(run.start) < 0 || at.equals(run.start) && intervalIndex < run.firstInterval
+    ? { at: run.start, intervalIndex: run.firstInterval } : { at, intervalIndex };
 }
 export function playbackContext(run: PlaybackRun, point: PlaybackPoint) {
   let low = 0, high = run.visits.length;

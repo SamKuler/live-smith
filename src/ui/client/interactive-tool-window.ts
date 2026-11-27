@@ -1,3 +1,4 @@
+import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { isWireRecord, isWireUiMessage } from './wire-contracts/primitives.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import { TOOL_RPC_BYTES, TOOL_RPC_ENVELOPE_BYTES, toolOperationJson, toolScoreMethods, type ToolScoreState } from '../../tools/score-contract.js';
@@ -39,6 +40,7 @@ async function fetchScoreExportState(scope: unknown, params: unknown, signal: Ab
   const response = await fetchScoreExport('state', scope, params, signal);
   return await response.json() as ToolScoreState;
 }
+let scoreShortcuts: ScoreShortcutPreferences | undefined;
 const scoreBindings = new Map<string, ToolScoreState>();
 type ComponentView = { editorId: string; generation: number; nonce: string; url: string; port?: MessagePort; ready: Promise<ToolScoreState>; resolve(value: ToolScoreState): void; reject(reason: Error): void; closed: boolean; timer: number; exports: Map<number, { controller: AbortController; handedOff: boolean }>; controls: Map<string, { resolve(): void; reject(reason: Error): void }> };
 const componentViews = new Map<string, ComponentView>();
@@ -102,7 +104,7 @@ window.addEventListener('message', event => {
   };
   void call<ToolScoreState>('score', { scope: scoreScope(), method: 'scoreState', params: { editorId: view.editorId } }).then(next => {
     if (view.closed || view.generation !== frameGeneration) return;
-    publishScore(next); const latest = scoreBindings.get(view.editorId)!; port.postMessage({ type: 'init', state: latest, locale: localization.locale }); window.clearTimeout(view.timer); view.resolve(latest);
+    publishScore(next); const latest = scoreBindings.get(view.editorId)!; port.postMessage({ type: 'init', state: latest, locale: localization.locale, scoreShortcuts }); window.clearTimeout(view.timer); view.resolve(latest);
   }, () => { closeComponent(view); });
 });
 
@@ -406,6 +408,14 @@ window.addEventListener('message', event => {
 socket.addEventListener('open', () => act(async () => { loadPage(await call<Page>('state'), true); }));
 socket.addEventListener('message', event => {
   const message = JSON.parse(String(event.data));
+  if (message.scoreShortcuts && !message.id) {
+    const next = message.scoreShortcuts as ScoreShortcutPreferences;
+    if (!scoreShortcuts || next.revision > scoreShortcuts.revision) {
+      scoreShortcuts = next;
+      for (const view of componentViews.values()) if (!view.closed) view.port?.postMessage({ type: 'shortcuts', scoreShortcuts });
+    }
+    return;
+  }
   if (message.scoreState && !message.id) {
     const next = message.scoreState as ToolScoreState;
     if (scoreBindings.has(next.editorId)) publishScore(next);

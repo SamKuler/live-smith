@@ -6,9 +6,10 @@ import { normalizeScoreSearchText as fold } from './search-text.js';
 
 let nextList = 0;
 
-export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: readonly ScoreActionMenu[]) {
+export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: readonly ScoreActionMenu[],
+  present: (id: ScoreCommandId) => ReturnType<typeof scoreCommandPresentation>) {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
-  const { label } = scoreCommandPresentation('findCommands');
+  const { label } = present('findCommands');
   const element = document.createElement('div');
   element.className = 'score-export-menu score-command-search';
   element.setAttribute('role', 'dialog');
@@ -60,7 +61,7 @@ export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: reado
         const item = action.button;
         const id = item.dataset.scoreCommand as ScoreCommandId | undefined;
         if (id === 'findCommands') continue;
-        const shortcut = id && scoreCommandPresentation(id);
+        const shortcut = id && present(id);
         const text = item.querySelector<HTMLElement>(':scope > [data-label]') ?? item;
         const caption = text.textContent ?? '';
         const source = item.dataset.commandLabel ?? text.dataset.label ?? text.dataset.text;
@@ -80,7 +81,7 @@ export function createScoreCommandSearch(anchor: HTMLButtonElement, menus: reado
         context.className = 'score-command-result-context';
         context.textContent = group;
         option.append(name, context);
-        if (shortcut) {
+        if (shortcut?.shortcut) {
           const keys = document.createElement('kbd');
           keys.className = 'score-command-shortcut';
           keys.textContent = shortcut.shortcut;

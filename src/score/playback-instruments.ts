@@ -18,12 +18,20 @@ export const playbackInteger = (value: number, min: number, max: number, label: 
   return value;
 };
 
+/** MusicXML stores unpitched keys as 1–128. MIDI note messages use 0–127. */
+export function midiUnpitchedKey(text: string | undefined): number | undefined {
+  const value = Number(text);
+  return Number.isInteger(value) && value >= 1 && value <= 128 ? value - 1 : undefined;
+}
+
 export function instrument(element: Element, fallback: Instrument): Instrument {
   const value = (name: string) => childText(element, name);
   const channel = value('midi-channel'),
     program = value('midi-program'),
     unpitched = value('midi-unpitched'),
     bank = value('midi-bank');
+  const percussionKey = midiUnpitchedKey(unpitched);
+  if (unpitched !== undefined && percussionKey === undefined) fail(uiMessage('MIDI export cannot represent this {label}.', {label:uiMessage('unpitched MIDI note')}));
   if (value('elevation') !== undefined && playbackNumber(value('elevation')!, 'elevation') !== 0)
     fail('MIDI 1.0 export does not represent spatial elevation.');
   return {
@@ -33,7 +41,7 @@ export function instrument(element: Element, fallback: Instrument): Instrument {
       ? {}
       : { channel: playbackInteger(Number(channel), 1, 16, 'MIDI channel') - 1, explicit: true }),
     ...(program === undefined ? {} : { program: playbackInteger(Number(program), 1, 128, 'MIDI program') - 1 }),
-    ...(unpitched === undefined ? {} : { unpitched: playbackInteger(Number(unpitched), 1, 128, 'unpitched MIDI note') - 1 }),
+    ...(percussionKey === undefined ? {} : {unpitched:percussionKey}),
     ...(bank === undefined ? {} : { bank: playbackInteger(Number(bank), 1, 16384, 'MIDI bank') - 1 }),
     ...(value('volume') === undefined
       ? {}
@@ -59,6 +67,32 @@ export function instrumentPort(declaration: Element): number {
   if (new Set(ports).size > 1) fail('MIDI export requires one explicit MIDI device port per part.');
   return ports[0] ?? 0;
 }
+/** Reserve explicit channels before assigning the remaining MusicXML instrument declarations. */
+export function declaredInstrumentChannels(list: Element, bound = new Map<string, number>(), physical = true, visible?: ReadonlySet<string>, changes?: ReadonlyMap<string,Element[]>) {
+  const parts = childElements(list, 'score-part').filter(part => !visible || visible.has(part.getAttribute('id')!)), occupied = new Set<string>();
+  const bodies=new Map(childElements(list.parentNode as Element,'part').map(part=>[part.getAttribute('id'),part]));
+  for (const part of parts) {
+    const body=bodies.get(part.getAttribute('id'));
+    const patches = changes ? changes.get(part.getAttribute('id')!) ?? [] : Array.from(body?.getElementsByTagNameNS(body.namespaceURI,'midi-instrument')??[]);
+    const definitions=[...childElements(part,'midi-instrument'),...patches];
+    for (const definition of definitions) {
+      const channel = childText(definition, 'midi-channel');
+      if (channel !== undefined) occupied.add(`${instrumentPort(part)}:${Number(channel) - 1}`);
+    }
+  }
+  const channels = new Map<Element, number>();
+  let logicalChannel = 16;
+  for (const part of parts) {
+    const definitions = childElements(part, 'midi-instrument'), fallback = bound.get(part.getAttribute('id')!), port = instrumentPort(part);
+    for (const definition of definitions.length ? definitions : [part]) {
+      const explicit = childText(definition, 'midi-channel');
+      const channel = explicit !== undefined ? Number(explicit) - 1 : fallback ?? (physical ? Array.from({ length: 16 }, (_, i) => i).find(i => i !== 9 && !occupied.has(`${port}:${i}`)) : logicalChannel++);
+      if (channel !== undefined) { channels.set(definition, channel); occupied.add(`${port}:${channel}`); }
+    }
+  }
+  return { channels, occupied };
+}
+
 export function partInstruments(declaration: Element, channels: ReadonlyMap<Element, number>): Instrument[] {
   const id = declaration.getAttribute('id')!,
     definitions = childElements(declaration, 'midi-instrument'), port = instrumentPort(declaration);

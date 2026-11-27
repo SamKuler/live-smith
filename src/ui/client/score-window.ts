@@ -255,7 +255,8 @@ function apply(next: ScoreWindowSnapshot) {
     exportController?.abort(); exportMenu.close(); closePanel();
     const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
     workspace?.dispose();
-    workspace = createScoreWorkspace({ initial: next.workspace, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu }, liveMenu, projectContext: liveContext.element, canvas: createScoreCanvas,
+    workspace = createScoreWorkspace({ initial: next.workspace, shortcutPreferences: next.shortcutPreferences,
+      async saveShortcuts(config, expectedRevision) { await request('save_shortcuts', { config, expectedRevision }); }, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu }, liveMenu, projectContext: liveContext.element, canvas: createScoreCanvas,
       actions: {
         async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
@@ -267,6 +268,21 @@ function apply(next: ScoreWindowSnapshot) {
         },
         async edit(edits, expectedRevision, pitchView) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
+        passages: {
+          async save({revision:expectedRevision,...selection}, label) {
+            await request('passage_save',{draftId:next.draft.id,expectedRevision,...selection,label});
+          },
+          async sources({revision:expectedRevision,...selection}) {
+            return (await request('passage_sources',{draftId:next.draft.id,expectedRevision,...selection})).passageSources!;
+          },
+          async list(query,offset,expectedRevision) {
+            return (await request('passage_list',{draftId:next.draft.id,expectedRevision,query,offset})).passagePage!;
+          },
+          async inspect(id,target,expectedRevision,lanes) {
+            return (await request('passage_inspect',{draftId:next.draft.id,expectedRevision,id,target,lanes})).clipboard as ScoreClipboardInspection;
+          },
+          paste(id,target,expectedRevision,lanes) { return mutate('passage_paste',{draftId:next.draft.id,expectedRevision,id,target,lanes}); },
+        },
         clipboard: {
           async write(ticket) {
             const draftId = next.draft.id;
@@ -287,18 +303,21 @@ function apply(next: ScoreWindowSnapshot) {
       },
     });
     root.replaceChildren(workspace.element);
-  } else workspace!.update(next.workspace);
+  } else {
+    workspace!.update(next.workspace);
+    workspace!.updateShortcutPreferences(next.shortcutPreferences);
+  }
   drafts.replaceChildren(...next.drafts.map(draft => { const option = document.createElement('option'); option.value = draft.id; option.textContent = scoreTitle(draft.title); return option; }));
   drafts.value = next.draft.id;
   translate(); updateControls();
 }
 function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult> {
-  if (workspace?.sourceId && (method === 'edit' || method === 'history' || method.startsWith('clipboard_'))) params = { ...params as object, sourceId: workspace.sourceId };
+  if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
   return new Promise((resolve, reject) => {
     const wire = JSON.stringify({ id, instanceId: configuration.instanceId, method, params });
-    if (method.startsWith('clipboard_') && new TextEncoder().encode(wire).byteLength > 1024 * 1024) { reject(new Error(t('The score clipboard fragment exceeds the 1 MiB request limit.'))); return; }
+    if ((method.startsWith('clipboard_') || method.startsWith('passage_')) && new TextEncoder().encode(wire).byteLength > 1024 * 1024) { reject(new Error(t('The score clipboard fragment exceeds the 1 MiB request limit.'))); return; }
     pending.set(id, { method, resolve, reject });
     try { socket.send(wire); }
     catch (reason) { pending.delete(id); reject(reason); }
@@ -642,7 +661,7 @@ socket.addEventListener('message', event => {
     const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result && waiter && !reply.result.workspace?.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
+    if (reply.result?.workspace && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);

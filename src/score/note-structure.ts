@@ -1,7 +1,11 @@
+import { beamLevel } from './rhythm-beams.js';
+import { hasBeamFlag, setBeamFlag } from './beam-flags.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Element } from '@xmldom/xmldom';
 import { soundingPitchFraction, type IndexedScoreNote } from './index.js';
+import { requireUniqueDrum, writePercussionInput } from './percussion.js';
+import type { ScorePercussionInput } from './types.js';
 import { writeNotationPitch } from './pitch-notation.js';
 import { appendElement, child, childElements } from './xml.js';
 import { ScoreError, type ScoreNote, type WrittenPitch } from './types.js';
@@ -36,7 +40,7 @@ function durationText(value: Fraction): string {
   return value.toString(places);
 }
 
-import { cloneStructure } from './score-xml-structure.js';
+import { appendOrderedNoteChild, cloneStructure } from './score-xml-structure.js';
 export { cloneStructure } from './score-xml-structure.js';
 
 /** Strings used on the same staff during the target interval or within its grace chord. */
@@ -54,25 +58,42 @@ export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<Ind
   return strings;
 }
 
-export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): string {
-  const midi = soundingPitchFraction(pitch, source.transpose);
-  if (source.view.kind !== 'pitched') throw new ScoreError('invalid-edit', 'Choose a pitched note before adding a chord pitch.');
+export function requireAvailableDrum(source: IndexedScoreNote, instrumentId:string, notes: Iterable<IndexedScoreNote>, replacing = false) {
+  const occupied = new Set<string>();
+  for (const note of notes) if ((!replacing || note !== source) && note.chordLeaderId === source.chordLeaderId) {
+    const id = note.view.percussion?.instrumentId;
+    if (id) occupied.add(id);
+  }
+  requireUniqueDrum(occupied,instrumentId);
+}
+
+export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch | ScorePercussionInput, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): string {
+  const percussion = 'kind' in pitch ? pitch : undefined;
+  const midi = 'step' in pitch ? soundingPitchFraction(pitch, source.transpose) : undefined;
+  if (source.view.kind !== (percussion ? 'unpitched' : 'pitched'))
+    throw new ScoreError('invalid-edit', percussion ? 'Choose an unpitched note before adding a drum piece.' : 'Choose a pitched note before adding a chord pitch.');
   const group = new Set(chordGroup(source.element));
-  for (const other of notes) {
-    if (other.view.partId === source.view.partId && other.view.measureIndex === source.view.measureIndex &&
-        other.view.voice === source.view.voice && other.view.at === source.view.at && other.view.grace === source.view.grace &&
-        (!source.view.grace || group.has(other.element)) &&
-        other.view.pitch && soundingPitchFraction(other.view.pitch, other.transpose).equals(midi)) throw new ScoreError('invalid-edit', 'This voice already contains that sounding pitch at this onset.');
+  if (percussion) requireAvailableDrum(source,percussion.instrumentId,notes);
+  else for (const other of notes) {
+    if (other.view.partId !== source.view.partId || other.view.measureIndex !== source.view.measureIndex ||
+        other.view.voice !== source.view.voice || other.view.at !== source.view.at || other.view.grace !== source.view.grace) continue;
+    if ((source.view.grace || other.view.staff !== source.view.staff) && !group.has(other.element)) continue;
+    if (midi && other.view.pitch && soundingPitchFraction(other.view.pitch, other.transpose).equals(midi))
+      throw new ScoreError('invalid-edit','This voice already contains that sounding pitch at this onset.');
   }
   const document = source.element.ownerDocument!;
   const added = document.createElementNS(source.element.namespaceURI, source.element.tagName);
   added.setAttribute('id', `ls-note-${randomUUID()}`);
+  const passes = source.element.getAttribute('time-only');
+  if (passes !== null) added.setAttribute('time-only',passes);
   for (const name of ['grace', 'cue']) for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   appendElement(added, 'chord');
-  writeNotationPitch(appendElement(added, 'pitch'), pitch);
   for (const name of ['duration', 'tie', 'instrument', 'voice', 'type', 'dot', 'time-modification', 'staff']) {
+    if (percussion && name === 'instrument') continue;
     for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   }
+  if ('step' in pitch) writeNotationPitch(appendOrderedNoteChild(added, 'pitch'), pitch);
+  else writePercussionInput(added, pitch);
   for (const container of childElements(source.element, 'notations')) {
     const marks = childElements(container, 'tied');
     if (!marks.length) continue;
@@ -89,9 +110,11 @@ export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, note
 }
 
 function replaceWithRest(note: Element): void {
+  setBeamFlag(note,false);
   const pitch = child(note, 'pitch') ?? child(note, 'unpitched')!;
   const rest = appendElement(note, 'rest');
   note.insertBefore(rest, pitch); note.removeChild(pitch);
+  if (pitch.localName === 'unpitched') for (const instrument of childElements(note,'instrument')) note.removeChild(instrument);
   for (const name of ['tie', 'accidental', 'stem', 'notehead', 'notehead-text', 'lyric', 'play', 'listen']) {
     for (const entry of childElements(note, name)) note.removeChild(entry);
   }
@@ -105,9 +128,10 @@ function replaceWithRest(note: Element): void {
 
 /** Beam and tuplet boundaries belong to the rhythmic event carried by its leading note. */
 export function transferRhythmMarks(source: Element, successor: Element, sourceDisposition: 'retained' | 'deleted'): void {
+  if (hasBeamFlag(source)) { setBeamFlag(successor,true); setBeamFlag(source,false); }
   for (const beam of childElements(source, 'beam')) {
     for (const existing of childElements(successor, 'beam')) {
-      if ((existing.getAttribute('number') ?? '1') === (beam.getAttribute('number') ?? '1')) successor.removeChild(existing);
+      if (beamLevel(existing) === beamLevel(beam)) successor.removeChild(existing);
     }
     const before = childElements(successor).find(entry => entry.namespaceURI === successor.namespaceURI && ['notations', 'lyric', 'play', 'listen'].includes(entry.localName!));
     successor.insertBefore(beam, before ?? null);

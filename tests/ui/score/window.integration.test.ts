@@ -8,18 +8,24 @@ import { JSDOM, VirtualConsole } from 'jsdom';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
-import { readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { readScoreDraft as readOwnerDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
+import { child, childElements, childText, parseMusicXml } from '../../../src/score/xml.js';
+import { documentInfoScore } from '../../score/support/document-info.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-async function renderedScoreWindow(t: test.TestContext, languages?: string[]) {
-  const h = await scoreWindowFixture(t), errors: Error[] = [];
+async function renderedScoreWindow(t: test.TestContext, languages?: string[],
+  options: { reopen?: Awaited<ReturnType<typeof scoreWindowFixture>>; platform?: 'MacIntel' | 'Win32' } = {}) {
+  const fixture = options.reopen ?? await scoreWindowFixture(t);
+  const h = options.reopen ? { ...fixture, ...await fixture.reopen() } : fixture;
+  const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const sockets: WebSocket[] = [];
   const dom = new JSDOM(h.html, { url: h.bridge.url, runScripts: 'dangerously', virtualConsole: console,
     beforeParse(window) {
+      Object.defineProperty(window.navigator, 'platform', { value: options.platform ?? 'Win32' });
       if (languages) Object.defineProperty(window.navigator, 'languages', {value:languages});
       Object.assign(window, { TextEncoder, TextDecoder });
       window.WebSocket = class extends WebSocket {
@@ -39,6 +45,10 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[]) {
       }) as typeof window.fetch;
     },
   });
+  Object.assign(dom.window.HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) { this.open = true; },
+    close(this: HTMLDialogElement) { this.open = false; this.dispatchEvent(new dom.window.Event('close')); },
+  });
   installNotationDom(dom.window);
   t.after(() => { dom.window.dispatchEvent(new dom.window.Event('pagehide')); dom.window.close(); for (const socket of sockets) socket.terminate(); assert.deepEqual(errors, []); });
   const doc = dom.window.document;
@@ -47,6 +57,248 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[]) {
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
   return { h, dom, doc, button, field };
 }
+
+function openScoreShortcuts(view: Awaited<ReturnType<typeof renderedScoreWindow>>, name = 'Keyboard shortcuts', helpName = 'Help') {
+  const { doc, button, dom } = view;
+  const help = doc.querySelector<HTMLElement>(`[role=menu][aria-label="${helpName}"]`)!;
+  (help.previousElementSibling as HTMLButtonElement).click();
+  button('Keyboard shortcuts').click();
+  const dialog = doc.querySelector<HTMLDialogElement>(`dialog[aria-label="${name}"]`)!;
+  assert.equal(dialog.open, true);
+  const action = (label: string) => dialog.querySelector<HTMLButtonElement>(`button[data-label="${label}"], button[data-icon-label="${label}"]`)!;
+  const edit = (command: string) => dialog.querySelector<HTMLButtonElement>(`[data-shortcut-edit="${command}"]`)!;
+  const restore = (command: string) => dialog.querySelector<HTMLButtonElement>(`[data-shortcut-restore="${command}"]`)!;
+  const key = (target: Element, name: string, options: KeyboardEventInit = {}) => target.dispatchEvent(
+    new dom.window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true, ...options }),
+  );
+  const capture = (command: string) => {
+    edit(command).click();
+    const field = dialog.querySelector<HTMLInputElement>('[name=score-shortcut-capture]')!;
+    assert.equal(doc.activeElement, field);
+    return field;
+  };
+  return { dialog, action, capture, edit, restore, key };
+}
+
+test('shortcut changes dispatch real score commands and synchronize command hints after reopening', async t => {
+  const first = await renderedScoreWindow(t);
+  const { h, doc, dom } = first;
+  await h.state.importFile('Keyboard.musicxml', Buffer.from(annotatedScore));
+  const note = () => doc.querySelector<SVGElement>('[data-note-id="melody"]')!;
+  await waitForScore(() => Boolean(note()));
+  note().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+
+  const settings = openScoreShortcuts(first);
+  const capture = settings.capture('transposeUp'), edit = settings.edit('transposeUp');
+  assert.equal(settings.key(capture, 'w', { ctrlKey: true }), true);
+  assert.equal(h.state.snapshot().shortcutPreferences.revision, 0);
+  capture.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+  assert.equal(settings.key(capture, 'H', { shiftKey: true }), true);
+  capture.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true }));
+  assert.equal(settings.key(capture, 'H', { shiftKey: true }), false);
+  await waitForScore(() => edit.textContent === 'Shift+H');
+  const menu = doc.querySelector('[data-score-command=transposeUp]')!;
+  assert.equal(menu.getAttribute('aria-keyshortcuts'), 'Shift+H');
+  settings.action('Close').click();
+
+  const start = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')!.midiPitch!;
+  const octave = doc.querySelector<HTMLInputElement>('[name=octave]')!;
+  octave.focus();
+  assert.equal(settings.key(octave, 'H', { shiftKey: true }), true);
+  note().focus();
+  assert.equal(settings.key(note(), 'ArrowUp'), true);
+  assert.equal(settings.key(note(), 'H', { shiftKey: true, isComposing: true }), true);
+  assert.equal(settings.key(note(), 'H', { shiftKey: true }), false);
+  await waitForScore(() => inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')?.midiPitch === start + 1);
+
+  note().focus();
+  assert.equal(settings.key(note(), 'P', { ctrlKey: true, shiftKey: true }), false);
+  const query = doc.querySelector<HTMLInputElement>('.score-command-search input')!;
+  query.value = 'Shift+H'; query.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  assert.equal(doc.querySelector('.score-command-search [role=option]')?.textContent?.includes('Transpose up a semitone'), true);
+  assert.equal(settings.key(query, 'Escape'), false);
+
+  const reopened = await renderedScoreWindow(t, undefined, { reopen: h, platform: 'MacIntel' });
+  assert.notEqual(reopened.h.configuration.instanceId, h.configuration.instanceId);
+  const openedSettings = openScoreShortcuts(reopened);
+  assert.equal(openedSettings.edit('transposeUp').textContent, 'Shift+H');
+  assert.equal(openedSettings.edit('redo').textContent, 'Command+Shift+Z');
+  assert.equal(reopened.doc.querySelector('[data-score-command=redo] kbd')?.textContent, '⇧⌘Z');
+  openedSettings.action('Close').click();
+  const reopenedNote = () => reopened.doc.querySelector<SVGElement>('[data-note-id="melody"]')!;
+  await waitForScore(() => Boolean(reopenedNote()));
+  reopenedNote().dispatchEvent(new reopened.dom.window.MouseEvent('click', { bubbles: true }));
+  reopenedNote().focus();
+  assert.equal(openedSettings.key(reopenedNote(), 'P', { metaKey: true, shiftKey: true }), false);
+  openedSettings.key(reopened.doc.querySelector('.score-command-search input')!, 'Escape');
+  assert.equal(openedSettings.key(reopenedNote(), 'H', { shiftKey: true }), false);
+  await waitForScore(() => inspectScoreDocument(reopened.h.state.snapshot().workspace.document).notes.find(note => note.id === 'melody')?.midiPitch === start + 2);
+});
+
+test('shortcut conflicts name the affected command, require a decision and preserve saved keys on invalid imports', async t => {
+  const view = await renderedScoreWindow(t);
+  const { h, doc } = view;
+  h.state.updateLanguage('zh-CN');
+  await waitForScore(() => doc.documentElement.lang === 'zh-CN');
+  const s = openScoreShortcuts(view, '快捷键', '帮助');
+  assert.match(s.edit('redo').getAttribute('aria-label')!, /重做/);
+  assert.equal(s.edit('redo').textContent, 'Ctrl+Shift+Z');
+  assert.equal(s.action('Close').getAttribute('aria-label'), '关闭');
+  const restoreNoteInput = s.restore('noteInput');
+  assert.equal(restoreNoteInput.hidden, true);
+  assert.equal(restoreNoteInput.disabled, true);
+  s.key(s.capture('redo'), 'N');
+  assert.match(s.dialog.querySelector('[role=alert]')!.textContent!, /音符输入/);
+  assert.equal(s.action('Replace shortcut').hidden, false);
+  s.action('Cancel').click();
+  assert.equal(s.edit('noteInput').textContent, 'N');
+  assert.equal(h.state.snapshot().shortcutPreferences.revision, 0);
+  s.key(s.capture('redo'), 'N');
+  s.action('Replace shortcut').click();
+  await waitForScore(() => s.edit('redo').textContent === 'N');
+  assert.equal(s.edit('noteInput').textContent, '未分配');
+  assert.equal(doc.querySelector('[data-score-command=noteInput]')?.hasAttribute('aria-keyshortcuts'), false);
+
+  const json = s.dialog.querySelector<HTMLTextAreaElement>('[name=score-shortcut-json]')!;
+  s.action('Export JSON').click();
+  assert.equal(json.readOnly, true);
+  const exported = json.value;
+  assert.deepEqual(JSON.parse(exported), { version: 1, overrides: { redo: [{ key: 'N' }], noteInput: [] } });
+  s.action('Done').click();
+
+  assert.equal(restoreNoteInput.hidden, false);
+  assert.equal(restoreNoteInput.getAttribute('aria-label'), '恢复「音符输入」的默认快捷键');
+  assert.equal(restoreNoteInput.title, '恢复默认');
+  restoreNoteInput.focus();
+  assert.equal(doc.activeElement, restoreNoteInput);
+  restoreNoteInput.click();
+  assert.match(s.dialog.querySelector('[role=alert]')!.textContent!, /重做/);
+  s.action('Replace shortcut').click();
+  await waitForScore(() => s.edit('noteInput').textContent === 'N');
+  assert.equal(restoreNoteInput.hidden, true);
+  assert.equal(s.edit('redo').textContent, '未分配');
+  s.action('Restore all defaults').click();
+  await waitForScore(() => s.edit('redo').textContent === 'Ctrl+Shift+Z');
+
+  s.action('Import JSON').click();
+  json.value = exported;
+  s.action('Apply shortcuts').click();
+  await waitForScore(() => s.edit('redo').textContent === 'N');
+  assert.equal(h.state.snapshot().shortcutPreferences.revision, 4);
+
+  s.action('Import JSON').click();
+  const saved = h.state.snapshot().shortcutPreferences;
+  for (const invalid of [
+    { version: 2, overrides: {} },
+    { version: 1, overrides: { redo: [{ key: 'F12' }] } },
+    { version: 1, overrides: { unknown: [{ key: 'N' }] } },
+    { version: 1, overrides: { redo: [{ key: 'N' }] } },
+    { version: 1, overrides: { undo: [], noteInput: [{ key: 'Primary+Z' }] } },
+    { version: 1, overrides: { redo: [], noteInput: [{ key: 'Shift+Z', primary: true }] } },
+    { version: 1, overrides: { octaveUp: [], noteInput: [{ key: 'Shift+ArrowUp' }] } },
+  ]) {
+    json.value = JSON.stringify(invalid);
+    s.action('Apply shortcuts').click();
+    assert.equal(s.dialog.querySelector('[role=status]')!.textContent, '请选择有效的快捷键配置。');
+    assert.equal(s.edit('redo').textContent, 'N');
+    assert.deepEqual(h.state.snapshot().shortcutPreferences, saved);
+  }
+  s.action('Done').click();
+});
+
+test('remapped note entry retains pitch typing, caret navigation and native text keys', async t => {
+  const view = await renderedScoreWindow(t);
+  const { h, doc, dom } = view;
+  const s = openScoreShortcuts(view);
+  const config = { version: 1, overrides: { enterNote: [{ key: 'J' }], endInput: [{ key: 'H' }] } };
+  const reserved = 'This shortcut is reserved for note input navigation.';
+  for (const command of ['enterNote', 'endInput']) {
+    s.key(s.capture(command), 'ArrowUp');
+    assert.equal(s.dialog.querySelector('[role=status]')!.textContent, reserved);
+    assert.equal(s.action('Replace shortcut').hidden, true);
+    assert.equal(h.state.snapshot().shortcutPreferences.revision, 0);
+    s.action('Cancel').click();
+  }
+  s.action('Import JSON').click();
+  const json = s.dialog.querySelector<HTMLTextAreaElement>('[name=score-shortcut-json]')!;
+  json.value = JSON.stringify({ version: 1, overrides: { enterNote: [{ key: 'ArrowUp', shift: true }], octaveUp: [] } });
+  s.action('Apply shortcuts').click();
+  assert.equal(s.dialog.querySelector('[role=status]')!.textContent, reserved);
+  assert.equal(h.state.snapshot().shortcutPreferences.revision, 0);
+  json.value = JSON.stringify(config);
+  s.action('Apply shortcuts').click();
+  await waitForScore(() => s.edit('enterNote').textContent === 'J');
+  s.action('Close').click();
+
+  const canvas = doc.querySelector<HTMLElement>('.score-canvas-scroll')!;
+  const toggle = doc.querySelector('[data-score-command=noteInput]')!;
+  canvas.focus();
+  assert.equal(s.key(canvas, 'N'), false);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  const revision = h.state.snapshot().workspace.document.revision;
+  assert.equal(s.key(canvas, 'Enter'), true);
+  assert.equal(s.key(canvas, 'Escape'), true);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+  assert.equal(s.key(canvas, 'ArrowRight'), false);
+  const octave = doc.querySelector<HTMLInputElement>('[name=octave]')!;
+  octave.focus();
+  assert.equal(s.key(octave, 'J'), true);
+  canvas.focus();
+  assert.equal(s.key(canvas, 'J'), false);
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === revision + 1, 'Remapped Insert note did not save an edit');
+  canvas.focus();
+  assert.equal(s.key(canvas, 'G'), false);
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === revision + 2);
+  const notes = inspectScoreDocument(h.state.snapshot().workspace.document).notes;
+  assert.ok(notes.some(note => note.pitch?.step === 'G'));
+  canvas.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+  assert.equal(s.key(canvas, 'H'), true);
+  canvas.dispatchEvent(new dom.window.CompositionEvent('compositionend', { bubbles: true }));
+  assert.equal(s.key(canvas, 'H'), false);
+  assert.equal(toggle.getAttribute('aria-pressed'), 'false');
+});
+
+test('focus selection help and execution follow the effective Enter binding', async t => {
+  const view = await renderedScoreWindow(t), { h, doc, dom } = view;
+  await h.state.importFile('Selection.musicxml', Buffer.from(annotatedScore));
+  const note = (id: string) => doc.querySelector<SVGElement>(`[data-note-id="${id}"]`)!;
+  await waitForScore(() => Boolean(note('bass') && note('next')));
+  const s = openScoreShortcuts(view);
+  const selectionHelp = () => s.dialog.querySelector('[data-label="Select the focused item"]')?.nextElementSibling?.textContent;
+  assert.equal(selectionHelp(), 'Enter / Space');
+  s.key(s.capture('delete'), 'Enter');
+  s.action('Replace shortcut').click();
+  await waitForScore(() => s.edit('delete').textContent === 'Enter');
+  assert.equal(selectionHelp(), 'Space');
+  h.state.updateLanguage('zh-CN');
+  await waitForScore(() => doc.documentElement.lang === 'zh-CN');
+  assert.equal(selectionHelp(), '空格键');
+  s.action('Close').click();
+
+  const click = (id: string) => note(id).dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+  click('bass');
+  note('next').focus();
+  const revision = h.state.snapshot().workspace.document.revision;
+  assert.equal(s.key(note('next'), ' '), false);
+  await waitForScore(() => note('next').getAttribute('aria-pressed') === 'true');
+  assert.equal(note('bass').getAttribute('aria-pressed'), 'false');
+  assert.equal(h.state.snapshot().workspace.document.revision, revision);
+
+  click('bass');
+  await waitForScore(() => note('bass').getAttribute('aria-pressed') === 'true');
+  note('next').focus();
+  assert.equal(s.key(note('next'), 'Enter'), false);
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === revision + 1 && !note('bass'));
+  assert.ok(note('next'));
+  const restored = openScoreShortcuts(view, '快捷键', '帮助');
+  restored.action('Restore all defaults').click();
+  await waitForScore(() => selectionHelp() === 'Enter／空格键');
+  restored.action('Close').click();
+  note('next').focus();
+  assert.equal(restored.key(note('next'), 'Enter'), false);
+  await waitForScore(() => note('next').getAttribute('aria-pressed') === 'true');
+  assert.equal(h.state.snapshot().workspace.document.revision, revision + 1);
+});
 
 test('system-language instrumentation keeps row focus and saves the ordered parts for reopening and further additions', async t => {
   const {h, doc, dom, button, field} = await renderedScoreWindow(t, ['zh-CN', 'en']);
@@ -301,4 +553,101 @@ test('the File menu adds a source and editing an overlapping local note advances
   const result = await h.state.operate('source_view', { draftId, expectedRevision: 9, sourceId: source });
   assert.deepEqual(inspectScoreDocument(result.workspace.document).notes.filter(note => note.measureIndex === 1 && note.kind === 'pitched').map(note => [note.at, note.pitch!.step]), [['4','C'],['5','D']]);
 
+});
+
+
+test('Score information applies one editable draft revision, cancels locally and reopens the saved project and originals', async t => {
+  const { h, doc, dom, button, field } = await renderedScoreWindow(t, ['zh-CN', 'en']);
+  const original = Buffer.from(documentInfoScore);
+  const first = await h.state.importFile('Original.musicxml', original);
+  const draftId = first.draft.id;
+  const scoreMenu = () => [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Score') || button.textContent?.startsWith('乐谱'))!;
+  const openInfo = async () => {
+    await waitForScore(() => !button('Score information…').disabled);
+    scoreMenu().click(); button('Score information…').click();
+  };
+  const history = async (command:'Undo'|'Redo') => {
+    await waitForScore(() => !button(command).disabled);
+    button(command).click();
+  };
+  const form = () => field<HTMLTextAreaElement>('document-info-title').form!;
+  const formsButton = (label: string) => form().querySelector<HTMLButtonElement>(`button[data-label="${label}"]`)!;
+  const change = (key: string, value: string) => {
+    const input = field<HTMLTextAreaElement>('document-info-' + key);
+    input.value = value; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  };
+  await waitForScore(() => doc.title.startsWith('Original Title') && !button('File').disabled);
+  await openInfo();
+  assert.equal(field<HTMLTextAreaElement>('document-info-title').value, 'Original\nTitle');
+  assert.equal(field<HTMLTextAreaElement>('document-info-composers').value, 'Ada Bell\nDorothy Reed');
+  assert.equal(doc.activeElement, field('document-info-title'));
+  change('title', 'Discarded'); formsButton('Cancel').click();
+  assert.equal(h.state.snapshot().draft.revision, 0);
+  assert.equal((await readOwnerDraft(h.directory, h.session.id, draftId)).document.version, 1);
+  await openInfo(); change('title', 'Leaf\nUpdated'); change('lyricists', 'New Lyricist'); formsButton('Apply').click();
+  await waitForScore(() => h.state.snapshot().draft.revision === 1 && doc.title.startsWith('Leaf Updated'));
+  await history('Undo');
+  await waitForScore(() => h.state.snapshot().draft.revision === 2 && doc.title.startsWith('Original Title'));
+  await history('Redo');
+  await waitForScore(() => h.state.snapshot().draft.revision === 3 && doc.title.startsWith('Leaf Updated'));
+
+  const second = Buffer.from(documentInfoScore.replaceAll('Original', 'Second'));
+  const combined = await h.state.importFile('Second.musicxml', second, { draftId, expectedRevision: 3 });
+  await waitForScore(() => field<HTMLSelectElement>('score-source')?.options.length === 3);
+  await openInfo();
+  change('title', '工程\n乐谱'); change('subtitle', '目录'); change('copyright', 'Copyright 2030'); formsButton('Apply').click();
+  await waitForScore(() => h.state.snapshot().draft.revision === combined.draft.revision + 1 && doc.title.startsWith('工程 乐谱'));
+  let saved = await readOwnerDraft(h.directory, h.session.id, draftId);
+  assert.equal(saved.document.version, 3);
+  assert.equal(saved.document.title, '工程\n乐谱');
+  assert.deepEqual(saved.document.sources.map(source => inspectScoreDocument(source.document).title), ['Leaf\nUpdated', 'Second\nTitle']);
+  const projectRevision = saved.document.revision;
+  await history('Undo');
+  await waitForScore(() => h.state.snapshot().draft.revision === projectRevision + 1 && doc.title.startsWith('Leaf Updated'));
+  await history('Redo');
+  await waitForScore(() => h.state.snapshot().draft.revision === projectRevision + 2 && doc.title.startsWith('工程 乐谱'));
+
+  const sourcePicker = field<HTMLSelectElement>('score-source');
+  const selectSource = async (id: string) => {
+    await waitForScore(() => !sourcePicker.disabled);
+    sourcePicker.value = id;
+    sourcePicker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+  };
+  await selectSource(saved.document.sources[1]!.id);
+  await waitForScore(() => Boolean(doc.querySelector('[data-note-id="melody"]')) && !button('Score information…').disabled);
+  await openInfo();
+  assert.equal(field<HTMLTextAreaElement>('document-info-title').value, 'Second\nTitle');
+  change('title', 'Second source only'); change('composers', 'S. Source'); formsButton('Apply').click();
+  await waitForScore(() => h.state.snapshot().draft.revision === projectRevision + 3 && !button('Score information…').disabled);
+  saved = await readOwnerDraft(h.directory, h.session.id, draftId);
+  assert.equal(saved.document.version, 3);
+  assert.equal(saved.document.title, '工程\n乐谱');
+  assert.deepEqual(saved.document.sources.map(source => inspectScoreDocument(source.document).title), ['Leaf\nUpdated', 'Second source only']);
+  await selectSource('');
+  await waitForScore(() => !doc.querySelector('[data-note-id="melody"]') && !button('Score information…').disabled);
+  const originals = h.state.snapshot().draft.originals!;
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, draftId, originals[0]!.id))!.bytes, original);
+  assert.deepEqual((await readScoreOriginal(h.directory, h.session.id, draftId, originals[1]!.id))!.bytes, second);
+
+  h.state.updateLanguage('system');
+  await waitForScore(() => doc.documentElement.lang === 'zh-CN');
+  for (const format of ['musicxml', 'mxl'] as const) {
+    const bytes = await h.state.exportFile({ draftId, expectedRevision: saved.document.revision }, format);
+    const root = parseMusicXml(importScoreFile(bytes, 'Export.' + format).xml, true).documentElement!;
+    assert.equal(childText(child(root, 'work')!, 'work-title'), '工程\n乐谱');
+    assert.equal(childText(child(root, 'identification')!, 'rights'), 'Copyright 2030');
+    assert.ok(childElements(root, 'credit').some(credit => childText(credit, 'credit-words') === '目录'));
+  }
+  button('File').click(); button('New score').click(); field<HTMLInputElement>('title').value = 'Another score';
+  doc.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+  await waitForScore(() => h.state.snapshot().draft.id !== draftId && !button('File').disabled);
+  button('File').click(); button('Open saved score…').click();
+  const savedPicker = field<HTMLSelectElement>('score-draft'); savedPicker.value = draftId;
+  savedPicker.dispatchEvent(new dom.window.Event('change'));
+  await waitForScore(() => h.state.snapshot().draft.id === draftId && doc.title.startsWith('工程 乐谱'));
+  await openInfo();
+  assert.equal(field<HTMLTextAreaElement>('document-info-subtitle').value, '目录');
+  assert.equal(field<HTMLTextAreaElement>('document-info-copyright').value, 'Copyright 2030');
+  assert.equal(formsButton('Apply').textContent, '应用');
+  assert.equal(field<HTMLTextAreaElement>('document-info-composers').labels?.[0]?.textContent, '作曲（每行一人）');
 });

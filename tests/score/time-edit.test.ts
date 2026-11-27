@@ -657,11 +657,12 @@ for (const insertion of [undefined, { scope: 'voice' as const }])
             1
           );
           const second = await createScoreEditor(dst),
-            lanesAgain = inspectScoreClipboard(dst, again.text, target).lanes.map((l) => ({
+            nextTarget = { ...target, staff: written[0]!.view.staff },
+            lanesAgain = inspectScoreClipboard(dst, again.text, nextTarget).lanes.map((l) => ({
               lane: l.id,
               to: { partId: 'P1', voice: '1', staff: l.staff },
             }));
-          const roundtrip = await second.pasteClipboard(again.text, target, lanesAgain, 0);
+          const roundtrip = await second.pasteClipboard(again.text, nextTarget, lanesAgain, 0);
           assert.deepEqual(
             [...markedTuplets(indexMusicXml(parseMusicXml(roundtrip.document.xml)).notes.values()).values()][0]
               ?.view.noteIds.length,

@@ -1,3 +1,4 @@
+import { hasBeamFlag, isBeamFlag, setBeamFlag } from './beam-flags.js';
 import type { Element, Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
 import { appendElement, child, childElements, localReferenceId } from './xml.js';
@@ -37,11 +38,16 @@ export function cloneStructure(source: Element): Element {
 export function continuation(source: Element, newId: () => string, printSource = source): Element {
   const note = source.ownerDocument!.createElementNS(source.namespaceURI,source.tagName);
   note.setAttribute('id', newId());
+  const passes = printSource.getAttribute('time-only');
+  if (passes !== null) note.setAttribute('time-only',passes);
+  if (hasBeamFlag(printSource)) setBeamFlag(note,true);
   for (const name of notePrintAttributes) {
     const value = printSource.getAttribute(name);
     if (value !== null) note.setAttribute(name, value);
   }
   for (const name of ['cue', 'pitch', 'unpitched', 'rest', 'instrument', 'voice', 'time-modification', 'staff']) for (const value of childElements(source, name)) note.appendChild(cloneStructure(value));
+  const drumHead = child(source, 'unpitched') && child(printSource, 'notehead');
+  if (drumHead) note.replaceChild(cloneStructure(drumHead), appendOrderedNoteChild(note,'notehead'));
   for (const container of childElements(source, 'notations')) for (const technical of childElements(container, 'technical')) {
     const positions = childElements(technical).filter(node => ['string', 'fret'].includes(node.localName!));
     if (positions.length) { const target = appendElement(child(note, 'notations') ?? appendElement(note, 'notations'), 'technical'); for (const node of positions) target.appendChild(cloneStructure(node)); }
@@ -141,7 +147,10 @@ export function placeTupletBoundary(mark: Element, destination: Element) {
 
 export function migrateEnd(source: Element, destination: Element, placeTuplet = placeTupletBoundary): void {
   if (source === destination) return;
-  if (source.hasAttribute('release')) { destination.setAttribute('release', source.getAttribute('release')!); source.removeAttribute('release'); }
+  for (const key of ['release','end-dynamics']) if (source.hasAttribute(key)) {
+    destination.setAttribute(key, source.getAttribute(key)!);
+    source.removeAttribute(key);
+  }
   for (const container of childElements(source, 'notations')) for (const group of childElements(container)) {
     if (group.namespaceURI !== source.namespaceURI) continue;
     const nested = group.localName === 'technical' || group.localName === 'ornaments';
@@ -160,6 +169,7 @@ export function checkDiscardedContent(note: Element): void {
   const pending: Node[] = [note];
   while (pending.length) {
     const node = pending.pop()!;
+    if (isBeamFlag(node) && node.parentNode?.nodeName === 'note') continue;
     if (node.nodeType === 8 || node.nodeType === 7) throw new ScoreError('unsupported-musicxml', 'An ending segment carries a comment or processing instruction that needs an explicit destination.');
     if (node.nodeType === 1) {
       const element = node as Element;

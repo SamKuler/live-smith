@@ -15,6 +15,7 @@ import { createSessionToolRuntime } from '../../../src/app/tools/tool-runtime.js
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
@@ -550,6 +551,27 @@ test('model annotation revisions retain original file bytes and every source bac
   assert.deepEqual(scorePerformanceView(read.document).groups,scorePerformanceView(document).groups);assert.deepEqual(read.artifact.original,source.original);assert.deepEqual((await readScoreArtifactOriginal(h.input.storageDirectory,h.input.sessionId,id))!.bytes,Buffer.from(bytes));
 });
 
+
+test('model reads the declared drum identity, authors its display position and preserves the imported original', async t => {
+  const h = await setup(t);
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Metal</part-name><score-instrument id="metal"><instrument-name>Sheet</instrument-name></score-instrument><midi-instrument id="metal"><midi-unpitched>117</midi-unpitched></midi-instrument></score-part></part-list><part id="P"><measure><note id="n" dynamics="91"><unpitched><display-step>B</display-step><display-octave>4</display-octave></unpitched><duration>1</duration><instrument id="metal"/><notehead color="#336699">x</notehead><notations><articulations><accent/></articulations></notations></note></measure></part></score-partwise>';
+  const bytes = Buffer.from(xml), document = importScoreFile(bytes,'Metal.musicxml');
+  const {storageDirectory,sessionId} = h.input;
+  const source = await saveScoreArtifact(storageDirectory,sessionId,{document,label:'Metal',source:{kind:'editor'},original:{name:'Metal.musicxml',mediaType:'application/xml',bytes}});
+  const part = JSON.parse((await h.inspect(source.id,'parts')).content).parts[0];
+  assert.deepEqual(part.percussion,[{id:'metal',name:'Sheet',key:116}]);
+  const input = {kind:'unpitched',instrumentId:part.percussion[0].id,displayStep:'F',displayOctave:5,notehead:'diamond'};
+  const changed = await h.save({revisionOf:source.id,expectedRevision:0,edits:[{type:'set-unpitched',noteId:'n',input}]});
+  assert.equal(changed.failed,undefined,changed.content);
+  const id = changed.artifacts![0]!.id;
+  assert.deepEqual(JSON.parse((await h.inspect(id,'notes')).content).notes[0].percussion,input);
+  const read = await readScoreArtifact(storageDirectory,sessionId,id);
+  const note = parseMusicXml(read.document.xml).getElementById('n')!;
+  assert.equal(note.getAttribute('dynamics'),'91');
+  assert.equal(note.getElementsByTagName('notehead')[0]!.getAttribute('color'),'#336699');
+  assert.equal(note.getElementsByTagName('accent').length,1);
+  assert.deepEqual((await readScoreArtifactOriginal(storageDirectory,sessionId,id))!.bytes,bytes);
+});
 
 test('model part inspection and edits share structure fields and revision admission', async t => {
   const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;

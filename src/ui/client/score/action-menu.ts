@@ -135,6 +135,6 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
   return {
     label, element, button, menu, open, close, setItems, setBusy, translate, dispose: close,
     get actions(): readonly ScoreActionMenuAction[] { return visible() ? items.filter(item => !item.button.hidden) : []; },
-    canActivate, activate,
+    hasAvailableActions: () => available().length > 0, canActivate, activate,
   };
 }
