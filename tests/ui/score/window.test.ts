@@ -296,9 +296,13 @@ test('empty score titles follow locale in window, picker and exported filename w
 test('file controls create, import raw bytes and switch drafts while stale snapshots cannot roll back the selection', async t => {
   const h = await harness(t);
   h.button('File').click(); h.button('New score').click();
-  h.field<HTMLInputElement>('title').value = 'A <b>safe</b> score'; h.field<HTMLSelectElement>('kind').value = 'bass';
+  h.field<HTMLInputElement>('title').value = 'A <b>safe</b> score';
+  const doc = h.dom.window.document;
+  doc.querySelector<HTMLButtonElement>('[aria-label="Remove Piano"]')!.click();
+  h.field<HTMLSelectElement>('new-score-instrument').value = 'bass-staff';
+  doc.querySelector<HTMLButtonElement>('[aria-label="Add instrument"]')!.click();
   h.dom.window.document.querySelector<HTMLFormElement>('.score-new-form')!.dispatchEvent(new h.dom.window.Event('submit', { bubbles: true, cancelable: true }));
-  const create = await h.next('create'); assert.equal(create.params.title, 'A <b>safe</b> score'); assert.equal(create.params.kind, 'bass');
+  const create = await h.next('create'); assert.equal(create.params.title, 'A <b>safe</b> score'); assert.deepEqual(create.params.parts, ['bass-staff']); assert.equal(create.params.locale, 'en');
   const replacement = createScoreDocument({ title: 'A <b>safe</b> score', parts: [{ id: 'P1', name: 'Bass', clef: 'bass' }], measures: 2, meter: { beats: 4, beatType: 4 } });
   const created = h.state({ draft: { id: 'second', sessionId: 'session', title: 'A <b>safe</b> score', revision: 0, updatedAt: '' }, workspace: { document: replacement, canUndo: false, canRedo: false } });
   h.reply(create, created); await wait(() => !h.button('File').disabled);
@@ -314,6 +318,53 @@ test('file controls create, import raw bytes and switch drafts while stale snaps
   await wait(() => h.dom.window.document.title === 'Imported.mid — Live Smith');
   assert.equal(h.uploadCall()!.options.body, file); assert.equal(new Headers(h.uploadCall()!.options.headers).get('X-Score-Filename'), encodeURIComponent('étude.mid'));
   assert.equal(new Headers(h.uploadCall()!.options.headers).get('Content-Type'), 'application/octet-stream');
+});
+
+for (const replaced of [true, false]) test(`a late edit receipt after a higher-sequence ${replaced ? 'replacement keeps the new document and draft fields' : 'save on the same score delivers the edit cursor'}`, async t => {
+  const h = await harness(t), alternate = await createScoreEditor(h.editor.snapshot());
+  await h.clickNote('melody'); h.button('Add part…').click();
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-score-action=create-part]')!.click();
+  const request = await h.next('edit');
+  const result = await h.editor.apply(request.params.edits as Parameters<typeof h.editor.apply>[0], 0);
+  const committed = h.state();
+  h.socket.receive({state: committed});
+  await alternate.apply([{type:'set-part-name',partId:'P1',name:'Replacement'}], 0);
+  const latest = h.state({workspace: replaced ? scoreWorkspaceState(alternate) : committed.workspace, saveState:'saved'});
+  h.socket.receive({state: latest});
+  h.reply(request, {...committed, edit:{selection:result.selection!, cursor:result.cursor!}});
+  const cursor = h.field<HTMLSelectElement>('cursor-part');
+  if (replaced) {
+    await wait(() => !h.button('Reload part fields').disabled);
+    h.button('Reload part fields').click();
+    await wait(() => !h.button('Undo').disabled);
+    assert.deepEqual([...cursor.options].map(option => option.textContent), ['Replacement']);
+    assert.ok(h.field('add-part-name')); assert.equal(h.field<HTMLSelectElement>('add-part-reference').selectedOptions[0]!.textContent, 'Replacement');
+  } else {
+    await wait(() => !h.field('add-part-name')); h.button('Note input').click();
+    assert.equal(cursor.value, result.cursor!.partId);
+  }
+});
+
+test('failed score creation preserves the form until reopening restores its initial instrumentation, meter and focus', async t => {
+  const h = await harness(t), doc = h.dom.window.document;
+  function open() { h.button('File').click(); h.button('New score').click(); }
+  open();
+  const title = h.field<HTMLInputElement>('title'), measures = h.field<HTMLInputElement>('measures');
+  const beats = h.field<HTMLInputElement>('beats'), unit = h.field<HTMLSelectElement>('beatType');
+  assert.equal(doc.activeElement, title);
+  title.value = 'Quartet'; measures.value = '3'; beats.value = '6'; unit.value = '8';
+  h.field<HTMLSelectElement>('new-score-instrument').value = 'viola';
+  doc.querySelector<HTMLButtonElement>('[aria-label="Add instrument"]')!.click();
+  const form = title.form!; form.requestSubmit();
+  const request = await h.next('create'); assert.deepEqual(request.params.parts, ['piano', 'viola']);
+  h.socket.receive({id:request.id,error:'Rejected'});
+  await wait(() => !h.button('File').disabled);
+  assert.deepEqual([title.value, measures.value, beats.value, unit.value], ['Quartet', '3', '6', '8']);
+  assert.ok(form.querySelector('[aria-label="Remove Viola"]'));
+  form.querySelector<HTMLButtonElement>('[data-text="Cancel"]')!.click();
+  open(); assert.equal(doc.activeElement, title);
+  assert.deepEqual([title.value, measures.value, beats.value, unit.value], ['', '8', '4', '4']);
+  assert.equal(form.querySelectorAll('li').length, 1); assert.ok(form.querySelector('[aria-label="Remove Piano"]'));
 });
 
 test('file publication actions submit only the saved draft revision and keep artifact versions separate from edits', async t => {

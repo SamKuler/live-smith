@@ -14,12 +14,13 @@ import { annotatedScore } from '../../score/support/musicxml.js';
 import { scoreWindowFixture, waitForScore } from '../../app/score/support/window-fixture.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-async function renderedScoreWindow(t: test.TestContext) {
+async function renderedScoreWindow(t: test.TestContext, languages?: string[]) {
   const h = await scoreWindowFixture(t), errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const sockets: WebSocket[] = [];
   const dom = new JSDOM(h.html, { url: h.bridge.url, runScripts: 'dangerously', virtualConsole: console,
     beforeParse(window) {
+      if (languages) Object.defineProperty(window.navigator, 'languages', {value:languages});
       Object.assign(window, { TextEncoder, TextDecoder });
       window.WebSocket = class extends WebSocket {
         constructor(url: string) { super(url, { origin: new URL(h.bridge.url).origin }); sockets.push(this); }
@@ -46,6 +47,57 @@ async function renderedScoreWindow(t: test.TestContext) {
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
   return { h, dom, doc, button, field };
 }
+
+test('system-language instrumentation keeps row focus and saves the ordered parts for reopening and further additions', async t => {
+  const {h, doc, dom, button, field} = await renderedScoreWindow(t, ['zh-CN', 'en']);
+  h.state.updateLanguage('system');
+  await waitForScore(() => doc.documentElement.lang === 'zh-CN');
+  const original = h.state.snapshot().draft.id;
+  const requests: { method: string; params: unknown }[] = [];
+  const socket = dom.window.WebSocket.prototype, send = socket.send;
+  socket.send = function (data) { if (typeof data === 'string') requests.push(JSON.parse(data)); send.call(this, data); };
+  button('File').click(); button('New score').click();
+  const title = field<HTMLInputElement>('title'), form = title.form!;
+  const picker = field<HTMLSelectElement>('new-score-instrument');
+  const byName = (name: string) => form.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  const rows = () => [...form.querySelectorAll('li')];
+  function add(preset: string) { picker.value = preset; byName('加入乐器').click(); }
+  assert.equal(doc.activeElement, title); assert.equal(rows()[0]?.textContent, '钢琴');
+  assert.deepEqual(['measures','beats','beatType'].map(name => field<HTMLInputElement>(name).value), ['8','4','4']);
+  byName('移除钢琴').click(); assert.equal(rows().length, 0); assert.equal(doc.activeElement, picker);
+  assert.equal(button('Create score').disabled, true);
+  add('clarinet-bb'); add('horn-f'); add('clarinet-bb'); add('viola');
+  const clarinet = rows()[2]!;
+  byName('上移3 · 降 B 单簧管').click();
+  assert.equal(rows()[1], clarinet); assert.ok(clarinet.contains(doc.activeElement));
+  byName('下移2 · 降 B 单簧管').click(); assert.equal(rows()[2], clarinet); assert.ok(clarinet.contains(doc.activeElement));
+  byName('移除2 · F 调圆号').click(); assert.ok(clarinet.contains(doc.activeElement));
+  add('horn-f');
+  assert.equal(button('Create score').disabled, false); title.value = '管弦乐';
+  button('Create score').click();
+  await waitForScore(() => h.state.snapshot().draft.title === '管弦乐' && !button('File').disabled);
+  const id = h.state.snapshot().draft.id;
+  assert.deepEqual(requests.find(request => request.method === 'create')!.params, {
+    title:'管弦乐', parts:['clarinet-bb','clarinet-bb','viola','horn-f'], locale:'zh-CN', measures:8, meter:{beats:4,beatType:4},
+  });
+  const names = ['降 B 单簧管', '降 B 单簧管', '中提琴', 'F 调圆号'];
+  assert.deepEqual(inspectScoreDocument((await readScoreDraft(h.directory,h.session.id,id)).document).parts.map(part => part.name), names);
+  async function open(draft: string) {
+    button('File').click(); button('Open saved score…').click();
+    const saved = field<HTMLSelectElement>('score-draft'); saved.value = draft; saved.dispatchEvent(new dom.window.Event('change'));
+    await waitForScore(() => h.state.snapshot().draft.id === draft && !button('File').disabled);
+  }
+  await open(original); await open(id);
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), names);
+  const menu = [...doc.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(item => item.textContent?.startsWith('乐谱'))!;
+  menu.click(); button('Add part…').click();
+  const next = field<HTMLSelectElement>('add-part-instrument'); next.value = 'clarinet-bb'; next.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(field<HTMLInputElement>('add-part-name').value, names[0]);
+  const reference = field<HTMLSelectElement>('add-part-reference'); reference.selectedIndex = 1; reference.dispatchEvent(new dom.window.Event('change'));
+  doc.querySelector<HTMLButtonElement>('[data-score-action="create-part"]')!.click();
+  await waitForScore(() => h.state.snapshot().workspace.document.revision === 1 && !doc.querySelector('[name=add-part-name]'));
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(part => part.name), [...names, names[0]]);
+});
 
 test('rendered score page imports a real file and saves selected pitch, undo and reopen through HTTP and WebSocket', async t => {
   const { h, dom, doc, button, field } = await renderedScoreWindow(t);

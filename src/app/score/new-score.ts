@@ -1,0 +1,55 @@
+import { Validator, type Schema } from '@cfworker/json-schema';
+import { DEFAULT_UI_LOCALE, UI_LANGUAGES, type UiLanguage } from '../../i18n/languages.js';
+import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
+import { createScoreDocument } from '../../score/document.js';
+import { SCORE_INSTRUMENT_PRESETS, SCORE_INSTRUMENT_PRESET_IDS } from '../../score/instrument-presets.js';
+import type { ScoreDocument } from '../../score/types.js';
+import { uiCatalogs } from '../../ui/i18n/messages.js';
+import type { NewScoreOptions } from '../../ui/score-state.js';
+
+const legacyParts = {
+  piano: { name: 'Piano', clef: 'grand' },
+  guitar: { name: 'Guitar', clef: 'tab' },
+  bass: { name: 'Bass', clef: 'bass' },
+} as const;
+
+const basics = {
+  title: { type: 'string', maxLength: 256 },
+  measures: { type: 'integer', minimum: 1, maximum: 1024 },
+  meter: { type: 'object', additionalProperties: false, required: ['beats', 'beatType'], properties: {
+    beats: { type: 'integer', minimum: 1, maximum: 32 },
+    beatType: { enum: [1, 2, 4, 8, 16, 32] },
+  } },
+} satisfies Record<string, Schema>;
+
+const newScoreValidator = new Validator({ oneOf: [
+  { type: 'object', additionalProperties: false, required: [...Object.keys(basics), 'kind'], properties: {
+    ...basics,
+    kind: { enum: Object.keys(legacyParts) },
+  } },
+  { type: 'object', additionalProperties: false, required: [...Object.keys(basics), 'parts'], properties: {
+    ...basics,
+    parts: { type: 'array', minItems: 1, items: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] } },
+    locale: { enum: UI_LANGUAGES.map(language => language.id) },
+  } },
+] });
+
+export function parseNewScoreOptions(value: unknown): NewScoreOptions {
+  if (!newScoreValidator.validate(value).valid) throw new UiMessageError(uiMessage('Choose a valid score operation.'));
+  return value as NewScoreOptions;
+}
+
+export function createWindowScoreDocument(input: NewScoreOptions, language: UiLanguage): ScoreDocument {
+  const { title, measures, meter } = input;
+  const locale = language === 'system' ? input.locale ?? DEFAULT_UI_LOCALE : language;
+  const messages = uiCatalogs[locale];
+  if (input.kind !== undefined) {
+    const { name, clef } = legacyParts[input.kind];
+    return createScoreDocument({ title, measures, meter, parts: [{ id: 'P1', clef, name: messages[name] ?? name }] });
+  }
+  const parts = input.parts.map((presetId, index) => {
+    const { name } = SCORE_INSTRUMENT_PRESETS.find(preset => preset.id === presetId)!;
+    return { id: `P${index + 1}`, presetId, name: messages[name] ?? name };
+  });
+  return createScoreDocument({ title, measures, meter, parts });
+}

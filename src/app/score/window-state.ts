@@ -17,12 +17,11 @@ import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { mutateMaterialLibrary } from '../session/material-library-events.js';
 import { Buffer } from 'node:buffer';
 import { extname, basename } from 'node:path';
-import { Validator } from '@cfworker/json-schema';
 import { uiMessage, UiMessageError, type UiMessage } from '../../i18n/ui-message.js';
 import type { UiLanguage } from '../../i18n/languages.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
 import { combineHostAbortSignals, createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from '../../runtime/host.js';
-import { createScoreDocument, inspectScoreDocument } from '../../score/document.js';
+import { inspectScoreDocument } from '../../score/document.js';
 import { inspectScoreClipboard } from '../../score/clipboard-inspect.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
@@ -34,7 +33,7 @@ import { exportScoreMidi } from '../../score/midi-export.js';
 import { compressMusicXml } from '../../score/mxl-export.js';
 import { originalScoreFile, type ScoreFile } from '../../score/export-contracts.js';
 import { scoreWorkspaceState } from '../../score/workspace-state.js';
-import { isScorePitchView, ScoreError, type ScoreDocument, type ScorePitchView } from '../../score/types.js';
+import { isScorePitchView, ScoreError, type ScorePitchView } from '../../score/types.js';
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
@@ -44,11 +43,8 @@ import { saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import type { NewScoreOptions, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import { createWindowScoreDocument, parseNewScoreOptions } from './new-score.js';
 
-const newScoreValidator = new Validator({ type: 'object', additionalProperties: false, required: ['title', 'kind', 'measures', 'meter'], properties: {
-  title: { type: 'string', maxLength: 256 }, kind: { enum: ['piano', 'guitar', 'bass'] }, measures: { type: 'integer', minimum: 1, maximum: 1024 },
-  meter: { type: 'object', additionalProperties: false, required: ['beats', 'beatType'], properties: { beats: { type: 'integer', minimum: 1, maximum: 32 }, beatType: { enum: [1, 2, 4, 8, 16, 32] } } },
-} });
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
 function record(value: unknown, keys: string[], optional: string[] = []): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
@@ -77,10 +73,6 @@ function clipboardTarget(value: unknown, laneValues: unknown) {
       if (typeof to.partId !== 'string' || typeof to.voice !== 'string' || !to.voice.trim() || !Number.isSafeInteger(to.staff) || (to.staff as number) < 1 || (Object.hasOwn(to, 'instrumentId') && typeof to.instrumentId !== 'string')) throw invalid();
     }
   }
-}
-function createDocument(input: NewScoreOptions, language: UiLanguage): ScoreDocument {
-  const names = language === 'zh-CN' ? { piano: '钢琴', guitar: '吉他', bass: '贝斯' } : { piano: 'Piano', guitar: 'Guitar', bass: 'Bass' };
-  return createScoreDocument({ title: input.title, parts: [{ id: 'P1', name: names[input.kind], clef: input.kind === 'piano' ? 'grand' : input.kind === 'guitar' ? 'tab' : 'bass' }], measures: input.measures, meter: input.meter });
 }
 function draftView(summary: ScoreDraftSummary): ScoreWindowDraft {
   const { id, sessionId, title, revision, updatedAt, original, lastPublished } = summary;
@@ -120,13 +112,14 @@ export async function createScoreWindowState(options: {
     : id ? await readScoreDraft(storageDirectory, sessionId, id) : undefined;
   if (initial) id = initial.summary.id;
   if (options.source?.kind === 'artifact') drafts = await listScoreDrafts(storageDirectory, sessionId);
-  let editor = await createScoreOwnerEditor(initial?.document ?? options.initialClip?.document ?? createDocument({ title: '', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }, language), { ...editorWork(), signal: initializationSignal ?? preparation.signal });
+  let editor = await createScoreOwnerEditor(initial?.document ?? options.initialClip?.document ?? createWindowScoreDocument({ title: '', kind: 'piano', measures: 4, meter: { beats: 4, beatType: 4 } }, language), { ...editorWork(), signal: initializationSignal ?? preparation.signal });
   throwIfAborted(initializationSignal);
   id ??= createStorageId('score');
   let summary: ScoreDraftSummary = initial?.summary ?? provisionalSummary(id);
   let opening: { draftId: string; pitchView: ScorePitchView } | undefined;
   let savedRevision = initial?.document.revision;
   let pendingCreation: Pick<CreateScoreDraftInput, 'document' | 'original'> | undefined = initial ? undefined : { document: editor.snapshot() };
+  let unconfirmedNewScore: { id: string; previousDraftId: string; input: NewScoreOptions; ready: typeof editor } | undefined;
   type PreparedGesture = ReturnType<ScoreLiveWindow['prepareGesture']>;
   let unsavedGesture: PreparedGesture | undefined;
   let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number; gesture?: PreparedGesture } | undefined;
@@ -224,6 +217,35 @@ export async function createScoreWindowState(options: {
     });
     tail = task.then(() => {}, () => {});
     return task.then(() => snapshot());
+  }
+  async function createNewDraft(input: NewScoreOptions, work: ScoreEditorWork) {
+    await save();
+    const retry = unconfirmedNewScore?.previousDraftId === summary.id && isDeepStrictEqual(unconfirmedNewScore.input, input) ? unconfirmedNewScore : undefined;
+    const candidate = retry ?? {
+      id: createStorageId('score'), previousDraftId: summary.id, input,
+      ready: await createScoreOwnerEditor(createWindowScoreDocument(input, language), work),
+    };
+    const document = candidate.ready.snapshot();
+    let receipt: ScoreDraftSummary;
+    try {
+      receipt = await createScoreDraft(storageDirectory, sessionId, { id: candidate.id, document, projectKey,
+        ...(work.signal ? { signal: work.signal } : {}), ...(work.assertCurrent ? { assertCurrent: work.assertCurrent } : {}) });
+    } catch (error) {
+      if (!isStorageCommitOutcomeUnknownError(error)) throw error;
+      const stored = await readScoreDraft(storageDirectory, sessionId, candidate.id).catch(() => undefined);
+      if (!stored || !isDeepStrictEqual(stored.document, document)) {
+        unconfirmedNewScore = candidate;
+        throw error;
+      }
+      receipt = stored.summary;
+    }
+    unconfirmedNewScore = undefined;
+    editor = candidate.ready;
+    opening = undefined;
+    unsavedGesture = undefined;
+    files = [];
+    remember(receipt);
+    await live?.attach(receipt.id, undefined);
   }
   async function replace(document: ScoreOwnerDocument, original?: CreateScoreDraftInput['original'], work = editorWork(), openingPitchView?: ScorePitchView) {
     const ready = await createScoreOwnerEditor(document, work);
@@ -413,8 +435,7 @@ export async function createScoreWindowState(options: {
             await loadDraft(loaded, work); await attachDraft(); return;
           }
           case 'create': {
-            if (!newScoreValidator.validate(params).valid) throw invalid();
-            await save(); await replace(createDocument(params as NewScoreOptions, language), undefined, work); return;
+            await createNewDraft(parseNewScoreOptions(params), work); return;
           }
           case 'live_enable': { const input = record(params, ['draftId', 'expectedRevision']); selected(input); if (!authority || !live) throw invalid(); authority(); await save(); await live.enable(authority); return; }
           case 'live_confirm': { const input = record(params, ['draftId', 'expectedRevision', 'token']); selected(input); if (!authority || !live || typeof input.token !== 'string') throw invalid(); authority(); live.confirm(input.token, authority); return; }

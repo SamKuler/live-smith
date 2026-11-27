@@ -1,6 +1,8 @@
 import { createActionPreview } from './action-preview.js';
-import type { NewScoreOptions, ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
+import type { UiLocale } from '../../i18n/languages.js';
+import { createNewScoreForm } from './score/new-score-form.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
@@ -22,7 +24,7 @@ const browser = window as typeof window & {
   LiveSmithHostAdapter?: { refreshLocale(): void; updateDocumentTitle(name: string): void; closeWithResult(result: unknown): void };
 };
 const configuration = browser.__LIVE_SMITH_SCORE__;
-const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean };
+const localization = window.LiveSmithI18n as NonNullable<typeof window.LiveSmithI18n> & { configure(value: string): boolean; readonly locale: UiLocale };
 const t = (source: string) => localization.t(source);
 const scoreTitle = (title: string) => title || t('Untitled score');
 const root = document.getElementById('scoreWindow')!;
@@ -48,21 +50,9 @@ const drafts = document.createElement('select'); drafts.name = 'score-draft';
 const draftField = field('Saved scores', drafts);
 const reload = button('Reload saved score'); reload.classList.add('score-reload');
 const upload = document.createElement('input'); upload.type = 'file'; upload.accept = '.mid,.midi,.xml,.musicxml,.mxl'; upload.hidden = true;
-const form = document.createElement('form'); form.className = 'score-new-form'; form.hidden = true;
-const title = document.createElement('input'); title.name = 'title'; title.required = true; title.maxLength = 240;
-const kind = document.createElement('select'); kind.name = 'kind';
-for (const [value, label] of [['piano', 'Piano'], ['guitar', 'Guitar'], ['bass', 'Bass']]) {
-  const option = document.createElement('option'); option.value = value!; option.dataset.text = label!; kind.append(option);
-}
-const measures = numberInput('measures', '8', 1, 1024), beats = numberInput('beats', '4', 1, 32);
-const beatType = document.createElement('select'); beatType.name = 'beatType';
-for (const value of [1, 2, 4, 8, 16, 32]) { const option = document.createElement('option'); option.value = option.textContent = String(value); beatType.append(option); }
-beatType.value = '4';
-const meter = document.createElement('div'); meter.className = 'score-meter'; meter.append(field('Beats', beats), field('Beat unit', beatType));
-const formActions = document.createElement('div'); formActions.className = 'score-form-actions';
-const cancelNew = button('Cancel'), create = button('Create score'); create.type = 'submit'; create.className = 'primary';
-formActions.append(cancelNew, create);
-form.append(field('Title', title), field('Instrument', kind), field('Measures', measures), meter, formActions);
+const newScore = createNewScoreForm({ button, field, numberInput, locale: () => localization.locale,
+  onCancel: () => closePanel(true), onSubmit: value => { void fileOperation(() => request('create', value), true); } });
+const form = newScore.element;
 panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
 const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators');
 const captureNew = button('Capture as new score'), setTempo = button('Set Live tempo…'), syncLocators = button('Sync sections to Live');
@@ -143,6 +133,7 @@ function showError(reason: unknown) {
 }
 function updateControls() {
   fileButton.disabled = !snapshot || fileBusy || closing;
+  newScore.setBusy(fileBusy || closing || !connected);
   fileMenu.setBusy(fileBusy || closing); liveMenu.setBusy(fileBusy || closing); liveMenu.button.disabled = fileButton.disabled || !connected;
   for (const action of [newButton, openSaved, importButton, appendButton, publishButton, favoriteButton, reload]) action.disabled = fileButton.disabled || !connected;
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
@@ -211,7 +202,7 @@ function renderSetPreview() {
 }
 function translate() {
   for (const parent of [controls, fileControl, liveMenu.element]) for (const node of parent.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
-  fileMenu.translate(); liveMenu.translate();
+  fileMenu.translate(); liveMenu.translate(); newScore.translate();
   if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
   actionPreview.refreshLocale(previewContent); renderSetPreview(); liveContext.translate(); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
@@ -275,8 +266,10 @@ async function mutate(method: string, params: unknown) {
   ++mutations;
   try {
     const result = await request(method, params), current = snapshot!;
-    const edit = result.draft.id === current.draft.id && result.workspace.document.revision === current.workspace.document.revision ? result.edit : undefined;
-    return { ...(result.workspace.sourceId === workspace?.sourceId && result.workspace.document.revision === current.workspace.document.revision ? result.workspace : current.workspace), ...(edit ? { edit } : {}) };
+    const receipt = result.workspace, latest = current.workspace;
+    if (result.draft.id !== current.draft.id || receipt.document.revision !== latest.document.revision ||
+        receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return latest;
+    return { ...(receipt.sourceId ? receipt : latest), ...(result.edit ? {edit:result.edit} : {}) };
   }
   finally { --mutations; }
 }
@@ -291,11 +284,13 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
   if (!connected || !snapshot || fileBusy || closing) return;
   stopPanelPositioning?.();
   const generation = ++panelGeneration;
+  const enteringNew = mode === 'new' && panelMode !== 'new';
   panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips'; liveReview.hidden = mode !== 'review';
   tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source'; publishForm.hidden = mode !== 'publish';
   panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : mode === 'publish' ? 'Send to Live…' : 'Review changes';
   panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
+  if (enteringNew) newScore.open();
   const anchor = mode === 'new' || mode === 'saved' ? fileButton : liveMenu.button;
   stopPanelPositioning = autoUpdate(anchor, panel, () => {
     void computePosition(anchor, panel, {
@@ -478,12 +473,9 @@ keepOffline.addEventListener('click', () => {
 });
 checkLive.addEventListener('click', () => { if (snapshot) void request('live_recheck', { draftId: snapshot.draft.id }).catch(showError); });
 
-newButton.addEventListener('click', () => {
-  openPanel('new');
-  title.value = ''; title.placeholder = t('Untitled score'); title.focus();
-});
+newButton.addEventListener('click', () => openPanel('new'));
 openSaved.addEventListener('click', () => { openPanel('saved'); drafts.focus(); });
-cancelNew.addEventListener('click', () => closePanel(true)); closeFilePanel.addEventListener('click', () => closePanel(true));
+closeFilePanel.addEventListener('click', () => closePanel(true));
 for (const [element, method] of [[publishButton, 'publish'], [favoriteButton, 'favorite']] as const) element.addEventListener('click', () => {
   void fileOperation(async () => {
     const current = snapshot!;
@@ -491,11 +483,6 @@ for (const [element, method] of [[publishButton, 'publish'], [favoriteButton, 'f
     if (result.favoriteId) favorite = { draftId: result.draft.id, revision: result.workspace.document.revision };
     updateControls();
   });
-});
-form.addEventListener('submit', event => {
-  event.preventDefault(); if (!form.reportValidity()) return;
-  const options: NewScoreOptions = { title: title.value.trim(), kind: kind.value as NewScoreOptions['kind'], measures: Number(measures.value), meter: { beats: Number(beats.value), beatType: Number(beatType.value) } };
-  void fileOperation(() => request('create', options), true);
 });
 drafts.addEventListener('change', () => { const draftId = drafts.value; if (draftId !== snapshot?.draft.id) void fileOperation(() => request('open', { draftId })); });
 reload.addEventListener('click', () => {

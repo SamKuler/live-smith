@@ -3,10 +3,100 @@ import test from 'node:test';
 import { DOMParser } from '@xmldom/xmldom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument, exportScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
+import { child, childElements, childText } from '../../src/score/xml.js';
+import { decodedProgramNotes, enterPresetNote } from './support/preset-notes.js';
 import { annotatedScore } from './support/musicxml.js';
 
 const xml = (text: string) => new DOMParser().parseFromString(text, 'application/xml');
 const element = (text: string, id: string) => xml(text).getElementById(id)!;
+const authorNamespace = 'urn:engraver';
+const xlinkNamespace = 'http://www.w3.org/1999/xlink';
+
+test('MusicXML import reserves normalized author XML addresses for every generated identity', () => {
+  const generated = [
+    ['note', 'ls-note-1'],
+    ['words', 'ls-annotation-2'],
+    ['fermata', 'ls-symbol-1'],
+    ['clef', 'ls-declaration-1'],
+    ['tuplet', 'ls-tuplet-1'],
+  ] as const;
+  const source = `<score-partwise xmlns:x="${authorNamespace}" xmlns:l="${xlinkNamespace}">
+    <part-list><score-part id="P"><part-name>P</part-name></score-part></part-list>
+    <part id="P"><measure number="1">
+      <attributes><divisions>3</divisions><clef><sign>G</sign><line>2</line></clef></attributes>
+      <direction><direction-type><words>Solo</words></direction-type></direction>
+      <note><pitch><step>C</step><octave>4</octave></pitch><duration>2</duration><type>quarter</type>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>
+        <notations><fermata>normal</fermata><tuplet type="start"/></notations></note>
+      <note id="kept-note" xml:id="  kept-note  "><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><type>quarter</type>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification></note>
+      <note id="  last-note  "><pitch><step>E</step><octave>4</octave></pitch><duration>2</duration><type>quarter</type>
+        <time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>
+        <notations><tuplet type="stop"/></notations></note>
+      ${generated.map(([, id]) => `<x:anchor xml:id="  ${id}\t "/><x:link l:href="#${id}"/>`).join('')}
+    </measure></part></score-partwise>`;
+  const initial = importScoreDocument(source);
+  const reopened = importScoreDocument(exportScoreDocument(initial));
+  assert.equal(reopened.xml, initial.xml);
+  const dom = xml(reopened.xml);
+  const nodes = Array.from(dom.getElementsByTagName('*'));
+  for (const [tag, id] of generated) {
+    const link = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'link'))
+      .find(node => node.getAttributeNS(xlinkNamespace, 'href') === '#' + id);
+    assert.ok(link);
+    const named = nodes.filter(node => node.getAttribute('id') === id || node.getAttribute('xml:id') === id);
+    assert.deepEqual(named.map(node => node.tagName), ['x:anchor'], id);
+    const assigned = dom.getElementsByTagName(tag)[0]!.getAttribute('id');
+    assert.ok(assigned && assigned !== id, tag);
+  }
+  assert.deepEqual(inspectScoreDocument(reopened).notes.slice(1).map(note => note.id), ['kept-note', '  last-note  ']);
+  assert.equal(dom.getElementById('kept-note')!.getAttribute('xml:id'), 'kept-note');
+});
+
+test('adding a preset or legacy staff preserves external author declaration references through reopen and undo', async () => {
+  const address = 'ls-declaration-1';
+  const initial = importScoreDocument(`<score-partwise xmlns:x="${authorNamespace}" xmlns:l="${xlinkNamespace}">
+    <part-list><score-part id="P"><part-name>P</part-name></score-part></part-list>
+    <part id="P"><measure number="1"><attributes><divisions>1</divisions>
+      <key id="original-key"><fifths>0</fifths><x:link l:href="#%6Cs-declaration-1"/>
+        <x:embedded xml:id="  embedded-site  "/><x:position endid="embedded-site"/></key>
+    </attributes><x:anchor xml:id="${address}"/><forward><duration>4</duration></forward></measure></part>
+    </score-partwise>`);
+  const additions = [
+    { edit: { type: 'add-part', partId: 'Q', presetId: 'violin', referencePartId: 'P', referenceStaff: 1 }, linkCount: 2 },
+    { edit: { type: 'add-part', partId: 'Q', name: 'Q', clef: 'treble', referencePartId: 'P' }, linkCount: 1 },
+  ] as const;
+  for (const { edit, linkCount } of additions) {
+    const editor = await createScoreEditor(initial);
+    const added = (await editor.apply([edit], 0)).document;
+    const reopened = importScoreDocument(exportScoreDocument(added));
+    const dom = xml(reopened.xml);
+    const links = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'link'));
+    const originalPart = childElements(dom.documentElement!, 'part').find(part => part.getAttribute('id') === 'P');
+    assert.ok(originalPart);
+    assert.equal(links.length, linkCount);
+    for (const link of links) {
+      const id = decodeURIComponent(link.getAttributeNS(xlinkNamespace, 'href')!.slice(1));
+      const targets = Array.from(dom.getElementsByTagName('*'))
+        .filter(node => node.getAttribute('id') === id || node.getAttribute('xml:id') === id);
+      assert.deepEqual(targets.map(node => node.tagName), ['x:anchor']);
+      assert.ok(originalPart.contains(targets[0]!));
+    }
+    const embeddedAddresses = new Set<string>();
+    for (const part of childElements(dom.documentElement!, 'part')) {
+      const position = part.getElementsByTagNameNS(authorNamespace, 'position')[0];
+      if (!position) continue;
+      const id = position.getAttribute('endid')!;
+      const targets = Array.from(dom.getElementsByTagNameNS(authorNamespace, 'embedded'))
+        .filter(node => node.getAttribute('xml:id') === id);
+      assert.equal(targets.length, 1);
+      assert.ok(part.contains(targets[0]!));
+      embeddedAddresses.add(id);
+    }
+    assert.equal(embeddedAddresses.size, linkCount);
+    assert.equal((await editor.undo(1)).xml, initial.xml);
+  }
+});
 
 test('MusicXML import retains complete annotations, tuning, foreign metadata and decoded text', () => {
   const document = importScoreDocument(annotatedScore);
@@ -212,4 +302,61 @@ test('invalid XML characters cannot enter an imported score or a committed lyric
     await assert.rejects(async () => (await editor.apply([{ type: 'set-pitch', noteId: 'next', pitch: { step: 'G', octave: 4 } }, { type: 'set-lyric', noteId: 'melody', verse: '1', text: invalid }], 0)).document, /XML|characters/i);
     assert.deepEqual(editor.snapshot(), initial); assert.equal(editor.canUndo, false);
   }
+});
+
+test('creates an ordered pitched ensemble with independent standard instrument declarations', async () => {
+  const roster = ['piano', 'clarinet-bb', 'clarinet-bb', 'horn-f', 'viola', 'guitar-tab'] as const;
+  const parts = roster.map((presetId, i) => ({ id: `P${i + 1}`, presetId, ...(i === 2 ? { name: 'Second clarinet' } : {}) }));
+  const score = createScoreDocument({ title: 'Ensemble', parts, meter: { beats: 4, beatType: 4 }, measures: 2 });
+  const root = xml(exportScoreDocument(score)).documentElement!;
+  const declarations = childElements(child(root, 'part-list')!, 'score-part');
+  assert.deepEqual(declarations.map(part => childText(part, 'part-name')), ['Piano', 'B♭ Clarinet', 'Second clarinet', 'Horn in F', 'Viola', 'Guitar tablature']);
+  assert.deepEqual(declarations.map(part => childText(part, 'part-abbreviation')), ['Pno.', 'Cl.', 'Cl.', 'Hn.', 'Vla.', 'Gtr.']);
+  assert.deepEqual(declarations.map(part => childText(child(part, 'score-instrument')!, 'instrument-name')), ['Piano', 'B♭ Clarinet', 'B♭ Clarinet', 'Horn in F', 'Viola', 'Guitar tablature']);
+  const ids = declarations.map(part => child(part, 'score-instrument')!.getAttribute('id'));
+  assert.equal(new Set([...ids, ...parts.map(part => part.id)]).size, parts.length * 2);
+  assert.ok(ids.every(Boolean));
+  assert.deepEqual(declarations.map(part => child(part, 'midi-instrument')!.getAttribute('id')), ids);
+  assert.deepEqual(declarations.map(part => childText(child(part, 'midi-instrument')!, 'midi-program')), ['1', '72', '72', '61', '42', '25']);
+  assert.deepEqual(declarations.map(part => childText(child(part, 'score-instrument')!, 'instrument-sound')), [
+    'keyboard.piano.grand', 'wind.reed.clarinet.bflat', 'wind.reed.clarinet.bflat', 'brass.french-horn', 'strings.viola', 'pluck.guitar.nylon-string',
+  ]);
+  const bodies = childElements(root, 'part');
+  assert.deepEqual(bodies.map(body => body.getAttribute('id')), parts.map(part => part.id));
+  const attributes = bodies.map(part => child(child(part, 'measure')!, 'attributes')!);
+  assert.deepEqual(attributes.map(a => childElements(a, 'clef').map(clef => childText(clef, 'sign')! + childText(clef, 'line'))), [['G2', 'F4'], ['G2'], ['G2'], ['G2'], ['C3'], ['TAB5']]);
+  assert.deepEqual(attributes.map(a => childText(child(a, 'key')!, 'fifths')), ['0', '2', '2', '1', '0', '0']);
+  assert.deepEqual(attributes.map(a => childElements(a, 'transpose').map(t => [childText(t, 'diatonic'), childText(t, 'chromatic')])), [[], [['-1', '-2']], [['-1', '-2']], [['-4', '-7']], [], []]);
+
+  const editor = await createScoreEditor(score);
+  const steps = ['C', 'D', 'D', 'G', 'C'] as const;
+  await editor.apply([...steps.map((step, i) => enterPresetNote(parts[i]!.id, { kind: 'pitched', pitch: { step, octave: 4 } }, i === 0 ? 2 : 1)),
+    enterPresetNote('P6', { kind: 'tab', string: 1, fret: 3 })], 0);
+  for (const pitchView of ['written', 'concert'] as const) {
+    const exported = importScoreDocument(editor.documentView(undefined, pitchView).xml);
+    assert.deepEqual(await decodedProgramNotes(exported), [[0, 60], [71, 60], [71, 60], [60, 60], [41, 60], [24, 67]]);
+  }
+});
+
+test('rejects a compact ensemble request that must exceed the XML element budget', () => {
+  const createPianos = (count: number, measures: number) => createScoreDocument({
+    title: 'Grand pianos', meter: { beats: 4, beatType: 4 }, measures,
+    parts: Array.from({ length: count }, (_, i) => ({ id: `P${i + 1}`, presetId: 'piano' })),
+  });
+  assert.throws(() => createPianos(76, 1024), /document structure limit/);
+  assert.equal(inspectScoreDocument(createPianos(16, 1)).parts.length, 16);
+});
+
+test('remaining pitched and generic staves use their selected clefs and playback programs', async () => {
+  const roster = ['flute', 'violin', 'cello', 'treble-staff', 'bass-staff'] as const;
+  const score = createScoreDocument({ title: 'Staves', meter: { beats: 4, beatType: 4 }, measures: 1,
+    parts: roster.map(presetId => ({ id: presetId, presetId })) });
+  const root = xml(score.xml).documentElement!, declarations = childElements(child(root, 'part-list')!, 'score-part');
+  assert.deepEqual(declarations.map(part => !!child(part, 'score-instrument')), [true, true, true, false, false]);
+  assert.deepEqual(declarations.map(part => !!child(part, 'midi-instrument')), [true, true, true, false, false]);
+  const staves = childElements(root, 'part').map(part => child(child(child(part, 'measure')!, 'attributes')!, 'clef')!);
+  assert.deepEqual(staves.map(clef => [childText(clef, 'sign'), childText(clef, 'line')]), [['G', '2'], ['G', '2'], ['F', '4'], ['G', '2'], ['F', '4']]);
+  const editor = await createScoreEditor(score);
+  const result = await editor.apply(roster.map(id => enterPresetNote(id, { kind: 'pitched', pitch: { step: 'C', octave: 4 } })), 0);
+  assert.deepEqual(await decodedProgramNotes(result.document), [[73, 60], [40, 60], [42, 60], [0, 60], [0, 60]]);
 });

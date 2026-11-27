@@ -46,3 +46,15 @@ test('event transform admission owns optional lane and pitch values while preser
   assert.equal(accepted[0]!.type === 'transform-events' && accepted[0].lanes![0]!.to.voice, 'w');
   for (const request of [{ ...minimal, mode: 'replace' }, { ...minimal, replaceNoteIds: ['b'] }, { ...minimal, grant: 'old' }, { ...minimal, noteIds: ['a', 'a'] }, { ...minimal, pitch: { basis: 'sounding', chromatic: 1 } }]) assert.throws(() => parseScoreEdits([request]));
 });
+
+test('admits legacy or preset part templates with an explicit reference staff', () => {
+  const common = { type: 'add-part', partId: 'H', referencePartId: 'P' };
+  const legacy = { ...common, name: 'Lead', clef: 'treble' };
+  const preset = { ...common, presetId: 'horn-f', referenceStaff: 2 };
+  assert.deepEqual(parseScoreEdits([legacy, preset, { ...preset, name: 'Solo' }]), [legacy, preset, { ...preset, name: 'Solo' }]);
+  for (const command of [{ ...common, presetId: 'horn-f' }, { ...preset, referencePartId: '' },
+    { ...preset, clef: 'treble' }, { ...legacy, referenceStaff: 1 }, { ...legacy, presetId: 'horn-f' },
+    { ...preset, presetId: 'unknown' }, { ...preset, referenceStaff: 0 }, { ...preset, referenceStaff: 1.5 }]) {
+    assert.throws(() => parseScoreEdits([command]), /valid score edit/);
+  }
+});

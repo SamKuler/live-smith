@@ -3,13 +3,18 @@ import { indexAnnotations, type AnnotationIndex } from './annotation-index.js';
 import Fraction from 'fraction.js';
 import { primaryTime } from './measure-declarations.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
-import { child, childElements, childText, directText } from './xml.js';
-import { ScoreError, SCORE_ARTICULATIONS, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
+import { child, childElements, childText, directText, parseMusicXml } from './xml.js';
+import { ScoreError, SCORE_ARTICULATIONS, type ScoreDocument, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
 
 const stepOffsets = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
+/** Projected setup can include inherited declarations with no editable source node. */
+export function indexScoreView(score: Pick<ScoreDocument, 'xml'>, projected = false) {
+  return indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
+}
+
 export interface IndexedScoreNote {
   view: ScoreNote;
   element: Element;

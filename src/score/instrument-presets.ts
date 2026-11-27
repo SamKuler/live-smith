@@ -1,0 +1,16 @@
+/** General MIDI programs use the zero-based numbering of MIDI program-change events. */
+export const SCORE_INSTRUMENT_PRESETS = [
+  { id: 'piano', name: 'Piano', abbreviation: 'Pno.', group: 'Keyboards', clefs: ['treble', 'bass'], sound: 'keyboard.piano.grand', midiProgram: 0 },
+  { id: 'guitar-tab', name: 'Guitar tablature', abbreviation: 'Gtr.', group: 'Plucked strings', clefs: ['tab'], sound: 'pluck.guitar.nylon-string', midiProgram: 24 },
+  { id: 'flute', name: 'Flute', abbreviation: 'Fl.', group: 'Woodwinds', clefs: ['treble'], sound: 'wind.flutes.flute', midiProgram: 73 },
+  { id: 'clarinet-bb', name: 'B♭ Clarinet', abbreviation: 'Cl.', group: 'Woodwinds', clefs: ['treble'], sound: 'wind.reed.clarinet.bflat', midiProgram: 71, transpose: { diatonic: -1, chromatic: -2 } },
+  { id: 'horn-f', name: 'Horn in F', abbreviation: 'Hn.', group: 'Brass', clefs: ['treble'], sound: 'brass.french-horn', midiProgram: 60, transpose: { diatonic: -4, chromatic: -7 } },
+  { id: 'violin', name: 'Violin', abbreviation: 'Vln.', group: 'Bowed strings', clefs: ['treble'], sound: 'strings.violin', midiProgram: 40 },
+  { id: 'viola', name: 'Viola', abbreviation: 'Vla.', group: 'Bowed strings', clefs: ['alto'], sound: 'strings.viola', midiProgram: 41 },
+  { id: 'cello', name: 'Cello', abbreviation: 'Vc.', group: 'Bowed strings', clefs: ['bass'], sound: 'strings.cello', midiProgram: 42 },
+  { id: 'treble-staff', name: 'Treble staff', abbreviation: 'Tr.', group: 'Generic staves', clefs: ['treble'] },
+  { id: 'bass-staff', name: 'Bass staff', abbreviation: 'Bs.', group: 'Generic staves', clefs: ['bass'] },
+] as const;
+
+export type ScoreInstrumentPresetId = typeof SCORE_INSTRUMENT_PRESETS[number]['id'];
+export const SCORE_INSTRUMENT_PRESET_IDS: readonly ScoreInstrumentPresetId[] = SCORE_INSTRUMENT_PRESETS.map(preset => preset.id);

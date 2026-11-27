@@ -2,6 +2,7 @@ import { restoreSymbolIdentity, symbolSerialization, symbolIdentityLeaf, isScore
 import { DOMImplementation, DOMParser, XMLSerializer, type Attr, type Document, type Element, type Node } from '@xmldom/xmldom';
 import { ScoreError } from './types.js';
 
+export const MAX_SCORE_XML_ELEMENTS = 1_000_000;
 export const MAX_SCORE_XML_CHARACTERS = 32 * 1024 * 1024;
 
 export function childElements(parent: Node, name?: string): Element[] {
@@ -74,6 +75,11 @@ export function definesXmlId(element: Element): boolean {
 }
 export const XML_NAMESPACE = 'http://www.w3.org/XML/1998/namespace';
 
+export function clearXmlIdentity(element: Element): void {
+  if (definesXmlId(element)) element.removeAttribute('id');
+  element.removeAttributeNS(XML_NAMESPACE, 'id');
+}
+
 export function xmlAddressOwners(elements: Iterable<Element>) {
   const owners = new Map<string, Element | null>();
   for (const element of elements) {
@@ -89,6 +95,25 @@ export function localReferenceId(attribute: Attr): string | undefined {
   if (attribute.localName !== 'href' || !attribute.value.startsWith('#')) return;
   try { return decodeURIComponent(attribute.value.slice(1)); }
   catch { return; }
+}
+
+export interface XmlReferenceToken { id: string; start: number; end: number }
+
+/** Address spans exclude fragment markers so list edits preserve authored separators and token forms. */
+export function xmlReferenceTokens(node: Element, attribute: Attr): XmlReferenceToken[] {
+  const value = attribute.value, local = localReferenceId(attribute);
+  if (local) return [{ id: local, start: attribute.localName === 'href' ? 1 : 0, end: value.length }];
+  if (attribute.localName === 'href') return [];
+  const knownId = attribute.name === 'id' && !definesXmlId(node);
+  const player = !node.namespaceURI && attribute.name === 'player' && ['assess', 'wait', 'other-listen'].includes(node.localName!);
+  const vendor = (node.namespaceURI || attribute.namespaceURI) && /(?:ref|refs|href)$/iu.test(attribute.localName!);
+  if (!knownId && !player && !vendor) return [];
+  const tokens: XmlReferenceToken[] = [];
+  for (const match of value.matchAll(/\S+/gu)) {
+    const raw = match[0], fragment = raw.startsWith('#'), id = fragment ? raw.slice(1) : raw;
+    if (id) tokens.push({ id, start: match.index + Number(fragment), end: match.index + raw.length });
+  }
+  return tokens;
 }
 
 export const ANNOTATION_ELEMENTS = new Set(['direction', 'words', 'rehearsal', 'dynamics', 'metronome', 'harmony', 'lyric', 'slur', 'wedge']);
@@ -134,12 +159,19 @@ export function parseMusicXml(source: string, preserveMarkerIds?: true | 'projec
   let count = 0;
   while (pending.length) {
     const { node, depth } = pending.pop()!;
-    if (++count > 1_000_000 || depth > 128) throw new ScoreError('invalid-musicxml', 'MusicXML exceeds the document structure limit.');
+    if (++count > MAX_SCORE_XML_ELEMENTS || depth > 128) throw new ScoreError('invalid-musicxml', 'MusicXML exceeds the document structure limit.');
     const identityLeaf = symbolIdentityLeaf(node);
     if (identityLeaf) restoreSymbolIdentity(node);
     const id = node.getAttribute('id');
     if (id) {
       ids.add(id); if (definesXmlId(node)) uses.set(id, (uses.get(id) ?? 0) + 1);
+    }
+    const xmlId = node.getAttributeNodeNS(XML_NAMESPACE, 'id');
+    if (xmlId) {
+      // xmldom normalizes literal attribute whitespace. XML IDs also collapse and trim spaces.
+      const address = xmlId.value.replace(/ +/gu, ' ').replace(/^ | $/gu, '');
+      if (address !== xmlId.value) node.setAttributeNS(XML_NAMESPACE, xmlId.name, address);
+      if (address) ids.add(address);
     }
     if (ANNOTATION_ELEMENTS.has(node.localName!) && node.namespaceURI === root.namespaceURI) annotations.push(node);
     if (isScoreSymbolElement(node)) symbols.push(node);

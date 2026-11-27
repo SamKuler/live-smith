@@ -135,6 +135,21 @@ test('rejects unsupported explicit playback commands and actual readback capacit
   const hugeRepeat='<barline location="left"><repeat direction="forward"/></barline>'+note('C',48)+'<barline><repeat direction="backward" times="100000"/></barline>';
   await assert.rejects(exportScoreMidi(score(measure(attributes+hugeRepeat))),/4096|100000/u);
 });
+test('plays sound XML identity metadata while rejecting unknown sound attributes', async () => {
+  const content = (identity: string) => score(measure(attributes + `<sound ${identity} tempo="90"/>` + note()));
+  const ordinary = await exportScoreMidi(content('id="tempo-site"'));
+  const namespaced = await exportScoreMidi(content('xml:id="tempo-site"'));
+  assert.deepEqual(namespaced, ordinary);
+  const { events, notes } = decode(namespaced);
+  const tempo = events.filter(event => event.type === 'setTempo').at(-1)!;
+  assert.deepEqual([tempo.q, tempo.microsecondsPerBeat], [0, 666667]);
+  assert.deepEqual(notes.map(({ pitch, start, end }) => ({ pitch, start, end })), [n(60, 0, 1)]);
+  await assert.rejects(exportScoreMidi(content('xml:lang="en"')), /playback attribute xml:lang/u);
+  const vendor = importScoreDocument(content('id="tempo-site"').xml
+    .replace('<sound id="tempo-site"', '<sound x:id="tempo-site"')
+    .replace('<score-partwise', '<score-partwise xmlns:x="urn:engraver"'));
+  await assert.rejects(exportScoreMidi(vendor), /playback attribute x:id/u);
+});
 test('cancels before parsing and during repeated expansion without changing the document', async () => {
   const before=new AbortController(); before.abort(); await assert.rejects(exportScoreMidi(score(measure(attributes+note())),{signal:before.signal}),{name:'AbortError'});
   const document=score(measure(attributes+'<barline location="left"><repeat direction="forward"/></barline>'+note()+'<barline><repeat direction="backward" times="100000"/></barline>'));

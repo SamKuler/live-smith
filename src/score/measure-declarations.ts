@@ -2,7 +2,7 @@ import { readMeterGroups } from './declaration-index.js';
 import type { Element } from '@xmldom/xmldom';
 import Fraction from 'fraction.js';
 import type { IndexedScoreMeasure } from './index.js';
-import { appendElement, child, childElements, childText, definesXmlId } from './xml.js';
+import { appendElement, child, childElements, childText, clearXmlIdentity } from './xml.js';
 
 const attributesOrder = ['footnote','level','divisions','key','time','staves','part-symbol','instruments','clef','staff-details','transpose','for-part','directive','measure-style'];
 const contextOrder = ['key','time','staves','clef','staff-details','transpose','for-part'];
@@ -80,7 +80,11 @@ function mergeStaffDetails(prior:Element,patch:Element):Element {
 
 export function declarationCopy(element: Element): Element {
   const copy = element.cloneNode(true) as Element, pending = [copy];
-  while (pending.length) { const node = pending.pop()!; if (definesXmlId(node)) node.removeAttribute('id'); pending.push(...childElements(node)); }
+  while (pending.length) {
+    const node = pending.pop()!;
+    clearXmlIdentity(node);
+    pending.push(...childElements(node));
+  }
   return copy;
 }
 

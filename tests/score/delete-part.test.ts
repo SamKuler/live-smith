@@ -6,7 +6,7 @@ import { importScoreDocument, inspectScoreDocument } from '../../src/score/docum
 import { createScoreEditor } from '../../src/score/editor.js';
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
-import { performanceNotes } from '../../src/score/midi-performance.js';
+import { parseMidiPerformance, performanceNotes } from '../../src/score/midi-performance.js';
 import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
 
@@ -123,6 +123,166 @@ test('references are checked after tempo migration and reject deleted instrument
   const dangling=xml.replace('<score-part id="P"><part-name>P</part-name></score-part>', '<score-part id="P"><part-name>P</part-name><score-instrument id="instrument-p"><instrument-name>P</instrument-name></score-instrument></score-part>')
     .replace('<note id="n"><pitch>', '<note id="n"><instrument id="instrument-p"/><pitch>');
   const editor=await createScoreEditor(importScoreDocument(dangling));await assert.rejects(async ()=>await editor.apply([{type:'delete-part',partId:'P'}],0),/instrument-p/);assert.equal(editor.canUndo,false);
+});
+
+const referenceNamespaces = 'xmlns:x="urn:engraver" xmlns:l="http://www.w3.org/1999/xlink"';
+const withAuthorReferences = (removed: string, retained: string) => xml.replace('<score-partwise>', `<score-partwise ${referenceNamespaces}>`)
+  .replace('<part id="P"><measure number="1">', '<part id="P"><measure number="1">' + removed)
+  .replace('<part id="Q"><measure number="1">', '<part id="Q"><measure number="1">' + retained);
+const deleteP = { type: 'delete-part', partId: 'P' } as const;
+
+test('deleting a part rolls back if a retained local reference would lose its target', async t => {
+  const links = [
+    ['ordinary href', 'id="site"', 'href="#site"'],
+    ['encoded ordinary href', 'id="site"', 'href="#%73ite"'],
+    ['ordinary endid on a dual-address target', 'id="site" xml:id="图形"', 'endid="site"'],
+    ['encoded XLink on a dual-address target', 'id="site" xml:id="图形"', 'l:href="#%E5%9B%BE%E5%BD%A2"'],
+    ['plain startid on an XML address', 'xml:id="site"', 'startid="site"'],
+    ['encoded XLink on a whitespace-padded XML address', 'xml:id="  site  "', 'l:href="#%73ite"'],
+    ['vendor IDREFS on an XML address', 'xml:id="site"', 'x:refs="elsewhere #site"'],
+    ['same-value ordinary and XML addresses', 'id="site" xml:id="site"', 'l:href="#site"'],
+  ] as const;
+  for (const [name, identity, reference] of links) await t.test(name, async () => {
+    const initial = importScoreDocument(withAuthorReferences(`<x:anchor ${identity}/>`, `<x:link ${reference}/>`));
+    const editor = await createScoreEditor(initial);
+    await assert.rejects(editor.apply([deleteP], 0), /still referenced by link/);
+    assert.deepEqual(editor.snapshot(), initial);
+    assert.equal(editor.canUndo, false);
+  });
+});
+
+test('deleting a part allows outbound, external and already unresolved author links', async () => {
+  const initial = importScoreDocument(withAuthorReferences(
+    '<x:anchor xml:id="external-score"/><x:anchor id="bad%Q"/><x:anchor xml:id="historical"/>'
+      + '<x:link l:href="#retained"/>',
+    '<x:anchor xml:id="retained"/><x:anchor id="historical"/>'
+      + '<x:link href="external-score"/><x:link l:href="#bad%Q"/><x:link href="#unresolved"/>'
+      + '<x:link endid="historical"/>',
+  ));
+  const editor = await createScoreEditor(initial);
+  const after = (await editor.apply([deleteP], 0)).document;
+  const reopened = importScoreDocument(after.xml);
+  assert.deepEqual(inspectScoreDocument(reopened).parts.map(part => part.id), ['Q']);
+  const links = Array.from(parseMusicXml(reopened.xml).getElementsByTagNameNS('urn:engraver', 'link'));
+  assert.deepEqual(links.map(link => link.attributes.item(0)!.value), ['external-score', '#bad%Q', '#unresolved', 'historical']);
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+});
+
+test('deleting a part preserves the addresses of migrated meter and tempo targets', async () => {
+  const initial = importScoreDocument(withAuthorReferences('',
+    '<x:link l:href="#%6Deter"/><x:link endid="plain-meter"/><x:link href="#beats"/><x:link href="#sound"/><x:link startid="plain-sound"/>')
+    .replace('<time><beats>', '<time id="plain-meter" xml:id="meter"><beats xml:id="beats">')
+    .replace('<sound tempo="90"/>', '<sound id="plain-sound" xml:id="sound" tempo="90"/>'));
+  const editor = await createScoreEditor(initial);
+  const after = (await editor.apply([deleteP], 0)).document;
+  const reopened = importScoreDocument(after.xml);
+  const root = parseMusicXml(reopened.xml).documentElement!;
+  const parts = childElements(root, 'part');
+  assert.deepEqual(parts.map(part => part.getAttribute('id')), ['Q']);
+  const migrated = [['time', 'plain-meter', 'meter'], ['sound', 'plain-sound', 'sound']] as const;
+  for (const [tag, ordinaryId, xmlId] of migrated) {
+    const target = Array.from(parts[0]!.getElementsByTagName(tag)).find(node => node.getAttribute('id') === ordinaryId);
+    assert.ok(target);
+    const aliases = Array.from(root.getElementsByTagName('*')).filter(node => node.getAttribute('xml:id') === xmlId);
+    assert.equal(aliases.length, 1);
+    assert.ok(aliases[0] === target);
+  }
+  const referencedBeats = Array.from(parts[0]!.getElementsByTagName('beats'))
+    .filter(beats => beats.getAttribute('xml:id') === 'beats');
+  assert.deepEqual(referencedBeats.map(beats => beats.textContent), ['4']);
+  assert.equal(parts[0]!.getElementsByTagName('sound')[0]!.getAttribute('tempo'), '90');
+  assert.deepEqual(inspectScoreDocument(reopened).parts[0]!.measures[0]!.meter, { beats: 4, beatType: 4 });
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+});
+
+test('a tempo reduced to sound retains referenced direction and sound addresses', async t => {
+  const cases = [
+    { name: 'direction address alone', direction: 'xml:id="direction"', soundId: undefined },
+    { name: 'direction and sound addresses', direction: 'xml:id="  direction  "', soundId: 'sound' },
+    { name: 'same-value direction aliases and a sound address', direction: 'id="direction" xml:id="direction"', soundId: 'sound' },
+  ];
+  for (const { name, direction, soundId } of cases) await t.test(name, async () => {
+    const source = withAuthorReferences('', '<x:link l:href="#%64irection"/>' + (soundId ? '<x:link startid="sound"/>' : ''))
+      .replace('<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type><sound tempo="90"/></direction>',
+        `<direction ${direction}><direction-type><words>Local tempo wording</words></direction-type><sound ${soundId ? 'id="sound"' : ''} tempo="90"/></direction>`);
+    const initial = importScoreDocument(source);
+    const beforeMidi = await exportScoreMidi(initial);
+    const editor = await createScoreEditor(initial);
+    const after = (await editor.apply([deleteP], 0)).document;
+    const reopened = importScoreDocument(after.xml);
+    const root = parseMusicXml(reopened.xml).documentElement!;
+    const sound = root.getElementsByTagName('sound')[0]!;
+    assert.equal(sound.getAttribute('tempo'), '90');
+    const targets = Array.from(root.getElementsByTagName('*'));
+    const links = Array.from(root.getElementsByTagNameNS('urn:engraver', 'link'));
+    assert.equal(links.length, soundId ? 2 : 1);
+    for (const link of links) {
+      const href = link.getAttribute('l:href');
+      const id = href ? decodeURIComponent(href.slice(1)) : link.getAttribute('startid');
+      const matches = targets.filter(node => node.getAttribute('xml:id') === id || node.getAttribute('id') === id);
+      assert.equal(matches.length, 1);
+      assert.ok(matches[0] === sound);
+    }
+    assert.equal(root.getElementsByTagName('direction').length, 0);
+    const afterMidi = await exportScoreMidi(reopened);
+    const playback = events(afterMidi);
+    assert.deepEqual(playback, events(beforeMidi));
+    assert.ok(playback.some(event => event.kind === 'tempo' && event.value === 666667));
+    const endpoints = (bytes: Uint8Array) => performanceNotes(parseMidiPerformance(bytes))
+      .map(({ pitch, startTick, endTick, velocity }) => ({ pitch, startTick, endTick, velocity }));
+    assert.equal(endpoints(afterMidi).length, 1);
+    assert.deepEqual(endpoints(afterMidi), endpoints(beforeMidi));
+    assert.equal((await editor.undo(1)).xml, initial.xml);
+  });
+});
+
+test('deleting a singleton group excludes its disappearing links from repeat migration', async () => {
+  const link = '<x:link l:href="#%70-mark"/>';
+  const groupStart = `<part-group type="start" number="1">${link}</part-group>`;
+  const groupEnd = `<part-group type="stop" number="1">${link}</part-group>`;
+  const qDeclaration = '<score-part id="Q"><part-name>Q</part-name></score-part>';
+  const repeat = (id: string) => `<barline location="left"><repeat id="${id}" direction="forward"/></barline>`;
+  const source = withAuthorReferences(repeat('p-mark'), repeat('q-mark'))
+    .replace('<part-group type="start" number="1"/>', groupStart)
+    .replace('<part-group type="stop" number="1"/>', groupEnd);
+  const initial = importScoreDocument(source);
+  const editor = await createScoreEditor(initial);
+  const after = (await editor.apply([deleteP], 0)).document;
+  const root = parseMusicXml(after.xml).documentElement!;
+  assert.deepEqual(inspectScoreDocument(after).parts.map(part => part.id), ['Q']);
+  assert.equal(root.getElementsByTagName('part-group').length, 0);
+  assert.equal(root.getElementsByTagNameNS('urn:engraver', 'link').length, 0);
+  assert.equal(root.getElementsByTagName('repeat')[0]!.getAttribute('id'), 'q-mark');
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+
+  const shared = importScoreDocument(source.replace(groupEnd + qDeclaration, qDeclaration + groupEnd));
+  const conflictingEditor = await createScoreEditor(shared);
+  await assert.rejects(conflictingEditor.apply([deleteP], 0), /repeat.*conflicts/);
+  assert.deepEqual(conflictingEditor.snapshot(), shared);
+  assert.equal(conflictingEditor.canUndo, false);
+});
+
+test('deleting a part keeps a referenced repeat bar when it can migrate intact', async () => {
+  const source = withAuthorReferences(
+    '<barline location="left" xml:id="repeat-bar"><repeat direction="forward"/></barline>',
+    '<x:link l:href="#%72epeat-bar"/>',
+  ).replace('<measure number="2"><forward><duration>4</duration></forward></measure></part>',
+    '<measure number="2"><forward><duration>4</duration></forward><barline><repeat direction="backward"/></barline></measure></part>');
+  const initial = importScoreDocument(source);
+  const editor = await createScoreEditor(initial);
+  const after = (await editor.apply([deleteP], 0)).document;
+  const root = parseMusicXml(importScoreDocument(after.xml).xml).documentElement!;
+  const targets = Array.from(root.getElementsByTagName('barline')).filter(bar => bar.getAttribute('xml:id') === 'repeat-bar');
+  assert.equal(targets.length, 1);
+  assert.equal(child(targets[0]!, 'repeat')!.getAttribute('direction'), 'forward');
+  assert.equal((await editor.undo(1)).xml, initial.xml);
+
+  const collision = importScoreDocument(source.replace('<part id="Q"><measure number="1">',
+    '<part id="Q"><measure number="1"><barline location="left"><bar-style>regular</bar-style></barline>'));
+  const conflictingEditor = await createScoreEditor(collision);
+  await assert.rejects(conflictingEditor.apply([deleteP], 0), /still referenced by link \(repeat-bar\)/);
+  assert.deepEqual(conflictingEditor.snapshot(), collision);
+  assert.equal(conflictingEditor.canUndo, false);
 });
 
 test('tempo migration keeps sound offset and repeat pass while dropping local controls', async () => {

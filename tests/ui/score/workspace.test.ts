@@ -1643,14 +1643,19 @@ for (const cancelled of [false, true]) test(`part submission ${cancelled ? 'afte
   assert.equal(h.dom.window.document.activeElement, cancelled ? h.dom.window.document.body : h.view.element.querySelector('[data-canvas]'));
 });
 
-test('add part creates each staff form through one edit and places the input cursor with undo and redo', async t => {
-  for (const clef of ['treble', 'bass', 'tab', 'grand'] as const) {
+test('add part selects default names and staves and places the input cursor with undo and redo', async t => {
+  for (const [preset, name] of [['bass-staff', 'Bass staff'], ['guitar-tab', 'Guitar tablature'], ['piano', 'Piano'], ['horn-f', 'Horn in F']] as const) {
     const h = await harness(t, blankScore()); await h.view.whenIdle(); h.control('Add part…').click();
-    const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, 'P1');
-    const selector = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-clef]')!; selector.value = clef; selector.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+    const reference = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!;
+    assert.equal(reference.selectedOptions[0]!.textContent, 'Part');
+    const selector = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-instrument]')!;
+    selector.value = preset; selector.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
     h.control('Create').click(); await h.view.whenIdle();
-    const command = h.calls[0]!.edits[0]!; assert.equal(command.type, 'add-part'); if (command.type !== 'add-part') throw new Error('expected add-part');
-    assert.equal(command.name, ''); assert.equal(command.clef, clef); assert.equal(command.referencePartId, 'P1'); assert.equal(h.calls.length, 1);
+    const command = h.calls[0]!.edits[0]!;
+    assert.ok(command.type === 'add-part' && 'presetId' in command);
+    assert.deepEqual([command.name, command.presetId, command.referencePartId, command.referenceStaff], [name, preset, 'P1', 1]);
+    assert.equal(h.calls.length, 1); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[1]?.name, name);
+    assert.equal(h.reveals.at(-1)?.partId, command.partId);
     h.control('Note input').click(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, command.partId);
     h.control('Undo').click(); await h.view.whenIdle(); assert.equal(inspectScoreDocument(h.editor.snapshot()).parts.length, 1);
     h.control('Redo').click(); await h.view.whenIdle(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, command.partId);
@@ -1662,7 +1667,7 @@ test('add part reload resolves a committed edit whose reply was lost without ano
   change(h, 'add-part-name', 'Viola'); h.control('Create').click(); await h.view.whenIdle();
   assert.equal(h.calls.length, 1); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type !== 'add-part') throw new Error('expected add-part');
   assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, 'Viola');
-  h.control('Reload part fields').click(); assert.equal(h.calls.length, 1); assert.equal(h.view.element.querySelector('[name=add-part-name]'), null);
+  h.control('Reload part fields').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1); assert.equal(h.view.element.querySelector('[name=add-part-name]'), null);
   h.control('Note input').click(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value, edit.partId);
 });
 
@@ -1679,11 +1684,150 @@ test('add part requires an explicit reference for cross-part selection and prese
   const h = await harness(t, initial); await h.view.whenIdle(); const notes = inspectScoreDocument(initial).notes;
   await h.clickNote(notes[0]!.id); await h.clickNote(notes[1]!.id, { ctrlKey: true }); h.control('Add part…').click();
   const ref = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!; assert.equal(ref.value, ''); assert.equal(h.control('Create').disabled, true);
-  ref.value = 'P2'; ref.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); change(h, 'add-part-name', '  Same  ');
-  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); assert.equal(ref.value, 'P2');
+  ref.value = JSON.stringify(['P2', 1]); ref.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); change(h, 'add-part-name', '  Same  ');
+  h.dom.window.document.documentElement.lang = 'zh-CN'; h.view.translate(); assert.equal(ref.value, JSON.stringify(['P2', 1]));
   await h.editor.apply([{ type: 'set-part-name', partId: 'P1', name: 'New' }], 0); h.view.update(h.snapshot()); assert.equal(h.control('Create').disabled, true);
-  h.control('Reload part fields').click(); assert.equal(ref.value, 'P2'); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, '  Same  ');
+  h.control('Reload part fields').click(); assert.equal(ref.value, JSON.stringify(['P2', 1])); assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!.value, '  Same  ');
   h.control('Create').click(); await h.view.whenIdle(); const edit = h.calls[0]!.edits[0]!; assert.equal(edit.type, 'add-part'); if (edit.type === 'add-part') { assert.equal(edit.name, '  Same  '); assert.equal(edit.referencePartId, 'P2'); }
+});
+
+test('the reference staff follows selected notes and staff-specific symbols; mixed staves need an explicit choice', async t => {
+  const initial = createScoreDocument({title:'Staves',parts:[{id:'P1',name:'Piano',clef:'grand'}],measures:2,meter:{beats:4,beatType:4}});
+  initial.xml = initial.xml.replace(/<key\b[^>]*>.*?<\/key>/, '<key number="1"><fifths>-1</fifths></key><key number="2"><fifths>3</fifths></key>')
+    .replace('</attributes>', '</attributes><direction><direction-type><words id="lower-symbol">Lower</words></direction-type><staff>2</staff></direction>');
+  const h = await harness(t, initial); await h.view.whenIdle();
+  const score = inspectScoreDocument(initial);
+  const field = (name: string) => h.view.element.querySelector<HTMLSelectElement>(`[name="${name}"]`)!;
+  const open = () => { h.control('Add part…').click(); return field('add-part-reference'); };
+  assert.equal(open().value, ''); h.view.cancelDraft();
+  const upper = score.notes.find(note => note.staff === 1)!, lower = score.notes.filter(note => note.staff === 2);
+  await h.clickNote(lower[0]!.id); await h.clickNote(lower[1]!.id, {ctrlKey:true}); assert.equal(open().value, JSON.stringify(['P1',2])); h.view.cancelDraft();
+  await h.clickNote(upper.id); await h.clickNote(lower[0]!.id, {ctrlKey:true}); assert.equal(open().value, ''); assert.equal(h.control('Create').disabled, true); h.view.cancelDraft();
+  await chooseAnnotation(h, score.annotations.find(symbol => symbol.kind === 'words')!.id);
+  const reference = open(); assert.equal(reference.value, JSON.stringify(['P1',2]));
+  reference.value = JSON.stringify(['P1',1]); reference.dispatchEvent(new h.dom.window.Event('change'));
+  const instrument = field('add-part-instrument'); instrument.value = 'clarinet-bb'; instrument.dispatchEvent(new h.dom.window.Event('change'));
+  h.control('Create').click(); await h.view.whenIdle();
+  const edit = h.calls[0]!.edits[0]!; assert.ok(edit.type === 'add-part' && edit.referenceStaff === 1);
+  const parts = childElements(parseMusicXml(h.editor.snapshot().xml).documentElement!, 'part');
+  assert.equal(child(child(child(child(parts[1]!, 'measure')!, 'attributes')!, 'key')!, 'fifths')!.textContent, '1');
+});
+
+test('a staff introduced after the first measure cannot supply the initial reference', async t => {
+  const initial = createScoreDocument({title:'Later staff',parts:[{id:'P1',name:'Piano',clef:'treble'}],measures:2,meter:{beats:4,beatType:4}});
+  const second = initial.xml.indexOf('<measure number="2">');
+  initial.xml = initial.xml.slice(0, second) + initial.xml.slice(second)
+    .replace('<measure number="2">', '<measure number="2"><attributes><staves>2</staves></attributes>')
+    .replace('</note>', '<staff>2</staff></note>');
+  const h = await harness(t, initial); await h.view.whenIdle();
+  await h.clickNote(inspectScoreDocument(initial).notes.find(note => note.staff === 2)!.id);
+  h.control('Add part…').click();
+  const reference = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!;
+  assert.equal(reference.value, ''); assert.equal(reference.options.length, 2); assert.equal(h.control('Create').disabled, true);
+});
+
+test('editing a default part name or clearing it retains ownership across language changes, preset switches and stale references', async t => {
+  const initial = createScoreDocument({title:'Names',parts:[{id:'P1',name:'Keep',clef:'treble'},{id:'P2',name:'Delete',clef:'bass'}],measures:1,meter:{beats:4,beatType:4}});
+  const h = await harness(t, initial); await h.view.whenIdle();
+  await h.clickNote(inspectScoreDocument(initial).notes.find(note => note.partId === 'P2')!.id);
+  h.control('Add part…').click();
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-instrument]')!, name = h.view.element.querySelector<HTMLInputElement>('[name=add-part-name]')!;
+  const reference = h.view.element.querySelector<HTMLSelectElement>('[name=add-part-reference]')!;
+  const preset = (value: string) => { picker.value = value; picker.dispatchEvent(new h.dom.window.Event('change')); };
+  const locale = (value: string) => { h.dom.window.document.documentElement.lang = value; h.view.translate(); };
+  preset('horn-f'); assert.equal(name.value, 'Horn in F'); locale('zh-CN'); assert.equal(name.value, 'F 调圆号');
+  change(h, 'add-part-name', 'Solo'); preset('clarinet-bb'); locale('en'); assert.equal(name.value, 'Solo');
+  await h.editor.apply([{type:'delete-part',partId:'P2'}],0); h.view.update(h.snapshot());
+  h.control('Reload part fields').click(); assert.equal(picker.value,'clarinet-bb'); assert.equal(name.value,'Solo');
+  assert.equal(reference.value, ''); assert.equal(h.control('Create').disabled,true);
+  change(h,'add-part-name',''); preset('viola'); locale('zh-CN'); assert.equal(name.value,'');
+  reference.selectedIndex = 1; reference.dispatchEvent(new h.dom.window.Event('change')); h.control('Create').click(); await h.view.whenIdle();
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).parts[1]!.name, '');
+});
+
+for (const outcome of ['reply', 'broadcast first', 'lost reply', 'focus moved'] as const) {
+  test(`adding from a filtered part layout reveals the added part and preserves cursor history after ${outcome}`, async t => {
+    const editor = await createScoreEditor(transformScore());
+    await editor.apply([{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:['P1']}}],0);
+    const h = await harness(t,editor.snapshot(),editor); await h.view.whenIdle();
+    const layout = (id: string) => h.view.element.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!;
+    layout('solo').click(); await h.view.whenIdle(); await h.clickNote('answer');
+    const gate = Promise.withResolvers<void>();
+    if (outcome === 'broadcast first' || outcome === 'focus moved') { h.pushBeforeReply(); h.setReplyGate(gate.promise); }
+    if (outcome === 'lost reply') h.failAfterCommit();
+    h.control('Add part…').click(); h.control('Create').click();
+    const other = h.dom.window.document.createElement('button'); h.dom.window.document.body.append(other);
+    if (outcome === 'broadcast first' || outcome === 'focus moved') {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(editor.snapshot().revision,2); assert.equal(layout('solo').getAttribute('aria-pressed'),'true');
+      assert.equal(h.control('Reload part fields').hidden,false);
+      if (outcome === 'focus moved') other.focus();
+      gate.resolve();
+    }
+    await h.view.whenIdle();
+    if (outcome === 'lost reply') { h.control('Reload part fields').click(); await h.view.whenIdle(); }
+    const parts = inspectScoreDocument(editor.snapshot()).parts; assert.equal(parts.length,2);
+    const added = parts[1]!.id;
+    assert.equal(h.view.layoutId,'full-score'); assert.equal(layout('full-score').getAttribute('aria-pressed'),'true');
+    assert.equal(h.view.visibleParts().at(-1)!.id,added); assert.deepEqual(editor.snapshot().layouts![0]!.partIds,['P1']);
+    assert.equal(h.calls.length,1); assert.equal(h.view.element.querySelector('[name=add-part-name]'),null);
+    assert.equal(h.dom.window.document.activeElement, outcome === 'focus moved' ? other : h.view.element.querySelector('[data-canvas]'));
+    const cursor = () => h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value;
+    h.control('Note input').click(); assert.equal(cursor(),added);
+    h.control('Undo').click(); await h.view.whenIdle(); assert.equal(cursor(),'P1'); assert.deepEqual([...h.view.selection()],['answer']);
+    h.control('Redo').click(); await h.view.whenIdle(); assert.equal(cursor(),added); assert.equal(h.view.visibleParts().at(-1)!.id,added);
+  });
+}
+
+test('an in-flight edit cannot replace a same-revision owner supplied to the workspace', async t => {
+  const h = await harness(t, blankScore()), other = await createScoreEditor(h.editor.snapshot());
+  const hold = Promise.withResolvers<void>(); h.setReplyGate(hold.promise); h.pushBeforeReply();
+  h.control('Add part…').click(); h.control('Create').click();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(h.view.visibleParts().length, 2);
+  await other.apply([{type:'set-part-name',partId:'P1',name:'Replacement'}], 0);
+  await h.view.update(scoreWorkspaceState(other));
+  hold.resolve(); await h.view.whenIdle();
+  assert.deepEqual(Array.from(h.view.visibleParts(), part => part.name), ['Replacement']);
+  h.control('Reload part fields').click(); await h.view.whenIdle();
+  assert.ok(h.view.element.querySelector('[name=add-part-name]')); assert.equal(h.calls.length, 1);
+});
+
+test('adding the eleventh part reveals its first measure while another input holds keyboard focus', async t => {
+  const leaf = createScoreDocument({title:'Ensemble', parts:Array.from({length:10}, (_, i) => ({id:'P'+i,name:'Part '+i,clef:'treble' as const})), measures:2, meter:{beats:4,beatType:4}});
+  const h = await harness(t, leaf), hold = Promise.withResolvers<void>(); await h.view.whenIdle(); h.setGate(hold.promise);
+  await h.clickNote(inspectScoreDocument(leaf).notes[0]!.id); h.control('Add part…').click(); h.control('Create').click();
+  const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus();
+  hold.resolve(); await h.view.whenIdle();
+  assert.equal(h.view.visibleParts().length, 11);
+  assert.deepEqual(h.reveals, [{partId:h.view.visibleParts().at(-1)!.id,measureIndex:0,staff:1,voice:'1',offset:'0'}]);
+  assert.equal(h.dom.window.document.activeElement, outside);
+});
+
+for (const lost of [false,true]) test(`adding inside a score source preserves source ownership on ${lost ? 'a lost reply and a newer project broadcast' : 'the source receipt'}`,async t => {
+  const leaf = blankScore(), project = appendScoreSource(leaf,leaf), owner = await createScoreOwnerEditor(project);
+  const source = project.sources[1]!.id, reads: {id:string|undefined; revision:number}[] = [];
+  let writes = 0;
+  const h = await harness(t,leaf,undefined,{workspace:scoreWorkspaceState(owner),actions:{
+    async sourceView(id,revision,pitch,layout) { reads.push({id,revision}); return scoreWorkspaceState(owner,id,pitch,layout); },
+    async edit(commands,revision) {
+      writes++; const result = await owner.apply(JSON.parse(JSON.stringify(commands)),revision,{sourceId:source});
+      h.view.update(scoreWorkspaceState(owner));
+      if (lost) throw new Error('Reply lost');
+      return {...scoreWorkspaceState(owner,source),edit:{selection:result.selection ?? [],...(result.cursor ? {cursor:result.cursor} : {})}};
+    },
+    async history(direction,revision) { await owner[direction](revision); return scoreWorkspaceState(owner,source); },
+  }});
+  await h.view.whenIdle(); const chooser = h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!;
+  chooser.value = source; chooser.dispatchEvent(new h.dom.window.Event('change')); await h.view.whenIdle();
+  h.view.update(scoreWorkspaceState(owner,source)); await h.view.whenIdle();
+  h.control('Add part…').click(); change(h,'add-part-name','New viola'); h.control('Create').click(); await h.view.whenIdle();
+  if (lost) { const before=reads.length; h.control('Reload part fields').click(); await h.view.whenIdle(); assert.deepEqual(reads.slice(before),[{id:source,revision:1}]); }
+  assert.equal(writes,1); assert.equal(h.view.sourceId,source); assert.equal(chooser.value,source);
+  assert.equal(inspectScoreDocument(owner.documentView(project.sources[0]!.id)).parts.length,1);
+  const added = inspectScoreDocument(owner.documentView(source)).parts[1]!;
+  assert.equal(added.name,'New viola'); assert.equal(h.view.visibleParts().at(-1)!.id,added.id);
+  h.control('Note input').click(); assert.equal(h.view.element.querySelector<HTMLSelectElement>('[name=cursor-part]')!.value,added.id);
 });
 
 test('add part IME keys retain the form and cancellation rejects a late reply', async t => {

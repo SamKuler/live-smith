@@ -9,7 +9,7 @@ import { formatUiMessage, isUiMessage } from '../../../i18n/ui-message.js';
 import { measureTimeline } from '../../../score/measure-timeline.js';
 import { createInsertMeasuresProperties } from './insert-measures-properties.js';
 import { createDeletePartProperties } from './delete-part-properties.js';
-import { createAddPartProperties } from './add-part-properties.js';
+import { createAddPartProperties, type AddPartReferences, type ScoreStaffReference } from './add-part-properties.js';
 import { createPartProperties } from './part-properties.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
@@ -30,9 +30,9 @@ import type { ScoreClipboardInspection } from '../../../score/clipboard-inspect.
 import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { mapViewPitch } from '../../../score/layout-pitch-interval.js';
-import { pitchToMidi } from '../../../score/index.js';
+import { contextAt, indexScoreView, pitchToMidi } from '../../../score/index.js';
 import { nativePitchView } from '../../../score/layout-pitch.js';
-import { indexScoreView } from '../../../score/document.js';
+import { createScoreIconButton } from './icon-button.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreTupletEdit, type ScoreNote, type ScoreNoteInput, type ScorePosition, type ScoreInsertion, type ScorePasteTarget, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
@@ -370,8 +370,9 @@ export function createScoreWorkspace(options: {
     if (mode) preferences.set(id, mode);
     else preferences.delete(id);
   }
-  function submitEdits(edits: readonly ScoreOwnerEdit[], revision: number) {
-    return options.actions.edit(edits, revision, activeMode());
+  async function submitEdits(edits: readonly ScoreOwnerEdit[], revision: number) {
+    const receipt = await options.actions.edit(edits, revision, activeMode());
+    return currentCommandReceipt(receipt);
   }
   let layoutForm: ReturnType<typeof createLayoutProperties> | undefined;
   function layoutDocument(snapshot: ScoreWorkspaceState, id = layoutId) {
@@ -422,7 +423,9 @@ export function createScoreWorkspace(options: {
   type ViewEdit = { before: ViewPosition; after: ViewPosition };
   const cursorHistory: ViewEdit[] = [], cursorFuture: ViewEdit[] = [];
   let historyRevision = state.document.revision, historyPending: Promise<void> | undefined;
-  let activeOperation: { revision: number; invalidated: boolean } | undefined;
+  type CursorCheckpoint = { revision: number; before: ViewPosition };
+  let addPartSubmission: CursorCheckpoint | undefined;
+  let activeOperation: { revision: number; generation: number; invalidated: boolean } | undefined;
   type EntryInput = { duration: WrittenDuration; input: ScoreNoteInput | undefined; chord: boolean; position?: ScorePosition };
   const inputs: (EntryInput & { insertion?: ScoreInsertion })[] = [];
 
@@ -430,10 +433,7 @@ export function createScoreWorkspace(options: {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node;
   }
   function iconButton(label: string, path: string): HTMLButtonElement {
-    const node = button(label); node.className = 'icon-button action-tooltip'; delete node.dataset.label; node.dataset.iconLabel = label;
-    node.textContent = ''; node.setAttribute('aria-label', t(label)); node.dataset.tooltip = t(label);
-    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('focusable', 'false');
-    const line = document.createElementNS(svg.namespaceURI, 'path'); line.setAttribute('d', path); svg.append(line); node.append(svg); return node;
+    const node = createScoreIconButton(t(label), path); node.dataset.iconLabel = label; return node;
   }
   function field(label: string, input: HTMLElement): HTMLLabelElement {
     const node = document.createElement('label'), caption = document.createElement('span'); caption.dataset.label = label; caption.textContent = t(label); node.append(caption, input); return node;
@@ -1108,7 +1108,7 @@ export function createScoreWorkspace(options: {
     } catch (reason) { showError(reason); render(); }
   }
   function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
-  function closeAddPart() { addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
+  function closeAddPart() { addPartSubmission = undefined; addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
   function closeContextDrafts() { closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
@@ -1195,25 +1195,81 @@ export function createScoreWorkspace(options: {
       return next;
     }).then(accepted => { if (accepted && closed && !disposed && !readOnly && contextIntent === intent && hadFocus && document.activeElement === document.body) canvas.element.focus({ preventScroll: true }); });
   }
+  function addPartReferences(): AddPartReferences {
+    const staves = indexed.measures.filter(measure => measure.measureIndex === 0).flatMap(measure =>
+      Array.from({ length: contextAt(measure, new Fraction(0), 1).staffCount }, (_, index) => ({partId: measure.partId, staff: index + 1})));
+    return { parts: index.parts, staves };
+  }
+  function selectedReference(references: AddPartReferences): ScoreStaffReference | undefined {
+    const notes = [...selectedIds()].map(id => indexed.notes.get(id)!.view);
+    const symbol = selectedTarget();
+    const target = symbol ? symbolPosition(symbol) : notes.length ? notes[0] : cursor;
+    if (notes.some(note => note.partId !== target?.partId || note.staff !== target?.staff)) return;
+    const partId = target?.partId ?? (references.parts.length === 1 ? references.parts[0]!.id : undefined);
+    const choices = references.staves.filter(staff => staff.partId === partId);
+    return target?.staff ? choices.find(choice => choice.staff === target.staff) : choices.length === 1 ? choices[0] : undefined;
+  }
   function openAddPart() {
     if (busy || readOnly || disposed || historyPending || !index.parts.length) return;
-    const selected = referencePart(); closeContextDrafts(); stopEntry(); addPartRevision = state.document.revision;
-    addPartForm = createAddPartProperties({ parts: index.parts, ...(selected ? { selected } : {}), onSubmit: submitAddPart,
-      onCancel: () => { closeAddPart(); render(); canvas.element.focus({ preventScroll: true }); },
-      onReload: () => { if (!addPartForm) return; const id = addPartForm.id; if (index.parts.some(part => part.id === id)) { closeAddPart(); cursor = firstWritablePosition(indexed, id); selection = { kind: 'notes', ids: new Set() }; positionDirty = false; render(); canvas.element.focus({ preventScroll: true }); return; } addPartRevision = state.document.revision; addPartStale = false; addPartForm.reload(index.parts); addPartForm.focus(); },
+    const references = addPartReferences(), selected = selectedReference(references);
+    closeContextDrafts(); stopEntry(); addPartRevision = state.document.revision;
+    addPartForm = createAddPartProperties({ references, ...(selected ? { selected } : {}), onSubmit: submitAddPart,
+      onCancel: () => { closeAddPart(); render(); canvas.element.focus({ preventScroll: true }); }, onReload: reloadAddPart,
     });
     properties.append(addPartForm.element); render(); addPartForm.focus();
   }
+  function refreshAddPartFields(form: NonNullable<typeof addPartForm>) {
+    addPartRevision = state.document.revision; addPartStale = false; addPartSubmission = undefined;
+    form.reload(addPartReferences());
+  }
+  function reloadAddPart() {
+    if (!addPartForm || busy || readOnly || disposed) return;
+    if (!addPartSubmission) { refreshAddPartFields(addPartForm); addPartForm.focus(); return; }
+    const revision = Math.max(owner.document.revision, state.document.revision), source = selectedSource;
+    void showAddedPart(addPartForm, async () => {
+      if (!source) return owner;
+      if (sourceReceipt?.sourceId === source && sourceReceipt.document.revision === revision) return sourceReceipt;
+      return await options.actions.sourceView!(source, revision);
+    }, addPartSubmission);
+  }
   function submitAddPart() {
-    if (!addPartForm || addPartStale || addPartRevision !== state.document.revision || busy || readOnly || disposed) return;
-    const submitted = addPartForm, command = submitted.command(); if (!command.referencePartId || index.parts.some(part => part.id === command.partId)) return;
-    const generation = submitted.generation(), revision = addPartRevision, hadFocus = submitted.element.contains(document.activeElement);
-    let closedBySubmission = false;
-    void run(async () => {
-      const next = await submitEdits([command], revision);
-      if (next.edit && !activeOperation?.invalidated && addPartForm === submitted && submitted.generation() === generation && (next.document.revision === state.document.revision || next.document.revision === revision + 1) && indexScoreView(next.document, fullProject()).view.parts.some(part => part.id === command.partId)) { closedBySubmission = true; closeAddPart(); }
-      return next;
-    }).then(accepted => { if (accepted && closedBySubmission && !disposed && !readOnly && !addPartForm && !partForm && !symbolForm && symbolPicker.hidden && !transformDraft && !clipboardForm && hadFocus && document.activeElement === document.body) canvas.element.focus({ preventScroll: true }); });
+    if (!addPartForm || addPartStale || addPartRevision !== state.document.revision || busy || readOnly || disposed || historyPending) return;
+    const command = addPartForm.command(); if (!command) return;
+    const revision = addPartRevision;
+    addPartSubmission = {revision, before:capturePosition()};
+    void showAddedPart(addPartForm, () => submitEdits([command], revision));
+  }
+  async function showAddedPart(form: NonNullable<typeof addPartForm>, read: () => Promise<ScoreWorkspaceUpdate>, recovery?: CursorCheckpoint) {
+    const revision = addPartRevision, source = selectedSource, intent = contextIntent, generation = form.generation();
+    const focused = document.activeElement;
+    const ownsFocus = form.element.contains(focused);
+    if (ownsFocus) form.element.focus({preventScroll:true});
+    const focus = ownsFocus ? watchScoreFocus() : undefined;
+    let completed: ScoreWorkspaceState['document'] | undefined;
+    try {
+      const accepted = await run(async () => {
+        const {edit, ...receipt} = await read();
+        const current = !disposed && !hostReadOnly && form === addPartForm && intent === contextIntent && generation === form.generation()
+          && !activeOperation?.invalidated && source === selectedSource && receipt.sourceId === source
+          && receipt.document.revision >= Math.max(state.document.revision, owner.document.revision);
+        if (!current || !recovery && (!edit || receipt.document.revision !== revision + 1)) return receipt;
+        const canonical = indexScoreView(receipt.document, true), position = firstWritablePosition(canonical, form.id);
+        if (!position) { if (recovery) refreshAddPartFields(form); return receipt; }
+        const members = owner.layouts?.find(layout => layout.id === layoutId)?.partIds;
+        if (!source && members && !members.includes(form.id)) { layoutId = FULL_SCORE_LAYOUT_ID; options.onLayoutChange?.(); }
+        completed = receipt.document; closeAddPart();
+        return {...receipt, edit: edit ?? {selection:[], cursor:position}};
+      }, undefined, undefined, recovery);
+      await work;
+      if (disposed || readOnly || contextIntent !== intent) return;
+      if (accepted && completed && matchesCurrentReceipt(completed) && cursor?.partId === form.id) {
+        canvas.revealPosition?.(cursor);
+        if (focus?.isHeld() && document.activeElement === document.body) canvas.element.focus({preventScroll:true});
+      } else if (addPartForm === form && focus?.isHeld() && document.activeElement === form.element) {
+        if (!addPartStale && focused instanceof HTMLElement && form.element.contains(focused) && focused !== form.element) focused.focus();
+        else form.focus();
+      }
+    } finally { focus?.dispose(); }
   }
   function openParts(selected?: string) {
     if (busy || readOnly || historyPending || !index.parts.length) return;
@@ -1320,23 +1376,36 @@ export function createScoreWorkspace(options: {
       if (openFields && selection.kind === 'symbol') openSymbol('words', uniqueTarget(selection.id));
     } else if (entering) { stopEntry(); }
   }
-  function run(operation: () => Promise<ScoreWorkspaceUpdate>, intent?: number, historyDirection?: 'undo' | 'redo'): Promise<boolean> {
+  function currentCommandReceipt(next: ScoreWorkspaceUpdate): ScoreWorkspaceUpdate {
+    const revision = Math.max(owner.document.revision, state.document.revision);
+    if (next.document === state.document || next.document.revision > revision) return next;
+    // Source replies carry a complete source in the requested pitch view. Compare like views only.
+    const current = next.sourceId ? [sourceReceipt, queriedView?.state].find(view => view?.sourceId === next.sourceId &&
+      view?.document.revision === revision && view.document.pitchView === next.document.pitchView) : owner;
+    if (next.document.revision < revision || next.sourceId && (next.sourceId !== selectedSource || activeOperation?.invalidated) ||
+        current?.document.revision === revision && current.document.xml !== next.document.xml) {
+      throw new Error('The score revision changed. Reload before editing.');
+    }
+    return next;
+  }
+  function run(operation: () => Promise<ScoreWorkspaceUpdate>, intent?: number, historyDirection?: 'undo' | 'redo', recovery?: CursorCheckpoint): Promise<boolean> {
     if (busy || (historyDirection ? hostReadOnly : readOnly) || disposed || (historyPending && !historyDirection)) return Promise.resolve(false);
-    const beforeRevision = state.document.revision, before = capturePosition();
+    const beforeRevision = recovery?.revision ?? state.document.revision, before = recovery?.before ?? capturePosition();
     const generation = viewGeneration;
-    const tracked = historyRevision === beforeRevision;
+    const tracked = historyRevision === (recovery ? state.document.revision : beforeRevision);
     const historyEntry = tracked ? (historyDirection === 'undo' ? cursorHistory : cursorFuture).at(-1) : undefined;
-    const active = { revision: beforeRevision, invalidated: false }; activeOperation = active;
+    const active = { revision: beforeRevision, generation, invalidated: false }; activeOperation = active;
     cancelInteractions(); busy = true; error.hidden = true; refreshControls();
     const result = (async () => {
       try {
-        const next = await operation();
+        const result = await operation();
         if (!disposed) {
+          const next = currentCommandReceipt(result);
           if (generation !== viewGeneration && editingView(next) !== editingView(owner, selectedSource)) return false;
           if (next.document === state.document) display(next);
           else if (intent !== undefined && intent !== entryIntent) { const { edit: _edit, ...snapshot } = next; await update(snapshot); }
           else await update(next);
-          if (next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated && tracked) {
+          if (next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated && tracked && (!recovery || next.edit)) {
             if (historyDirection) {
               if (historyEntry) {
                 (historyDirection === 'undo' ? cursorHistory : cursorFuture).pop();
@@ -1507,7 +1576,10 @@ export function createScoreWorkspace(options: {
     const layoutChanged = displayedLayout !== layoutId;
     const ownerReplaced = displayedOwner.revision === owner.document.revision && displayedOwner.xml !== owner.document.xml;
     displayedLayout = layoutId; displayedOwner = owner.document;
-    const replaced = viewChanged || ownerReplaced || !advanced && xmlChanged && (layoutChanged || !pitchChanged);
+    // The same canonical revision can be rendered through another layout by its command receipt.
+    const ownedProjection = layoutChanged && next.edit && activeOperation?.generation === viewGeneration && !activeOperation.invalidated
+      && next.document.revision === activeOperation.revision + 1;
+    const replaced = viewChanged || ownerReplaced || !advanced && xmlChanged && !ownedProjection && (layoutChanged || !pitchChanged);
     if (replaced || pitchChanged) closeNoteFind();
     if (advanced || replaced) {
       closeClipboard(); cancelInteractions(); if (!transformSubmitting) closeTransform();

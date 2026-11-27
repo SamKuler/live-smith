@@ -1,4 +1,5 @@
-import type { UiLanguage } from '../i18n/languages.js';
+import type { UiLanguage, UiLocale } from '../i18n/languages.js';
+import type { ScoreInstrumentPresetId } from '../score/instrument-presets.js';
 import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
@@ -29,12 +30,16 @@ export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   liveClips?: ScoreLiveClipChoice[];
 }
 
-export interface NewScoreOptions {
+interface NewScoreBasics {
   title: string;
-  kind: 'piano' | 'guitar' | 'bass';
   measures: number;
   meter: { beats: number; beatType: number };
 }
+
+export type NewScoreOptions = NewScoreBasics & (
+  | { kind: 'piano' | 'guitar' | 'bass'; parts?: never; locale?: never }
+  | { parts: ScoreInstrumentPresetId[]; locale?: UiLocale; kind?: never }
+);
 
 export interface ScoreDocumentConfiguration { token: string; instanceId: string; sessionId: string; native: boolean }
 

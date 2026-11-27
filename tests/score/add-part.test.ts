@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
-import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
+import { child, childElements, childText, localReferenceId, parseMusicXml, xmlAddressOwners } from '../../src/score/xml.js';
+
+import { decodedProgramNotes, enterPresetNote } from './support/preset-notes.js';
 
 const add = (partId: string, clef: 'treble'|'bass'|'tab'|'grand' = 'treble') => ({ type: 'add-part' as const, partId, name: partId, clef, referencePartId: 'P' });
 const base = () => createScoreDocument({ title: 'Test', parts: [{ id: 'P', name: 'P', clef: 'treble' }], measures: 2, meter: { beats: 4, beatType: 4 } });
@@ -158,4 +160,217 @@ test('staff-specific additive beat grouping must match before creating a shared 
   const xml = `<score-partwise><part-list><score-part id="P"><part-name>P</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><time number="1"><beats>2+2</beats><beat-type>4</beat-type></time><time number="2"><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves></attributes><forward><duration>4</duration></forward></measure></part></score-partwise>`;
   const editor = await createScoreEditor(importScoreDocument(xml));
   await assert.rejects(async () => await editor.apply([add('N')], 0), /different effective meters/); assert.equal(editor.canUndo, false);
+});
+
+function referenceScore(attributes: string, options: { concert?: boolean; music?: string } = {}) {
+  return importScoreDocument(`<score-partwise xmlns:x="urn:test">${options.concert ? '<defaults><concert-score/></defaults>' : ''}
+    <part-list><score-part id="P"><part-name>Reference</part-name></score-part></part-list>
+    <part id="P"><measure number="0" implicit="yes"><attributes><divisions>2</divisions>${attributes}</attributes>
+    ${options.music ?? '<forward><duration>8</duration></forward>'}</measure></part></score-partwise>`);
+}
+const addHorn = (partId: string, referenceStaff: number) => ({ type: 'add-part', partId, presetId: 'horn-f', referencePartId: 'P', referenceStaff } as const);
+function initialAttributes(xml: string, partId: string) {
+  const part = childElements(parseMusicXml(xml).documentElement!, 'part').find(element => element.getAttribute('id') === partId)!;
+  return child(child(part, 'measure')!, 'attributes')!;
+}
+
+test('inherits the initial key of the explicitly referenced staff', async () => {
+  const source = referenceScore('<key number="1"><fifths>-3</fifths></key><key number="2"><fifths>2</fifths></key>' +
+    '<time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves>', {
+    music: '<forward><duration>1</duration></forward><attributes><time><beats>3</beats><beat-type>4</beat-type></time></attributes><forward><duration>2</duration></forward>',
+  });
+  const editor = await createScoreEditor(source);
+  const first = await editor.apply([addHorn('Up', 1)], 0);
+  const second = await editor.apply([addHorn('Down', 2)], 1);
+  assert.deepEqual(second.cursor, { partId: 'Down', measureIndex: 0, offset: '0', staff: 1, voice: '1' });
+  for (const [id, fifths] of [['Up', '-2'], ['Down', '3']] as const) {
+    const attributes = initialAttributes(second.document.xml, id), measure = attributes.parentNode!;
+    const key = child(attributes, 'key')!;
+    assert.equal(key.getAttribute('number'), null);
+    assert.equal(childText(key, 'fifths'), fifths);
+    assert.deepEqual(childElements(measure, 'attributes').map(a => childText(child(a, 'time')!, 'beats')), ['4', '3']);
+    assert.equal(childText(child(measure, 'forward')!, 'duration'), '1');
+    assert.equal(childText(child(measure, 'note')!, 'duration'), '3');
+    assert.equal(attributes.parentElement!.getAttribute('implicit'), 'yes');
+  }
+  assert.equal(initialAttributes(second.document.xml, 'P').parentNode!.toString(), initialAttributes(source.xml, 'P').parentNode!.toString());
+  assert.equal((await editor.undo(2)).xml, first.document.xml);
+  assert.equal((await editor.redo(3)).xml, second.document.xml);
+});
+
+for (const native of ['written', 'concert'] as const) test(`inherits concert D for a horn added to a native ${native} clarinet score`, async () => {
+  const interval = '<diatonic>-1</diatonic><chromatic>-2</chromatic>';
+  const setup = native === 'written'
+    ? '<key><fifths>4</fifths></key><transpose>' + interval + '</transpose>'
+    : '<key><fifths>2</fifths></key><for-part><part-transpose>' + interval + '</part-transpose></for-part>';
+  const source = referenceScore(setup, { concert: native === 'concert' });
+  for (const pitchView of ['written', 'concert'] as const) {
+    const editor = await createScoreEditor(source);
+    const result = await editor.apply([addHorn('H', 1)], 0, { pitchView });
+    const attributes = initialAttributes(result.document.xml, 'H');
+    const declaration = native === 'written' ? child(attributes, 'transpose')! : child(child(attributes, 'for-part')!, 'part-transpose')!;
+    assert.deepEqual([childText(declaration, 'diatonic'), childText(declaration, 'chromatic')], ['-4', '-7']);
+    assert.equal(childText(child(attributes, 'key')!, 'fifths'), native === 'written' ? '3' : '2');
+    const step = pitchView === 'concert' ? 'C' : 'G';
+    await editor.apply([enterPresetNote('H', { kind: 'pitched', pitch: { step, octave: 4 } })], 1, { pitchView });
+    for (const outputView of ['written', 'concert'] as const) {
+      const exported = importScoreDocument(editor.documentView(undefined, outputView).xml);
+      assert.equal(childText(child(initialAttributes(exported.xml, 'H'), 'key')!, 'fifths'), outputView === 'written' ? '3' : '2');
+      assert.deepEqual(await decodedProgramNotes(exported), [[60, 60]]);
+    }
+  }
+});
+
+test('an omitted initial key stays absent in both views of an added transposing part', async () => {
+  const source = referenceScore('', { music: '<forward><duration>2</duration></forward><attributes><key><fifths>2</fifths></key></attributes><forward><duration>6</duration></forward>' });
+  const editor = await createScoreEditor(source);
+  await editor.apply([addHorn('H', 1)], 0);
+  for (const mode of ['written', 'concert'] as const)
+    assert.equal(child(initialAttributes(editor.documentView(undefined, mode).xml, 'H'), 'key'), undefined);
+});
+
+test('preserves a key octave placement when the net transposition is zero', async () => {
+  const source = referenceScore('<key number="1" id="authored" color="#331122"><cancel>1</cancel><fifths>2</fifths><mode>major</mode>' +
+    '<key-octave number="1" cancel="yes">4</key-octave><key-octave number="1">5</key-octave><x:mark xml:id="authored-mark" id="custom-mark" x:value="keep"/></key>' +
+    '<transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>');
+  const editor = await createScoreEditor(source);
+  const result = await editor.apply([{ ...addHorn('C', 1), presetId: 'clarinet-bb' }], 0);
+  const key = child(initialAttributes(result.document.xml, 'C'), 'key')!;
+  assert.equal(childText(key, 'fifths'), '2'); assert.equal(childText(key, 'mode'), 'major');
+  assert.equal(key.getAttribute('number'), null); assert.notEqual(key.getAttribute('id'), 'authored');
+  assert.equal(key.getAttribute('color'), '#331122'); assert.equal(child(key, 'cancel'), undefined);
+  assert.deepEqual(childElements(key, 'key-octave').map(o => [o.getAttribute('number'), o.textContent]), [['1', '5']]);
+  const mark = key.getElementsByTagNameNS('urn:test', 'mark')[0]!;
+  assert.equal(mark.getAttributeNS('urn:test', 'value'), 'keep');
+  assert.equal(mark.getAttribute('id'), null); assert.equal(mark.getAttribute('xml:id'), null);
+  assert.equal(child(initialAttributes(result.document.xml, 'P'), 'key')!.toString(), child(initialAttributes(source.xml, 'P'), 'key')!.toString());
+});
+
+test('out-of-range initial staff and conflicting staff meters reject the entire preset transaction', async () => {
+  const cases = [
+    { source: referenceScore('', { music: '<forward><duration>2</duration></forward><attributes><staves>2</staves></attributes><forward><duration>6</duration></forward>' }), staff: 2, message: /reference staff/ },
+    { source: referenceScore('<time number="1"><beats>4</beats><beat-type>4</beat-type></time><time number="2"><beats>3</beats><beat-type>4</beat-type></time><staves>2</staves>'), staff: 2, message: /different effective meters/ },
+  ];
+  for (const { source, staff, message } of cases) {
+    const editor = await createScoreEditor(source);
+    await assert.rejects(editor.apply([addHorn('H', staff)], 0), message);
+    assert.equal(editor.canUndo, false); assert.deepEqual(editor.snapshot(), source);
+  }
+});
+
+for (const attribute of ['id', 'xml:id']) test(`inherited key references resolve inside the new part after source deletion (${attribute})`, async () => {
+  const initial = referenceScore(`<key><fifths>1</fifths><x:glyph ${attribute}="图形"/><x:unused ${attribute}="unused"/>
+    <x:position href="#%E5%9B%BE%E5%BD%A2" startid="图形" endid="图形"/></key>`);
+  const editor = await createScoreEditor(initial);
+  function assertLinks(xml: string, expectedParts: string[]) {
+    const root = parseMusicXml(xml).documentElement!, owners = xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]);
+    const parts = childElements(root, 'part');
+    assert.deepEqual(parts.map(p => p.getAttribute('id')), expectedParts);
+    for (const part of parts) {
+      const key = child(child(child(part, 'measure')!, 'attributes')!, 'key')!;
+      const glyph = key.getElementsByTagNameNS('urn:test', 'glyph')[0]!, position = key.getElementsByTagNameNS('urn:test', 'position')[0]!;
+      const addr = glyph.getAttribute(attribute);
+      assert.ok(addr);
+      for (const field of ['href', 'startid', 'endid']) {
+        const reference = localReferenceId(position.getAttributeNode(field)!);
+        assert.equal(reference, addr); assert.equal(owners.get(reference!), glyph);
+      }
+      assert.equal(key.getElementsByTagNameNS('urn:test', 'unused')[0]!.getAttribute(attribute), part.getAttribute('id') === 'P' ? 'unused' : null);
+    }
+  }
+  const added = await editor.apply([{ ...addHorn('V', 1), presetId: 'violin' }], 0);
+  assertLinks(added.document.xml, ['P', 'V']);
+  assert.equal(initialAttributes(added.document.xml, 'P').toString(), initialAttributes(initial.xml, 'P').toString());
+  const removed = await editor.apply([{ type: 'delete-part', partId: 'P' }], 1);
+  assertLinks(removed.document.xml, ['V']);
+  assert.equal((await editor.undo(2)).xml, added.document.xml);
+  assert.equal((await editor.undo(3)).xml, initial.xml);
+});
+
+test('copied meter and transposed key preserve cross-declaration, internal and outward references', async () => {
+  const source = referenceScore('<key><fifths>1</fifths><x:key-mark xml:id="key-site" href="#meter-site"/></key>' +
+    '<time><beats>4</beats><beat-type>4</beat-type><x:meter-mark id="meter-site"/><x:position startid="key-site" endid="meter-site" href="#outside"/></time>', {
+      music: '<x:outside xml:id="outside"/><forward><duration>8</duration></forward>',
+    });
+  const editor = await createScoreEditor(source);
+  const result = await editor.apply([addHorn('H', 1)], 0);
+  const root = parseMusicXml(result.document.xml).documentElement!, parts = childElements(root, 'part');
+  const owners = xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]);
+  const get = (part: number, name: string) => parts[part]!.getElementsByTagNameNS('urn:test', name)[0]!;
+  const target = (part: number, name: string, attr: string) => owners.get(localReferenceId(get(part, name).getAttributeNode(attr)!)!);
+  assert.equal(childText(child(initialAttributes(result.document.xml, 'H'), 'key')!, 'fifths'), '2');
+  for (const i of [0, 1]) {
+    assert.equal(target(i, 'key-mark', 'href') === get(i, 'meter-mark'), true);
+    assert.equal(target(i, 'position', 'startid') === get(i, 'key-mark'), true);
+    assert.equal(target(i, 'position', 'endid') === get(i, 'meter-mark'), true);
+    assert.equal(target(i, 'position', 'href') === get(0, 'outside'), true);
+  }
+});
+
+test('atomic part addition rejects an internal link to a key placement removed by transposition', async () => {
+  const source = referenceScore('<key><fifths>2</fifths><key-octave number="1" xml:id="placement">5</key-octave>' +
+    '<x:position href="#placement"/></key><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>');
+  const editor = await createScoreEditor(source);
+  await assert.rejects(editor.apply([{ ...addHorn('F', 1), presetId: 'flute' }], 0), /unique destination in the copied material/);
+  assert.deepEqual(editor.snapshot(), source); assert.equal(editor.canUndo, false);
+});
+
+test('a part ID cannot shadow an outward reference to an authored XML identity', async () => {
+  const source = referenceScore('<key><fifths>0</fifths><x:position href="#H"/></key>', {
+    music: '<x:outside xml:id="H"/><forward><duration>8</duration></forward>',
+  });
+  const editor = await createScoreEditor(source);
+  await assert.rejects(editor.apply([addHorn('H', 1)], 0), /part ID that is not already used/);
+  assert.deepEqual(editor.snapshot(), source); assert.equal(editor.canUndo, false);
+});
+
+test('reopened parts own the targets of copied vendor reference lists through source deletion and undo', async () => {
+  const initial = referenceScore('<key><fifths>1</fifths><x:glyph xml:id="engraving"/><x:position x:refs="#engraving"/></key>');
+  const writer = await createScoreEditor(initial);
+  const added = await writer.apply([{ ...addHorn('Q', 1), presetId: 'violin' }], 0);
+  const saved = importScoreDocument(added.document.xml), editor = await createScoreEditor(saved);
+  function check(xml: string, ids: string[]) {
+    const root = parseMusicXml(xml).documentElement!, owners = xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]);
+    const parts = childElements(root, 'part');
+    assert.deepEqual(parts.map(part => part.getAttribute('id')), ids);
+    for (const part of parts) {
+      const mark = part.getElementsByTagNameNS('urn:test', 'glyph')[0]!;
+      const ref = part.getElementsByTagNameNS('urn:test', 'position')[0]!.getAttributeNS('urn:test', 'refs')!;
+      assert.equal(ref, '#' + mark.getAttribute('xml:id'));
+      assert.ok(owners.get(ref.slice(1)) === mark);
+    }
+  }
+  check(saved.xml, ['P', 'Q']);
+  const removed = await editor.apply([{ type: 'delete-part', partId: 'P' }], 0);
+  check(importScoreDocument(removed.document.xml).xml, ['Q']);
+  const undone = await editor.undo(1);
+  assert.equal(undone.xml, saved.xml); check(undone.xml, ['P', 'Q']);
+});
+
+test('repeated inheritance remaps internal list tokens across declarations and retains external tokens', async () => {
+  const source = referenceScore('<key><fifths>1</fifths><x:glyph xml:id="图形"/>' +
+    '<x:position x:refs="external  #图形 图形  #meter" x:ref="图形" href="#%E5%9B%BE%E5%BD%A2"/></key>' +
+    '<time><beats>4</beats><beat-type>4</beat-type><x:pulse id="meter" refs="图形 #meter"/></time>', {
+      music: '<x:outside xml:id="external"/><forward><duration>8</duration></forward>',
+    });
+  const writer = await createScoreEditor(source);
+  const added = await writer.apply([addHorn('Q', 1), { ...addHorn('R', 1), referencePartId: 'Q', presetId: 'violin' }], 0);
+  const reopened = importScoreDocument(added.document.xml), root = parseMusicXml(reopened.xml).documentElement!;
+  const owners = xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]);
+  const parts = childElements(root, 'part');
+  assert.deepEqual(parts.map(part => part.getAttribute('id')), ['P', 'Q', 'R']);
+  const outside = parts[0]!.getElementsByTagNameNS('urn:test', 'outside')[0]!;
+  for (const part of parts) {
+    const glyph = part.getElementsByTagNameNS('urn:test', 'glyph')[0]!, pulse = part.getElementsByTagNameNS('urn:test', 'pulse')[0]!;
+    const position = part.getElementsByTagNameNS('urn:test', 'position')[0]!;
+    const markId = glyph.getAttribute('xml:id'), pulseId = pulse.getAttribute('id');
+    assert.ok(markId && pulseId);
+    const refs = position.getAttributeNS('urn:test', 'refs')!;
+    assert.equal(refs, `external  #${markId} ${markId}  #${pulseId}`);
+    assert.equal(position.getAttributeNS('urn:test', 'ref'), markId);
+    assert.equal(pulse.getAttribute('refs'), `${markId} #${pulseId}`);
+    assert.ok(owners.get(refs.split(' ')[0]!) === outside);
+    assert.ok(owners.get(markId) === glyph && owners.get(pulseId) === pulse);
+    assert.ok(owners.get(decodeURIComponent(position.getAttribute('href')!.slice(1))) === glyph);
+  }
 });

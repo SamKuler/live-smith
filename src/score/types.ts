@@ -1,3 +1,4 @@
+import type { ScoreInstrumentPresetId } from './instrument-presets.js';
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
 import type { ScoreDeclaration, ScoreDeclarationEdit } from './declaration-types.js';
 export type { ScoreDeclaration, ScoreDeclarationPosition, ScoreDeclarationEdit } from './declaration-types.js';
@@ -129,10 +130,16 @@ export interface ScoreEventTransform {
   pitch?: { basis: 'sounding' | 'written'; chromatic: number; diatonic: number };
 }
 export type { ScoreClef } from './clefs.js';
+export type LegacyScorePartTemplate = { name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; presetId?: never };
+export type PresetScorePartTemplate = { presetId: ScoreInstrumentPresetId; name?: string; clef?: never };
+export type AddScorePartEdit = { type: 'add-part'; partId: string; referencePartId: string } & (
+  | (LegacyScorePartTemplate & { referenceStaff?: never })
+  | (PresetScorePartTemplate & { referenceStaff: number })
+);
 export type ScoreStructureEdit =
   | { type: 'insert-measures'; partId: string; staff: number; voice?: string; beforeMeasureIndex?: number; count?: number; durationBeats?: string }
   | { type: 'delete-part'; partId: string }
-  | { type: 'add-part'; partId: string; name: string; clef: 'treble' | 'bass' | 'tab' | 'grand'; referencePartId: string }
+  | AddScorePartEdit
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }
   | ScoreDeclarationEdit

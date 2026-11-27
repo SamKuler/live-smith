@@ -6,10 +6,13 @@ import { Buffer } from 'node:buffer';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { StatementSync } from 'node:sqlite';
 import { runInNewContext } from 'node:vm';
 import test from 'node:test';
+import Fraction from 'fraction.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
+import { contextAt, indexScoreView } from '../../../src/score/index.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createSession, setSessionArchived } from '../../../src/storage/sessions.js';
@@ -43,6 +46,184 @@ test('a new piano draft has two staves and completed edits and history survive r
   await h.state.operate('history', { ...h.input(), direction: 'redo' });
   const reopened = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: next.draft.id } }); t.after(() => reopened.close());
   assert.equal(inspectScoreDocument(reopened.snapshot().workspace.document).notes[0]!.midiPitch, 60);
+});
+
+test('creating a score saves ordered duplicate instruments in a separate draft and preserves them on reopen', async t => {
+  const h = await harness(t);
+  const previous = await h.edit('C');
+  h.state.updateLanguage('en');
+  const meter = { beats: 3, beatType: 8 };
+  const created = await h.state.operate('create', { title: 'Trio', parts: ['clarinet-bb', 'horn-f', 'clarinet-bb'], measures: 2, meter });
+  assert.notEqual(created.draft.id, previous.draft.id);
+  assert.equal(created.draft.revision, 0);
+  assert.equal(created.workspace.document.revision, 0);
+  assert.equal(created.saveState, 'saved');
+  assert.equal((await readScoreDraft(h.directory, h.session.id, previous.draft.id)).document.xml, previous.workspace.document.xml);
+
+  await h.state.close();
+  const reopened = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: created.draft.id } });
+  t.after(() => reopened.close());
+  const snapshot = reopened.snapshot();
+  assert.equal(snapshot.draft.id, created.draft.id);
+  assert.equal(snapshot.draft.title, 'Trio');
+  assert.deepEqual(snapshot.workspace.document, created.workspace.document);
+  const score = inspectScoreDocument(snapshot.workspace.document);
+  assert.deepEqual(score.parts.map(part => [part.id, part.name]), [['P1', 'B♭ Clarinet'], ['P2', 'Horn in F'], ['P3', 'B♭ Clarinet']]);
+  assert.deepEqual(score.parts.map(part => part.measures.map(measure => measure.meter)), [[meter, meter], [meter, meter], [meter, meter]]);
+});
+
+test('legacy guitar creation preserves its localized name, standard tuning and sounding MIDI input', async t => {
+  const h = await harness(t);
+  const created = await h.state.operate('create', { title: 'Etude', kind: 'guitar', measures: 2, meter: { beats: 4, beatType: 4 } });
+  const index = indexScoreView(created.workspace.document);
+  assert.deepEqual(index.view.parts.map(part => [part.id, part.name]), [['P1', '吉他']]);
+  const staff = contextAt(index.measures[0]!, new Fraction(0), 1);
+  assert.equal(staff.clef, 'TAB');
+  assert.deepEqual(staff.tuning, [64, 59, 55, 50, 45, 40]);
+  const edited = await h.state.operate('edit', { ...h.input(), edits: [{
+    type: 'insert-event', position: { partId: 'P1', measureIndex: 0, offset: '0', voice: '1', staff: 1 },
+    duration: { value: 'quarter', dots: 0 }, content: { kind: 'chord', notes: [{ kind: 'tab', string: 1, fret: 3 }] },
+  }] });
+  assert.deepEqual(inspectScoreDocument(edited.workspace.document).notes.find(note => note.kind === 'pitched')?.tab, { string: 1, fret: 3 });
+  assert.deepEqual(performanceNotes(parseMidiPerformance(await h.state.exportMidi(h.input()))).map(note => note.pitch), [67]);
+});
+
+test('preset creation persists the explicit application language or the resolved system locale', async t => {
+  const h = await harness(t);
+  const input = { title: '', parts: ['piano'], measures: 1, meter: { beats: 4, beatType: 4 } };
+  for (const [language, locale, expected] of [['en', 'zh-CN', 'Piano'], ['system', 'zh-CN', '钢琴'], ['system', undefined, 'Piano']] as const) {
+    h.state.updateLanguage(language);
+    const created = await h.state.operate('create', { ...input, ...(locale === undefined ? {} : { locale }) });
+    const { document } = await readScoreDraft(h.directory, h.session.id, created.draft.id);
+    assert.deepEqual(inspectScoreDocument(document).parts.map(part => part.name), [expected]);
+  }
+});
+
+test('stricter create shapes reject ambiguous, empty and unknown inputs without replacing the draft', async t => {
+  const h = await harness(t);
+  await h.edit('C');
+  const before = h.state.snapshot();
+  const input = { title: 'New', measures: 1, meter: { beats: 4, beatType: 4 } };
+  for (const invalid of [
+    { kind: 'piano', parts: ['piano'] }, { kind: 'piano', locale: 'zh-CN' },
+    { parts: ['piano'], locale: 'de' }, { parts: ['piano'], locale: 'system' },
+    { parts: [] }, { parts: ['piano', 'not-an-instrument'] },
+  ]) await assert.rejects(h.state.operate('create', { ...input, ...invalid }), /Choose a valid score operation/);
+  assert.deepEqual(h.state.snapshot().draft, before.draft);
+  assert.deepEqual(h.state.snapshot().workspace, before.workspace);
+});
+
+test('creation rejects a score above the XML element budget and preserves the active revision', async t => {
+  const h = await harness(t);
+  await h.edit('C');
+  const before = h.state.snapshot();
+  const input = { title: 'New', meter: { beats: 4, beatType: 4 } };
+  await assert.rejects(h.state.operate('create', { ...input, parts: Array<string>(76).fill('piano'), measures: 1024 }), {
+    name: 'ScoreError', code: 'invalid-musicxml', message: 'MusicXML exceeds the document structure limit.',
+  });
+  assert.equal(h.state.snapshot().draft.id, before.draft.id);
+  assert.equal(h.state.snapshot().workspace.document.revision, before.workspace.document.revision);
+  assert.deepEqual((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id), [before.draft.id]);
+  const created = await h.state.operate('create', { ...input, parts: ['piano'], measures: 1 });
+  assert.notEqual(created.draft.id, before.draft.id);
+  assert.equal(created.saveState, 'saved');
+});
+
+const newTrioRequest = { title: 'Trio', parts: ['clarinet-bb', 'horn-f', 'clarinet-bb'], measures: 2, meter: { beats: 3, beatType: 8 } };
+
+test('a rejected create write leaves the previous score and history available for retry', async t => {
+  const h = await harness(t);
+  await h.edit('C'); await h.edit('D');
+  await h.state.operate('history', { ...h.input(), direction: 'undo' });
+  const before = h.state.snapshot();
+  const draftPrefix = `${SCORE_DRAFT_ROOT}/${h.session.id}/drafts/`;
+  const restore = interceptStoredWrites(t, { beforeWrite(write) {
+    if (write.key.startsWith(draftPrefix)) throw new Error('new draft write rejected');
+  } });
+  try { await assert.rejects(h.state.operate('create', newTrioRequest), /new draft write rejected/); }
+  finally { restore(); }
+  const after = h.state.snapshot();
+  assert.deepEqual(after.draft, before.draft);
+  assert.deepEqual(after.workspace, before.workspace);
+  assert.equal(after.saveState, 'saved');
+  assert.deepEqual((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id), [before.draft.id]);
+
+  const retried = await h.state.operate('create', newTrioRequest);
+  assert.equal(retried.saveState, 'saved');
+  assert.notEqual(retried.draft.id, before.draft.id);
+  assert.deepEqual(new Set((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id)), new Set([before.draft.id, retried.draft.id]));
+});
+
+test('a lost create acknowledgement confirms the saved candidate even when its connection ends at commit', async t => {
+  const h = await harness(t);
+  const before = h.state.snapshot(), draftPrefix = `${SCORE_DRAFT_ROOT}/${h.session.id}/drafts/`;
+  let connected = true, committedKey: string | undefined;
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    const candidate = writes.find(write => write.key.startsWith(draftPrefix));
+    if (!candidate) return;
+    committedKey = candidate.key;
+    connected = false;
+    throw new Error('lost draft acknowledgement');
+  } });
+  let created;
+  try {
+    created = await h.state.trustedOperate('create', newTrioRequest, () => { if (!connected) throw new Error('disconnected'); });
+  } finally { restore(); }
+  assert.equal(committedKey, `${draftPrefix}${created.draft.id}.jsonl`);
+  assert.equal(created.saveState, 'saved');
+  const reconnected = await h.state.trustedOperate('state', {}, () => {});
+  assert.equal(reconnected.draft.id, created.draft.id);
+  assert.equal((await readScoreDraft(h.directory, h.session.id, created.draft.id)).document.xml, created.workspace.document.xml);
+  assert.deepEqual(new Set((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id)), new Set([before.draft.id, created.draft.id]));
+});
+
+test('retrying create reuses its reservation when the first commit readback was unavailable', async t => {
+  const h = await harness(t);
+  const before = h.state.snapshot(), draftPrefix = `${SCORE_DRAFT_ROOT}/${h.session.id}/drafts/`;
+  let committedKey: string | undefined, readbackFailed = false;
+  const get = StatementSync.prototype.get;
+  const lookup = t.mock.method(StatementSync.prototype, 'get', function(this: StatementSync, ...args: unknown[]) {
+    if (!readbackFailed && committedKey && args[0] === committedKey && this.sourceSQL.startsWith('SELECT * FROM entries WHERE path=')) {
+      readbackFailed = true;
+      throw new Error('draft readback unavailable');
+    }
+    return Reflect.apply(get, this, args);
+  });
+  const restore = interceptStoredWrites(t, { afterCommit(writes) {
+    const candidate = writes.find(write => write.key.startsWith(draftPrefix));
+    if (!candidate) return;
+    committedKey = candidate.key;
+    throw new Error('lost draft acknowledgement');
+  } });
+  try { await assert.rejects(h.state.operate('create', newTrioRequest), StorageCommitOutcomeUnknownError); }
+  finally { lookup.mock.restore(); restore(); }
+  assert.equal(readbackFailed, true);
+  assert.deepEqual(h.state.snapshot().workspace, before.workspace);
+  assert.deepEqual(h.state.snapshot().draft, before.draft);
+
+  const retried = await h.state.operate('create', newTrioRequest);
+  assert.equal(committedKey, `${draftPrefix}${retried.draft.id}.jsonl`);
+  assert.equal(retried.saveState, 'saved');
+  assert.deepEqual(new Set((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id)), new Set([before.draft.id, retried.draft.id]));
+});
+
+test('authorization loss during create storage preparation leaves the existing draft active', async t => {
+  const h = await harness(t);
+  const before = h.state.snapshot(), draftPrefix = `${SCORE_DRAFT_ROOT}/${h.session.id}/drafts/`;
+  let connected = true;
+  const check = () => { if (!connected) throw new Error('disconnected'); };
+  const hook = interceptStoredMutationSetup(t, key => key.startsWith(draftPrefix), () => { connected = false; });
+  try { await assert.rejects(h.state.trustedOperate('create', newTrioRequest, check), /disconnected/); }
+  finally { hook.restore(); }
+  assert.ok(hook.fired());
+  assert.deepEqual(h.state.snapshot().draft, before.draft);
+  assert.deepEqual(h.state.snapshot().workspace, before.workspace);
+  assert.deepEqual((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id), [before.draft.id]);
+
+  connected = true;
+  const created = await h.state.trustedOperate('create', newTrioRequest, check);
+  assert.equal(created.saveState, 'saved');
+  assert.deepEqual(new Set((await listScoreDrafts(h.directory, h.session.id)).map(draft => draft.id)), new Set([before.draft.id, created.draft.id]));
 });
 
 test('score import accepts host-realm byte views and preserves their exact original bytes', async t => {

@@ -4,14 +4,15 @@ import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import { qname } from 'xml-name-validator';
 import type { Document, Element } from '@xmldom/xmldom';
-import { appendScoreTemplateAttributes } from './document.js';
-import { indexMusicXml } from './index.js';
+import { appendScorePartDeclaration, appendScorePartSetup, appendScoreMeasureRests, resolveScorePartTemplate } from './part-template.js';
+import { InheritedPartDeclarations } from './inherited-part-declarations.js';
+import { nativePitchView } from './layout-pitch-interval.js';
+import { contextAt, indexMusicXml } from './index.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement } from './rhythm-xml.js';
-import { appendElement, child, childElements } from './xml.js';
-import { ScoreError, type ScorePosition, type ScoreStructureEdit } from './types.js';
+import { appendElement, child, childElements, XML_NAMESPACE } from './xml.js';
+import { ScoreError, type AddScorePartEdit, type ScorePosition } from './types.js';
 
-type AddPart = Extract<ScoreStructureEdit, { type: 'add-part' }>;
 type Meter = { signature: string; element: Element };
 const newId = () => `ls-note-${randomUUID()}`;
 
@@ -21,22 +22,32 @@ function meter(time: Element): Meter {
   const signature = fields.map(element => `${element.localName}:${(element.textContent ?? '').trim().split('+').map(value => { const trimmed = value.trim(); return /^\d+$/u.test(trimmed) ? BigInt(trimmed).toString() : trimmed; }).join('+')}`).join('|');
   return { signature, element: time };
 }
-function appendTime(attributes: Element, time: Element): void {
-  const copy = attributes.ownerDocument!.importNode(time, true) as Element;
+function appendTime(attributes: Element, time: Element, declarations: InheritedPartDeclarations): void {
+  const copy = declarations.copy(time);
   copy.removeAttribute('number');
-  const pending = [copy];
-  while (pending.length) { const item = pending.pop()!; item.removeAttribute('id'); pending.push(...childElements(item)); }
   attributes.appendChild(copy);
 }
 
-export function addScorePart(document: Document, edit: AddPart): ScorePosition {
+export function addScorePart(document: Document, edit: AddScorePartEdit): ScorePosition {
   if (!qname(edit.partId) || edit.partId.includes(':')) fail('Choose a valid MusicXML part ID.');
   const root = document.documentElement!, list = child(root, 'part-list')!;
   const pending = [root];
-  while (pending.length) { const node = pending.pop()!; if (node.getAttribute('id') === edit.partId) fail('Choose a part ID that is not already used in the score.'); pending.push(...childElements(node)); }
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (node.getAttribute('id') === edit.partId || node.getAttributeNS(XML_NAMESPACE, 'id') === edit.partId)
+      fail('Choose a part ID that is not already used in the score.');
+    pending.push(...childElements(node));
+  }
   const index = indexMusicXml(document), reference = index.measures.filter(value => value.partId === edit.referencePartId);
   if (!reference.length || reference.some(value => value.span.compare(0) <= 0)) fail('Choose a reference part with writable measures.');
-  const declaration = appendElement(list, 'score-part'); declaration.setAttribute('id', edit.partId); appendElement(declaration, 'part-name', edit.name);
+  const part = resolveScorePartTemplate({ ...edit, id: edit.partId }), native = nativePitchView(root);
+  let referenceContext: ReturnType<typeof contextAt> | undefined;
+  if (edit.referenceStaff !== undefined) {
+    referenceContext = contextAt(reference[0]!, new Fraction(0), edit.referenceStaff);
+    if (edit.referenceStaff > referenceContext.staffCount) fail('Choose a reference staff that exists at the start of the part.');
+  }
+  const declarations = new InheritedPartDeclarations();
+  appendScorePartDeclaration(list, part);
   const body = appendElement(root, 'part'); body.setAttribute('id', edit.partId);
   let staffCount = 1, active = new Map<number, Meter>(), common: Meter | undefined, shared: Meter | undefined;
   for (const [measureIndex, source] of reference.entries()) {
@@ -70,25 +81,20 @@ export function addScorePart(document: Document, edit: AddPart): ScorePosition {
     }
     const divisions = measureDivisions(source, [source.span, ...changes.map(change => change.at)]);
     const initial = appendElement(target, 'attributes'); appendElement(initial, 'divisions', decimalText(divisions));
-    if (measureIndex === 0) appendElement(appendElement(initial, 'key'), 'fifths', '0');
     let cursor = new Fraction(0);
     for (const change of changes) {
       if (change.at.compare(0) < 0 || change.at.compare(source.span) > 0) fail('The reference part has a meter outside its measure.');
-      if (change.at.equals(0)) appendTime(initial, change.time);
+      if (change.at.equals(0)) appendTime(initial, change.time, declarations);
     }
-    if (measureIndex === 0) appendScoreTemplateAttributes(initial, edit.clef);
+    if (measureIndex === 0) appendScorePartSetup(initial, part, native, referenceContext && { context: referenceContext, declarations });
     for (const change of changes.filter(change => !change.at.equals(0))) {
       movement(target, null, cursor, change.at, divisions); cursor = change.at;
-      appendTime(appendElement(target, 'attributes'), change.time);
+      appendTime(appendElement(target, 'attributes'), change.time, declarations);
     }
     movement(target, null, cursor, new Fraction(0), divisions);
-    for (let staff = 1; staff <= (edit.clef === 'grand' ? 2 : 1); staff++) {
-      if (staff > 1) movement(target, null, source.span, new Fraction(0), divisions);
-      const note = appendElement(target, 'note'); note.setAttribute('id', `ls-note-${randomUUID()}`);
-      appendElement(note, 'rest').setAttribute('measure', 'yes'); appendElement(note, 'duration', decimalText(source.span.mul(divisions)));
-      appendElement(note, 'voice', String(staff)); if (edit.clef === 'grand') appendElement(note, 'staff', String(staff));
-    }
+    appendScoreMeasureRests(target, part.clefs.length, decimalText(source.span.mul(divisions)), newId);
   }
+  declarations.finish(root);
   materializePartTime(newId,document,edit.partId,measureTimeline(indexMusicXml(document)).scoreEnd,true);
   return { partId: edit.partId, measureIndex: 0, offset: '0', voice: '1', staff: 1 };
 }

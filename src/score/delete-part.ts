@@ -11,12 +11,27 @@ import { globalControlsAt } from './global-controls.js';
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { groups } from './part-groups.js';
-import { child, childElements, definesXmlId } from './xml.js';
+import { declarationCopy } from './measure-declarations.js';
+import { child, childElements, xmlReferenceTokens, xmlAddressOwners, XML_NAMESPACE } from './xml.js';
 import { ScoreError } from './types.js';
 
 const newId = () => `ls-note-${randomUUID()}`;
 
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('invalid-edit', message); };
+
+function* elements(root: Element, excluded?: ReadonlySet<Element>): Iterable<Element> {
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (excluded?.has(node)) continue;
+    yield node;
+    for (const element of childElements(node)) pending.push(element);
+  }
+}
+
+function references(node: Element): string[] {
+  return Array.from(node.attributes).flatMap(attribute => xmlReferenceTokens(node, attribute).map(token => token.id));
+}
 
 /** Remove one part after migrating the score-wide structure that it owns. */
 export function deleteScorePart(document: Document, partId: string, excluded: ReadonlySet<string>, playedParts: ReadonlySet<string> | undefined, projectedMeter: boolean): MeasureSegment[] {
@@ -25,33 +40,18 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
   const removed = index.view.parts.find(part => part.id === partId);
   if (!removed) fail('Choose an existing score part.');
   if (index.view.parts.length === 1) fail('A score must retain at least one part.');
-  const groupBoundaries = groups(list, true);
-  const defined = (root: Element) => {
-    const result = new Set<string>(), pending = [root];
-    while (pending.length) { const node = pending.pop()!; const id = node.getAttribute('id'); if (id && definesXmlId(node)) result.add(id); pending.push(...childElements(node)); }
-    return result;
-  };
-  const originalIds = defined(root);
   const declaration = childElements(list, 'score-part').find(part => part.getAttribute('id') === partId)!;
   const body = childElements(root, 'part').find(part => part.getAttribute('id') === partId)!;
-  const references = (node: Element) => {
-    const result: string[] = [];
-    const idReferenceElements = new Set(['part', 'instrument', 'midi-device', 'midi-instrument', 'play', 'instrument-change', 'instrument-link']);
-    for (const attribute of Array.from(node.attributes)) {
-      const name = attribute.localName ?? attribute.name;
-      const knownId = !node.namespaceURI && name === 'id' && idReferenceElements.has(node.localName!);
-      const player = !node.namespaceURI && name === 'player' && ['assess', 'wait', 'other-listen'].includes(node.localName!);
-      const reference = (node.namespaceURI || attribute.namespaceURI) && /(?:ref|refs|href)$/iu.test(name) || name === 'href';
-      if (knownId || player || reference) result.push(...attribute.value.split(/\s+/u).map(value => value.startsWith('#') ? value.slice(1) : value));
-    }
-    return result;
-  };
-  const incoming = new Set<string>(), outer = [root];
-  while (outer.length) {
-    const node = outer.pop()!; if (node === body || node === declaration) continue;
-    references(node).forEach(value => incoming.add(value)); outer.push(...childElements(node));
+  const removedElements = new Set([declaration, body]);
+  for (const group of groups(list, true)) if (group.members.length === 1 && group.members[0] === partId) {
+    removedElements.add(group.start);
+    removedElements.add(group.stop);
   }
-  const needed = (element: Element) => [...defined(element)].some(id => incoming.has(id));
+  const originalAddresses = xmlAddressOwners(elements(root));
+  const incoming = new Set<string>();
+  for (const node of elements(root, removedElements))
+    for (const id of references(node)) if (originalAddresses.get(id)) incoming.add(id);
+  const needed = (element: Element) => [...xmlAddressOwners(elements(element)).keys()].some(id => incoming.has(id));
   let timeline = measureTimeline(index);
   const candidates = index.view.parts.filter(part => part.id !== partId);
   const targetPart = candidates.find(part => {
@@ -101,8 +101,8 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     movement(current.element, boundary, at, end, divisions);
   };
   const meterSignature = (time: Element) => {
-    const copy = time.cloneNode(true) as Element;
-    copy.removeAttribute('id'); copy.removeAttribute('number');
+    const copy = declarationCopy(time);
+    copy.removeAttribute('number');
     return copy.toString();
   };
   const acceptsMeter = (candidate: string, measureIndex: number, at: Fraction, time: Element) => {
@@ -149,9 +149,10 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
     if (element.namespaceURI !== measure.element.namespaceURI) continue;
     const controls = controlsByOwner.get(element) ?? [];
     if (element.localName === 'attributes') for (const time of childElements(element, 'time')) {
-      if (projectedMeter && !needed(time)) continue;
+      const retainAddress = needed(time);
+      if (projectedMeter && !retainAddress) continue;
       const equivalent = index.measures.filter(value => value.partId !== partId).some(other => other.entries.some(anchor => anchor.node.nodeType === 1 && timeline.start(other).add(anchor.before).equals(timeline.start(measure).add(entry.before)) && childElements(anchor.node as Element, 'time').some(existing => existing.getAttribute('number') === time.getAttribute('number') && meterSignature(existing) === meterSignature(time))));
-      if (equivalent && !needed(time)) continue;
+      if (equivalent && !retainAddress) continue;
       const destination = index.view.parts.filter(value => value.id !== partId).find(value => acceptsMeter(value.id, measure.measureIndex, entry.before, time));
       if (!destination) fail(uiMessage('The meter in part {part}, measure {measure} needs a compatible destination.', { part: partId, measure: measure.measureIndex + 1 }));
       const attributes = document.createElement('attributes'); attributes.appendChild(time.cloneNode(true));
@@ -176,17 +177,26 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
       }
       const sound = copy.localName === 'sound' ? copy : child(copy, 'sound');
       if (sound) {
-        for (const attribute of Array.from(sound.attributes)) if (!['tempo', 'time-only', 'id', 'divisions', ...navigationSoundAttributes].includes(attribute.name)) sound.removeAttribute(attribute.name);
+        for (const attribute of Array.from(sound.attributes)) {
+          if (attribute.namespaceURI === XML_NAMESPACE && attribute.localName === 'id') continue;
+          if (!['tempo', 'time-only', 'id', 'divisions', ...navigationSoundAttributes].includes(attribute.name)) sound.removeAttribute(attribute.name);
+        }
         for (const item of childElements(sound)) if (item.localName !== 'offset') sound.removeChild(item);
         const metronomeTiming = copy.localName === 'direction' && childElements(copy, 'direction-type').some(type => child(type, 'metronome')) && (child(sound, 'offset') || sound.hasAttribute('time-only'));
         if (!sound.hasAttribute('tempo') && !navigationSoundAttributes.some(name => sound.hasAttribute(name)) && !metronomeTiming) sound.parentNode!.removeChild(sound);
       }
       if (copy.localName === 'direction' && !childElements(copy, 'direction-type').length) {
         const soundOnly = child(copy, 'sound') ?? fail(uiMessage('The tempo in part {part}, measure {measure} cannot be migrated.', { part: partId, measure: measure.measureIndex + 1 }));
-        const directionId = copy.getAttribute('id'), soundId = soundOnly.getAttribute('id');
-        if (directionId && incoming.has(directionId)) {
-          if (soundId && soundId !== directionId && incoming.has(soundId)) fail(uiMessage('The tempo in part {part}, measure {measure} cannot be migrated.', { part: partId, measure: measure.measureIndex + 1 }));
-          soundOnly.setAttribute('id', directionId);
+        for (const id of xmlAddressOwners([copy]).keys()) {
+          if (!incoming.has(id)) continue;
+          const namespace = [null, XML_NAMESPACE].find(namespace => {
+            if (copy.getAttributeNS(namespace, 'id') !== id) return false;
+            const existing = soundOnly.getAttributeNS(namespace, 'id');
+            return !existing || !incoming.has(existing) ||
+              existing === soundOnly.getAttributeNS(namespace ? null : XML_NAMESPACE, 'id');
+          });
+          if (namespace !== undefined)
+            soundOnly.setAttributeNS(namespace, namespace ? 'xml:id' : 'id', id);
         }
         if (!child(soundOnly, 'offset') && originalDirectionOffset?.getAttribute('sound') === 'yes') soundOnly.appendChild(originalDirectionOffset.cloneNode(true));
         copy = soundOnly;
@@ -206,15 +216,11 @@ export function deleteScorePart(document: Document, partId: string, excluded: Re
       },measure,incoming);
     }
   }
-  for (const group of groupBoundaries) if (group.members.length === 1 && group.members[0] === partId) { list.removeChild(group.start); list.removeChild(group.stop); }
-  list.removeChild(declaration); root.removeChild(body);
-  const survivingIds = defined(root), deletedIds = new Set([...originalIds].filter(id => !survivingIds.has(id)));
-  const pending = [root];
-  while (pending.length) {
-    const node = pending.pop()!;
-    const missing = references(node).find(value => deletedIds.has(value));
+  for (const node of removedElements) node.parentNode!.removeChild(node);
+  const survivingAddresses = xmlAddressOwners(elements(root));
+  for (const node of elements(root)) {
+    const missing = references(node).find(id => originalAddresses.has(id) && !survivingAddresses.has(id));
     if (missing) fail(uiMessage('The deleted part is still referenced by {element} ({id}).', { element: node.localName!, id: missing }));
-    pending.push(...childElements(node));
   }
   return segments;
 }

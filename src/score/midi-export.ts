@@ -16,7 +16,7 @@ import { MAX_MIDI_ATTACHMENT_BYTES } from '../attachments/contracts.js';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
-import { parseMusicXml, child, childElements, childText } from './xml.js';
+import { parseMusicXml, child, childElements, childText, XML_NAMESPACE } from './xml.js';
 import { ScoreError, type ScoreDocument } from './types.js';
 import { derivePlaybackItinerary, playbackContains } from './playback-itinerary.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -75,6 +75,7 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
       if (sound) {
         for (let index = 0; index < sound.attributes.length; index++) {
           const attribute = sound.attributes.item(index)!;
+          if (attribute.namespaceURI === XML_NAMESPACE && attribute.localName === 'id') continue;
           switch (attribute.name) {
             case 'tempo': break;
             case 'dynamics': result.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `dynamics:${staff ?? '*'}`, dynamics: percent(attribute.value), staff, pass }); break;

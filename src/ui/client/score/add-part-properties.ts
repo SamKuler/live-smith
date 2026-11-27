@@ -1,32 +1,70 @@
 import type { ScoreEdit, ScorePart } from '../../../score/types.js';
-import { scorePartLabel } from './labels.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
+import { createScoreInstrumentPicker } from './instrument-picker.js';
+import { disambiguateScoreLabels, scoreNameLabels } from './labels.js';
+import { createScorePropertyFields } from './property-fields.js';
 
-type AddPart = Extract<ScoreEdit, { type: 'add-part' }>;
+type AddPart = Extract<ScoreEdit, { type: 'add-part'; referenceStaff: number }>;
+export interface ScoreStaffReference { partId: string; staff: number }
+export interface AddPartReferences { parts: readonly ScorePart[]; staves: readonly ScoreStaffReference[] }
+const referenceKey = ({partId, staff}: ScoreStaffReference) => JSON.stringify([partId, staff]);
 
-export function createAddPartProperties(options: { parts: readonly ScorePart[]; selected?: string; onSubmit(): void; onCancel(): void; onReload(): void }) {
-  const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
-  const element = document.createElement('div'); element.className = 'score-annotation-properties score-part-properties';
+export function createAddPartProperties(options: {
+  references: AddPartReferences; selected?: ScoreStaffReference;
+  onSubmit(): void; onCancel(): void; onReload(): void;
+}) {
+  const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
+    ?? Object.entries(values ?? {}).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), text);
+  const element = document.createElement('div'); element.className = 'score-annotation-properties score-part-properties'; element.tabIndex = -1;
   const id = `part-${window.crypto.randomUUID()}`;
-  let parts = options.parts, generation = 0, blocked = false, stale = false;
-  const name = document.createElement('input'); name.name = 'add-part-name'; name.className = 'score-annotation-text';
-  const clef = document.createElement('select'); clef.name = 'add-part-clef';
-  for (const [value, label] of [['treble', 'Treble staff'], ['bass', 'Bass staff'], ['tab', 'Guitar tablature'], ['grand', 'Grand staff']]) { const option = document.createElement('option'); option.value = value!; option.dataset.label = label; option.textContent = t(label!); clef.append(option); }
-  const reference = document.createElement('select'); reference.name = 'add-part-reference';
-  function field(label: string, input: HTMLElement) { const node = document.createElement('label'), caption = document.createElement('span'); caption.dataset.label = label; caption.textContent = t(label); node.append(caption, input); element.append(node); }
-  field('Name', name); field('Staff type', clef); field('Reference part', reference);
-  function button(label: string, action: () => void) { const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); node.addEventListener('click', action); element.append(node); return node; }
-  const create = button('Create', options.onSubmit), cancel = button('Cancel', options.onCancel), reload = button('Reload part fields', options.onReload); reload.hidden = true;
+  const fields = createScorePropertyFields(element, 'add-part');
+  const picker = createScoreInstrumentPicker({name: 'add-part-instrument'}); fields.label('Instrument', picker.element);
+  const name = fields.input('name', '', 'Name'); name.className = 'score-annotation-text';
+  const reference = fields.select('reference', [], '', 'Reference staff');
+  const create = fields.button('Create', options.onSubmit, element), cancel = fields.button('Cancel', options.onCancel, element);
+  const reload = fields.button('Reload part fields', options.onReload, element);
   create.dataset.scoreAction = 'create-part'; cancel.dataset.scoreAction = 'cancel-add-part';
-  const message = document.createElement('output'); message.dataset.label = 'The score changed. Reload these fields before applying.'; message.textContent = t(message.dataset.label); message.hidden = true; element.prepend(message);
-  function refresh(selected = reference.value) {
-    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = t('Select part');
-    reference.replaceChildren(placeholder, ...parts.map(part => { const option = document.createElement('option'); option.value = part.id; option.textContent = scorePartLabel(parts, part.id); return option; }));
-    reference.value = parts.some(part => part.id === selected) ? selected : '';
-    name.disabled = clef.disabled = reference.disabled = blocked || stale; create.disabled = blocked || stale || !reference.value; reload.disabled = blocked;
+  const message = document.createElement('output'); message.dataset.label = 'The score changed. Reload these fields before applying.'; message.textContent = t(message.dataset.label); element.prepend(message);
+  let references = options.references, generation = 0, blocked = false, stale = false, automaticName = true;
+  function syncName() { if (automaticName) name.value = picker.label(picker.value()); }
+  function sync() {
+    name.disabled = picker.element.disabled = reference.disabled = blocked || stale;
+    create.disabled = blocked || stale || !reference.value; reload.disabled = blocked;
+    reload.hidden = message.hidden = !stale;
   }
-  for (const control of [name, clef, reference]) control.addEventListener(control === name ? 'input' : 'change', () => { generation++; refresh(); });
-  element.addEventListener('keydown', event => { if (isImeKeyboardEvent(event) || event.defaultPrevented) return; if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); options.onCancel(); } else if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) { event.preventDefault(); event.stopPropagation(); options.onSubmit(); } });
-  refresh(options.selected);
-  return { element, id, command(): AddPart { return { type: 'add-part', partId: id, name: name.value, clef: clef.value as AddPart['clef'], referencePartId: reference.value }; }, generation: () => generation, focus() { name.focus(); }, setBusy(value: boolean) { blocked = value; refresh(); }, invalidate() { stale = true; message.hidden = false; reload.hidden = false; refresh(); }, reload(next: readonly ScorePart[]) { parts = next; stale = false; message.hidden = true; reload.hidden = true; refresh(); }, translate() { refresh(); }, dispose() { element.remove(); } };
+  function setReferences(selected = reference.value) {
+    const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = t('Select staff');
+    const labels = disambiguateScoreLabels(scoreNameLabels('part', references.parts.map(part => part.name)));
+    const names = new Map(references.parts.map((part, index) => [part.id, labels[index]!]));
+    const multi = new Set(references.staves.filter(target => target.staff > 1).map(target => target.partId));
+    reference.replaceChildren(placeholder, ...references.staves.map(target => {
+      const option = document.createElement('option'), part = names.get(target.partId)!;
+      option.value = referenceKey(target); option.textContent = multi.has(target.partId) ? part + ' · ' + t('Staff {staff}', {staff:String(target.staff)}) : part;
+      return option;
+    }));
+    reference.value = references.staves.some(target => referenceKey(target) === selected) ? selected : '';
+    sync();
+  }
+  picker.element.addEventListener('change', () => { generation++; syncName(); });
+  name.addEventListener('input', () => { generation++; automaticName = false; });
+  reference.addEventListener('change', () => { generation++; sync(); });
+  element.addEventListener('keydown', event => {
+    if (isImeKeyboardEvent(event) || event.defaultPrevented) return;
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
+    else if (event.key === 'Enter' && event.target === name && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+      event.preventDefault(); event.stopPropagation(); if (!create.disabled) options.onSubmit();
+    }
+  });
+  setReferences(options.selected && referenceKey(options.selected)); syncName();
+  return { element, id,
+    command(): AddPart | undefined {
+      const target = references.staves.find(value => referenceKey(value) === reference.value);
+      if (target) return { type: 'add-part', partId: id, name: name.value, presetId: picker.value(), referencePartId: target.partId, referenceStaff: target.staff };
+    },
+    generation: () => generation, focus() { (stale ? reload : name).focus(); }, setBusy(value: boolean) { blocked = value; sync(); },
+    invalidate() { stale = true; sync(); },
+    reload(next: AddPartReferences) { references = next; stale = false; setReferences(); },
+    translate() { picker.translate(); syncName(); setReferences(); },
+    dispose() { element.remove(); },
+  };
 }
