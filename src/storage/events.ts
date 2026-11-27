@@ -503,6 +503,18 @@ export async function loadLatestSessionEvent(root: string | undefined, sessionId
     return row ? parseEvent(row.payload) : undefined;
   });
 }
+/** Read the most recently recorded result among these operations by Session history order. */
+export async function loadLatestApplyResultOperationId(root: string | undefined, sessionId: string, operationIds: readonly string[]): Promise<string | undefined> {
+  if (!root) return (memoryEvents.get(sessionId) ?? []).findLast(event =>
+    event.kind === "apply_result" && event.applyOperation && operationIds.includes(event.applyOperation.id))?.applyOperation?.id;
+  await ensureEventLog(root,sessionId);
+  return withStorageDatabase(root, db => {
+    const row = db.prepare(`SELECT json_extract(payload,'$.applyOperation.id') AS operation_id FROM session_event_records
+      WHERE session_id=? AND kind='apply_result' AND json_extract(payload,'$.applyOperation.id') IN (SELECT value FROM json_each(?))
+      ORDER BY seq DESC LIMIT 1`).get(sessionId, JSON.stringify(operationIds));
+    return row ? String(row.operation_id) : undefined;
+  });
+}
 export async function loadSessionRecoveryEvents(root: string | undefined, sessionId: string): Promise<SessionEvent[]> {
   const recoveryKind = (event: SessionEvent) => event.kind === "apply_requested" || event.kind === "apply_result" || event.kind === "error" || event.kind === "tool_result" && /^Tool call .* has invalid arguments:/i.test(event.content);
   if (!root) return (memoryEvents.get(sessionId) ?? []).filter(recoveryKind).map(cloneSessionEvent);

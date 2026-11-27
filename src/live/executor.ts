@@ -69,6 +69,8 @@ type Api = ExtensionContext<"1.0.0">;
 
 export interface MidiCreationHooks {
   before(actionIndex: number, kind: 'track'|'clip'): Promise<void>;
+  /** Synchronous witness immediately before the SDK call for an empty Session slot. */
+  started?(actionIndex: number, kind: 'track'|'clip'): void;
   created(actionIndex: number, object: MidiTrack<'1.0.0'>|MidiClip<'1.0.0'>): Promise<void>;
 }
 export interface AgentPlanExecutionOutcome {
@@ -620,24 +622,15 @@ async function executeAction(
         tracks,
         actionTracks,
       );
-      let slot = bound?.slot ?? requireSessionSlot(track, action.slotIndex);
-      if (action.requireEmpty) {
-        const currentSlot = requireSessionSlot(track, action.slotIndex);
-        if (!sameHostObject(currentSlot, slot)) {
-          throw new Error(
-            `Session slot ${action.slotIndex} on track "${track.name}" changed from the bound destination. Inspect the current Session slots and try again.`,
-          );
-        }
-        slot = currentSlot;
-      }
+      const slot = bound?.slot ?? requireSessionSlot(track, action.slotIndex);
       return createSessionMidiClip(
         track,
         slot,
-        action.slotIndex,
-        action.durationBeats,
-        action.notes,
-        action.name,
-        action.requireEmpty,
+        action,
+        actionIndex,
+        signal,
+        assertActionCurrent,
+        midiCreation,
       );
     }
     case "replace_midi_clip_segment": {
@@ -1184,21 +1177,17 @@ function midiTransformResult(
 async function createSessionMidiClip(
   track: MidiTrack<"1.0.0">,
   slot: ClipSlot<"1.0.0">,
-  slotIndex: number,
-  durationBeats: number,
-  notes: Extract<AgentAction, { type: "create_session_midi_clip" }>["notes"],
-  name?: string,
-  requireEmpty = false,
+  action: Extract<AgentAction, { type: "create_session_midi_clip" }>,
+  actionIndex: number,
+  signal?: AbortSignal,
+  assertActionCurrent?: () => void,
+  midiCreation?: MidiCreationHooks,
 ): Promise<string | NoMutationActionOutcome> {
+  const { slotIndex, durationBeats, notes, name, requireEmpty } = action;
   const completedResults: string[] = [];
   const completedKeys: string[][] = [];
   try {
-    let clip = slot.clip;
-    if (requireEmpty && clip) {
-      throw new Error(
-        `Session slot ${slotIndex} on track "${track.name}" must be empty (requireEmpty: true). Inspect the current Session slots and choose an empty destination.`,
-      );
-    }
+    const clip = requireEmpty ? null : slot.clip;
     if (sessionMidiClipCanBeReused(clip, durationBeats)) {
       let changed = false;
       if (name && clip.name !== name) {
@@ -1226,18 +1215,39 @@ async function createSessionMidiClip(
       );
       completedKeys.push([clipStepKey(track, slotIndex, "delete-existing")]);
     }
-    const created = await slot.createMidiClip(durationBeats);
-    completedResults.push(
-      `Created Session MIDI clip in slot ${slotIndex} on track "${track.name}".`,
-    );
-    completedKeys.push([clipStepKey(track, slotIndex, "create-midi")]);
+    const location = `slot ${slotIndex} on track "${safeObjectName(track, "unnamed MIDI track")}"`;
+    const creationKey = clipStepKey(track, slotIndex, "create-midi");
+    const renameKey = clipStepKey(track, slotIndex, "rename");
+    let destination = slot;
+    if (requireEmpty) {
+      if (midiCreation) {
+        requireSessionMidiDestination(track, slot, slotIndex, location);
+        await midiCreation.before(actionIndex, "clip");
+        throwIfAborted(signal);
+        assertActionCurrent?.();
+      }
+      destination = requireSessionMidiDestination(track, slot, slotIndex, location);
+      midiCreation?.started?.(actionIndex, "clip");
+    }
+    const created = await destination.createMidiClip(durationBeats);
+    completedResults.push(`Created Session MIDI clip in ${location}.`);
+    completedKeys.push([creationKey]);
+    if (requireEmpty && midiCreation) await midiCreation.created(actionIndex, created);
+
+    const assertCreatedClipCurrent = () => {
+      throwIfAborted(signal);
+      assertActionCurrent?.();
+      requireSessionMidiDestination(track, slot, slotIndex, location, created);
+    };
     if (name) {
+      if (requireEmpty) assertCreatedClipCurrent();
       created.name = name;
       completedResults.push(`Renamed Session MIDI clip in slot ${slotIndex} to "${name}".`);
-      completedKeys.push([clipStepKey(track, slotIndex, "rename")]);
+      completedKeys.push([renameKey]);
     }
+    if (requireEmpty) assertCreatedClipCurrent();
     created.notes = notes;
-    return `Created Session MIDI clip "${created.name}" in slot ${slotIndex} on track "${track.name}" with ${notes.length} notes.`;
+    return `Created Session MIDI clip "${created.name}" in ${location} with ${notes.length} notes.`;
   } catch (error) {
     if (!completedResults.length) throw error;
     throw new AgentPlanExecutionError(
@@ -1440,6 +1450,33 @@ function requireSessionSlot(
   if (!slot) {
     throw new Error(
       `Could not find Session slot ${slotIndex} on track "${track.name}".`,
+    );
+  }
+  return slot;
+}
+
+function requireSessionMidiDestination(
+  track: MidiTrack<"1.0.0">,
+  boundSlot: ClipSlot<"1.0.0">,
+  slotIndex: number,
+  location: string,
+  expectedClip?: MidiClip<"1.0.0">,
+): ClipSlot<"1.0.0"> {
+  const slot = requireSessionSlot(track, slotIndex);
+  if (!sameHostObject(slot, boundSlot)) {
+    throw new Error(
+      `Session ${location} changed from the bound destination. Inspect the current Session slots and try again.`,
+    );
+  }
+  const occupant = slot.clip;
+  if (!expectedClip && occupant) {
+    throw new Error(
+      `Session ${location} must be empty (requireEmpty: true). Inspect the current Session slots and choose an empty destination.`,
+    );
+  }
+  if (expectedClip && !sameHostObject(occupant, expectedClip)) {
+    throw new Error(
+      `Session ${location} changed after creating the MIDI clip. Inspect the current Session slot and try again.`,
     );
   }
   return slot;

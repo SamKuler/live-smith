@@ -14,15 +14,35 @@ const arrangementAction = (overrides: Partial<Extract<CreateMidiAction, { type: 
 for (const session of [false, true]) {
   test(`${session ? "Session" : "Arrangement"} MIDI creation previews an empty destination and the complete executed score`, async () => {
     const fixture = midiPreviewFixture();
-    fixture.track.arrangementClips.length = 0;
+    const { track, clip } = fixture;
+    track.arrangementClips.length = 0;
     let creations = 0;
-    const create = async () => { creations += 1; return fixture.clip; };
-    Object.defineProperty(fixture.track, "createMidiClip", { value: create });
-    Object.defineProperty(fixture.track, "clipSlots", { value: [{ handle: { id: 15n }, clip: null, createMidiClip: create }] });
+    if (session) {
+      const slot = {
+        handle: { id: 15n },
+        parent: track,
+        clip: null as typeof clip | null,
+        async createMidiClip() {
+          creations += 1;
+          this.clip = clip;
+          return clip;
+        },
+      };
+      Object.defineProperty(track, "clipSlots", { value: [slot] });
+      Object.defineProperty(clip, "parent", { value: slot });
+    } else {
+      Object.defineProperty(track, "createMidiClip", {
+        value: async () => {
+          creations += 1;
+          track.arrangementClips.push(clip);
+          return clip;
+        },
+      });
+    }
     const action: CreateMidiAction = session
       ? { type: "create_session_midi_clip", slotIndex: 0, requireEmpty: true, durationBeats: 32, name: "G Major Pop Progression", notes: requestedNotes }
       : arrangementAction();
-    const target = { track: fixture.track };
+    const target = { track };
     const observed = await captureLiveActionPreflightObservation(fixture.context, action, target);
     assert.equal(observed.preview?.kind, "midi-notes");
     assert.equal(observed.preview.status, "proposed");
@@ -35,6 +55,7 @@ for (const session of [false, true]) {
     const outcome = await executeAgentPlanWithProgress(fixture.context, { message: "Create", actions: [action] }, target);
     assert.equal(creations, 1);
     assert.equal(outcome.mutationCount, 1);
+    assert.equal(session ? track.clipSlots[0]?.clip : track.arrangementClips[0], clip);
     assert.deepEqual(fixture.notes, observed.preview.after.notes);
   });
 }

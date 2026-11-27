@@ -1,5 +1,5 @@
 import { createActionPreview } from './action-preview.js';
-import type { ScoreDocumentConfiguration, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
@@ -85,13 +85,25 @@ const sourceForm = document.createElement('form'); sourceForm.className = 'score
 const sourceChoice = document.createElement('select'); sourceChoice.name = 'live-source';
 const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
 const publishForm = document.createElement('form'); publishForm.className = 'score-new-form score-live-publish'; publishForm.hidden = true;
+const publishDestination = document.createElement('select'); publishDestination.name = 'publish-destination';
+for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['session', 'Empty Session slot']] as const) {
+  const choice = option(value, t(label)); choice.dataset.text = label; publishDestination.append(choice);
+}
 const publishParts = document.createElement('fieldset'), publishLegend = document.createElement('legend'); publishLegend.dataset.text = 'Visible parts'; publishParts.append(publishLegend);
+const publishSessionPart = document.createElement('select'); publishSessionPart.name = 'publish-session-part'; publishSessionPart.required = true;
+const publishSessionPartField = field('Part', publishSessionPart);
+const publishSlot = document.createElement('select'); publishSlot.name = 'publish-slot'; publishSlot.required = true;
+const publishSlotField = field('Session Slot', publishSlot);
 const publishStart = numberInput('publish-start-beat', '0', 0, Number.MAX_SAFE_INTEGER); publishStart.step = 'any';
+const publishStartField = field('Project beat', publishStart);
 const publishTempo = document.createElement('input'); publishTempo.type = 'checkbox'; publishTempo.name = 'publish-tempo';
-const createTracks = button('Create MIDI tracks'); createTracks.type = 'submit'; createTracks.className = 'primary';
-publishForm.append(publishParts, field('Project beat', publishStart), field('Sync starting tempo', publishTempo), createTracks);
+const publishTempoField = field('Sync starting tempo', publishTempo);
+const createPublication = button('Create MIDI tracks'); createPublication.type = 'submit'; createPublication.className = 'primary';
+publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, publishStartField, publishTempoField, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
-let publishTarget: { draftId: string; expectedRevision: number; sourceId?: string } | undefined;
+type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string };
+let publishTarget: PublishTarget | undefined;
+let publishSlots: ScorePublishSlotChoice[] | Promise<ScoreWindowCommandResult> | undefined;
 let sourceRead: { method: 'live_reload' | 'live_capture_new'; draftId: string; expectedRevision: number } | undefined;
 const liveContext = createScoreLiveContext(sourceId => {
   const target = snapshot?.workspace.sources?.some(source => source.id === sourceId) ? sourceId : undefined;
@@ -123,6 +135,9 @@ function button(label: string): HTMLButtonElement {
 function field(label: string, input: HTMLElement): HTMLLabelElement {
   const element = document.createElement('label'), caption = document.createElement('span'); caption.dataset.text = label; caption.textContent = t(label); element.append(caption, input); return element;
 }
+function option(value: string, label: string): HTMLOptionElement {
+  const element = document.createElement('option'); element.value = value; element.textContent = label; return element;
+}
 function numberInput(name: string, value: string, min: number, max: number): HTMLInputElement {
   const element = document.createElement('input'); element.type = 'number'; element.name = name; element.value = value; element.min = String(min); element.max = String(max); element.step = '1'; element.required = true; return element;
 }
@@ -151,13 +166,15 @@ function updateControls() {
   importLocators.hidden = !live?.canImportLocators;
   chooseLive.hidden = !live?.canChoose; rereadLive.hidden = !live?.canReadSource; captureNew.hidden = !(live?.canCaptureSource ?? live?.canReadSource);
   sendLive.hidden = !live?.canPublish;
-  createTracks.disabled = fileBusy || closing || !connected || !publishParts.querySelector('input:checked');
+  if (panelMode === 'publish' && !ownsPublishTarget(publishTarget)) closePanel();
+  updatePublishControls();
   setTempo.hidden = !live?.canSetTempo; syncLocators.hidden = !live?.canSyncLocators;
   reviewLive.hidden = !live?.preview;
   linkLive.hidden = !live?.source && !live?.sources?.length; linkLive.disabled = !connected || !(live?.linked || live?.preview || live?.canLink) || closing || fileBusy;
   linkLive.setAttribute('aria-pressed', String(Boolean(live?.linked)));
   const labels = { offline: 'Offline', review: 'Review changes', pending: 'Sync pending', synced: 'Synced to Live', conflict: 'Live changed', unconfirmed: 'Live result unconfirmed' };
-  liveState.hidden = !live?.source && !live?.sources?.length && (!live?.status || live.status === 'offline');
+  const incompletePublication = live?.status === 'offline' && live.lastResult?.status === 'partial' && !live.lastResult.targets.length;
+  liveState.hidden = !incompletePublication && !live?.source && !live?.sources?.length && (!live?.status || live.status === 'offline');
   const outcomeLabels = { candidate: 'Matches score change', baseline: 'Matches previous Clip', external: 'Changed externally', unavailable: 'Unavailable' };
   if (live?.sources) {
     const checked = live.lastResult, summary = live.status === 'offline' && checked?.status === 'partial' ? t('Partially synced') : t(labels[live.status]);
@@ -172,30 +189,49 @@ function updateControls() {
     liveState.textContent = live?.source ? `${live.source.clipName} · ${t(labels[live.status])}` : live && live.status !== 'offline' ? t(labels[live.status]) : '';
     liveState.title = live?.error ? localization.format(live.error) : live?.source ? `${live.source.trackName} · ${live.source.clipName}` : '';
   }
+  if (incompletePublication) {
+    const message = t('Live Clip publication is incomplete. Check the Clip in Live.');
+    liveState.textContent = message;
+    liveState.title = [message, liveState.title].filter(Boolean).join('\n');
+  }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
-  liveReview.hidden = !live?.preview;
   const projectReview = !!live?.preview?.purpose && live.preview.purpose !== 'notes';
   syncLive.dataset.text = projectReview ? 'Apply to Live' : 'Sync current changes';
   keepOffline.dataset.text = projectReview ? 'Cancel' : 'Continue offline';
   syncLive.textContent = t(syncLive.dataset.text); keepOffline.textContent = t(keepOffline.dataset.text);
-  syncLive.disabled = keepOffline.disabled = fileBusy || closing || !connected;
   if (live?.preview && live.preview.token !== previewToken && !fileBusy && !closing) {
     previewToken = live.preview.token; previewContent.replaceChildren(...actionPreview.renderAll(live.preview.previews));
     renderSetPreview();
     openPanel('review'); syncLive.focus();
   }
   if (!live?.preview) { previewToken = undefined; previewContent.replaceChildren(); if (panelMode === 'review') closePanel(); }
+  updateReviewControls();
   if (workspace) {
     workspace.element.inert = fileBusy || closing;
     workspace.setReadOnly(!connected);
   }
   liveContext.update(live, fileBusy || closing || !connected);
 }
+function updateReviewControls() {
+  const preview = snapshot?.live?.preview;
+  liveReview.hidden = panelMode !== 'review' || !preview || preview.token !== previewToken;
+  syncLive.disabled = keepOffline.disabled = liveReview.hidden || fileBusy || closing || !connected;
+}
 function renderSetPreview() {
   previewContent.querySelector('.score-set-preview')?.remove();
-  const actions = snapshot?.live?.preview?.actions; if (!actions?.length) return;
+  const preview = snapshot?.live?.preview, actions = preview?.actions;
+  if (!actions?.length) return;
   const list = document.createElement('ul'); list.className = 'score-set-preview';
-  for (const group of actionDiffGroups(actions, {}, 'summary')) for (const row of group.rows) {
+  const [action] = actions, destination = preview?.sessionDestination;
+  if (action?.type === 'create_session_midi_clip' && destination) {
+    const item = document.createElement('li');
+    item.textContent = localization.format({
+      source: 'Create "{clip}" in an empty Session slot on track {trackIndex} {trackName}, scene {sceneNumber} {sceneName} ({noteCount} notes, {durationBeats} beats)',
+      values: { clip: action.name ?? '', trackIndex: destination.trackIndex + 1, trackName: destination.trackName,
+        sceneNumber: action.slotIndex + 1, sceneName: destination.sceneName, noteCount: action.notes.length, durationBeats: action.durationBeats },
+    });
+    list.append(item);
+  } else for (const group of actionDiffGroups(actions, {}, 'summary')) for (const row of group.rows) {
     const item = document.createElement('li'); item.textContent = localization.format(row); list.append(item);
   }
   previewContent.append(list);
@@ -210,7 +246,9 @@ function apply(next: ScoreWindowSnapshot) {
   if (snapshot && next.sequence <= snapshot.sequence) return;
   const sameDraft = next.draft.id === snapshot?.draft.id;
   const rebuild = !workspace || !sameDraft || next.workspace.document.revision < (snapshot?.workspace.document.revision ?? 0);
-  snapshot = next; localization.configure(next.uiLanguage); browser.LiveSmithHostAdapter?.refreshLocale();
+  snapshot = next;
+  if (localization.configure(next.uiLanguage) && panelMode === 'publish') renderPublishSlots();
+  browser.LiveSmithHostAdapter?.refreshLocale();
   const title = scoreTitle(next.draft.title);
   document.title = `${title} — Live Smith`; browser.LiveSmithHostAdapter?.updateDocumentTitle(title);
   if (rebuild) {
@@ -277,7 +315,8 @@ function closePanel(focus = false) {
   ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
   const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
-  tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined; publishTarget = undefined;
+  tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
+  publishTarget = publishSlots = undefined; updateReviewControls();
   if (focus) anchor.focus();
 }
 function openPanel(mode: NonNullable<typeof panelMode>) {
@@ -285,8 +324,10 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
   stopPanelPositioning?.();
   const generation = ++panelGeneration;
   const enteringNew = mode === 'new' && panelMode !== 'new';
+  if (mode !== 'publish') publishTarget = publishSlots = undefined;
   panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
-  liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips'; liveReview.hidden = mode !== 'review';
+  liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips';
+  updateReviewControls();
   tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source'; publishForm.hidden = mode !== 'publish';
   panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : mode === 'publish' ? 'Send to Live…' : 'Review changes';
   panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
@@ -424,23 +465,98 @@ sourceForm.addEventListener('submit', event => {
   const target = targetId ? { targetId } : { sourceId: sourceChoice.value };
   void fileOperation(() => request(method, { ...input, ...target }), true);
 });
+function ownsPublishTarget(target: PublishTarget | undefined): boolean {
+  return !!target && target === publishTarget && panelMode === 'publish' && connected && !closing &&
+    !!snapshot?.live?.canPublish && target.input.draftId === snapshot.draft.id &&
+    target.input.expectedRevision === snapshot.workspace.document.revision &&
+    target.input.sourceId === workspace?.sourceId && target.layoutId === workspace?.layoutId;
+}
+function updatePublishControls() {
+  const session = publishDestination.value === 'session';
+  const inactive = panelMode !== 'publish' || fileBusy || closing || !connected;
+  publishDestination.disabled = inactive;
+  publishParts.hidden = publishStartField.hidden = publishTempoField.hidden = session;
+  publishParts.disabled = publishStart.disabled = publishTempo.disabled = session || inactive;
+  publishSessionPartField.hidden = publishSlotField.hidden = !session;
+  publishSessionPart.disabled = !session || inactive;
+  publishSlot.disabled = !session || inactive || !Array.isArray(publishSlots) || !publishSlots.length;
+  createPublication.dataset.text = session ? 'Create Session Clip' : 'Create MIDI tracks';
+  createPublication.textContent = t(createPublication.dataset.text);
+  createPublication.disabled = inactive || (session
+    ? publishSlot.disabled || !publishSlot.value || !publishSessionPart.value
+    : !publishParts.querySelector('input:checked'));
+}
+function renderPublishSlots() {
+  const selected = publishSlot.value;
+  const choices = Array.isArray(publishSlots) ? publishSlots : [];
+  const placeholder = option('', t(publishSlots && !Array.isArray(publishSlots) ? 'Loading empty Session slots…'
+    : Array.isArray(publishSlots) && !choices.length ? 'No empty Session slots' : 'Choose a current empty Session slot.'));
+  placeholder.disabled = true;
+  publishSlot.replaceChildren(placeholder, ...choices.map(choice => {
+    const track = localization.format({ source: 'Track {number} {name}', values: { number: choice.trackIndex + 1, name: choice.trackName } }).trim();
+    const scene = localization.format({ source: 'Scene {number} {name}', values: { number: choice.slotIndex + 1, name: choice.sceneName } }).trim();
+    return option(choice.token, [track, scene].join(' · '));
+  }));
+  publishSlot.value = choices.some(choice => choice.token === selected) ? selected : '';
+}
+function loadPublishSlots(target: PublishTarget, reportError = true) {
+  const { draftId, expectedRevision } = target.input;
+  const requestSlots = request('live_publish_slots', { draftId, expectedRevision });
+  publishSlots = requestSlots;
+  renderPublishSlots(); updatePublishControls();
+  const ownsReply = () => ownsPublishTarget(target) && publishDestination.value === 'session' && publishSlots === requestSlots;
+  void requestSlots.then(result => {
+    if (!ownsReply()) return;
+    if (result.draft.id !== draftId || result.workspace.document.revision !== expectedRevision) { closePanel(); return; }
+    publishSlots = result.publicationSlots ?? [];
+    renderPublishSlots(); updatePublishControls();
+  }, reason => {
+    if (!ownsReply()) return;
+    publishSlots = undefined;
+    renderPublishSlots(); updatePublishControls();
+    if (reportError) showError(reason);
+  });
+}
 sendLive.addEventListener('click', () => { void (async () => {
   await workspace?.whenIdle();
   if (!snapshot?.live?.canPublish || !workspace || fileBusy || closing || !connected) return;
-  publishTarget = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(workspace.sourceId ? { sourceId: workspace.sourceId } : {}) };
-  publishParts.replaceChildren(publishLegend, ...workspace.visibleParts().map(part => {
+  const { sourceId, layoutId } = workspace;
+  publishTarget = { input: { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision, ...(sourceId ? { sourceId } : {}) }, layoutId };
+  const parts = workspace.visibleParts();
+  publishParts.replaceChildren(publishLegend, ...parts.map(part => {
     const check = document.createElement('input'); check.type = 'checkbox'; check.name = 'publish-part'; check.value = part.id; check.checked = true;
     const label = document.createElement('label'); label.append(check, document.createTextNode(part.name)); return label;
   }));
+  publishSessionPart.replaceChildren(...parts.map(part => option(part.id, part.name.trim() || part.id)));
   publishLegend.textContent = t('Visible parts'); publishStart.value = '0'; publishTempo.checked = false;
-  openPanel('publish'); updateControls(); publishStart.focus();
+  publishDestination.value = 'new-tracks'; publishSlots = undefined; renderPublishSlots();
+  openPanel('publish'); updateControls(); publishDestination.focus();
 })().catch(showError); });
-publishParts.addEventListener('change', updateControls);
+publishDestination.addEventListener('change', () => {
+  if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
+  publishSlots = undefined;
+  if (publishDestination.value === 'session') loadPublishSlots(publishTarget);
+  else { renderPublishSlots(); updatePublishControls(); }
+});
+for (const control of [publishParts, publishSessionPart, publishSlot]) control.addEventListener('change', updatePublishControls);
 publishForm.addEventListener('submit', event => {
-  event.preventDefault(); if (!publishTarget || !publishForm.reportValidity()) return;
-  const partIds = [...publishParts.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value); if (!partIds.length) return;
-  const params = { ...publishTarget, partIds, startBeat: publishStart.valueAsNumber, syncTempo: publishTempo.checked };
-  void fileOperation(() => request('live_publish_prepare', params));
+  event.preventDefault();
+  const target = publishTarget;
+  if (!target || !ownsPublishTarget(target) || createPublication.disabled || !publishForm.reportValidity()) return;
+  const session = publishDestination.value === 'session';
+  const params: ScorePublicationInput = session
+    ? { ...target.input, partIds: [publishSessionPart.value], destination: { kind: 'session', token: publishSlot.value } }
+    : { ...target.input, partIds: [...publishParts.querySelectorAll<HTMLInputElement>('input:checked')].map(input => input.value),
+      startBeat: publishStart.valueAsNumber, syncTempo: publishTempo.checked };
+  if (session) { publishSlots = undefined; renderPublishSlots(); }
+  void fileOperation(async () => {
+    if (!ownsPublishTarget(target)) return;
+    try { await request('live_publish_prepare', params); }
+    catch (reason) {
+      if (session && ownsPublishTarget(target)) loadPublishSlots(target, false);
+      throw reason;
+    }
+  });
 });
 setTempo.addEventListener('click', () => {
   if (!snapshot?.live?.canSetTempo) return;
@@ -462,12 +578,12 @@ linkLive.addEventListener('click', () => {
   void workspace?.whenIdle().then(() => request('live_enable', { draftId: snapshot!.draft.id, expectedRevision: snapshot!.workspace.document.revision })).catch(showError);
 });
 syncLive.addEventListener('click', () => {
-  if (!snapshot?.live?.preview) return;
+  if (syncLive.disabled || !snapshot?.live?.preview) return;
   const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
   void fileOperation(() => request(purpose === 'notes' ? 'live_confirm' : 'live_confirm_project', { draftId, expectedRevision: revision, token }));
 });
 keepOffline.addEventListener('click', () => {
-  if (!snapshot?.live?.preview) return;
+  if (keepOffline.disabled || !snapshot?.live?.preview) return;
   const { token, revision, purpose = 'notes' } = snapshot.live.preview, draftId = snapshot.draft.id;
   void fileOperation(() => purpose === 'notes' ? request('live_off', { draftId }) : request('live_cancel_project', { draftId, expectedRevision: revision, token }));
 });
@@ -522,7 +638,8 @@ socket.addEventListener('message', event => {
     const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result && waiter && !reply.result.workspace?.sourceId && waiter.method !== 'source_view' && waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
+    if (reply.result && waiter && !reply.result.workspace?.sourceId && waiter.method !== 'source_view' && waiter.method !== 'live_publish_slots' &&
+      waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);
       if (reply.error !== undefined) waiter.reject(new Error(localization.format(reply.error)));

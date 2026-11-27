@@ -22,7 +22,7 @@ const xml = '<score-partwise version="4.0"><part-list><score-part id="P1"><part-
 
 async function fixture(t:test.TestContext) {
   const host=scoreClipFixture(); host.songData.tracks.length=0;
-  let next=100n, failNotes=false, loseClip=false,moveCreated=false,failOutput:number|undefined;
+  let markerExtension=0, next=100n, failNotes=false, loseClip=false,moveCreated=false,failOutput:number|undefined;
   const created:{track:MidiTrack<'1.0.0'>; clip:MidiClip<'1.0.0'>|undefined; notes:NoteDescription[]}[]=[];
   Object.defineProperties(host.song, {tempo:{configurable:true,writable:true,value:120},scenes:{value:[]},cuePoints:{value:[]},mainTrack:{value:undefined},returnTracks:{value:[]},gridQuantization:{value:6},gridIsTriplet:{value:false},scaleMode:{value:false},rootNote:{value:0},scaleName:{value:'Major'},scaleIntervals:{value:[0,2,4,5,7,9,11]},
     createMidiTrack:{value:async()=>{
@@ -30,7 +30,7 @@ async function fixture(t:test.TestContext) {
       const track=host.object(MidiTrack.prototype,trackData), row={track,notes:[] as NoteDescription[],clip:undefined as MidiClip<'1.0.0'>|undefined};
       Object.defineProperty(track,'name',{get:()=>trackData.name,set:value=>{trackData.name=value;}});
       Object.defineProperty(track,'createMidiClip',{value:async(startTime:number,duration:number)=>{
-        const data={handle:{id:next++},parent:track,name:'Clip',startTime:startTime+(moveCreated?4:0),endTime:startTime+duration,duration,startMarker:0,endMarker:duration,loopStart:0,loopEnd:duration,looping:false};
+        const data={handle:{id:next++},parent:track,name:'Clip',startTime:startTime+(moveCreated?4:0),endTime:startTime+duration,duration,startMarker:0,endMarker:duration+markerExtension,loopStart:0,loopEnd:duration,looping:false};
         const clip=host.object(MidiClip.prototype,data);row.clip=clip;trackData.arrangementClips.push(clip);
         Object.defineProperties(clip,{name:{get:()=>data.name,set:value=>{data.name=value;}},notes:{get:()=>row.notes,set:(notes:NoteDescription[])=>{
           row.notes=[...new Map(notes.map(note=>[JSON.stringify([note.pitch,note.startTime]),note])).values()];
@@ -50,7 +50,7 @@ async function fixture(t:test.TestContext) {
   const prepare=()=>call('live_publish_prepare',{partIds:['P1','P2'],startBeat:16,syncTempo:true});
   const confirm=()=>call('live_confirm_project',{token:window.snapshot().live!.preview!.token});
   const ledger=()=>readProjectClipLedger(dir,session.id,params().draftId,{projectKey:'score'});
-  return {...host,created,window,options,dir,session,queue,params,call,prepare,confirm,ledger,failNotes(value:boolean){failNotes=value;},failOutput(value:number|undefined){failOutput=value;},loseClip(value:boolean){loseClip=value;},moveCreated(value:boolean){moveCreated=value;}};
+  return {...host,created,window,options,dir,session,queue,params,call,prepare,confirm,ledger,extendMarkers(beats:number){markerExtension=beats;},failNotes(value:boolean){failNotes=value;},failOutput(value:number|undefined){failOutput=value;},loseClip(value:boolean){loseClip=value;},moveCreated(value:boolean){moveCreated=value;}};
 }
 
 test('publishing two parts retains original notation and repeats, then linked edit and undo update both created Clips',async t=>{
@@ -158,6 +158,20 @@ test('extending published music beyond its Clip range keeps the longer score loc
   await h.call('edit',{edits:[{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0,count:1}]});
   await waitForScore(()=>h.window.snapshot().live?.status!=='pending');assert.equal(h.window.snapshot().live?.status,'conflict');
   assert.deepEqual(h.created.map(c=>c.notes),before);assert.equal(h.window.snapshot().saveState,'saved');assert.equal(h.window.snapshot().live?.linked,false);
+});
+
+test('linked Arrangement writing preserves the published Clip marker range beyond its placement duration',async t=>{
+  const h=await fixture(t);h.extendMarkers(24);await h.prepare();await h.confirm();
+  const original=(await h.ledger())!.targets[0]!.baseline.snapshot;
+  assert.equal(original.duration,8);assert.equal(original.endMarker,32);
+  await h.window.close();
+  const reopened=await createScoreWindowState({...h.options,source:{kind:'draft' as const,id:h.params().draftId}});t.after(()=>reopened.close());
+  await reopened.trustedOperate('live_enable',h.params());
+  await reopened.trustedOperate('edit',{...h.params(),edits:[{type:'insert-measures',partId:'P1',staff:1,beforeMeasureIndex:0,count:1}]});
+  await waitForScore(()=>reopened.snapshot().live?.status==='synced');
+  const lastBeat=Math.max(...h.created[0]!.notes.map(note=>note.startTime+note.duration));
+  assert.ok(lastBeat>original.duration && lastBeat<=original.endMarker);
+  assert.equal((await h.ledger())!.targets[0]!.baseline.snapshot.endMarker,32);
 });
 
 test('republishing longer parts retires old projections while preserving receipts, old Clips, undo and reopened linkage',async t=>{

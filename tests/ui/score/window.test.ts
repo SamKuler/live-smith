@@ -725,6 +725,332 @@ test('Live publication freezes the source view and cancels without a creation co
   assert.equal(h.requests.some(request=>request.method==='live_confirm_project'),false);
 });
 
+test('Session publication selects one part and the precise empty slot for shared review', async t => {
+  const h = await harness(t);
+  const editor = await createScoreOwnerEditor(createScoreDocument({
+    title: 'Duo', parts: [{ id: 'P1', name: ' Violin ', clef: 'treble' }, { id: 'P2', name: ' ', clef: 'bass' }],
+    measures: 2, meter: { beats: 4, beatType: 4 },
+  }));
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canPublish: true };
+  const state = () => h.state({ workspace: scoreWorkspaceState(editor), live, uiLanguage: 'zh-CN' });
+  h.socket.receive({ state: state() });
+  h.button('Send to Live…').click();
+  const destination = h.field<HTMLSelectElement>('publish-destination');
+  assert.ok(destination);
+  await wait(() => !destination.closest('[hidden]'));
+  const change = (field: HTMLSelectElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  };
+  assert.equal(destination.value, 'new-tracks');
+  const startBeat = h.field<HTMLInputElement>('publish-start-beat'), tempo = h.field<HTMLInputElement>('publish-tempo');
+  const newTrackParts = [...h.dom.window.document.querySelectorAll<HTMLInputElement>('[name=publish-part]')];
+  assert.deepEqual(newTrackParts.filter(part => part.checked).map(part => part.value), ['P1', 'P2']);
+  startBeat.value = '12'; tempo.click();
+  assert.equal(h.requests.length, 1);
+
+  change(destination, 'session');
+  const request = await h.next('live_publish_slots');
+  assert.deepEqual(request.params, { draftId: 'first', expectedRevision: 0 });
+  const slot = h.field<HTMLSelectElement>('publish-slot'), part = h.field<HTMLSelectElement>('publish-session-part');
+  assert.equal(slot.value, '');
+  assert.equal(slot.disabled, true);
+  assert.equal(h.button('Create Session Clip').disabled, true);
+  assert.equal(startBeat.disabled, true); assert.ok(startBeat.closest('[hidden]'));
+  assert.equal(tempo.disabled, true); assert.ok(tempo.closest('[hidden]'));
+  assert.ok(newTrackParts.every(choice => choice.closest('[hidden]') && choice.matches(':disabled')));
+  assert.deepEqual([...part.options].map(option => option.textContent), ['Violin', 'P2']);
+  const choices = [
+    { token: 'first-slot', trackIndex: 0, trackName: 'Strings', slotIndex: 2, sceneName: 'Verse' },
+    { token: 'second-slot', trackIndex: 1, trackName: 'Strings', slotIndex: 2, sceneName: 'Verse' },
+    { token: 'later-scene', trackIndex: 1, trackName: 'Strings', slotIndex: 3, sceneName: 'Verse' },
+  ];
+  h.reply(request, { ...state(), publicationSlots: choices });
+  await wait(() => !slot.disabled);
+  assert.equal(slot.value, '');
+  assert.equal(h.button('Create Session Clip').disabled, true);
+  assert.deepEqual([...slot.options].slice(1).map(option => option.textContent),
+    ['轨道 1 Strings · 场景 3 Verse', '轨道 2 Strings · 场景 3 Verse', '轨道 2 Strings · 场景 4 Verse']);
+  change(part, 'P2');
+  change(slot, 'second-slot');
+  h.button('Create Session Clip').click();
+  const prepare = await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params, {
+    draftId: 'first', expectedRevision: 0, partIds: ['P2'],
+    destination: { kind: 'session', token: 'second-slot' },
+  });
+
+  const review = {
+    ...live, status: 'review' as const, preview: {
+      purpose: 'publish' as const, token: 'session-review', revision: 0, previews: [],
+      actions: [{ type: 'create_session_midi_clip' as const, slotIndex: 2, requireEmpty: true, name: 'P2', durationBeats: 8,
+        notes: [{ pitch: 60, startTime: 0, duration: 1, velocity: 96 }] }],
+      sessionDestination: { trackIndex: 1, trackName: 'Strings', sceneName: 'Verse' },
+    },
+  };
+  h.reply(prepare, { ...state(), live: review });
+  const apply = h.button('Apply to Live');
+  await wait(() => !apply.disabled && !apply.closest('[hidden]'));
+  assert.equal(h.dom.window.document.querySelector('.score-set-preview')?.textContent,
+    '在轨道 2 Strings、场景 3 Verse 的空 Session 槽位创建“P2”（1 个音符，8 拍）');
+  apply.click();
+  const confirm = await h.next('live_confirm_project');
+  assert.deepEqual(confirm.params, { draftId: 'first', expectedRevision: 0, token: 'session-review' });
+  const lastResult = { revision: 0, status: 'partial' as const, targets: [] };
+  h.reply(confirm, { ...state(), live: { ...live, lastResult } });
+  const status = h.dom.window.document.querySelector<HTMLElement>('.score-live-state')!;
+  await wait(() => !h.button('Live').disabled);
+  assert.equal(status.hidden, false);
+  assert.equal(status.textContent, 'Live Clip 发布未完成，请在 Live 中检查 Clip。');
+  assert.equal(h.button('Linked editing').disabled, true);
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  assert.equal(destination.value, 'new-tracks');
+  assert.equal(startBeat.value, '0');
+  assert.equal(tempo.checked, false);
+});
+
+for (const uiLanguage of ['en', 'zh-CN'] as const) {
+  test(`Session publication keeps a dismissed review out of the new destination form (${uiLanguage})`, async t => {
+    const h = await harness(t), document = h.dom.window.document;
+    const live = { status: 'offline' as const, linked: false, canChoose: true, canPublish: true };
+    const state = () => h.state({ live, uiLanguage });
+    const slots = [
+      { token: 'slot-A', trackIndex: 0, trackName: 'Duet', slotIndex: 0, sceneName: 'Intro' },
+      { token: 'slot-B', trackIndex: 1, trackName: 'Duet', slotIndex: 1, sceneName: 'Outro' },
+    ];
+    const review = (target: 'A' | 'B') => {
+      const { trackIndex, trackName, slotIndex, sceneName } = slots[target === 'A' ? 0 : 1]!;
+      return h.state({ uiLanguage, live: { ...live, status: 'review', preview: {
+        purpose: 'publish', token: `review-for-${target}`, revision: 0, previews: [],
+        actions: [{ type: 'create_session_midi_clip', requireEmpty: true, name: 'Melody', slotIndex, durationBeats: 4, notes: [] }],
+        sessionDestination: { trackIndex, trackName, sceneName },
+      } } });
+    };
+    h.socket.receive({ state: state() });
+    const panel = document.querySelector<HTMLElement>('#scoreFilePanel')!;
+    const close = panel.querySelector<HTMLButtonElement>('header button')!;
+    const reviewPanel = panel.querySelector<HTMLElement>('.score-live-review')!;
+    const apply = reviewPanel.querySelector<HTMLButtonElement>('[data-text="Sync current changes"]')!;
+    const cancel = reviewPanel.querySelector<HTMLButtonElement>('[data-text="Continue offline"]')!;
+    const destination = h.field<HTMLSelectElement>('publish-destination'), slot = h.field<HTMLSelectElement>('publish-slot');
+    const change = (field: HTMLSelectElement, value: string) => {
+      field.value = value;
+      field.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+    };
+    const menu = (label: string) => {
+      h.button('Live').click();
+      const item = h.button(label);
+      assert.ok(!item.closest('[hidden]'));
+      item.click();
+    };
+    const openPublication = async () => {
+      menu('Send to Live…');
+      await wait(() => !destination.closest('[hidden]'));
+      change(destination, 'session');
+      return h.next('live_publish_slots');
+    };
+    const chooseSlot = async (token: string) => {
+      await wait(() => !slot.disabled);
+      change(slot, token);
+    };
+
+    h.reply(await openPublication(), { ...state(), publicationSlots: slots });
+    await chooseSlot('slot-A');
+    h.button('Create Session Clip').click();
+    const first = await h.next('live_publish_prepare');
+    assert.deepEqual(first.params.destination, { kind: 'session', token: 'slot-A' });
+    h.reply(first, review('A'));
+    await wait(() => !apply.closest('[hidden]') && !apply.disabled);
+    assert.match(reviewPanel.textContent!, /1 Duet.*1 Intro/);
+    close.click();
+    assert.equal(panel.hidden, true);
+    assert.equal(h.requests.length, 3);
+
+    const read = await openPublication();
+    h.socket.receive({ state: review('A') });
+    h.reply(read, { ...review('A'), publicationSlots: slots });
+    await chooseSlot('slot-B');
+    assert.ok(apply.closest('[hidden]'));
+    assert.ok(cancel.closest('[hidden]'));
+    assert.equal(apply.disabled, true);
+    assert.equal(cancel.disabled, true);
+    assert.ok(!h.button('Create Session Clip').disabled);
+    apply.click(); cancel.click();
+    assert.equal(h.requests.length, 4);
+
+    menu('Review changes');
+    assert.ok(!apply.closest('[hidden]'));
+    assert.equal(apply.disabled, false);
+    assert.match(reviewPanel.textContent!, /1 Duet.*1 Intro/);
+    close.click();
+
+    const refreshed = { ...slots[1]!, token: 'refreshed-slot-B' };
+    h.reply(await openPublication(), { ...review('A'), publicationSlots: [refreshed] });
+    await chooseSlot(refreshed.token);
+    assert.ok(apply.closest('[hidden]'));
+    h.button('Create Session Clip').click();
+    const second = await h.next('live_publish_prepare');
+    assert.deepEqual(second.params, { ...first.params, destination: { kind: 'session', token: refreshed.token } });
+    h.reply(second, review('B'));
+    await wait(() => !apply.closest('[hidden]') && !apply.disabled);
+    assert.match(reviewPanel.textContent!, /2 Duet.*2 Outro/);
+    apply.click();
+    const confirmation = await h.next('live_confirm_project');
+    assert.deepEqual(confirmation.params, { draftId: 'first', expectedRevision: 0, token: 'review-for-B' });
+    h.reply(confirmation, state());
+    await wait(() => panel.hidden);
+    assert.deepEqual(h.requests.filter(request => request.method === 'live_confirm_project'), [confirmation]);
+  });
+}
+
+test('Session slot replies stay with their publication form, revision and score view', async t => {
+  const h = await harness(t);
+  const editor = await createScoreOwnerEditor(createScoreDocument({
+    title: 'Duo', parts: [{ id: 'P1', name: 'Violin', clef: 'treble' }, { id: 'P2', name: 'Cello', clef: 'bass' }],
+    measures: 2, meter: { beats: 4, beatType: 4 },
+  }));
+  await editor.apply([{ type: 'set-layout', layout: { id: 'cello', name: 'Cello', partIds: ['P2'] } }], 0);
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canPublish: true };
+  const state = () => h.state({ workspace: scoreWorkspaceState(editor), live });
+  h.socket.receive({ state: state() });
+  const destination = h.field<HTMLSelectElement>('publish-destination');
+  const slot = h.field<HTMLSelectElement>('publish-slot'), part = h.field<HTMLSelectElement>('publish-session-part');
+  assert.ok(destination);
+  const change = (value: string) => {
+    destination.value = value;
+    destination.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  };
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change('session');
+  const outOfMode = await h.next('live_publish_slots');
+  change('new-tracks');
+  assert.ok(slot.closest('[hidden]')); assert.equal(slot.disabled, true);
+  assert.equal(h.field<HTMLInputElement>('publish-start-beat').disabled, false);
+  change('session');
+  const current = await h.next('live_publish_slots');
+  const obsoleteSlot = { token: 'stale', trackIndex: 1, trackName: 'Old track', slotIndex: 0, sceneName: '' };
+  h.reply(outOfMode, { ...state(), publicationSlots: [obsoleteSlot] });
+  await Promise.resolve();
+  assert.equal(slot.value, ''); assert.equal(slot.disabled, true);
+  h.reply(current, { ...state(), publicationSlots: [] });
+  await wait(() => slot.selectedOptions[0]?.textContent === 'No empty Session slots');
+  assert.equal(h.button('Create Session Clip').disabled, true);
+  change('new-tracks');
+  assert.equal(h.button('Create MIDI tracks').disabled, false);
+
+  change('session');
+  const outOfLayout = await h.next('live_publish_slots');
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id="cello"]')!.click();
+  const layoutRead = await h.next('source_view');
+  assert.deepEqual(layoutRead.params, { draftId: 'first', expectedRevision: 1, layoutId: 'cello' });
+  h.reply(outOfLayout, { ...state(), publicationSlots: [obsoleteSlot] });
+  h.reply(layoutRead, { ...state(), workspace: scoreWorkspaceState(editor, undefined, undefined, 'cello') });
+  await wait(() => !!destination.closest('[hidden]'));
+
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change('session');
+  const outOfDraft = await h.next('live_publish_slots');
+  assert.deepEqual([...part.options].map(option => option.value), ['P2']);
+  const nextDraft = state(); nextDraft.draft = { ...nextDraft.drafts[1]!, revision: 1 };
+  h.socket.receive({ state: nextDraft });
+  h.reply(outOfDraft, { ...state(), publicationSlots: [obsoleteSlot] });
+  await Promise.resolve();
+  assert.ok(destination.closest('[hidden]'));
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change('session');
+  const outOfRevision = await h.next('live_publish_slots');
+  assert.deepEqual(outOfRevision.params, { draftId: 'second', expectedRevision: 1 });
+  assert.equal(slot.value, ''); assert.equal(slot.disabled, true);
+  await editor.apply([{ type: 'set-layout', layout: { id: 'violin', name: 'Violin', partIds: ['P1'] } }], 1);
+  h.socket.receive({ state: { ...state(), draft: { ...nextDraft.draft, revision: 2 } } });
+  h.reply(outOfRevision, { ...nextDraft, sequence: state().sequence, publicationSlots: [obsoleteSlot] });
+  await Promise.resolve();
+  assert.ok(destination.closest('[hidden]'));
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change('session');
+  assert.deepEqual((await h.next('live_publish_slots')).params, { draftId: 'second', expectedRevision: 2 });
+});
+
+test('Session publication retries with fresh slots and cancels the review from a source view', async t => {
+  const h = await harness(t), source = importScoreDocument(annotatedScore);
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canPublish: true };
+  const state = () => h.state({ live, workspace: { ...h.state().workspace, sources: [{ id: 'source-one', title: 'Original' }] } });
+  h.socket.receive({ state: state() });
+  const change = (field: HTMLSelectElement, value: string) => {
+    field.value = value;
+    field.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  };
+  const destination = h.field<HTMLSelectElement>('publish-destination'), slot = h.field<HTMLSelectElement>('publish-slot');
+  const sourcePicker = h.field<HTMLSelectElement>('score-source');
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change(destination, 'session');
+  const obsolete = await h.next('live_publish_slots');
+  change(sourcePicker, 'source-one');
+  const sourceView = await h.next('source_view');
+  h.reply(sourceView, { ...state(), workspace: { document: source, canUndo: false, canRedo: false, sourceId: 'source-one' } });
+  const choice = { token: 'expired-slot', trackIndex: 0, trackName: 'Lead', slotIndex: 1, sceneName: 'Chorus' };
+  h.reply(obsolete, { ...state(), publicationSlots: [choice] });
+  await wait(() => !!destination.closest('[hidden]') && !h.button('Note input').disabled);
+
+  h.button('Send to Live…').click();
+  await wait(() => !destination.closest('[hidden]'));
+  change(destination, 'session');
+  const read = await h.next('live_publish_slots');
+  h.reply(read, { ...state(), publicationSlots: [choice] });
+  await wait(() => !slot.disabled);
+  change(slot, choice.token);
+  h.button('Create Session Clip').click();
+  const prepare = await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params, { draftId: 'first', expectedRevision: 0, sourceId: 'source-one',
+    partIds: [h.field<HTMLSelectElement>('publish-session-part').value], destination: { kind: 'session', token: choice.token } });
+
+  const expired = 'Choose a current empty Session slot.';
+  h.socket.receive({ id: prepare.id, error: { source: expired, values: {} }, state: state() });
+  const refresh = await h.next('live_publish_slots');
+  assert.deepEqual(refresh.params, read.params);
+  assert.equal(slot.value, '');
+  assert.equal(slot.disabled, true);
+  const error = h.dom.window.document.querySelector('.score-error');
+  assert.equal(error?.textContent, expired);
+  h.socket.receive({ id: refresh.id, error: { source: 'The score could not be updated. Try again.', values: {} }, state: state() });
+  await wait(() => slot.selectedOptions[0]?.textContent === expired);
+  assert.equal(error?.textContent, expired);
+  assert.equal(slot.disabled, true);
+  change(destination, 'new-tracks'); change(destination, 'session');
+  const readAgain = await h.next('live_publish_slots');
+  const fresh = { ...choice, token: 'fresh-slot' };
+  h.reply(readAgain, { ...state(), publicationSlots: [fresh] });
+  await wait(() => !slot.disabled);
+  assert.equal(error?.textContent, expired);
+  assert.deepEqual([...slot.options].map(option => option.value), ['', fresh.token]);
+  assert.equal(h.button('Create Session Clip').disabled, true);
+  change(slot, fresh.token);
+  h.button('Create Session Clip').click();
+  const retry = await h.next('live_publish_prepare');
+  assert.deepEqual(retry.params, { ...prepare.params, destination: { kind: 'session', token: fresh.token } });
+  h.reply(retry, { ...state(), live: { ...live, status: 'review', preview: {
+    purpose: 'publish', token: 'session-review', revision: 0, previews: [],
+    actions: [{ type: 'create_session_midi_clip', slotIndex: 1, requireEmpty: true, name: 'Lead', durationBeats: 4, notes: [] }],
+    sessionDestination: { trackIndex: 0, trackName: 'Lead', sceneName: 'Chorus' },
+  } } });
+  const cancel = h.dom.window.document.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!;
+  await wait(() => !cancel.disabled && !cancel.closest('[hidden]'));
+  assert.equal(h.dom.window.document.querySelector('.score-set-preview')?.textContent,
+    'Create "Lead" in an empty Session slot on track 1 Lead, scene 2 Chorus (0 notes, 4 beats)');
+  cancel.click();
+  const request = await h.next('live_cancel_project');
+  assert.deepEqual(request.params, { draftId: 'first', expectedRevision: 0, token: 'session-review' });
+  h.reply(request, state());
+  await wait(() => !!cancel.closest('[hidden]'));
+  assert.equal(h.requests.some(request => request.method === 'live_confirm_project'), false);
+});
+
 test('Live source commands distinguish several targets from the same document',async t=>{
   const h=await harness(t);
   const live={status:'offline' as const,linked:false,canChoose:true,canReadSource:true,canCaptureSource:true,sources:[

@@ -224,6 +224,6 @@ export function scoreClipGeometryMatches(left: ScoreClipSnapshot, right: ScoreCl
 }
 
 /** Shared by readback and an explicit recovery read; labels and selection are presentation state. */
-export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, geometry: ScoreClipSnapshot, sources: readonly ClipScoreSource[]): boolean {
+export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, geometry: ScoreClipSnapshot, sources: readonly NoteDescription[]): boolean {
   return validNotes(snapshot.notes) && scoreClipGeometryMatches(snapshot,geometry) && sameMusic(sources, snapshot.notes);
 }

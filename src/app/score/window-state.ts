@@ -42,7 +42,7 @@ import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPu
 import { saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScorePublicationInput, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { createWindowScoreDocument, parseNewScoreOptions } from './new-score.js';
 
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
@@ -51,6 +51,18 @@ function record(value: unknown, keys: string[], optional: string[] = []): Record
   const allowed = [...keys, ...optional.filter(key => Object.hasOwn(value, key))];
   if (Object.keys(value).length !== allowed.length || allowed.some(key => !Object.hasOwn(value, key))) throw invalid();
   return value as Record<string, unknown>;
+}
+function publicationInput(value: unknown): ScorePublicationInput {
+  const session = value !== null && typeof value === 'object' && Object.hasOwn(value, 'destination');
+  const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(session ? ['destination'] : ['startBeat', 'syncTempo'])], ['sourceId']);
+  const { partIds, sourceId } = input;
+  if (!Array.isArray(partIds) || partIds.some(id => typeof id !== 'string' || !id.trim()) ||
+      sourceId !== undefined && !isSafeStorageId(sourceId)) throw invalid();
+  if (session) {
+    const destination = record(input.destination, ['kind', 'token']);
+    if (partIds.length !== 1 || destination.kind !== 'session' || typeof destination.token !== 'string') throw invalid();
+  } else if (typeof input.startBeat !== 'number' || typeof input.syncTempo !== 'boolean') throw invalid();
+  return input as ScorePublicationInput;
 }
 function notationExportInput(value: unknown) {
   const input = record(value, ['draftId', 'expectedRevision'], ['layoutId', 'pitchView']);
@@ -267,7 +279,7 @@ export async function createScoreWindowState(options: {
     if (!live) return;
     const ledger=await readProjectClipLedger(storageDirectory,sessionId,summary.id,{projectKey});
     if (await live.attachProject(summary.id, editor.snapshot,ledger)) return;
-    await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), capture,ledger?.set);
+    await live.attach(summary.id, editor.isProject ? undefined : await readScoreLiveRecord(storageDirectory, sessionId, summary.id, { projectKey }), capture,ledger);
   }
   async function leafPlacement():Promise<{currentSourceId?:string;current?:import('../../score/occurrence-playback.js').OccurrencePlayback}> {
     if (editor.isProject) return {};
@@ -515,6 +527,7 @@ export async function createScoreWindowState(options: {
         if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => run(async () => { authority(); if (summary.id === input.draftId && live!.view().sources) await attachDraft(); })); }
       } catch (error) { return Promise.reject(error); }
       let liveClips: ScoreWindowCommandResult['liveClips'];
+      let publicationSlots: ScoreWindowCommandResult['publicationSlots'];
       return run(async () => {
         await ensureOwner();
         authority();
@@ -528,10 +541,14 @@ export async function createScoreWindowState(options: {
           else await live!.prepareSet(tempo?'tempo':'locators',input.bpm as number | undefined,authority);
           return;
         }
-        if(method==='live_publish_prepare') {
-          const input=record(value,['draftId','expectedRevision','partIds','startBeat','syncTempo',...(Object.hasOwn(value as object,'sourceId')?['sourceId']:[])]);selected(input);
-          if(input.sourceId!==undefined&&!isSafeStorageId(input.sourceId)||!Array.isArray(input.partIds)||input.partIds.some(id=>typeof id!=='string'||!id)||typeof input.startBeat!=='number'||typeof input.syncTempo!=='boolean')throw invalid();
-          await save();authority();await live!.preparePublication({partIds:input.partIds as string[],startBeat:input.startBeat,syncTempo:input.syncTempo,...(input.sourceId?{sourceId:input.sourceId as string}:{})},authority);return;
+        if (method === 'live_publish_slots') {
+          const input = record(value, ['draftId', 'expectedRevision']);
+          selected(input); publicationSlots = live!.choosePublicationSlots(); return;
+        }
+        if (method === 'live_publish_prepare') {
+          const input = publicationInput(value);
+          selected(input); await save(); authority();
+          await live!.preparePublication(input, authority); return;
         }
         if (method === 'live_import_locators') {
           const input = record(value,['draftId','expectedRevision']); selected(input);
@@ -649,7 +666,7 @@ export async function createScoreWindowState(options: {
           return;
         }
         throw invalid();
-      }).then(state => ({ ...state, ...(liveClips ? { liveClips } : {}) }));
+      }).then(state => ({ ...state, ...(liveClips ? { liveClips } : {}), ...(publicationSlots ? { publicationSlots } : {}) }));
     },
     updateLanguage(value: UiLanguage) { language = value; sequence++; options.changed?.(); },
     async exportOriginal(draftId: unknown, callerSignal?: AbortSignal, fileId?: string): Promise<ScoreFile> {

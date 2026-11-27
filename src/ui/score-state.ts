@@ -28,6 +28,7 @@ export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   clipboard?: { text: string } | import('../score/clipboard-inspect.js').ScoreClipboardInspection;
   favoriteId?: string;
   liveClips?: ScoreLiveClipChoice[];
+  publicationSlots?: ScorePublishSlotChoice[];
 }
 
 interface NewScoreBasics {
@@ -51,8 +52,25 @@ export interface ScoreLiveClipChoice {
   location: { kind: 'arrangement'; clipIndex: number } | { kind: 'session'; slotIndex: number } |
     { kind: 'take-lane'; laneIndex: number; laneName: string; clipIndex: number };
 }
+export interface ScorePublishSlotChoice {
+  token: string;
+  trackIndex: number;
+  trackName: string;
+  slotIndex: number;
+  sceneName: string;
+}
+export type ScorePublicationInput = {
+  draftId: string;
+  expectedRevision: number;
+  sourceId?: string;
+} & (
+  | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
+  | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
+);
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
-export type ScoreLivePlanAction = ScoreSetAction | Extract<import('../agent/action-schema.js').AgentAction,{type:'create_midi_track'|'create_midi_clip'}>;
+export type ScoreLivePlanAction = ScoreSetAction | Extract<import('../agent/action-schema.js').AgentAction, {
+  type: 'create_midi_track' | 'create_midi_clip' | 'create_session_midi_clip';
+}>;
 export type ScoreLiveSourceContext = Omit<import('../live/score-binding.js').ScoreClipSnapshot, 'notes' | 'trackName' | 'clipName' | 'location' | 'duration'>;
 export interface ScoreLiveView {
   canPublish?: boolean;
@@ -71,5 +89,12 @@ export interface ScoreLiveView {
   sources?: { targetId?: string; sourceId?: string; partId?: string; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
   source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
-  preview?: { purpose?: 'tempo' | 'locators' | 'notes' | 'publish'; actions?: ScoreLivePlanAction[]; token: string; revision: number; previews: import('../agent/action-preview.js').AgentActionPreview[] };
+  preview?: {
+    purpose?: 'tempo' | 'locators' | 'notes' | 'publish';
+    actions?: ScoreLivePlanAction[];
+    sessionDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName' | 'sceneName'>;
+    token: string;
+    revision: number;
+    previews: import('../agent/action-preview.js').AgentActionPreview[];
+  };
 }

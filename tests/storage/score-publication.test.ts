@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import type { ScoreClipSnapshot } from '../../src/live/score-binding.js';
+import { importClipScore } from '../../src/score/clip-source.js';
+import { createScoreDraft, ScoreDraftRevisionError, ScoreDraftStorageError } from '../../src/storage/score-drafts.js';
+import {
+  readProjectClipLedger, readProjectClipLedgerInTransaction, scorePublicationDigest, withProjectClipLedger,
+} from '../../src/storage/score-live-project.js';
+import { createSession } from '../../src/storage/sessions.js';
+import { writeStoredJson } from '../../src/storage/sqlite.js';
+
+async function fixture(t: test.TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), 'score-publication-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const projectKey = 'score';
+  const session = await createSession(directory, { title: 'Score', projectKey, scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const draftId = 'draft';
+  const imported = await importClipScore([{ pitch: 60, startTime: 1, duration: 1, velocity: 90 }], { title: 'Phrase', sourceEndBeat: 4 });
+  await createScoreDraft(directory, session.id, { id: draftId, document: imported.document });
+  const { sources } = imported.clipSource;
+  const identity = { id: 'publish', revision: 0, songId: '1', projectBeat: 0 };
+  const output = { targetId: 'output', partId: 'P1', name: 'Phrase', durationBeats: 4, sources };
+  const part = { ...output, sessionSlot: { trackId: '12', slotId: '20', slotIndex: 1 } };
+  const intent = { ...identity, parts: [part] };
+  const publication = { ...intent, digest: scorePublicationDigest(intent) };
+  const createdSnapshot: ScoreClipSnapshot = {
+    clipName: '', trackName: 'Piano', location: { kind: 'session', trackIndex: 0, slotIndex: 1 },
+    notes: [], startTime: 0, endTime: 4, duration: 4, startMarker: 0, endMarker: 4,
+    loopStart: 0, loopEnd: 4, looping: true,
+  };
+  const options = { projectKey };
+  const read = () => readProjectClipLedger(directory, session.id, draftId, options);
+  const write = (storedPublication: unknown) => writeStoredJson(directory,
+    `live-smith-score-drafts/${session.id}/live-project/${draftId}.json`,
+    { version: 1, targets: [], operations: [], publication: storedPublication });
+  return { directory, session, draftId, identity, output, part, intent, publication, createdSnapshot, options, read, write };
+}
+
+test('Session publication round-trips its reservation, returned Clip ID and creation snapshot under one digest', async t => {
+  const h = await fixture(t);
+  await withProjectClipLedger(h.directory, h.session.id, h.draftId, h.options, async (ledger, _head, _tx, persist) => {
+    ledger.publication = h.publication;
+    await persist();
+  }, true);
+  assert.deepEqual((await h.read())?.publication, h.publication);
+
+  const reserved = { ...h.part, clipStarted: true as const };
+  const returned = { ...reserved, clipId: '31' };
+  for (const part of [reserved, returned, { ...returned, createdSnapshot: h.createdSnapshot }]) {
+    const publication = { ...h.publication, parts: [part] };
+    assert.equal(scorePublicationDigest(publication), h.publication.digest);
+    await withProjectClipLedger(h.directory, h.session.id, h.draftId, h.options, async (ledger, _head, tx, persist) => {
+      ledger.publication = publication;
+      await persist();
+      delete ledger.publication;
+      assert.deepEqual((await readProjectClipLedgerInTransaction(h.directory, h.session.id, h.draftId, tx, h.options))?.publication, publication);
+    });
+  }
+});
+
+test('an in-transaction ledger read checks current draft ownership', async t => {
+  const h = await fixture(t);
+  await withProjectClipLedger(h.directory, h.session.id, h.draftId, h.options, async (ledger, _head, tx, persist) => {
+    ledger.publication = h.publication;
+    await persist();
+    await assert.rejects(readProjectClipLedgerInTransaction(h.directory, h.session.id, h.draftId, tx,
+      { projectKey: 'other-project' }), ScoreDraftStorageError);
+  }, true);
+});
+
+test('Session publication requires a reservation for a returned ID and an ID for a snapshot', async t => {
+  const h = await fixture(t);
+  for (const progress of [
+    { clipId: '31' },
+    { clipStarted: false, clipId: '31' },
+    { clipStarted: true, createdSnapshot: h.createdSnapshot },
+  ]) {
+    await h.write({ ...h.publication, parts: [{ ...h.part, ...progress }] });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+});
+
+test('changing any Session destination coordinate invalidates an existing publication digest', async t => {
+  const h = await fixture(t);
+  for (const change of [{ trackId: '13' }, { slotId: '21' }, { slotIndex: 2 }]) {
+    await h.write({ ...h.publication, parts: [{ ...h.part, sessionSlot: { ...h.part.sessionSlot, ...change } }] });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+});
+
+test('Session publication rejects Arrangement fields, tempo and multiple outputs', async t => {
+  const h = await fixture(t);
+  for (const arrangement of [{ startBeat: 0 }, { laneIndex: 0 }, { trackStarted: true }, { trackId: '12' }]) {
+    await h.write({ ...h.publication, parts: [{ ...h.part, ...arrangement }] });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+  for (const intent of [
+    { ...h.intent, tempo: { before: 120, value: 100 } },
+    { ...h.intent, parts: [{ ...h.output, startBeat: 8 }, { ...h.part, partId: 'P2', targetId: 'other' }] },
+  ]) {
+    await h.write({ ...intent, digest: scorePublicationDigest(intent) });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+});
+
+test('Session publication validates the full Clip timing and slot range', async t => {
+  const h = await fixture(t);
+  for (const part of [
+    { ...h.part, durationBeats: 1.5 },
+    { ...h.part, sessionSlot: { ...h.part.sessionSlot, slotIndex: -1 } },
+  ]) {
+    const intent = { ...h.intent, parts: [part] };
+    await h.write({ ...intent, digest: scorePublicationDigest(intent) });
+    await assert.rejects(h.read());
+  }
+});
+
+test('historical Arrangement intents load with or without the explicit primary lane digest entry', async t => {
+  const h = await fixture(t);
+  for (const lane of [{}, { laneIndex: 0 }]) {
+    const part = { ...h.output, startBeat: 12, ...lane };
+    const intent = { ...h.identity, parts: [part] };
+    const persistedOutput = [part.targetId, part.partId, part.name, part.startBeat, part.durationBeats, part.sources];
+    const persistedDigest = createHash('sha256').update(JSON.stringify([
+      intent.id, intent.revision, intent.songId, null, intent.projectBeat,
+      ['laneIndex' in lane ? [...persistedOutput, 0] : persistedOutput], null,
+    ])).digest('hex');
+    await h.write({ ...intent, digest: persistedDigest });
+    assert.equal(scorePublicationDigest(intent), persistedDigest);
+    assert.deepEqual((await h.read())?.publication, { ...intent, digest: persistedDigest });
+  }
+});

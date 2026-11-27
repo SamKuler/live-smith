@@ -47,6 +47,10 @@ function instrumentEvents(value: Instrument): MidiEvent[] {
   }
   return result;
 }
+function appendPlaybackControl<T>(controls: T[], control: T) {
+  if (controls.length >= MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
+  controls.push(control);
+}
 async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<string, Instrument[]>, signal?: AbortSignal, includeMeter = true, meterPart?: string, includeTempo = true): Promise<SourceEvent[]> {
   const result: SourceEvent[] = [];
   let work = 0;
@@ -58,7 +62,9 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
       const element = entry.node as Element;
       if (element.namespaceURI !== measure.element.namespaceURI) continue;
       const base = measure.start.add(entry.before);
-      result.push(...globalControlsAt(measure, entry, includeMeter && (!meterPart || meterPart === measure.partId), includeTempo));
+      for (const control of globalControlsAt(measure, entry, includeMeter && (!meterPart || meterPart === measure.partId), includeTempo)) {
+        appendPlaybackControl(result, control);
+      }
       if (element.localName === 'attributes') {
         for (const transpose of childElements(element, 'transpose')) if (child(transpose, 'double')) fail('MIDI export does not yet interpret doubled instrument transposition.');
         if (child(element, 'measure-style') && childElements(child(element, 'measure-style')!).some(value => ['measure-repeat', 'beat-repeat'].includes(value.localName ?? ''))) fail('MIDI export does not yet expand measure or beat repeat shorthand.');
@@ -78,7 +84,7 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
           if (attribute.namespaceURI === XML_NAMESPACE && attribute.localName === 'id') continue;
           switch (attribute.name) {
             case 'tempo': break;
-            case 'dynamics': result.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `dynamics:${staff ?? '*'}`, dynamics: percent(attribute.value), staff, pass }); break;
+            case 'dynamics': appendPlaybackControl(result, { element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `dynamics:${staff ?? '*'}`, dynamics: percent(attribute.value), staff, pass }); break;
             case 'damper-pedal': case 'soft-pedal': case 'sostenuto-pedal': break;
             case 'id': case 'divisions': case 'time-only': case 'dacapo': case 'dalsegno': case 'tocoda': case 'segno': case 'coda': case 'fine': case 'forward-repeat': break;
             default: fail(unsupportedPlayback(measure, soundInstruction(attribute.name)));
@@ -88,19 +94,19 @@ async function sourceEvents(measures: IndexedScoreMeasure[], instruments: Map<st
         for (const nested of local?.instruments ?? []) {
           const id = nested.getAttribute('id');
           if (!defaults.some(value => value.id === id)) fail('A playback instrument change references an unknown instrument.');
-          result.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `instrument:${id}`, instrumentPatch: nested, pass });
+          appendPlaybackControl(result, { element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `instrument:${id}`, instrumentPatch: nested, pass });
         }
       }
       if (local?.invalidPedal) fail('MIDI export does not yet interpret this pedal change.');
       for (const { controller, value } of local?.pedals ?? []) {
         const amount = typeof value === 'number' ? value : value === 'yes' ? 127 : value === 'no' ? 0 : integer(Math.round(number(value, 'pedal percentage') * 1.27), 0, 127, 'pedal percentage');
-        result.push({ element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `pedal:${controller}`, pedal: { controller, value: amount }, pass });
+        appendPlaybackControl(result, { element, nodeId: element.getAttribute('id') ?? `${element.localName}:${measure.entries.indexOf(entry)}`, part: measure.partId, measure: measure.measureIndex, at, key: `pedal:${controller}`, pedal: { controller, value: amount }, pass });
       }
     }
   }
   return result.sort((a, b) => a.at.compare(b.at));
 }
-function mergeTies(notes: PlayedNote[]): PlayedNote[] {
+function mergeTies(notes: PlayedNote[], projection: boolean): PlayedNote[] {
   const sounding = notes.filter(isSoundingPlaybackNote).sort((a, b) => a.start.compare(b.start));
   const active = new Map<string, PlayedNote[]>(), result: PlayedNote[] = [];
   const key = (note: PlayedNote, type: 'start' | 'stop') => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source, type), note.port, note.channel, note.pitch, note.traversal]);
@@ -116,7 +122,10 @@ function mergeTies(notes: PlayedNote[]): PlayedNote[] {
       origin.sourceComplete = origin.sourceComplete && note.sourceComplete;
       if (origin.sourceNoteIds !== note.sourceNoteIds) origin.sourceNoteIds = new Set([...origin.sourceNoteIds, ...note.sourceNoteIds]);
       candidates.splice(candidates.indexOf(origin), 1);
-    } else { result.push(note); if (result.length > 4096) fail('MIDI performance may contain at most 4096 notes.'); }
+    } else {
+      result.push(note);
+      if (!projection && result.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
+    }
     if (start) { const identity = key(note, 'start'), candidates = active.get(identity) ?? []; candidates.push(origin); active.set(identity, candidates); }
   }
   if ([...active.values()].some(values => values.length)) fail('A sound tie has no contiguous stopping note in the playback sequence.');
@@ -147,7 +156,6 @@ async function prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybac
   const {channels,occupied}=declaredInstrumentChannels(partList,boundPartChannels(document.version===2?document.groups:[]),!projection);
   for(const part of childElements(partList,'score-part')) instruments.set(part.getAttribute('id')!,partInstruments(part,channels));
   const events = await sourceEvents(index.measures, instruments, signal, !projection && options.projectMeter !== 'omit', options.projectMeter === 'primary' || document.version===2 && document.meterPlayback==='primary-part' ? index.view.parts[0]?.id : undefined,!options.omitTempo);
-  if (events.length > MAX_STANDARD_MIDI_EVENTS) fail('Score playback controls exceed the MIDI event processing budget.');
   const clock = measureTimeline(index);
   for (const event of events) {
     const measure=clock.measureMap.get(JSON.stringify([event.part,event.measure]))!;
@@ -259,12 +267,12 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
     if (channel !== undefined) { occupied.add(`${instruments.get(event.part)![0]!.port}:${Number(channel) - 1}`); }
   }
   for (const [part, values] of instruments) {
-    timed.push({ at: new Fraction(0), event: { type: 'portPrefix', deltaTime: 0, port: values[0]!.port }, part, order: 0, initial: true });
+    appendPlaybackControl(timed, { at: new Fraction(0), event: { type: 'portPrefix', deltaTime: 0, port: values[0]!.port }, part, order: 0, initial: true });
     for (const value of values) {
-      for (const event of instrumentEvents(value)) timed.push({ at: new Fraction(0), event, part, order: 0, instrumentId: value.id, initial: true });
+      for (const event of instrumentEvents(value)) appendPlaybackControl(timed, { at: new Fraction(0), event, part, order: 0, instrumentId: value.id, initial: true });
     }
   }
-  if (!mixed) timed.push({ at: new Fraction(0), event: { type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, part: '', order: 0 });
+  if (!mixed) appendPlaybackControl(timed, { at: new Fraction(0), event: { type: 'setTempo', deltaTime: 0, microsecondsPerBeat: DEFAULT_PLAYBACK_TEMPO }, part: '', order: 0 });
   let cursor = new Fraction(0);
   const runs=playbackRuns(itinerary), fine=playbackFine(index,clock,itinerary,runs.at(-1));
   const occurrences=new Map<number,ReturnType<typeof playbackNoteOccurrences>>();
@@ -281,15 +289,15 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
     const atEntry = (event: SourceEvent) => event.at.equals(run.start) && atEvent(event).phase === run.from.phase && contains(event);
     const entryMaps = maps.filter(event => atEntry(event) && itinerary.applies(event.pass,atEvent(event),playbackContext(run,atEvent(event))));
     const restoreMaps = restoredPlaybackMaps(maps,run,itinerary,clock).filter(event => !entryMaps.some(immediate => immediate.key === event.key));
-    if(!mixed&&!restoreMaps.some(event=>event.key==='tempo')&&!entryMaps.some(event=>event.key==='tempo'))timed.push({traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:DEFAULT_PLAYBACK_TEMPO},part:'',order:0});
-    for(const map of restoreMaps)if(!projection||map.event?.type!=='timeSignature')timed.push({traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:map.event!,part:map.part,order:0,sourceControl:map});
+    if(!mixed&&!restoreMaps.some(event=>event.key==='tempo')&&!entryMaps.some(event=>event.key==='tempo'))appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:{type:'setTempo',deltaTime:0,microsecondsPerBeat:DEFAULT_PLAYBACK_TEMPO},part:'',order:0});
+    for(const map of restoreMaps)if(!projection||map.event?.type!=='timeSignature')appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:map.event!,part:map.part,order:0,sourceControl:map});
     for(const part of index.view.parts) {
       if(!instruments.has(part.id))continue;
       const timeline=await timelineFor(part.id,run);
       const context = await contextFor(part.id, run, timeline);
       const immediate=new Set(timeline.controls.filter(value=>value.event&&atEntry(value)).map(value=>JSON.stringify([value.instrumentId,midiStateField(value.event!)])));
-      for(const restored of runIndex ? timeline.restore(run.from) : [])if(!immediate.has(JSON.stringify([restored.instrumentId,midiStateField(restored.event)])))timed.push({traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:restored.event,part:part.id,order:0,instrumentId:restored.instrumentId,...(restored.sourceControl?{sourceControl:restored.sourceControl}:{initial:true})});
-      for(const event of timeline.controls)if(event.event&&contains(event)&&(!projection||event.event.type!=='timeSignature'))timed.push({traversal:runIndex,intervalIndex:event.intervalIndex??run.lastInterval,at:cursor.add(event.at.sub(run.start)),event:event.event,part:part.id,order:0,sourceControl:event,...(event.instrumentId?{instrumentId:event.instrumentId}:{})});
+      for(const restored of runIndex ? timeline.restore(run.from) : [])if(!immediate.has(JSON.stringify([restored.instrumentId,midiStateField(restored.event)])))appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:run.firstInterval,at:cursor,event:restored.event,part:part.id,order:0,instrumentId:restored.instrumentId,...(restored.sourceControl?{sourceControl:restored.sourceControl}:{initial:true})});
+      for(const event of timeline.controls)if(event.event&&contains(event)&&(!projection||event.event.type!=='timeSignature'))appendPlaybackControl(timed, {traversal:runIndex,intervalIndex:event.intervalIndex??run.lastInterval,at:cursor.add(event.at.sub(run.start)),event:event.event,part:part.id,order:0,sourceControl:event,...(event.instrumentId?{instrumentId:event.instrumentId}:{})});
       for(const occurrence of (occurrences.get(runIndex)??[]).filter(value=>value.part===part.id)) {
         throwIfAborted(signal);
         const {source,start,end:stop}=occurrence;
@@ -298,7 +306,7 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
         expressions.push({ note: source, traversal: runIndex, ...(expression.instrument.explicit ? { channel: expression.instrument.channel } : {}),
           ...(expression.authoredVelocity === undefined ? {} : { velocity: expression.authoredVelocity }),
           ...(expression.authoredRelease === undefined ? {} : { release: expression.authoredRelease }) });
-        if(played.length>=200000)fail('Expanded score exceeds the MIDI event processing budget.');
+        if(played.length>=MAX_STANDARD_MIDI_EVENTS)fail('Expanded score exceeds the MIDI event processing budget.');
         const measure=clock.measureMap.get(JSON.stringify([source.view.partId,source.view.measureIndex]))!,originalStart=clock.at(measure,new Fraction(source.view.at)),originalEnd=originalStart.add(source.view.duration);
         const {attack,release,...tieEdges}=occurrenceEdges(source,originalStart,run,runIndex,final);
         const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...tieEdges,part:part.id,pass:occurrence.pass};
@@ -327,9 +335,8 @@ export async function deriveXmlPlayback(document: ScoreDocument, options: ScoreP
   cursor = mapTime(fine?.terminal ?? itinerary.terminal.cursor, true);
   if (cursor.compare(100000) > 0) fail('Expanded MIDI playback exceeds 100000 quarter notes.');
   // Recorded notes keep their own binding identities through simultaneous unisons.
-  const notes = mergeTies(played.filter(note => !mixed?.excluded.has(note.source.view.id)));
+  const notes = mergeTies(played.filter(note => !mixed?.excluded.has(note.source.view.id)), projection);
   for (const note of notes) if (note.start.compare(0)<0 || note.end.compare(note.start)<=0) fail('MIDI note attack, release or grace timing produces an invalid endpoint.');
-  if (notes.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
   const boundGraceTiming=!!mixed && played.some(note=>note.source.view.grace) && played.some(note=>!note.source.view.cue && mixed.excluded.has(note.source.view.id));
   return { bindings, notes, timed: fine ? timed.filter(event=>event.at.compare(cursor)<=0) : timed, cursor, occupied, expressions, index, clock, itinerary, runs, mapTime, instruments, maps, boundGraceTiming };
 }

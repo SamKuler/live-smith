@@ -13,7 +13,7 @@ import { sessionMutationFenceKey } from "../../src/app/session/session-mutation-
 import { createHostAbortController } from "../../src/runtime/host.js";
 import { appendSessionEvent, deleteSessionEvents, loadSessionContextEvents, loadSessionEventPage,
   loadSessionEventSummary, loadSessionEvents, searchSessionEvents, SessionEventHistoryChangedError,
-  loadLatestSessionEvent, loadSessionRecoveryEvents, loadConsumedAttachmentIds, loadSessionOperationSnapshots, loadSessionOperationSnapshot } from "../../src/storage/events.js";
+  loadLatestSessionEvent, loadLatestApplyResultOperationId, loadSessionRecoveryEvents, loadConsumedAttachmentIds, loadSessionOperationSnapshots, loadSessionOperationSnapshot } from "../../src/storage/events.js";
 import { StorageCommitOutcomeUnknownError, withStorageTransaction } from "../../src/storage/persistence.js";
 import { listSessions, listSessionsInTransaction } from "../../src/storage/sessions.js";
 import { interceptStoredWrites } from "./support/sqlite-fault-test-helpers.js";
@@ -148,6 +148,22 @@ test("targeted queries retain recovery facts across compaction and find the late
   assert.equal(await loadLatestSessionEvent(root,session,{kind:"assistant",name:"absent"}),undefined);
   assert.deepEqual((await loadSessionRecoveryEvents(root,session)).map(e=>e.id),[error.id,tool.id]);
   assert.deepEqual(await loadConsumedAttachmentIds(root,session),[]);
+});
+
+test("candidate Apply results follow Session history order on SQLite and in memory", async t => {
+  const directory = await fs.mkdtemp("/private/tmp/live-smith-latest-apply-");
+  t.after(() => fs.rm(directory,{recursive:true,force:true}));
+  const session = "score-apply-order", other = "score-apply-other";
+  t.after(async () => { await deleteSessionEvents(undefined,session); await deleteSessionEvents(undefined,other); });
+  for (const root of [directory, undefined]) {
+    const result = (sessionId: string, id: string) => appendSessionEvent(root,sessionId,{kind:"apply_result",content:"Checked",applyOperation:{id,status:"applied"}});
+    const latest = () => loadLatestApplyResultOperationId(root,session,["a","b"]);
+    assert.equal(await latest(),undefined);
+    await result(session,"b"); await result(other,"a"); await result(session,"unrelated");
+    assert.equal(await latest(),"b");
+    await result(session,"a"); await appendSessionEvent(root,session,{kind:"apply_requested",content:"Review",applyOperation:{id:"b",status:"proposed"}});
+    assert.equal(await latest(),"a");
+  }
 });
 
 test("bounded anchored pages traverse both directions with interleaved Sessions and reject missing targets", async t => {

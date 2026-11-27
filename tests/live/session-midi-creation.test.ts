@@ -17,6 +17,7 @@ import { bindAgentPlanTargets } from "../../src/live/action-bindings.js";
 import {
   AgentPlanExecutionError,
   executeAgentPlanWithProgress,
+  type MidiCreationHooks,
 } from "../../src/live/executor.js";
 import { captureLiveActionPreflightSnapshot } from "../../src/live/preflight.js";
 
@@ -138,6 +139,174 @@ test("candidate execution rechecks occupancy after the guard has returned", asyn
   assert.deepEqual(host.writes, []);
 });
 
+test("candidate creation waits for reservation and records the returned Clip before configuring it", async () => {
+  const host = sessionHost();
+  const observed = await executeCandidateWithHooks(host, {
+    before: async (index, kind) => {
+      await Promise.resolve();
+      host.writes.push(`before:${index}:${kind}`);
+    },
+    started: (index, kind) => { host.writes.push(`started:${index}:${kind}`); },
+    created: async (index, object) => {
+      assert.equal(object, host.slot.clip);
+      await Promise.resolve();
+      host.writes.push(`created:${index}:${object.handle.id}`);
+    },
+  });
+  assert.equal(observed.mutationCount, 1);
+  assert.deepEqual(host.writes, [
+    "before:0:clip",
+    "started:0:clip",
+    "slot-1:create:4",
+    "created:0:slot-1-created",
+    "slot-1-created:name",
+    "slot-1-created:notes",
+  ]);
+});
+
+test("candidate creation rechecks the empty bound slot after reservation", async () => {
+  for (const change of ["occupied", "moved"] as const) {
+    const host = sessionHost();
+    const occupant = host.midiClip("occupant");
+    const replacement = host.makeSlot("replacement");
+    await assert.rejects(
+      executeCandidateWithHooks(host, {
+        before: async () => {
+          await Promise.resolve();
+          if (change === "occupied") {
+            Reflect.set(host.slot, "clip", occupant);
+          } else {
+            host.track.clipSlots.unshift(replacement);
+          }
+        },
+        started: () => { host.writes.push("started"); },
+        created: async () => { host.writes.push("created"); },
+      }),
+      noWriteFailure(change === "occupied" ? /must be empty/i : /changed from the bound destination/i),
+    );
+    assert.equal(host.slot.clip, change === "occupied" ? occupant : null);
+    assert.equal(replacement.clip, null);
+    assert.deepEqual(host.writes, [], change);
+  }
+});
+
+test("candidate creation checks cancellation and current authorization after reservation", async () => {
+  for (const stop of ["cancel", "authorization"] as const) {
+    const host = sessionHost();
+    const controller = new AbortController();
+    let authorized = true;
+    await assert.rejects(
+      executeCandidateWithHooks(host, {
+        before: async () => {
+          await Promise.resolve();
+          if (stop === "cancel") controller.abort();
+          else authorized = false;
+        },
+        started: () => { host.writes.push("started"); },
+        created: async () => { host.writes.push("created"); },
+      }, () => {
+        if (!authorized) throw new Error("MIDI scope no longer available");
+      }, controller.signal),
+      noWriteFailure(stop === "cancel" ? /aborted/i : /MIDI scope no longer available/),
+    );
+    assert.equal(host.slot.clip, null);
+    assert.deepEqual(host.writes, [], stop);
+  }
+});
+
+test("candidate creation retains the returned step when the slot changes during the identity hook", async () => {
+  for (const change of ["replaced", "moved"] as const) {
+    const host = sessionHost();
+    const occupant = host.midiClip("occupant");
+    const replacement = host.makeSlot("replacement");
+    Reflect.set(replacement, "clip", occupant);
+    let returned: MidiClip<"1.0.0"> | undefined;
+    await assert.rejects(
+      executeCandidateWithHooks(host, {
+        before: async () => {},
+        created: async (_index, object) => {
+          assert.ok(object instanceof MidiClip);
+          returned = object;
+          await Promise.resolve();
+          if (change === "replaced") {
+            Reflect.set(host.slot, "clip", occupant);
+          } else {
+            host.track.clipSlots.unshift(replacement);
+          }
+        },
+      }),
+      partialFailure(1, /changed/i),
+    );
+    assert.equal(host.track.clipSlots[0]!.clip, occupant);
+    assert.equal(returned?.name, "Untitled");
+    assert.deepEqual(returned?.notes, []);
+    assert.deepEqual(host.writes, ["slot-1:create:4"], change);
+  }
+});
+
+test("candidate creation reports the returned identity before reading an invalidated track name", async () => {
+  const host = sessionHost();
+  const createMidiClip = host.slot.createMidiClip.bind(host.slot);
+  Reflect.set(host.slot, "createMidiClip", async (duration: number) => {
+    const clip = await createMidiClip(duration);
+    Object.defineProperty(host.track, "name", {
+      get: () => {
+        host.writes.push("track unavailable");
+        throw new Error("Track was removed");
+      },
+    });
+    return clip;
+  });
+
+  await assert.rejects(
+    executeCandidateWithHooks(host, {
+      before: async () => {},
+      created: async (_index, object) => {
+        host.writes.push(`received:${object.handle.id}`);
+        throw new Error("Saving returned Clip failed");
+      },
+    }),
+    partialFailure(1, /Saving returned Clip failed/),
+  );
+  assert.deepEqual(host.writes.slice(0, 2), ["slot-1:create:4", "received:slot-1-created"]);
+  assert.equal(host.slot.clip?.name, "Untitled");
+  assert.deepEqual((host.slot.clip as MidiClip<"1.0.0">).notes, []);
+});
+
+test("candidate creation rechecks current authorization and occupancy again before writing notes", async () => {
+  for (const change of ["authorization", "occupancy"] as const) {
+    const host = sessionHost();
+    let authorized = true;
+    const occupant = host.midiClip("occupant");
+    let returned: MidiClip<"1.0.0"> | undefined;
+    await assert.rejects(
+      executeCandidateWithHooks(host, {
+        before: async () => {},
+        created: async (_index, object) => {
+          assert.ok(object instanceof MidiClip);
+          returned = object;
+          const name = Object.getOwnPropertyDescriptor(object, "name")!;
+          Object.defineProperty(object, "name", {
+            ...name,
+            set: (value: string) => {
+              name.set!.call(object, value);
+              if (change === "authorization") authorized = false;
+              else Reflect.set(host.slot, "clip", occupant);
+            },
+          });
+        },
+      }, () => {
+        if (!authorized) throw new Error("MIDI scope no longer available");
+      }),
+      partialFailure(2, change === "authorization" ? /MIDI scope no longer available/ : /changed/i),
+    );
+    assert.equal(returned?.name, "Alternative");
+    assert.deepEqual(returned?.notes, []);
+    assert.equal(host.slot.clip, change === "occupancy" ? occupant : returned);
+    assert.deepEqual(host.writes, ["slot-1:create:4", "slot-1-created:name"], change);
+  }
+});
+
 test("a slot filled between actions stops the candidate write and preserves completed action accounting", async () => {
   const host = sessionHost();
   const plan = candidatePlan();
@@ -250,16 +419,71 @@ test("omitted and false requireEmpty preserve replacement, update, and idempoten
   }
 });
 
+test("legacy Session MIDI failures retain the already completed replacement and rename steps", async () => {
+  for (const requireEmpty of [undefined, false]) {
+    for (const failure of ["create", "name", "notes"] as const) {
+      const host = sessionHost(failure === "create" ? {} : { failCreatedWrite: failure });
+      const occupant = host.midiClip("occupant", { duration: 8 });
+      Reflect.set(host.slot, "clip", occupant);
+      if (failure === "create") {
+        Reflect.set(host.slot, "createMidiClip", async () => { throw new Error("Creation rejected"); });
+      }
+      const { requireEmpty: _requireEmpty, ...action } = candidateAction();
+      const plan: AgentPlan = {
+        message: "Create or replace",
+        actions: [{ ...action, ...(requireEmpty === undefined ? {} : { requireEmpty }) }],
+      };
+      await assert.rejects(
+        executeAgentPlanWithProgress(host.context, plan, {}),
+        partialFailure(failure === "create" ? 1 : failure === "name" ? 2 : 3, /rejected/i),
+      );
+      assert.deepEqual(host.writes, failure === "create" ? ["slot-1:delete"] : [
+        "slot-1:delete",
+        "slot-1:create:4",
+        ...(failure === "notes" ? ["slot-1-created:name"] : []),
+      ]);
+      assert.equal(host.slot.clip?.name, failure === "notes" ? "Alternative" : failure === "name" ? "Untitled" : undefined);
+    }
+  }
+});
+
+test("legacy Session MIDI records the in-place rename when changing existing notes fails", async () => {
+  for (const requireEmpty of [undefined, false]) {
+    const host = sessionHost();
+    const occupant = host.midiClip("occupant", { name: "Old", failNotesWrite: true });
+    Reflect.set(host.slot, "clip", occupant);
+    const { requireEmpty: _requireEmpty, ...action } = candidateAction();
+    const plan: AgentPlan = {
+      message: "Update existing Clip",
+      actions: [{ ...action, ...(requireEmpty === undefined ? {} : { requireEmpty }) }],
+    };
+    await assert.rejects(
+      executeAgentPlanWithProgress(host.context, plan, {}),
+      partialFailure(1, /notes write rejected/i),
+    );
+    assert.equal(host.slot.clip, occupant);
+    assert.equal(occupant.name, action.name);
+    assert.deepEqual(occupant.notes, []);
+    assert.deepEqual(host.writes, ["occupant:name"]);
+  }
+});
+
 test("failed candidate creation before the SDK returns records no completed mutation", async () => {
   const host = sessionHost();
-  Reflect.set(host.slot, "createMidiClip", async () => { throw new Error("Creation rejected"); });
-
+  Reflect.set(host.slot, "createMidiClip", async () => {
+    host.writes.push("SDK create");
+    throw new Error("Creation rejected");
+  });
   await assert.rejects(
-    executeAgentPlanWithProgress(host.context, candidatePlan(), {}),
+    executeCandidateWithHooks(host, {
+      before: async () => { host.writes.push("before"); },
+      started: () => { host.writes.push("started"); },
+      created: async () => { host.writes.push("created"); },
+    }),
     noWriteFailure(/Creation rejected/),
   );
   assert.equal(host.slot.clip, null);
-  assert.deepEqual(host.writes, []);
+  assert.deepEqual(host.writes, ["before", "started", "SDK create"]);
 });
 
 test("candidate partial outcomes retain creation and configuration steps without marking the action complete", async () => {
@@ -327,6 +551,30 @@ async function candidateGuard(host: ReturnType<typeof sessionHost>, plan = candi
   );
 }
 
+function executeCandidateWithHooks(
+  host: ReturnType<typeof sessionHost>,
+  hooks: MidiCreationHooks,
+  beforeAction?: () => void,
+  signal?: AbortSignal,
+) {
+  return executeAgentPlanWithProgress(
+    host.context, candidatePlan(), {}, signal, undefined, beforeAction, undefined, undefined, hooks,
+  );
+}
+
+function partialFailure(completedSteps: number, pattern: RegExp) {
+  return (error: unknown): boolean => {
+    assert.ok(error instanceof AgentPlanExecutionError);
+    assert.match(error.message, pattern);
+    assert.equal(error.failedActionIndex, 0);
+    assert.equal(error.completedActionCount, 0);
+    assert.equal(error.completedMutationCount, completedSteps);
+    assert.equal(error.completedResults.length, completedSteps);
+    assert.equal(error.completedActionKeys.length, completedSteps);
+    return true;
+  };
+}
+
 function noWriteFailure(pattern: RegExp) {
   return (error: unknown): boolean => {
     assert.ok(error instanceof AgentPlanExecutionError);
@@ -341,7 +589,10 @@ function noWriteFailure(pattern: RegExp) {
 
 function sessionHost(options: { failCreatedWrite?: "name" | "notes" } = {}) {
   const writes: string[] = [];
-  function midiClip(id: string, values: { name?: string; duration?: number; notes?: NoteDescription[] } = {}) {
+  function midiClip(
+    id: string,
+    values: { name?: string; duration?: number; notes?: NoteDescription[]; failNotesWrite?: boolean } = {},
+  ) {
     let name = values.name ?? "Alternative";
     let notes = values.notes ?? [];
     const clip = sdkObject<MidiClip<"1.0.0">>(MidiClip.prototype, {
@@ -351,6 +602,7 @@ function sessionHost(options: { failCreatedWrite?: "name" | "notes" } = {}) {
     });
     Object.defineProperties(clip, {
       name: {
+        configurable: true,
         get: () => name,
         set: (value: string) => {
           if (id.endsWith("-created") && options.failCreatedWrite === "name") {
@@ -363,6 +615,7 @@ function sessionHost(options: { failCreatedWrite?: "name" | "notes" } = {}) {
       notes: {
         get: () => notes,
         set: (value: NoteDescription[]) => {
+          if (values.failNotesWrite) throw new Error("Existing notes write rejected");
           if (id.endsWith("-created") && options.failCreatedWrite === "notes") {
             throw new Error("Created notes write rejected");
           }
