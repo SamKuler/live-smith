@@ -1283,6 +1283,44 @@ test('a throwing score subscriber is reported without interrupting commands or s
   assert.ok(notified > 0); assert.ok(sameHandle > 0); assert.match(dom.window.document.getElementById('uiError')!.textContent!, /subscriber boom/);
 });
 
+test('authored score command search uses its local File menu and survives sibling disposal', async t => {
+  const { fixture, dom } = await setup(t, false, 'transform');
+  const picker = dom.window.document.getElementById('input') as HTMLSelectElement;
+  picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));
+  await waitForCondition(() => Boolean(fixture.state.snapshot().input));
+  const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture);
+  await sdk.ready(); await waitForCondition(() => Boolean(sdk.getState().input));
+  const source = { kind: 'midi-input' as const, artifactRef: sdk.getState().input!.ref.id };
+  const first = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source });
+  const second = sdk.ui.mountScoreEditor(ui.window.document.getElementById('second')!, { source });
+  t.after(() => { first.dispose(); second.dispose(); });
+  await Promise.all([first.ready(), second.ready()]);
+  const entrySelector = '[data-score-command=findCommands]';
+  await waitForCondition(() => [first, second].every(view => !!scoreDoc(view.element).querySelector(entrySelector)));
+  const open = (view: typeof first, value: string) => {
+    const document = scoreDoc(view.element);
+    const find = document.querySelector<HTMLButtonElement>(entrySelector)!;
+    (find.closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click();
+    find.click();
+    const query = document.querySelector<HTMLInputElement>('[role=combobox][aria-label="Find command…"]')!;
+    query.value = value;
+    query.dispatchEvent(new document.defaultView!.Event('input', { bubbles: true }));
+    assert.equal(document.activeElement, query);
+    return { document, query };
+  };
+  const a = open(first, 'File save version');
+  assert.equal(a.document.getElementById(a.query.getAttribute('aria-activedescendant')!)?.firstElementChild?.textContent, 'Save version');
+  const b = open(second, 'File export score');
+  first.dispose();
+  assert.equal(first.element.isConnected, false);
+  assert.equal(b.document.activeElement, b.query);
+  (b.document.getElementById(b.query.getAttribute('aria-activedescendant')!) as HTMLElement).click();
+  const exportMenu = b.document.querySelector<HTMLElement>('[role=menu][aria-label="Export score"]')!;
+  assert.equal(exportMenu.hidden, false);
+  assert.equal(b.document.activeElement?.parentElement, exportMenu);
+  assert.equal(second.getState().workspace.document.revision, 0);
+});
+
 test('parent disconnect settles pending clipboard work and disables the remaining child view', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
   const picker = dom.window.document.getElementById('input') as HTMLSelectElement; picker.selectedIndex = 1; picker.dispatchEvent(new dom.window.Event('change'));

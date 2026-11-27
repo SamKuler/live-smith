@@ -8,6 +8,7 @@ export const SCORE_COMMANDS = {
   paste: { label: 'Paste', shortcuts: [{ key: 'V', primary: true }] },
   selectAll: { label: 'Select all', shortcuts: [{ key: 'A', primary: true }] },
   findNotes: { label: 'Find notes…', shortcuts: [{ key: 'F', primary: true }] },
+  findCommands: { label: 'Find command…', shortcuts: [{ key: 'P', primary: true, shift: true }] },
   delete: { label: 'Delete', shortcuts: [{ key: 'Delete' }, { key: 'Backspace' }] },
   noteInput: { label: 'Note input', shortcuts: [{ key: 'N' }] },
   insertMode: { label: 'Insert mode', shortcuts: [{ key: 'I' }] },
@@ -21,6 +22,13 @@ export const SCORE_COMMANDS = {
 
 export type ScoreCommandId = keyof typeof SCORE_COMMANDS;
 export type ScoreShortcutPlatform = 'mac' | 'windows';
+
+export function matchesScoreShortcut(event: KeyboardEvent, id: ScoreCommandId) {
+  const shortcuts: readonly ScoreShortcut[] = SCORE_COMMANDS[id].shortcuts;
+  return !event.altKey && shortcuts.some(({ key, primary, shift }) =>
+    event.key.toLowerCase() === key.toLowerCase()
+    && (event.metaKey || event.ctrlKey) === !!primary && event.shiftKey === !!shift);
+}
 
 const keyLabels: Readonly<Record<string, { visual: string; spoken: string }>> = {
   ArrowUp: { visual: '↑', spoken: 'Up Arrow' },
@@ -68,6 +76,7 @@ export function decorateScoreCommand(button: HTMLButtonElement, id: ScoreCommand
   hint.setAttribute('aria-hidden', 'true');
   delete button.dataset.label;
   button.classList.add('score-command');
+  button.dataset.scoreCommand = id;
   button.setAttribute('aria-keyshortcuts', ariaKeyShortcuts);
   button.replaceChildren(text, hint);
   return text;
@@ -76,6 +85,7 @@ export function decorateScoreCommand(button: HTMLButtonElement, id: ScoreCommand
 const shortcutGroups: readonly { label: string; commands: readonly ScoreCommandId[] }[] = [
   { label: 'Input', commands: ['noteInput', 'insertMode', 'endInput', 'enterNote'] },
   { label: 'Edit', commands: ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll', 'findNotes', 'delete', 'transposeUp', 'transposeDown', 'octaveUp', 'octaveDown'] },
+  { label: 'Help', commands: ['findCommands'] },
 ];
 
 export function createScoreShortcutHelp(platform = shortcutPlatform()) {

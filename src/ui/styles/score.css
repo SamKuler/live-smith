@@ -308,6 +308,45 @@
   height: .28em; border-inline-start: 2px solid currentColor; transform: translateY(-70%) rotate(-45deg);
 }
 .score-export-menu .score-command-shortcut { color: var(--color-muted); font: inherit; font-size: var(--text-label); white-space: nowrap; }
+.score-export-menu > button[data-score-command='findCommands'] { align-items: center; }
+.score-export-menu > button[data-score-command='findCommands'] > svg {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+}
+.score-export-menu > button[data-score-command='findCommands'] > kbd { margin-inline-start: auto; }
+.score-command-search {
+  position: fixed;
+  right: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-1);
+  width: min(24rem, calc(100vw - 1rem));
+  min-width: 0;
+  overflow: hidden;
+}
+.score-command-search > input { flex: none; width: 100%; min-width: 0; }
+.score-command-search > [role='listbox'] { max-height: min(18rem, 55vh); overflow-y: auto; overscroll-behavior: contain; }
+.score-command-search [role='option'] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: var(--spacing-3);
+  padding: var(--spacing-2) var(--spacing-3);
+  border-radius: var(--radius-control);
+  font-size: var(--text-label);
+  cursor: pointer;
+}
+.score-command-search [role='option']:hover:not([aria-disabled='true']) { background: var(--color-surface-hover); }
+.score-command-search [role='option'][aria-selected='true'] { background: var(--color-accent-soft); color: var(--color-accent); }
+.score-command-search [role='option'][aria-disabled='true'] { opacity: .55; cursor: default; }
+.score-command-result-name, .score-command-result-context { grid-column: 1; overflow-wrap: anywhere; }
+.score-command-result-context, .score-command-search > [role='status'] { color: var(--color-muted); font-size: var(--text-label); }
+.score-command-search .score-command-shortcut { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.score-command-search > [role='status'] { margin: 0; padding: var(--spacing-2) var(--spacing-3); }
 
 .score-annotation-properties { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); width: 100%; min-width: 0; }
 .score-annotation-properties > .score-property-group { max-width: 100%; }

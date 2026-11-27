@@ -38,6 +38,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   "Choose a visible measure for each rest split.": "请选择可见分部中的小节作为休止分界。",
   "Cue note": "提示音符",
   "Find notes…": "查找音符…",
+  "Find command…": "查找命令…",
+  "No matching commands.": "没有匹配的命令。",
   "Find notes": "查找音符",
   "Notes and rests": "音符与休止符",
   "Notes": "音符",

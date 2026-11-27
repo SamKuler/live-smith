@@ -1,3 +1,5 @@
+import { normalizeScoreSearchText as fold } from './search-text.js';
+
 export interface ScoreSymbolChoice {
   id: string;
   category: string;
@@ -27,7 +29,6 @@ export function createScoreSymbolPalette(options: {
   const tiles = new Map<string, HTMLButtonElement>();
   const filters = new Map<string, HTMLButtonElement>();
 
-  const fold = (text: string) => text.normalize('NFKC').toLocaleLowerCase();
   function filterButton(id: string, label: string) {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
     button.dataset.symbolCategory = id; button.dataset.label = label; button.textContent = t(label);

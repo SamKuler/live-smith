@@ -149,6 +149,98 @@ test('trusted score document starts with canonical notes, sends selected edits a
   assert.ok(h.native.some(message => message.method === 'update_menu_labels'));
 });
 
+test('command search shortcut opens from a rendered glyph and Escape restores its focus', async t => {
+  const h = await harness(t);
+  const { window } = h.dom;
+  const { document } = window;
+  await h.clickNote('bass');
+  const glyph = document.querySelector<SVGElement>('svg [data-note-id=bass]')!;
+  assert.ok(glyph instanceof window.SVGElement);
+  assert.equal(document.activeElement, glyph);
+  const input = document.querySelector<HTMLInputElement>('[role=combobox][aria-label="Find command…"]')!;
+  for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+    const open = new window.KeyboardEvent('keydown', { key: 'P', ...modifier, shiftKey: true, bubbles: true, cancelable: true });
+    assert.equal(glyph.dispatchEvent(open), false);
+    assert.equal(document.activeElement, input);
+    const escape = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    assert.equal(input.dispatchEvent(escape), false);
+    assert.equal(document.activeElement, glyph);
+  }
+});
+
+test('command search matches the current English menu alias and localized title when selection changes', async t => {
+  const h = await harness(t);
+  const { window } = h.dom;
+  const { document } = window;
+  h.socket.receive({ state: h.state({ uiLanguage: 'zh-CN' }) });
+  await h.clickNote('bass');
+  const find = document.querySelector<HTMLButtonElement>('[data-score-command=findCommands]')!;
+  (find.closest('[role=menu]')!.previousElementSibling as HTMLButtonElement).click();
+  find.click();
+  const input = document.querySelector<HTMLInputElement>('[role=combobox][aria-label="查找命令…"]')!;
+  const titles = () => [...input.closest('[role=dialog]')!.querySelectorAll('[role=option]')].map(row => row.firstElementChild?.textContent);
+  function type(value: string) {
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  }
+  type('删除音符');
+  assert.deepEqual(titles(), ['删除音符']);
+  type('Delete note');
+  assert.deepEqual(titles(), ['删除音符']);
+
+  const marking = [...document.querySelectorAll<SVGElement>('[data-annotation-ids]')].find(glyph => glyph.textContent?.includes('let ring'));
+  assert.ok(marking);
+  marking.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  await wait(() => titles().length === 0);
+  assert.equal(document.activeElement, input);
+  type('Delete annotation');
+  assert.deepEqual(titles(), ['删除标注']);
+  type('删除标注');
+  assert.deepEqual(titles(), ['删除标注']);
+  type('Delete');
+  assert.ok(titles().includes('删除标注'));
+});
+
+test('command search uses the standalone File and Live menus, retaining their focus and host state', async t => {
+  const h = await harness(t);
+  const { document } = h.dom.window;
+  const find = document.querySelector<HTMLButtonElement>('[data-score-command=findCommands]')!;
+  const help = find.closest('[role=menu]')!.previousElementSibling as HTMLButtonElement;
+  const search = document.querySelector<HTMLElement>('[role=dialog][aria-label="Find command…"]')!;
+  const input = search.querySelector<HTMLInputElement>('[role=combobox]')!;
+  function type(value: string) {
+    input.value = value; input.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  }
+  const option = () => search.querySelector<HTMLElement>('[role=option]');
+  const live = { status: 'offline' as const, linked: false, canChoose: true, canSetTempo: true, setTempo: 96 };
+  help.click(); find.click(); type('Live tempo');
+  assert.equal(option(), null);
+  h.socket.receive({ state: h.state({ live }) });
+  await wait(() => !!option());
+  const previousOption = option()!;
+  assert.equal(previousOption.getAttribute('aria-disabled'), 'false');
+  h.socket.receive({ state: h.state() });
+  previousOption.click();
+  assert.equal(h.field('live-tempo').closest('[hidden]') !== null, true);
+  await wait(() => !option());
+  h.socket.receive({ state: h.state({ live }) });
+  await wait(() => !!option());
+  option()!.click();
+  assert.equal(search.hidden, true);
+  assert.equal(document.activeElement, h.field('live-tempo'));
+  assert.equal(h.field<HTMLInputElement>('live-tempo').value, '96');
+
+  help.click(); find.click(); type('File export score');
+  option()!.click();
+  const exportMenu = h.exportMenu();
+  assert.equal(exportMenu.hidden, false);
+  assert.equal(document.activeElement?.parentElement, exportMenu);
+  assert.equal(search.hidden, true);
+  exportMenu.querySelector<HTMLButtonElement>('button')!.click();
+  await wait(() => h.files.length === 1);
+  (h.dom.window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles.receive({ id: h.files[0]!.id, status: 'saved' });
+});
+
 test('project timing promotes a standalone score and keeps glyph editing, deletion and undo on its project owner', async t => {
   const h = await harness(t);
   const editor = await createScoreOwnerEditor(createScoreDocument({ title: 'Timing', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 3, meter: { beats: 4, beatType: 4 } }));
@@ -1175,7 +1267,7 @@ test('the trusted score menu copies through one RPC, waits for its receipt and u
   await wait(() => !h.button('Redo').disabled); await wait(() => h.dom.window.document.querySelector('[data-note-id=bass]')?.getAttribute('aria-pressed') === 'true');
 });
 
-test('standalone Insert cut prepares the clipboard before sending the selected scope', async t => {
+for (const path of ['shortcut', 'command search'] as const) test(`standalone Insert cut through ${path} preserves the trusted event and selected scope`, async t => {
   const h = await harness(t, false, true); await h.clickNote('bass');
   const native = h.dom.window as unknown as { webkit: { messageHandlers: Record<string, { postMessage(value: unknown): void }> }; LiveSmithScoreClipboard: { receive(value: unknown): void } };
   const writes: { id: string; type: string; text: string }[] = [];
@@ -1184,7 +1276,22 @@ test('standalone Insert cut prepares the clipboard before sending the selected s
   (inputMenu.previousElementSibling as HTMLButtonElement).click();
   h.button('Current voice').click(); h.button('Insert mode').click();
   const canvas = h.dom.window.document.querySelector<HTMLElement>('.score-canvas-scroll')!;
-  canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true }));
+  const query = h.dom.window.document.querySelector<HTMLInputElement>('[role=combobox][aria-label="Find command…"]')!;
+  function openCut() {
+    canvas.focus();
+    canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'P', metaKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+    query.value = 'Cut'; query.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+    assert.equal(h.dom.window.document.activeElement, query);
+  }
+  if (path === 'command search') {
+    openCut();
+    const requestCount = h.requests.length;
+    (h.dom.window.document.getElementById(query.getAttribute('aria-activedescendant')!) as HTMLElement).click();
+    assert.equal(h.requests.length, requestCount);
+    assert.equal(writes.length, 0);
+    openCut();
+    query.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  } else canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'x', metaKey: true, bubbles: true, cancelable: true }));
   const prepare = await h.next('clipboard_prepare');
   assert.deepEqual(prepare.params, { draftId: 'first', expectedRevision: 0, noteIds: ['bass'], anchorNoteId: 'bass' });
   const { text } = h.editor.prepareClipboard(['bass'], 'bass', 0);

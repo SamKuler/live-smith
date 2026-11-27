@@ -20,8 +20,9 @@ import { createScoreSidebar } from './sidebar.js';
 import type { ScoreSymbolCatalogChoice } from './symbol-catalog.js';
 import { displayedScorePitch, octaveLineOffset } from './octave-context.js';
 import { isProjectTiming, projectTimingTargets } from './project-timing-properties.js';
-import { createScoreActionMenu } from './action-menu.js';
-import { createScoreShortcutHelp, translateScoreShortcutHelp, decorateScoreCommand, scoreCommandPresentation, type ScoreCommandId } from './command-presentation.js';
+import { createScoreActionMenu, type ScoreActionMenu } from './action-menu.js';
+import { createScoreShortcutHelp, translateScoreShortcutHelp, decorateScoreCommand, matchesScoreShortcut, scoreCommandPresentation, type ScoreCommandId } from './command-presentation.js';
+import { createScoreCommandSearch } from './command-search.js';
 import { createInlineHelp } from '../inline-help.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import Fraction from 'fraction.js';
@@ -32,7 +33,7 @@ import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { mapViewPitch } from '../../../score/layout-pitch-interval.js';
 import { contextAt, indexScoreView, pitchToMidi } from '../../../score/index.js';
 import { nativePitchView } from '../../../score/layout-pitch.js';
-import { createScoreIconButton } from './icon-button.js';
+import { createScoreIcon, createScoreIconButton } from './icon-button.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
 import { NOTE_VALUES, type ScoreDocument, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreTupletEdit, type ScoreNote, type ScoreNoteInput, type ScorePosition, type ScoreInsertion, type ScorePasteTarget, type WrittenDuration, type WrittenPitch, type ScoreEventTransform } from '../../../score/types.js';
 import type { ScoreWorkspaceState } from '../../../score/workspace-state.js';
@@ -45,7 +46,7 @@ import { durationBeats, rational } from '../../../score/rhythm-time.js';
 import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
 import { indexScoreNoteFind, matchScoreNotes, type ScoreNoteFindEntry } from './note-find.js';
 import { createScoreNoteFindPanel, type ScoreNoteFindAction } from './note-find-panel.js';
-import { watchScoreFocus } from './focus-ownership.js';
+import { isScoreFocusTarget, watchScoreFocus } from './focus-ownership.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
 export interface ScoreCanvasDecoration { viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
@@ -132,8 +133,8 @@ export function createScoreWorkspace(options: {
   canvas(onSelect: (selection: ScoreCanvasSelection) => void, options?: ScoreCanvasInteractions): ScoreCanvas;
   onLayoutChange?(): void;
   toolbar?: HTMLElement;
-  fileMenu?: HTMLElement;
-  liveMenu?: HTMLElement;
+  fileMenu?: { element: HTMLElement; actions: ScoreActionMenu };
+  liveMenu?: ScoreActionMenu;
   projectContext?: HTMLElement;
 }) {
   const t = (text: string, values?: Record<string, string>) => window.LiveSmithI18n?.t(text, values)
@@ -208,7 +209,7 @@ export function createScoreWorkspace(options: {
   const selectAll = commandButton('selectAll', selectAllNotes);
   const menuFind = commandButton('findNotes', openNoteFind);
   for (const [control, id] of [[cutClipboard, 'cut'], [copyClipboard, 'copy'], [pasteClipboard, 'paste'], [remove, 'delete']] as const) {
-    control.dataset.scoreCommand = id; decorateScoreCommand(control, id);
+    decorateScoreCommand(control, id);
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
   const cueNote = button('Cue note');
@@ -219,7 +220,11 @@ export function createScoreWorkspace(options: {
     edit(selectedNotes().map(note => ({ type: 'set-cue', noteId: note.id, enabled })));
     canvas.element.focus({ preventScroll: true });
   });
-  const editMenu = createScoreActionMenu('Edit', [menuUndo, menuRedo, 'separator', cutClipboard, copyClipboard, pasteClipboard, selectAll, remove, menuFind, 'separator', cueNote, move, copy, split]);
+  const editMenu = createScoreActionMenu('Edit', [menuUndo, menuRedo, 'separator',
+    { button: cutClipboard, onActivate: event => { if (event.isTrusted) void copyOrCut(true); } },
+    { button: copyClipboard, onActivate: event => { if (event.isTrusted) void copyOrCut(false); } },
+    { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
+    selectAll, remove, menuFind, 'separator', cueNote, move, copy, split]);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
   newLayout.addEventListener('click', () => openLayout(true)); layoutSettings.addEventListener('click', () => openLayout(false));
   pageViewButton.setAttribute('role', 'menuitemcheckbox');
@@ -264,7 +269,12 @@ export function createScoreWorkspace(options: {
   const inputMenu = createScoreActionMenu('Input', inputCommands);
   let menuVoices: HTMLButtonElement[] = [];
   const showShortcuts = button('Keyboard shortcuts');
-  const helpMenu = createScoreActionMenu('Help', [showShortcuts]);
+  const findCommands = commandButton('findCommands', () => commandSearch.open());
+  findCommands.setAttribute('aria-haspopup', 'dialog');
+  findCommands.prepend(createScoreIcon('M16 10a6 6 0 1 1-12 0 6 6 0 0 1 12 0m-1.75 4.25L20 20'));
+  const helpMenu = createScoreActionMenu('Help', [findCommands, showShortcuts]);
+  const commandSearch = createScoreCommandSearch(helpMenu.button,
+    [options.fileMenu?.actions, editMenu, inputMenu, scoreMenu, options.liveMenu, helpMenu].filter(menu => menu !== undefined));
   const shortcutDialog = document.createElement('dialog'); shortcutDialog.className = 'score-shortcut-dialog'; shortcutDialog.setAttribute('aria-label', t('Keyboard shortcuts'));
   const shortcutHelp = createScoreShortcutHelp();
   const closeShortcuts = button('Close'); closeShortcuts.addEventListener('click', () => shortcutDialog.close());
@@ -272,8 +282,8 @@ export function createScoreWorkspace(options: {
   shortcutHeader.append(shortcutHelp.querySelector('h2')!, closeShortcuts); shortcutDialog.append(shortcutHeader, shortcutHelp);
   showShortcuts.addEventListener('click', () => { shortcutDialog.showModal(); closeShortcuts.focus(); });
   shortcutDialog.addEventListener('close', () => canvas.element.focus({ preventScroll: true }));
-  documentBar.replaceChildren(...(options.fileMenu ? [options.fileMenu] : []), editMenu.element, inputMenu.element, scoreMenu.element,
-    ...(options.liveMenu ? [options.liveMenu] : []), helpMenu.element, heading, ...(options.toolbar ? [options.toolbar] : []));
+  documentBar.replaceChildren(...(options.fileMenu ? [options.fileMenu.element] : []), editMenu.element, inputMenu.element, scoreMenu.element,
+    ...(options.liveMenu ? [options.liveMenu.element] : []), helpMenu.element, commandSearch.element, heading, ...(options.toolbar ? [options.toolbar] : []));
   editBar.append(undo, redo, entryToggle, insertToggle, restInput, noteList);
   const noteTools = createNoteInputTools({
     onDuration(duration) {
@@ -440,7 +450,7 @@ export function createScoreWorkspace(options: {
   }
   function commandButton(id: ScoreCommandId, action: () => void): HTMLButtonElement {
     const control = button(scoreCommandPresentation(id).label);
-    control.dataset.scoreCommand = id; decorateScoreCommand(control, id);
+    decorateScoreCommand(control, id);
     control.addEventListener('click', action);
     return control;
   }
@@ -781,6 +791,7 @@ export function createScoreWorkspace(options: {
     if (voices.length !== menuVoices.length || voices.some((value, index) => value !== menuVoices[index]?.dataset.voice)) {
       menuVoices = voices.map(value => {
         const item = button('Voice'); delete item.dataset.label; item.dataset.voice = value;
+        item.dataset.commandLabel = `Voice ${value}`;
         item.setAttribute('role', 'menuitemradio');
         item.addEventListener('click', () => chooseVoice(value));
         return item;
@@ -2041,9 +2052,6 @@ export function createScoreWorkspace(options: {
     })(); });
     render(); targetPart.focus();
   }
-  cutClipboard.addEventListener('click', event => { if (event.isTrusted) void copyOrCut(true); });
-  copyClipboard.addEventListener('click', event => { if (event.isTrusted) void copyOrCut(false); });
-  pasteClipboard.addEventListener('click', event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); });
   for (const type of ['copy', 'cut', 'paste'] as const) element.addEventListener(type, event => {
     if (fullProject() || !event.isTrusted || event.defaultPrevented || !(event.target instanceof Node) || !canvas.element.contains(event.target) || (event.target instanceof HTMLElement && event.target.isContentEditable)) return;
     if (type === 'paste') { const text = event.clipboardData?.getData('text/plain') ?? ''; if (!isScoreClipboard(text)) return; event.preventDefault(); acceptPaste(Promise.resolve(text)); }
@@ -2247,7 +2255,7 @@ export function createScoreWorkspace(options: {
   undo.addEventListener('click', () => history('undo'));
   redo.addEventListener('click', () => history('redo'));
   element.addEventListener('keydown', event => {
-    if (shortcutDialog.open) return;
+    if (shortcutDialog.open || event.target instanceof Node && commandSearch.element.contains(event.target)) return;
     if (noteFind && event.key === 'Escape' && !event.defaultPrevented && !isImeKeyboardEvent(event)
       && event.target instanceof Node && (noteFind.element.contains(event.target)
         || canvas.element.contains(event.target) && !entering && !pendingSymbol && !hasContextDraft())) {
@@ -2298,6 +2306,12 @@ export function createScoreWorkspace(options: {
       return;
     }
     if (!(event.target instanceof Node) || !canvas.element.contains(event.target)) return;
+    const focused = document.activeElement;
+    if (!event.repeat && isScoreFocusTarget(focused) && canvas.element.contains(focused)
+        && !(event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]:not([contenteditable="false"])'))
+        && matchesScoreShortcut(event, 'findCommands')) {
+      event.preventDefault(); event.stopPropagation(); commandSearch.open(focused); return;
+    }
     if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f' && canFindNotes()) {
       event.preventDefault(); openNoteFind(); return;
     }
@@ -2362,6 +2376,7 @@ export function createScoreWorkspace(options: {
       for (const node of element.querySelectorAll<HTMLElement>('[data-label]')) node.textContent = t(node.dataset.label!);
       syncSourcePicker(); sourcePicker.setAttribute('aria-label', t('Score source'));
       for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.translate();
+      commandSearch.translate();
       noteTools.translate();
       sidebar.translate();
       noteFind?.translate();
@@ -2373,6 +2388,6 @@ export function createScoreWorkspace(options: {
       render();
       inlineHelp.refresh();
     },
-    dispose() { disposed = true; finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeNoteFind(); closeContextDrafts(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeNoteFind(); closeContextDrafts(); commandSearch.dispose(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
   };
 }

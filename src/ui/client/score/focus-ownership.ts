@@ -1,3 +1,9 @@
+export type ScoreFocusTarget = HTMLElement | SVGElement;
+
+export function isScoreFocusTarget(element: Element | null): element is ScoreFocusTarget {
+  return element instanceof HTMLElement || element instanceof SVGElement;
+}
+
 /** Preserve a requested focus handoff while the initiating element still owns keyboard focus. */
 export function watchScoreFocus(ignoreMove?: () => boolean) {
   let held = document.hasFocus();

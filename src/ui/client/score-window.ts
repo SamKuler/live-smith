@@ -255,7 +255,7 @@ function apply(next: ScoreWindowSnapshot) {
     exportController?.abort(); exportMenu.close(); closePanel();
     const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
     workspace?.dispose();
-    workspace = createScoreWorkspace({ initial: next.workspace, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: fileControl, liveMenu: liveMenu.element, projectContext: liveContext.element, canvas: createScoreCanvas,
+    workspace = createScoreWorkspace({ initial: next.workspace, ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: updateControls, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu }, liveMenu, projectContext: liveContext.element, canvas: createScoreCanvas,
       actions: {
         async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
           const result = await request('source_view', { sourceId, expectedRevision, pitchView, layoutId, draftId: next.draft.id });
