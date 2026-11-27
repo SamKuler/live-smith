@@ -1,8 +1,9 @@
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, StaffLine, VexFlowMeasure } from 'opensheetmusicdisplay';
 import { contextAt, midiToPitch } from '../../../score/index.js';
-import { noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
-import type { WrittenPitch, ScorePosition } from '../../../score/types.js';
+import { shiftedPitch } from '../../../score/pitch-arithmetic.js';
+import { fretForPitch, noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
+import type { WrittenPitch, ScoreNoteInput, ScorePosition } from '../../../score/types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { ScoreEntryControls, ScoreEntryTarget, ScoreTransformDrop, ScoreTransformPreview, ScoreTransformTicket } from './workspace.js';
 import { octaveLineOffset } from './octave-context.js';
@@ -261,17 +262,21 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
         if (controls.input.kind === 'rest') return { row, target: { ...position, kind: 'rest' }, x: best.x, y: middle };
         const open = context.tuning?.[string - 1];
         if (context.clef !== 'TAB' || open === undefined) continue;
-        const shift = controls.input.kind === 'pitched' ? octaveOffset(row, best.offset) : 0;
-        if (shift === undefined) continue;
-        const input = controls.input.kind === 'pitched'
-          ? { ...controls.input, pitch: { ...controls.input.pitch, octave: controls.input.pitch.octave + shift } }
-          : { ...controls.input, string };
-        let fret: number;
+        let input: ScoreNoteInput;
+        if (controls.input.kind === 'tab') {
+          if (controls.input.fret === undefined) continue;
+          input = {kind:'tab', string, fret:controls.input.fret};
+        } else {
+          const shift = octaveOffset(row, best.offset);
+          if (shift === undefined) continue;
+          input = {...controls.input, pitch:{...controls.input.pitch, octave:controls.input.pitch.octave + shift}};
+        }
+        let fret: number | undefined;
         try {
           const soundingPitch = noteInputSoundingPitch(context, input);
-          fret = soundingPitch - open;
-          if (!Number.isSafeInteger(fret) || fret < 0) continue;
-          midiToPitch(soundingPitch - context.transpose);
+          fret = fretForPitch(open, soundingPitch);
+          if (fret === undefined) continue;
+          if (input.kind === 'tab') midiToPitch(shiftedPitch(soundingPitch, -context.transpose));
         } catch { continue; }
         const target: ScoreEntryTarget = input.kind === 'pitched' ? { ...position, ...input, string } : { ...position, ...input, fret };
         return { row, target, fret, x: best.x, y: stave.getYForLine(string - 1) / library.unitInPixels };

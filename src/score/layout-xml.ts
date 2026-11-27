@@ -114,7 +114,16 @@ function writePage(root:Element,page:ScorePageSettings) {
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[]) {
   const layout=namedScoreLayout(layouts,layoutId);
-  return {...view,xml:layoutXml(view.xml,layout,restBaseline),layout,page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
+  const {sourceFingerings, ...fields} = view;
+  const xml = layoutXml(view.xml, layout, restBaseline);
+  let references = sourceFingerings;
+  if (references && layout.partIds) {
+    const root = parseMusicXml(xml, true).documentElement!;
+    const visible = new Set(Array.from(root.getElementsByTagNameNS(null, 'note'), note => note.getAttribute('id')));
+    const entries = Object.entries(references).filter(([id]) => visible.has(id));
+    references = entries.length ? Object.fromEntries(entries) : undefined;
+  }
+  return {...fields, xml, ...(references ? {sourceFingerings: references} : {}), layout, page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
 }
 
 /** Resolve breaks on the complete timeline before removing parts. Multiple marks can share one system. */

@@ -1,6 +1,7 @@
 import { routeProjectEdits } from './project-edits.js';
 import { nativePitchView, projectPitchXml } from './layout-pitch.js';
-import type { ScorePitchView } from './types.js';
+import { isStaffTuningReset } from './staff-tuning.js';
+import type { ScorePitchView, ScoreProjectionVersion } from './types.js';
 import type { RestStyleBaseline } from './layout-rests.js';
 import { indexMusicXml } from './index.js';
 import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles } from './layout-interchange.js';
@@ -61,6 +62,10 @@ export type ScoreOwnerDocument = ScoreDocument | ScoreProjectV3;
 function invalid(): never { throw new ScoreError('invalid-edit', 'The score project contains an invalid source or occurrence.'); }
 
 export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
+  return snapshotOwner(value, 1);
+}
+
+function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOwnerDocument {
   if (!isPlainJsonObject(value) || value.version !== 3) return snapshotScoreDocument(value);
   if (value.format !== 'score-project' || typeof value.title !== 'string' || !Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
       !Array.isArray(value.sources) || !value.sources.length || !Array.isArray(value.occurrences) || !value.occurrences.length) invalid();
@@ -94,7 +99,7 @@ export function snapshotScoreOwner(value: unknown): ScoreOwnerDocument {
   const timing=snapshotProjectTiming(value.timing);
   const project:ScoreProjectV3 = { ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
   if (value.layouts !== undefined) {
-    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projectNotation(project,'stable','native-pitch').view.xml,true).documentElement!));
+    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projectNotation(project,'stable','native-pitch',undefined,version).view.xml,true).documentElement!));
     if (layouts.length) project.layouts=layouts;
   }
   return project;
@@ -235,13 +240,13 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
 }
 
 /** Engrave the visible parts after the arrangement and print layout have established the target. */
-function projectOwnerLayout(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[]) {
-  const project=owner.version===3?projectNotation(owner,'stable','native-pitch'):undefined;
+function projectOwnerLayout(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 1) {
+  const project=owner.version===3?projectNotation(owner,'stable','native-pitch',undefined,version):undefined;
   const base=project?.view??scoreOwnerView(owner);
   const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline);
   const nativeFull=!project && layout.layout.id===FULL_SCORE_LAYOUT_ID;
   const requested=pitchView??(nativeFull?base.pitchView:undefined);
-  const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested);
+  const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested,version);
   return {...layout,...visible};
 }
 
@@ -256,7 +261,7 @@ export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
 
 function portableData(value: ScoreOwnerDocument,pitchView:ScorePitchView): string {
-  const json = Buffer.from(JSON.stringify({...value,pitchView}));
+  const json = Buffer.from(JSON.stringify({...value,pitchView,projectionVersion: 1}));
   if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
   return 'gzip-base64:' + gzipSync(json).toString('base64');
 }
@@ -265,7 +270,11 @@ function readPortableData(raw: string,pitchView:ScorePitchView) {
   const decoded:unknown=JSON.parse(json);
   if (!isPlainJsonObject(decoded) || decoded.pitchView!==undefined && decoded.pitchView!==pitchView)
     throw new ScoreError('invalid-musicxml','The portable source does not match the file pitch view.');
-  return decoded;
+  const {projectionVersion, ...owner} = decoded;
+  if (projectionVersion !== undefined && (projectionVersion !== 1 || owner.pitchView !== pitchView))
+    throw new ScoreError('invalid-musicxml','Unknown portable score projection.');
+  const version: ScoreProjectionVersion = projectionVersion ?? 0;
+  return {owner, version};
 }
 
 /** Part exports are stand-alone notation. Full exports retain their performance sources. */
@@ -345,33 +354,28 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       if (layouts.length) visible.layouts=layouts;
     } catch { /* External notation stays readable when application metadata is damaged. */ }
   }
-  if (notationFields.length) {
-    if (notationFields.length!==1 || performanceFields.length || fields.length) return visible;
+  if (notationFields.length || performanceFields.length) {
+    if (notationFields.length + performanceFields.length !== 1 || fields.length) return visible;
     try {
-      const candidate=snapshotScoreDocument(readPortableData(notationFields[0]!,pitchView));
-      if (candidate.version===1 && !candidate.midi && !candidate.clipSource &&
-        notationTree(standard).isEqualNode(notationTree(scoreLayoutView(candidate,undefined,pitchView).xml))) return {...candidate,revision:0};
-    } catch { /* An external edit is retained as standard notation. */ }
-    return visible;
-  }
-  if (performanceFields.length) {
-    if (performanceFields.length !== 1 || fields.length) return visible;
-    try {
-      const source = snapshotScoreDocument(readPortableData(performanceFields[0]!,pitchView));
-      if (source.version === 2 && notationTree(standard).isEqualNode(notationTree(scoreLayoutView(source,undefined,pitchView).xml)))
-        return { ...source, revision: 0 };
-    } catch { /* The visible notation remains usable when performance metadata is invalid. */ }
+      const {owner, version} = readPortableData((notationFields[0] ?? performanceFields[0])!, pitchView);
+      const source = snapshotScoreDocument(owner);
+      if (notationFields.length ? source.version !== 1 || source.midi || source.clipSource : source.version !== 2) return visible;
+      const expected = projectOwnerLayout(source, undefined, pitchView, undefined, version);
+      if (notationTree(standard).isEqualNode(notationTree(expected.xml))) return {...source, revision: 0};
+    } catch { /* Keep external notation when its embedded source cannot reproduce it. */ }
     return visible;
   }
   if (fields.length !== 1) return visible;
   const raw=fields[0]!;
-  let project: ScoreProjectV3, legacyPitchBody:boolean;
+  let project: ScoreProjectV3, version: ScoreProjectionVersion, legacyPitchBody:boolean;
   const missingMarkerIds = new Map<string,Set<string>>();
   try {
-    const decoded = readPortableData(raw,pitchView), admitted = snapshotScoreOwner(decoded);
+    const envelope = readPortableData(raw, pitchView), decoded = envelope.owner;
+    version = envelope.version;
+    const admitted = snapshotOwner(decoded, version);
     if (admitted.version !== 3) return visible;
-    legacyPitchBody=decoded.pitchView===undefined;
-    for (const [i,source] of admitted.sources.entries()) {
+    legacyPitchBody=version === 0 && decoded.pitchView===undefined;
+    if (version === 0) for (const [i,source] of admitted.sources.entries()) {
       // Snapshot admission has validated the original source shape. Keep evidence of absent IDs before normalization.
       const original=(decoded as unknown as ScoreProjectV3).sources[i]!.document.xml;
       if (original===source.document.xml) continue;
@@ -382,7 +386,7 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
     }
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
-  try { return reconcilePortableBody(visible, project, standard, missingMarkerIds,pitchView,legacyPitchBody); }
+  try { return reconcilePortableBody(visible, project, standard, missingMarkerIds,pitchView,legacyPitchBody,version); }
   catch { return visible; }
 }
 
@@ -390,11 +394,12 @@ function editableMarkers(root: Element): Element[] {
   return Array.from(root.getElementsByTagName('*')).filter(node => isScoreSymbolElement(node) || isDeclarationElement(node) || node.localName === 'tuplet' && !node.namespaceURI && node.getAttribute('type') === 'start');
 }
 
-function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingMarkerIds: ReadonlyMap<string,ReadonlySet<string>>,pitchView:ScorePitchView,legacyPitchBody:boolean): ScoreOwnerDocument {
+function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, standard: string, missingMarkerIds: ReadonlyMap<string,ReadonlySet<string>>,pitchView:ScorePitchView,legacyPitchBody:boolean, version: ScoreProjectionVersion): ScoreOwnerDocument {
   const body = notationTree(standard);
   const rendered=(projection:ReturnType<typeof projectNotation>)=>notationTree(layoutXml(projection.view.xml,namedScoreLayout(project.layouts)));
   function matches(projection: ReturnType<typeof projectNotation>, expected = rendered(projection)) {
     if (body.isEqualNode(expected)) return true;
+    if (version === 1) return false;
     // Older renderers left unfolded visual directions without source navigation metadata.
     for(const id of projection.writtenNavigationIds) {
       const actual=body.ownerDocument!.getElementById(id), expectedLeaf=expected.ownerDocument!.getElementById(id);
@@ -411,9 +416,9 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   let idStyle: 'stable' | 'legacy' = 'stable';
   const partIds = (root: Element) => childElements(root, 'part').map(part => part.getAttribute('id'));
   function historicalMatch() {
-    const historical=projectNotation(project,idStyle,'historical-pitch');
+    const historical=projectNotation(project,idStyle,'historical-pitch',undefined,version);
     if (matches(historical)) return true;
-    return project.occurrences.every(item=>!item.at && !item.laneId && item.sourceStart===undefined) && matches(projectNotation(project,idStyle,true));
+    return project.occurrences.every(item=>!item.at && !item.laneId && item.sourceStart===undefined) && matches(projectNotation(project,idStyle,true,undefined,version));
   }
   if (legacyPitchBody) {
     if (historicalMatch()) return project;
@@ -424,12 +429,12 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
     }
   }
   const modern=()=>{
-    const projection=projectNotation(project,idStyle,'native-pitch');
+    const projection=projectNotation(project,idStyle,'native-pitch',undefined,version);
     const scoped=layoutXml(projection.view.xml,namedScoreLayout(project.layouts));
-    return {projection,expected:notationTree(projectVisiblePitch(scoped,projection.pitchContext,pitchView).xml)};
+    return {projection,expected:notationTree(projectVisiblePitch(scoped,projection.pitchContext,pitchView,version).xml)};
   };
   let {projection:projected,expected}=modern();
-  if (JSON.stringify(partIds(body))!==JSON.stringify(partIds(expected)) && project.occurrences.some(o=>o.id.includes('-'))) {
+  if (version === 0 && JSON.stringify(partIds(body))!==JSON.stringify(partIds(expected)) && project.occurrences.some(o=>o.id.includes('-'))) {
     idStyle='legacy';
     ({projection:projected,expected}=modern());
   }
@@ -446,7 +451,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
     const routed=routeProjectEdits(projected,changes,pitchView);
     for (const source of project.sources) {
       const operations=routed.get(source.id);
-      if (operations) source.document=scorePerformanceView(applyLeafScoreEdits(source.document,operations.map(op=>op.edit),undefined,pitchView).document);
+      if (operations) source.document = replayPortablePitches(source.document, operations.map(op => op.edit), pitchView, version);
     }
     const revised=modern();
     if (matches(revised.projection,revised.expected) || legacyPitchBody && historicalMatch()) return project;
@@ -454,6 +459,30 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   return visible;
 }
 
+
+/** Older TAB pitch edits derived fret from the raw string. Only the temporary replay uses that context. */
+function replayPortablePitches(source: ScoreDocumentV2, edits: ScoreEdit[], pitchView: ScorePitchView, version: ScoreProjectionVersion) {
+  const apply = (document: ScoreDocumentV2) => scorePerformanceView(applyLeafScoreEdits(document, edits, undefined, pitchView).document);
+  if (version === 1) return apply(source);
+  const original = parseMusicXml(source.xml, true);
+  const details = (root: Element) => childElements(root, 'part').flatMap(part => childElements(part, 'measure')
+    .flatMap(measure => childElements(measure, 'attributes').flatMap(attrs => childElements(attrs, 'staff-details'))));
+  const restored = new Map<number, Element>();
+  for (const [i, declaration] of details(original.documentElement!).entries()) {
+    const removed = [...childElements(declaration, 'capo'), ...Array.from(declaration.childNodes).filter(isStaffTuningReset)];
+    if (!removed.length) continue;
+    restored.set(i, declaration.cloneNode(true) as Element);
+    for (const field of removed) declaration.removeChild(field);
+  }
+  if (!restored.size) return apply(source);
+  const edited = apply({...source, xml: serializeMusicXml(original)});
+  const document = parseMusicXml(edited.xml, true), declarations = details(document.documentElement!);
+  for (const [i, authored] of restored) {
+    const target = declarations[i]!;
+    target.parentNode!.replaceChild(document.importNode(authored, true), target);
+  }
+  return {...edited, xml: serializeMusicXml(document)};
+}
 
 /** XML indentation between elements is independent of the words and lyrics they contain. */
 function notationTree(xml: string): Element {

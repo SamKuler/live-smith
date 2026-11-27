@@ -194,6 +194,7 @@ await editor.saveVersion(state.workspace.document.revision);
 多来源工程的 `state.workspace.sources` 列出各来源的 `id` 和标题。用 `editor.getSourceView(sourceId, expectedRevision)` 读取该来源的谱面 XML，再把其中的音符或标注 ID 传给 `editor.edit(edits, expectedRevision, sourceId)`。修订号取自 `state.workspace.document.revision`。一次撤销作用于整个工程，各个挂载窗口可以查看不同的来源。
 
 `editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式；用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView)` 提交基于该视图的编辑。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
+工程视图可带 `sourceFingerings`，以显示音符 ID 为键，值为 `{ sourceId, localNoteId, measureIndex, staff }`。它标识无法在裁切位置表示、因而显示为括号来源指法的续音；`measureIndex` 是来源小节的零基序号，`staff` 是一基谱表号。该映射用于显示参考和定位原音符，弦品编辑仍提交当前可见 ID，由宿主按片段上下文映射。读取来源后，可用其 `localNoteId` 和 `sourceId` 编辑原起音。普通音符和来源视图省略该映射。
 
 `state.workspace.occurrences` 列出各出现项的 `id`、`sourceId`、`at` 和可选 `laneId`、`sourceStart`、`sourceEnd`。在整谱调用 `editor.edit([{ type: "move-occurrence", occurrenceId, at: "5/2" }], revision)` 可设置起拍。以 `place-occurrence` 提交 `sourceId` 和 `at` 放置一次，加入 `laneId: original.laneId ?? original.id` 可沿用原谱表。以 `set-occurrence-window` 提交 `occurrenceId` 和一对精确的来源演奏端点，可设置半开区间 `[sourceStart, sourceEnd)`。两个端点都传 `null` 时恢复完整来源。`place-occurrence` 也接受一对来源端点。以 `remove-occurrence` 提交 `occurrenceId` 可移除片段。编排命令单独成批提交。聊天工具用 `inspect_score_artifact` 的 `occurrences` 分页获取同一组标识。
 
@@ -223,7 +224,7 @@ await editor.saveVersion(state.workspace.document.revision);
 `export(format, expectedRevision, { signal, layoutId, pitchView }?)` 支持 `midi`、`musicxml`、`mxl`、`pdf`、`svg`，
 MusicXML、MXL、PDF、SVG 的 `layoutId` 选择已保存分谱，省略时导出总谱；`pitchView` 显式选择实音或书写表示，省略时使用该目标的默认表示。MIDI 使用完整演奏，只接受取消信号。方法返回 `saved`、`downloaded` 或 `cancelled`。导出在发起时固定草稿、修订、布局和模式；文件交给系统保存对话框后，以系统实际结果为准。
 
-模型和 MCP 的 `inspect_score_artifact` 可用 `sourceId`、`pitchView` 读取对应的 XML、音符及标注；响应报告实际模式。`save_score_artifact` 的修订请求使用同一 `sourceId`、`pitchView` 解释音高，省略时采用相同的基础默认。布局选择沿用便携 XML 出口的范围，实际写入仍由规范来源与既有事务授权。
+模型和 MCP 的 `inspect_score_artifact` 可用 `sourceId`、`pitchView` 读取对应的 XML、音符及标注；响应报告实际模式。`save_score_artifact` 的修订请求使用同一 `sourceId`、`pitchView` 解释音高，省略时采用相同的基础默认。布局选择沿用便携 XML 出口的范围，实际写入仍由规范来源与既有事务授权。完整 MusicXML 与 MXL 导出的记谱、演奏和工程来源按文件的正文投影代际核对。旧版独立乐谱也可恢复原生音高与演奏绑定。
 `{ method, params }` 的 UTF-8 编码上限为 1 MiB，超限整批拒绝。
 
 `element` 是承载可信编辑界面的 iframe。调用方使用公开 handle 读取状态和提交操作，

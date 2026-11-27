@@ -1,7 +1,8 @@
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Element } from '@xmldom/xmldom';
-import { pitchToMidi, type IndexedScoreNote } from './index.js';
+import { soundingPitchFraction, type IndexedScoreNote } from './index.js';
+import { writeNotationPitch } from './pitch-notation.js';
 import { appendElement, child, childElements } from './xml.js';
 import { ScoreError, type ScoreNote, type WrittenPitch } from './types.js';
 
@@ -54,26 +55,21 @@ export function occupiedTabStrings(source: IndexedScoreNote, notes: Iterable<Ind
 }
 
 export function addChordNote(source: IndexedScoreNote, pitch: WrittenPitch, notes: Iterable<IndexedScoreNote>, tab?: ScoreNote['tab']): string {
-  pitchToMidi(pitch);
-  const soundingPitch = (value: WrittenPitch, transpose: number) => new Fraction(pitchToMidi({ ...value, alter: 0 })).add(value.alter ?? 0).add(transpose);
-  const midi = soundingPitch(pitch, source.transpose);
+  const midi = soundingPitchFraction(pitch, source.transpose);
   if (source.view.kind !== 'pitched') throw new ScoreError('invalid-edit', 'Choose a pitched note before adding a chord pitch.');
   const group = new Set(chordGroup(source.element));
   for (const other of notes) {
     if (other.view.partId === source.view.partId && other.view.measureIndex === source.view.measureIndex &&
         other.view.voice === source.view.voice && other.view.at === source.view.at && other.view.grace === source.view.grace &&
         (!source.view.grace || group.has(other.element)) &&
-        other.view.pitch && soundingPitch(other.view.pitch, other.transpose).equals(midi)) throw new ScoreError('invalid-edit', 'This voice already contains that sounding pitch at this onset.');
+        other.view.pitch && soundingPitchFraction(other.view.pitch, other.transpose).equals(midi)) throw new ScoreError('invalid-edit', 'This voice already contains that sounding pitch at this onset.');
   }
   const document = source.element.ownerDocument!;
   const added = document.createElementNS(source.element.namespaceURI, source.element.tagName);
   added.setAttribute('id', `ls-note-${randomUUID()}`);
   for (const name of ['grace', 'cue']) for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   appendElement(added, 'chord');
-  const value = appendElement(added, 'pitch');
-  appendElement(value, 'step', pitch.step);
-  if (pitch.alter) appendElement(value, 'alter', String(pitch.alter));
-  appendElement(value, 'octave', String(pitch.octave));
+  writeNotationPitch(appendElement(added, 'pitch'), pitch);
   for (const name of ['duration', 'tie', 'instrument', 'voice', 'type', 'dot', 'time-modification', 'staff']) {
     for (const value of childElements(source.element, name)) added.appendChild(cloneStructure(value));
   }

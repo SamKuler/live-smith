@@ -1,3 +1,4 @@
+import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi, writeMidi } from 'midi-file';
@@ -432,7 +433,7 @@ test('legacy portable harmonics without editor IDs reopen as source-owned marks'
   const source = parseMusicXml(owner.sources[0]!.document.xml, true);
   source.getElementsByTagName('harmonic')[0]!.removeAttribute('id');
   owner.sources[0]!.document.xml = serializeMusicXml(source);
-  const body = parseMusicXml(exportScoreOwnerXml(owner), true);
+  const body = parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(owner)), true);
   body.getElementsByTagName('harmonic')[0]!.removeAttribute('id');
   const restored = importPortableScore(importScoreDocument(serializeMusicXml(body)));
   assert.ok(restored.version === 3);

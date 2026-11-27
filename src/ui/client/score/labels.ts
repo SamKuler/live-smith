@@ -1,7 +1,8 @@
+import { formatUiMessage, uiMessage } from '../../../i18n/ui-message.js';
 import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
-import type { NoteValue, ScoreIndex, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
+import type { NoteValue, ScoreDocumentView, ScoreIndex, ScoreNote, ScorePart, WrittenPitch } from '../../../score/types.js';
 
 function unnamedScoreLabel(kind: 'part' | 'instrument', index: number): string {
   const source = kind === 'part' ? 'Part {number}' : 'Instrument {number}';
@@ -45,6 +46,13 @@ export function writtenPitchLabel(pitch: WrittenPitch): string {
     ?? `(${alter > 0 ? '+' : ''}${alter})`;
   return `${pitch.step}${accidental}${pitch.octave}`;
 }
+export function sourceFingeringLabel(view: Pick<ScoreDocumentView, 'sourceFingerings'>, note: ScoreNote): string | undefined {
+  if (!note.tab || !view.sourceFingerings?.[note.id]) return;
+  const key = 'Source fingering · string {string}, fret {fret}';
+  const values = { string: String(note.tab.string), fret: String(note.tab.fret) };
+  return window.LiveSmithI18n?.t(key, values) ?? formatUiMessage(uiMessage(key, values));
+}
+
 export function notePitchLabel(index: ScoreIndex, note: ScoreNote): string {
   if (note.pitch) {
     const pitch = displayedScorePitch(index, noteViewPosition(index, note), note.pitch);

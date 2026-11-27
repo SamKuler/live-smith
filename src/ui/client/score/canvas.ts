@@ -2,14 +2,14 @@ import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { displayedScorePitch } from './octave-context.js';
-import { scorePartLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
+import { scorePartLabel, notePitchLabel, sourceFingeringLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
 import { declarationLabel } from './declaration-properties.js';
 import { bindScoreDeclarations, type DeclarationGlyph, type DeclarationBindings } from './declaration-binding.js';
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import type { ScoreDocument, ScoreNote, ScorePosition } from '../../../score/types.js';
+import type { ScoreDocumentView, ScoreNote, ScorePosition } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
 import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
@@ -33,7 +33,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   element.setAttribute('role', 'group'); element.setAttribute('aria-label', t('Score'));
   const canvas = document.createElement('div'); canvas.className = 'score-canvas'; element.append(canvas);
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
-  let current: ScoreDocument | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
+  let current: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings'> | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
   let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
   let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
@@ -61,7 +61,19 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     labelLanguage = lang;
     element.setAttribute('aria-label', t('Score'));
     for (const svg of canvas.querySelectorAll('svg[role=group]')) svg.setAttribute('aria-label', source.index.title || t('Score'));
-    if (onSelect) for (const binding of bindings) binding.element.setAttribute('aria-label', describe(binding.note));
+    for (const { element: head, note } of bindings) {
+      const reference = current && sourceFingeringLabel(current, note);
+      if (onSelect) head.setAttribute('aria-label', [describe(note), reference].filter(Boolean).join(' · '));
+      let title = head.querySelector<SVGTitleElement>(':scope > title[data-source-fingering]');
+      if (reference) {
+        if (!title) {
+          title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+          title.dataset.sourceFingering = '';
+          head.prepend(title);
+        }
+        title.textContent = reference;
+      } else title?.remove();
+    }
     const annotations = new Map(source.index.annotations.map(value => [value.id, value]));
     for (const glyph of annotationBindings.glyphs) {
       const labels = glyph.ids.map(id => annotations.get(id)).filter(value => value !== undefined).map(value => annotationLabel(value, source!.index));
@@ -155,7 +167,9 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (onSelect) head.setAttribute('role', 'button');
       addPaint(head, [note.id]);
       const members = byVex.get(graphical.vfnote[0])!;
-      for (const part of [graphical.getStemSVG(), graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
+      // Unbeamed TAB stems have no VexFlow stem ID but belong directly to the note's own group.
+      const stem = graphical.getStemSVG() ?? graphical.getSVGGElement()?.querySelector(':scope > .vf-stem');
+      for (const part of [stem, graphical.getFlagSVG(), ...graphical.getLedgerLineSVGs()]) addPaint(part, members);
       const beam = (graphical.vfnote[0] as BeamNote).beam;
       const beamMembers = beam ? beam.getNotes().flatMap(member => byVex.get(member) ?? []) : members;
       if (beam?.getNotes().every(member => completeVex.has(member))) for (const part of graphical.getBeamSVGs()) addPaint(part, beamMembers, true);
@@ -541,6 +555,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const viewChanged=nextDecoration.viewId!==decoration.viewId;
       if (viewChanged) {expandedRests=false;loadedXml=undefined;}
       if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
+      if (current?.sourceFingerings !== document.sourceFingerings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition, unfoldPosition, setRestExpansion,

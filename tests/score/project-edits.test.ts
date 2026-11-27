@@ -1,3 +1,4 @@
+import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
@@ -95,7 +96,7 @@ test('occurrence namespace is stable under later additions and older portable ID
   const old = inspectScoreDocument(scoreOwnerView(project));
   project.occurrences.push({ ...project.occurrences[0]!, id: 'scene-one-more' });
   assert.deepEqual(inspectScoreDocument(scoreOwnerView(project)).notes.slice(0, old.notes.length), old.notes);
-  const portable = exportScoreOwnerXml(project).replaceAll('scene.one.more-', 'scene-one-more-').replaceAll('scene.one-', 'scene-one-');
+  const portable = unversionedProjectEnvelope(exportScoreOwnerXml(project)).replaceAll('scene.one.more-', 'scene-one-more-').replaceAll('scene.one-', 'scene-one-');
   const roundtrip = importPortableScore(importScoreDocument(portable));
   assert.deepEqual(roundtrip, project);
 });

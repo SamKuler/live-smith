@@ -7,6 +7,8 @@ import { child, childElements, childText, directText, parseMusicXml } from './xm
 import { ScoreError, SCORE_ARTICULATIONS, type ScoreDocument, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { readStaffCapo, resetsStaffTuning } from './staff-tuning.js';
+import { pitchFraction, pitchNumber, shiftedPitch } from './pitch-arithmetic.js';
 
 const stepOffsets = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
@@ -29,8 +31,15 @@ export interface IndexedScoreNote {
 export interface ScoreStreamAnchor { node: Node; before: Fraction; after: Fraction; divisions: Fraction }
 export interface InstrumentTransposition { chromatic: number; diatonic?: number; doubling?:Element }
 export interface PartTransposition { element:Element; interval: InstrumentTransposition; clef?: Element }
+type OpenStrings = readonly (number | undefined)[];
+
+export interface StaffTuning {
+  readonly raw: OpenStrings;
+  readonly capo: number | null;
+  readonly effective: OpenStrings;
+}
 export interface ScoreAttributeContext {
-  at: Fraction; staffCount: number; tunings: Map<number, readonly (number | undefined)[]>; transpositions: Map<number, InstrumentTransposition>; partTranspositions: Map<number, PartTransposition>; keys: Map<number, Element>; clefs: Map<number, Element>;
+  at: Fraction; staffCount: number; tunings: ReadonlyMap<number, StaffTuning>; transpositions: Map<number, InstrumentTransposition>; partTranspositions: Map<number, PartTransposition>; keys: Map<number, Element>; clefs: Map<number, Element>;
 }
 export interface IndexedScoreMeasure {
   partId: string; measureIndex: number; element: Element; start: Fraction; span: Fraction;
@@ -39,7 +48,7 @@ export interface IndexedScoreMeasure {
 export function contextAt(measure: IndexedScoreMeasure, offset: Fraction, staff: number) {
   const context = measure.contexts.filter(value => value.at.compare(offset) <= 0).at(-1)!;
   const transpose = context.transpositions.get(staff) ?? context.transpositions.get(0);
-  return { doubling:transpose?.doubling, key: context.keys.get(staff) ?? context.keys.get(0), partTranspose: context.partTranspositions.get(staff) ?? context.partTranspositions.get(0), staffCount: context.staffCount, tuning: context.tunings.get(staff), transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clefElement:context.clefs.get(staff), clef: context.clefs.has(staff)?childText(context.clefs.get(staff)!,'sign'):undefined };
+  return { doubling:transpose?.doubling, key: context.keys.get(staff) ?? context.keys.get(0), partTranspose: context.partTranspositions.get(staff) ?? context.partTranspositions.get(0), staffCount: context.staffCount, tuning: context.tunings.get(staff)?.effective, transpose: transpose?.chromatic ?? 0, transposeDiatonic: transpose?.diatonic ?? (!transpose || transpose.chromatic === 0 ? 0 : undefined), clefElement:context.clefs.get(staff), clef: context.clefs.has(staff)?childText(context.clefs.get(staff)!,'sign'):undefined };
 }
 
 function decimal(value: string | undefined, label: string): Fraction {
@@ -60,10 +69,19 @@ function integer(value: string | undefined, fallback: number, label: string, min
   return parsed;
 }
 
-export function pitchToMidi(pitch: WrittenPitch): number {
+function naturalPitch(pitch: WrittenPitch): number {
   if (!Object.hasOwn(stepOffsets, pitch.step) || !Number.isSafeInteger(pitch.octave) || pitch.octave < 0 || pitch.octave > 9 ||
       pitch.alter !== undefined && !Number.isFinite(pitch.alter)) throw new ScoreError('invalid-edit', 'Choose a valid written pitch.');
-  return (pitch.octave + 1) * 12 + stepOffsets[pitch.step] + (pitch.alter ?? 0);
+  return (pitch.octave + 1) * 12 + stepOffsets[pitch.step];
+}
+
+export function soundingPitchFraction(pitch: WrittenPitch, transpose = 0): Fraction {
+  return pitchFraction(pitch.alter ?? 0).add(naturalPitch(pitch)).add(pitchFraction(transpose));
+}
+
+export function pitchToMidi(pitch: WrittenPitch, transpose = 0): number {
+  if (!pitch.alter) return shiftedPitch(naturalPitch(pitch), transpose);
+  return pitchNumber(soundingPitchFraction(pitch, transpose));
 }
 
 export function readPitch(element: Element, prefix = ''): WrittenPitch {
@@ -90,13 +108,36 @@ export function readTransposition(element: Element): InstrumentTransposition {
   return { ...(doubling?{doubling}:{}), chromatic: chromatic.add(octave.mul(12)).valueOf(), ...(diatonic === undefined && !chromatic.equals(0) ? {} :
     { diatonic: integer(diatonic, 0, 'diatonic transposition', Number.MIN_SAFE_INTEGER) + octave.valueOf() * 7 }) };
 }
+export function staffTuningAfter(details: Element, prior?: StaffTuning, snapshot?: OpenStrings): StaffTuning {
+  const lines = integer(childText(details, 'staff-lines'), prior?.raw.length ?? 5, 'staff lines');
+  if (snapshot) {
+    return { raw: snapshot, capo: 0, effective: snapshot };
+  }
+  const raw: (number | undefined)[] = prior?.raw.length === lines && !resetsStaffTuning(details)
+    ? [...prior.raw] : Array.from({ length: lines });
+  const assigned = new Set<number>();
+  for (const tuning of childElements(details, 'staff-tuning')) {
+    const line = integer(tuning.getAttribute('line') ?? undefined, 1, 'tuning line');
+    if (line > lines || assigned.has(line)) throw new ScoreError('invalid-musicxml', 'MusicXML tuning lines must be distinct and within the staff.');
+    assigned.add(line);
+    raw[lines - line] = pitchToMidi(readPitch(tuning, 'tuning-'));
+  }
+  const declaredCapo = readStaffCapo(details);
+  const capo = declaredCapo === undefined ? (prior ? prior.capo : 0) : declaredCapo;
+  const effective = Object.freeze(capo === 0 ? raw : raw.map(open =>
+    open === undefined || capo === null ? undefined : shiftedPitch(open, capo),
+  ));
+  return { raw, capo, effective };
+}
+
 function applyStaffAttributes(
   entry: Element,
-  tunings: Map<number, readonly (number | undefined)[]>,
+  tunings: Map<number, StaffTuning>,
   transpositions: Map<number, InstrumentTransposition>,
   partTranspositions: Map<number, PartTransposition>,
   keys: Map<number, Element>,
   clefs: Map<number, Element>,
+  tuningSnapshots: ReadonlyMap<Element, OpenStrings> | undefined,
 ): void {
   for (const clef of childElements(entry, 'clef')) {
     if (clef.getAttribute('additional') === 'yes') continue;
@@ -123,22 +164,12 @@ function applyStaffAttributes(
   }
   for (const details of childElements(entry, 'staff-details')) {
     const staff = integer(details.getAttribute('number') ?? undefined, 1, 'staff number');
-    const values = childElements(details, 'staff-tuning');
-    const prior = tunings.get(staff);
-    const lines = integer(childText(details, 'staff-lines'), prior?.length ?? 5, 'staff lines');
-    const strings: (number | undefined)[] = prior?.length === lines ? [...prior] : Array.from({ length: lines });
-    const assigned = new Set<number>();
-    for (const tuning of values) {
-      const line = integer(tuning.getAttribute('line') ?? undefined, 1, 'tuning line');
-      if (line > lines || assigned.has(line)) throw new ScoreError('invalid-musicxml', 'MusicXML tuning lines must be distinct and within the staff.');
-      assigned.add(line);
-      strings[lines - line] = pitchToMidi(readPitch(tuning, 'tuning-'));
-    }
-    tunings.set(staff, strings);
+    tunings.set(staff, staffTuningAfter(details, tunings.get(staff), tuningSnapshots?.get(details)));
   }
 }
 
-export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Map<string, IndexedScoreNote>; measures: IndexedScoreMeasure[]; annotations: AnnotationIndex; declarations: IndexedDeclaration[] } {
+/** Synthetic clipboard sources can supply already resolved open strings for their staff-details nodes. */
+export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<Element, OpenStrings>): { view: ScoreIndex; notes: Map<string, IndexedScoreNote>; measures: IndexedScoreMeasure[]; annotations: AnnotationIndex; declarations: IndexedDeclaration[] } {
   const root = document.documentElement!;
   const partList = child(root, 'part-list');
   if (!partList) throw new ScoreError('invalid-musicxml', 'MusicXML requires a part list.');
@@ -158,7 +189,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
     const result: ScoreIndex['parts'][number] = { id, name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
-    const tunings = new Map<number, readonly (number | undefined)[]>(), transpositions = new Map<number, InstrumentTransposition>();
+    const tunings = new Map<number, StaffTuning>(), transpositions = new Map<number, InstrumentTransposition>();
     const partTranspositions = new Map<number, PartTransposition>(), keys = new Map<number, Element>();
     const clefs = new Map<number,Element>();
     for (const [measureIndex, measure] of childElements(part, 'measure').entries()) {
@@ -212,7 +243,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
         const staff = integer(childText(entry, 'staff'), 1, 'note staff');
         const technical = notationChildren(entry, 'technical');
         const tabValue = (name: string): string | undefined => {
-          const values = new Set(technical.flatMap(container => childElements(container, name).map(value => value.textContent?.trim() ?? '')));
+          const values = new Set(technical.flatMap(container => childElements(container, name).map(value => directText(value).trim())));
           if (values.size > 1) throw new ScoreError('unsupported-musicxml', 'Conflicting TAB positions require separate voices.');
           return [...values][0];
         };
@@ -237,7 +268,7 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
       for (const event of contextEvents) {
         if ('attributes' in event) {
           staffCount = integer(childText(event.attributes, 'staves'), staffCount, 'staff count', 0);
-          applyStaffAttributes(event.attributes, tunings, transpositions, partTranspositions, keys, clefs);
+          applyStaffAttributes(event.attributes, tunings, transpositions, partTranspositions, keys, clefs, tuningSnapshots);
           contexts.push({ at: event.at, staffCount, tunings: new Map(tunings), transpositions: new Map(transpositions), partTranspositions: new Map(partTranspositions), keys: new Map(keys), clefs: new Map(clefs) });
         }
         else {
@@ -246,10 +277,10 @@ export function indexMusicXml(document: Document): { view: ScoreIndex; notes: Ma
           note.transpose = transpose?.chromatic ?? 0;
           if (transpose?.diatonic !== undefined) note.transposeDiatonic = transpose.diatonic;
           else if (!transpose || transpose.chromatic === 0) note.transposeDiatonic = 0;
-          note.tuning = tunings.get(note.view.staff);
+          note.tuning = tunings.get(note.view.staff)?.effective;
           const clef=clefs.get(note.view.staff);
           note.clef=clef && childText(clef,'sign');
-          if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch) + note.transpose;
+          if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch, note.transpose);
         }
       }
       const span = extent.compare(0) > 0 ? extent : meterGroups?.reduce((sum, group) => sum.add(new Fraction(group.beats).mul(4).div(group.beatType)), new Fraction(0)) ?? new Fraction(0);

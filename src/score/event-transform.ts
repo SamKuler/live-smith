@@ -1,7 +1,8 @@
 import { contextViewInterval, mapViewPitch, nativePitchView, viewTransposition, fragmentViewInterval } from './layout-pitch-interval.js';
+import { fretForPitch } from './note-input-pitch.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
-import { contextAt, pitchToMidi, readPitch, type indexMusicXml, type IndexedScoreNote } from './index.js';
+import { contextAt, pitchToMidi, readPitch, soundingPitchFraction, type indexMusicXml, type IndexedScoreNote } from './index.js';
 import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
 import { child, childElements } from './xml.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
@@ -56,12 +57,12 @@ export function writeTransformTarget(element: Element, change: Change, original:
     };
     const start=anchor?.note??root,attack=noteContext(start),from=shownContext(anchor?.from??attack),dest=shownContext(context);
     const shift=anchor?fragmentViewInterval({attack,fragment:anchor.from},native,view):from.shift;
-    const result=resolveTransformPitch({root:{pitch:mapViewPitch(start.view.pitch!,shift),soundingPitch:root.view.midiPitch!,...from},
+    const result=resolveTransformPitch({root:{pitch:mapViewPitch(start.view.pitch!,shift),soundingPitch:soundingPitchFraction(root.view.pitch!, root.transpose),...from},
       originalPitch:anchor?original.view.pitch!:mapViewPitch(original.view.pitch!,shownContext(noteContext(original)).shift),
       rootTarget:shownContext(anchor?.to??rootContext),target:dest,interval:transform.pitch,...(anchor?{outputShift:dest.shift}:{})});
     setPitch(element,anchor?result.pitch:mapViewPitch(result.pitch,dest.shift,true)); return result.soundingPitch;
   }
-  const result = resolveTransformPitch({ root: { pitch: root.view.pitch!, soundingPitch: root.view.midiPitch!, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) }, originalPitch: original.view.pitch!, rootTarget: rootContext, target: context, interval: transform.pitch });
+  const result = resolveTransformPitch({ root: { pitch: root.view.pitch!, transpose: root.transpose, ...(root.transposeDiatonic !== undefined ? { transposeDiatonic: root.transposeDiatonic } : {}) }, originalPitch: original.view.pitch!, rootTarget: rootContext, target: context, interval: transform.pitch });
   setPitch(element, result.pitch); return result.soundingPitch;
 }
 
@@ -79,12 +80,13 @@ export function assignTransformTabs(plans: PlannedNote[], notes: IndexedScoreNot
     const root = change.transform!.root;
     const contexts = relevant.map(p => contextAt(p.measure, p.at.sub(p.measure.start), p.staff));
     if (contexts.some(c => !c.tuning?.some(n => n !== undefined))) transformError('The destination staff needs tuning. Choose a staff with matching string tuning.');
-    const candidates = contexts[0]!.tuning!.flatMap((_, i) => contexts.every((c, j) => {
-      const open = c.tuning?.[i], pitch = pitchToMidi(readPitch(child(relevant[j]!.element, 'pitch')!)) + c.transpose;
-      return open !== undefined && Number.isSafeInteger(pitch - open) && pitch >= open;
-    }) ? [i + 1] : []);
+    const positions = relevant.map((plan, j) => {
+      const context = contexts[j]!, pitch = pitchToMidi(readPitch(child(plan.element, 'pitch')!), context.transpose);
+      return context.tuning!.map(open => fretForPitch(open, pitch));
+    });
+    const candidates = positions[0]!.flatMap((_, i) => positions.every(frets => frets[i] !== undefined) ? [i + 1] : []);
     candidates.sort((a, b) => Number(b === root.view.tab?.string) - Number(a === root.view.tab?.string) || a - b);
-    return [{ change, relevant, contexts, candidates }];
+    return [{ relevant, positions, candidates }];
   });
   const intersects = (left: PlannedNote, right: PlannedNote) => left.measure.partId === right.measure.partId && left.staff === right.staff && left.at.compare(right.at.add(right.duration)) < 0 && left.at.add(left.duration).compare(right.at) > 0;
   for (const assignment of assignments) assignment.candidates = assignment.candidates.filter(string => assignment.relevant.every(plan => !intervals.some(other => other.partId === plan.measure.partId && other.staff === plan.staff && other.string === string && plan.at.compare(other.end) < 0 && plan.at.add(plan.duration).compare(other.start) > 0)));
@@ -117,7 +119,7 @@ export function assignTransformTabs(plans: PlannedNote[], notes: IndexedScoreNot
     }
   }
   assignments.forEach((assignment, id) => assignment.relevant.forEach((plan, i) => {
-    const context = assignment.contexts[i]!, pitch = pitchToMidi(readPitch(child(plan.element, 'pitch')!)) + context.transpose, string = chosen.get(id)!;
-    setTab(plan.element, string, pitch - context.tuning![string - 1]!);
+    const string = chosen.get(id)!;
+    setTab(plan.element, string, assignment.positions[i]![string - 1]!);
   }));
 }

@@ -77,7 +77,23 @@ export type ScorePitchView = typeof SCORE_PITCH_VIEWS[number];
 export function isScorePitchView(value: unknown): value is ScorePitchView {
   return SCORE_PITCH_VIEWS.some(mode => mode === value);
 }
-export interface ScoreDocumentView { pitchView?: ScorePitchView; format: 'musicxml'; version: 1; revision: number; xml: string; diagnostics?: UiMessage[] }
+export interface ScoreSourceFingering {
+  sourceId: string;
+  localNoteId: string;
+  measureIndex: number;
+  staff: number;
+}
+
+export interface ScoreDocumentView {
+  pitchView?: ScorePitchView;
+  format: 'musicxml';
+  version: 1;
+  revision: number;
+  xml: string;
+  diagnostics?: UiMessage[];
+  /** Visible continuations whose parenthesized fingering belongs to the source attack. */
+  sourceFingerings?: Readonly<Record<string, ScoreSourceFingering>>;
+}
 
 
 export const WRITTEN_PITCH_STEPS = ['C', 'D', 'E', 'F', 'G', 'A', 'B'] as const;
@@ -222,3 +238,6 @@ export class ScoreError extends UiMessageError {
 export class PitchViewError extends ScoreError {
   constructor(message:string|UiMessageDescriptor) { super('unsupported-musicxml',message); }
 }
+
+/** Generation of the visible MusicXML body checked against an embedded notation, performance or project source. */
+export type ScoreProjectionVersion = 0 | 1;

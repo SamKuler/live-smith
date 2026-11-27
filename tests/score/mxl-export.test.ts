@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import AdmZip from 'adm-zip';
@@ -63,6 +65,48 @@ test('MXL roundtrips source performance, layouts and composed projects through t
   assert.deepEqual(solo.layouts, project.layouts);
 });
 
+
+for (const [kind, version, tag, legacy, exact] of [
+  ['notation', 1, 'alter', '0.3', '0.30000000001'],
+  ['clip', 2, 'root-alter', '0.1', '0.10000000001'],
+] as const) test(`full concert ${kind} restores its original source only against its own projection`, () => {
+  const old = readFileSync(new URL(`./fixtures/portable-concert-${kind}-unversioned.musicxml`, import.meta.url), 'utf8');
+  const sourceField = (xml: string) => parseMusicXml(xml, true).getElementsByTagName('miscellaneous-field')[0]!;
+  const decode = (xml: string) => JSON.parse(gunzipSync(Buffer.from(sourceField(xml).textContent!.slice('gzip-base64:'.length), 'base64')).toString());
+  const open = (xml: string) => importPortableScore(importScoreDocument(xml));
+  const original = snapshotScoreDocument(decode(old));
+  const current = exportScoreOwnerXml(original, undefined, 'concert');
+  for (const [file, bodyAlter, otherGenerationAlter] of [[old, legacy, exact], [current, exact, legacy]] as const) {
+    const body = parseMusicXml(file);
+    const visible = body.getElementsByTagName(tag)[0]!;
+    assert.equal(visible.textContent, bodyAlter);
+    const restored = open(file);
+    assert.deepEqual(restored, original);
+    assert.equal(restored.version, version);
+    if (restored.version === 2) {
+      assert.deepEqual(restored.bindings, [{noteId:'P1-note-1',source:{groupId:'legacy-clip',sourceId:'clip-note-1'}}]);
+      assert.deepEqual(restored.groups[0], {id:'legacy-clip',kind:'clip',sourceOrigin:'0',sourceEnd:'4',
+        sources:[{id:'clip-note-1',pitch:64,startTime:0.037,duration:0.92,velocity:91,releaseVelocity:37,probability:0.63}],
+        endpointResiduals:[{sourceId:'clip-note-1',startBeats:'37/1000',endBeats:'-43/1000'}]});
+    } else {
+      assert.equal(restored.xml, decode(old).xml);
+      assert.equal(inspectScoreDocument(restored).notes[0]!.midiPitch, 62.30000000001);
+    }
+    visible.textContent = otherGenerationAlter;
+    const changed = open(serializeMusicXml(body));
+    assert.equal(changed.version, 1);
+    assert.equal(parseMusicXml(changed.xml).getElementsByTagName('concert-score').length, 1);
+    assert.equal(parseMusicXml(changed.xml).getElementsByTagName(tag)[0]!.textContent, otherGenerationAlter);
+  }
+  const field = sourceField(current), envelope = decode(current);
+  for (const projectionVersion of [2, '1', null]) {
+    field.textContent = JSON.stringify({...envelope, projectionVersion});
+    const retained = open(serializeMusicXml(field.ownerDocument!));
+    assert.equal(retained.version, 1);
+    assert.equal(parseMusicXml(retained.xml).getElementsByTagName('concert-score').length, 1);
+    assert.equal(parseMusicXml(retained.xml).getElementsByTagName(tag)[0]!.textContent, exact);
+  }
+});
 
 test('portable leaf performance retains its layout baseline and yields to changed or malformed visible notation', async () => {
   const { document } = await importClipScore([{ pitch: 67, startTime: 0.125, duration: 0.75, velocity: 87 }], { title: '独奏', sourceEndBeat: 4 });

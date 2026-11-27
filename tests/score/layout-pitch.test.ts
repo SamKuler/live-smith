@@ -298,13 +298,13 @@ test('older mixed project files with placed time windows recover their editable 
   assert.deepEqual(loaded.document.sources, project.sources);
 });
 
-test('microtonal instrument intervals project a plain traditional signature to seven nontraditional alterations', () => {
-  const setup = '<key><fifths>0</fifths></key><transpose><diatonic>0</diatonic><chromatic>0.5</chromatic></transpose>';
+for (const decimal of ['0.5', '0.0000001']) test(`an instrument interval of ${decimal} projects seven MusicXML key alterations`, () => {
+  const setup = '<key><fifths>0</fifths></key><transpose><diatonic>0</diatonic><chromatic>' + decimal + '</chromatic></transpose>';
   const leaf = score([{ id: 'P', setup, step: 'C', octave: 4 }]);
   const shown = projectPitchXml(leaf.xml, 'concert'), doc = parseMusicXml(shown, true);
   assert.equal(doc.getElementsByTagName('key-step').length, 7);
-  assert.deepEqual(Array.from(doc.getElementsByTagName('key-alter')).map(a => a.textContent), Array(7).fill('0.5'));
-  assert.deepEqual(indexScoreView({ xml: shown }).view.notes[0]!.pitch, { step: 'C', alter: 0.5, octave: 4 });
+  assert.deepEqual(Array.from(doc.getElementsByTagName('key-alter')).map(a => a.textContent), Array(7).fill(decimal));
+  assert.deepEqual(indexScoreView({ xml: shown }).view.notes[0]!.pitch, { step: 'C', alter: Number(decimal), octave: 4 });
   assert.throws(() => projectPitchXml(leaf.xml.replace('</fifths>', '</fifths><mode>major</mode>'), 'concert'), /ls-declaration/);
 });
 

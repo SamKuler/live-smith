@@ -1,3 +1,4 @@
+import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseScoreEdits } from '../../src/score/commands.js';
@@ -110,7 +111,7 @@ test('portable projects admit old missing declaration identities while observing
   const raw = parseMusicXml(project.sources[0]!.document.xml,true);
   raw.getElementsByTagName('time')[0]!.removeAttribute('id');
   project.sources[0]!.document.xml = serializeMusicXml(raw);
-  const portable = parseMusicXml(exportScoreOwnerXml(project),true);
+  const portable = parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(project)),true);
   portable.getElementsByTagName('time')[0]!.removeAttribute('id');
   const reopen = () => importPortableScore(importScoreDocument(serializeMusicXml(portable)));
   assert.equal(reopen().version,3);

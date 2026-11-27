@@ -1,3 +1,4 @@
+import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import Fraction from 'fraction.js';
@@ -280,7 +281,7 @@ test('pre-marker cropped navigation reopens its editable portable source but con
   const note=(id:string)=>`<note id="${id}"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note>`;
   const source=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes>'+note('before')+'<direction><direction-type><segno id="sign"/></direction-type><sound segno="A"/></direction>'+note('a')+note('b')+note('after')+'</measure></part></score-partwise>');
   const owner=project(source,{id:'crop',sourceId:'take',sourceStart:'1',sourceEnd:'3'});
-  const portable=exportScoreOwnerXml(owner);
+  const portable=unversionedProjectEnvelope(exportScoreOwnerXml(owner));
   const original=importPortableScore(importScoreDocument(portable));
   assert.ok(original.version===3);
   const write=(action:'remove'|'conflict'|'visible')=>{

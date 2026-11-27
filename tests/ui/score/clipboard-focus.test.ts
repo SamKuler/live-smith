@@ -34,7 +34,7 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : one);
   let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;
   const snapshot = (): ScoreWorkspaceState => ({ document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo });
-  let painted: ScoreDocument | undefined;
+  let painted: Pick<ScoreDocument, 'xml'> | undefined;
   let gate: Promise<void> | undefined, renderStarted: (() => void) | undefined, readGate: Promise<void> | undefined, inspectGate: Promise<void> | undefined, writeGate: Promise<void> | undefined, pasteCalls = 0, inspections = 0, cutCalls = 0;
   const view = create({ initial: snapshot(), actions: {
     async sourceView(id, _revision, mode) { return {...snapshot(),document:editor.documentView(id,mode)}; },

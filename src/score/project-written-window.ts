@@ -5,8 +5,9 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { playbackPasses } from './global-controls.js';
-import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote } from './index.js';
-import { declarationCopy, measureDeclarations, writeMeasureSetup } from './measure-declarations.js';
+import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote, type StaffTuning } from './index.js';
+import { applyStaffSetup, bindInheritedSetup, declarationCopy, localProjectAddress, measureDeclarations, projectXmlReferences, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
+import { fingeringFields } from './project-tab.js';
 import { alignScoreBoundaries } from './measure-structure.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { makeTimeClock, makeTimeInsertions, prepareGraceTiming } from './midi-export-grace.js';
@@ -18,7 +19,7 @@ import { measureDivisions, movement, normalizeMeasureDivisions, setInitialDivisi
 import { appendOrderedNoteChild, continuation } from './score-xml-structure.js';
 import { structuralTies } from './note-ties.js';
 import { scoreSustainKeys, tieNumber } from './ties.js';
-import { ScoreError, type ScoreDocumentV2 } from './types.js';
+import { ScoreError, type ScoreDocumentV2, type ScoreProjectionVersion } from './types.js';
 import { appendElement, child, childElements, parseMusicXml } from './xml.js';
 
 export interface WrittenWindowMeasure {
@@ -235,7 +236,7 @@ function detachNavigation(measure: Element) {
   for (const sound of Array.from(measure.getElementsByTagName('sound'))) for (const name of ['forward-repeat','segno','coda','dacapo','dalsegno','tocoda','fine']) sound.removeAttribute(name);
 }
 
-function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>, historicAttributes:boolean) {
+function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, slice: WindowSlice, sustains: ReadonlyMap<string, string>, historicAttributes:boolean, version: ScoreProjectionVersion) {
   const doc = parseMusicXml(xml,true), index = indexMusicXml(doc), clock = measureTimeline(index);
   const owners = new Map<string,string>();
   const controls = new Map<string, Parameters<typeof prepareWrittenWindowControls>[0]>();
@@ -271,6 +272,8 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
     list.push(note); notes.set(key,list);
   }
   const selected = new Map<string,Element[]>(), endings = new Map<string,WrittenControlsTail>();
+  const inheritedCopies: Element[] = [];
+  const staffBounds = new Map<string, { opening: Element[]; tail: Map<number, StaffTuning> }>();
   for (const part of aligned.view.parts) {
     const measures = aligned.measures.filter(measure => measure.partId === part.id);
     const kept: Element[] = [], real = new Map<string, { note: IndexedScoreNote; at: Fraction }[]>();
@@ -333,13 +336,14 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
           movement(measure.element,ending??null,measure.span,cursor,units);
         }
       }
+      let inherited: Element[] = [];
       if (opening) {
-        const declarations = measureDeclarations(measures,measure.measureIndex);
+        const declarations = measureDeclarations(measures,measure.measureIndex,false,version);
         const attrs = doc.createElementNS(measure.element.namespaceURI,'attributes');
         appendElement(attrs,'divisions',decimalText(uniform ?? measure.divisions));
         const after = childElements(measure.element).find(node => !['print','bookmark','link'].includes(node.localName!));
         measure.element.insertBefore(attrs,after??null);
-        const inherited=[...declarations.values.values()].map(declarationCopy);
+        inherited=[...declarations.values.values()].map(value => version === 0 ? declarationCopy(value) : value.cloneNode(true) as Element);
         if (historicAttributes) {
           for (const field of inherited) if (field.localName!=='for-part') attrs.appendChild(field);
         } else writeMeasureSetup(attrs,inherited);
@@ -372,6 +376,13 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       }
       detachNavigation(measure.element);
       if (opening) plan.open(measure.element);
+      if (version === 1) {
+        if (opening) {
+          inheritedCopies.push(...inherited.filter(node => measure.element.contains(node)));
+          staffBounds.set(part.id, { opening: writtenStaffDetails(measure, true), tail: new Map() });
+        }
+        applyStaffSetup(staffBounds.get(part.id)!.tail, writtenStaffDetails(measure));
+      }
       kept.push(measure.element);
       const last = measure.entries.at(-1);
       tail = { cursor:graceOnly ? new Fraction(0) : last?.after ?? new Fraction(0), end:graceOnly ? new Fraction(0) : measure.span,
@@ -395,16 +406,27 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       stripTie(members.at(-1)!.note.element,'start');
     }
   }
-  return { selected, visible, routes, endings };
+  const measures = Array.from(selected.values()).flat();
+  let inheritedAddresses: Map<string, string> | undefined;
+  if (inheritedCopies.length) {
+    const cropped = new Set(Array.from(routes.values()).filter(note => !note.cropOffset.equals(0)).map(note => note.localId));
+    const fields = Array.from(cropped).flatMap(id => {
+      const note = source.notes.get(id)!;
+      return note.view.tab ? fingeringFields(note.element) : [];
+    });
+    inheritedAddresses = bindInheritedSetup(inheritedCopies, measures, doc.documentElement!, fields);
+  }
+  const address = localProjectAddress(measures, id => `ls-window.${slice.traversal}.${id}`);
+  return { selected, visible, routes, endings, staffBounds, address, inheritedAddresses };
 }
 
-export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), historicAttributes=false) {
+export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fraction, end: Fraction, silent = false, duration = end.sub(start), historicAttributes=false, version: ScoreProjectionVersion = 1) {
   const result = parseMusicXml(xml,true), source = indexMusicXml(result), sourceClock = measureTimeline(source);
   const path = silent ? { slices:[],end:start } : windowSlices(score,source,sourceClock,start,end);
   const slices = path.slices;
   const notes = new Map<string,WindowNote>(), positions = new Map<Element,WrittenWindowMeasure>();
   const sustains = scoreSustainKeys(source.notes, score.bindings);
-  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains,historicAttributes) }));
+  const slicePlans = slices.map(slice => ({ slice, ...cutWrittenSlice(xml, source, sourceClock, slice, sustains,historicAttributes,version) }));
   const leading = start.compare(0) < 0 ? (end.compare(0) <= 0 ? end.sub(start) : start.neg()) : new Fraction(0);
   const first = start.add(leading);
   const stop = path.end.compare(end) < 0 ? path.end : end;
@@ -414,7 +436,7 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
     const id = part.getAttribute('id')!;
     for (const measure of childElements(part,'measure')) part.removeChild(measure);
     if (leading.compare(0) > 0) appendSpace(part,leading);
-    let previous: { copies: Element[]; tail: WrittenControlsTail } | undefined;
+    let previous: { copies: Element[]; tail: WrittenControlsTail; tuning: ReadonlyMap<number, StaffTuning> | undefined } | undefined;
     for (const plan of slicePlans) {
       const measures = plan.selected.get(id)!;
       if (!measures.length) {
@@ -423,28 +445,46 @@ export function writtenWindow(xml: string, score: ScoreDocumentV2, start: Fracti
       }
       const unique = (value: string) => `ls-window.${plan.slice.traversal}.${value}`;
       const declarations = new Set(Array.from(result.getElementsByTagName('score-instrument')).map(node => node.getAttribute('id')));
+      if (version === 1) {
+        const list = child(result.documentElement!, 'part-list')!;
+        for (const node of Array.from(list.getElementsByTagName('*'))) {
+          for (const id of [node.getAttribute('id'), node.getAttribute('xml:id')]) if (id) declarations.add(id);
+        }
+      }
+      const address = plan.address;
       const copies: Element[] = [];
       for (const measure of measures) {
         const imported = result.importNode(measure,true), origin = plan.visible.get(measure);
         if (origin) positions.set(imported,origin);
-        for (const entry of Array.from(imported.getElementsByTagName('*'))) {
+        const entries = Array.from(imported.getElementsByTagName('*'));
+        if (version === 1) entries.unshift(imported);
+        for (const entry of entries) {
           const raw = entry.getAttribute('id');
           if (raw && !declarations.has(raw)) {
             const key = unique(raw); entry.setAttribute('id',key);
             const note = plan.routes.get(raw); if (note) notes.set(key,note);
           }
-          const href = entry.getAttribute('href');
-          if (href?.startsWith('#') && !declarations.has(href.slice(1))) entry.setAttribute('href','#'+unique(href.slice(1)));
+          if (version === 1) projectXmlReferences(entry, address);
+          else {
+            const href = entry.getAttribute('href');
+            if (href?.startsWith('#') && !declarations.has(href.slice(1))) entry.setAttribute('href','#'+unique(href.slice(1)));
+          }
         }
         part.appendChild(imported); copies.push(imported);
       }
       if (previous) repeatWrittenControls(part,copies[0]!,previous.copies,previous.tail);
-      previous = { copies, tail:plan.endings.get(id)! };
+      const bounds = plan.staffBounds.get(id);
+      if (previous?.tuning && bounds) restoreStaffEntry(childElements(copies[0]!, 'attributes')[0]!, previous.tuning, bounds.opening);
+      previous = { copies, tail:plan.endings.get(id)!, tuning:bounds?.tail };
     }
     if (slack.compare(0)>0 || !childElements(part,'measure').length) appendSpace(part,slack.compare(0)>0 ? slack : end.sub(start));
   }
+  const inheritedAddresses = new Map<string, string>();
+  for (const plan of slicePlans) for (const [local, copy] of plan.inheritedAddresses ?? []) {
+    inheritedAddresses.set(JSON.stringify([plan.slice.traversal,local]),plan.address(copy));
+  }
   const index = indexMusicXml(result);
-  return { root:result.documentElement!, index, clock:measureTimeline(index), notes, positions };
+  return { root:result.documentElement!, index, clock:measureTimeline(index), notes, positions, inheritedAddresses };
 }
 
 function appendSpace(part: Element, span: Fraction) {

@@ -1611,6 +1611,24 @@ test('a quarter-note entry targets an engraved syncopated onset in the chosen vo
   assert.deepEqual(h.hits, [{ partId: 'P1', staff: 1, measureIndex: 0, offset: '1/2', kind: 'pitched', pitch: { step: 'E', octave: 4 } }]);
 });
 
+test('an engraved TAB string accepts the same fifth fret from a fingering or written pitch', async t => {
+  const h = entryFixture(t);
+  h.resize(200); h.flushFrames();
+  const xml = annotatedScore.replace('<tuning-step>B</tuning-step>', '<tuning-step>B</tuning-step><tuning-alter>0.1</tuning-alter>')
+    .replace('</staff-details>', '<capo>1</capo></staff-details><transpose><diatonic>0</diatonic><chromatic>0.1</chromatic></transpose>');
+  await h.update(importScoreDocument(xml));
+  const measure = h.engine().GraphicSheet.MeasureList[1]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+  const stave = measure.getVFStave(), group = measure.getSVGGElement();
+  const x = stave.getNoteStartX() + 1, y = stave.getYForLine(1);
+  for (const input of [{kind:'tab',string:2,fret:5},{kind:'pitched',pitch:{step:'F',octave:4}}] as const) {
+    h.controls.input = input;
+    h.fire('pointermove', group, x, y);
+    assert.equal(h.preview()?.textContent, '5');
+    h.fire('click', group, x, y);
+    assert.deepEqual(h.hits.at(-1), {partId:'P1',staff:1,measureIndex:1,offset:'0',...input,string:2});
+  }
+});
+
 test('TAB pointer entry uses visible written pitch on the clicked string', async t => {
   const h = entryFixture(t);
   Object.assign(h.controls, { input: { kind: 'pitched', pitch: { step: 'C', octave: 4 } } });
@@ -1912,6 +1930,72 @@ test('a concert-pitch staff with an octave line draws, labels and accepts the sa
   assert.deepEqual([inserted.pitch?.step, inserted.pitch?.octave, inserted.midiPitch], ['D',5,72]);
 });
 
+
+test('paper entry completes a blank source destination using the clicked string or staff pitch', async t => {
+  const doc = createScoreDocument({title:'Duo', parts:[{id:'G',name:'Guitar',clef:'tab'},{id:'P',name:'Piano',clef:'treble'}], measures:2, meter:{beats:4,beatType:4}});
+  const editor = await createScoreEditor(doc), id = inspectScoreDocument(doc).notes.find(note => note.partId === 'G')!.id;
+  await editor.apply([{type:'set-tab',noteId:id,string:2,fret:3}],0);
+  for (const partId of ['G','P']) {
+    const h = await interactiveWorkspace(t,editor.snapshot()), root=h.workspace.element;
+    h.workspace.update({document:{...h.editor.documentView(),sourceFingerings:{[id]:{sourceId:'guitar',localNoteId:'held',measureIndex:0,staff:1}}},canUndo:false,canRedo:false});
+    await h.workspace.whenIdle();
+    const head = root.querySelector<SVGElement>('[data-note-id="'+id+'"]')!;
+    head.focus(); head.dispatchEvent(new h.dom.window.KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+    await h.workspace.whenIdle(); h.button('[data-label="Note input"]').click();
+    const click = (part: string, line: number) => {
+      const measure = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[1]!.find(m => m?.ParentStaff.ParentInstrument.IdString === part)! as import('opensheetmusicdisplay').VexFlowMeasure;
+      const stave = measure.getVFStave();
+      measure.getSVGGElement().dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true,clientX:stave.getNoteStartX()+1,clientY:stave.getYForLine(line)}));
+    };
+    click('G',0); await h.workspace.whenIdle(); assert.deepEqual(h.calls,[]);
+    if (partId === 'G') {
+      const fret = root.querySelector<HTMLInputElement>('[name=fret]')!;
+      fret.value='0'; fret.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+    }
+    click(partId,partId==='G'?1:4); await h.workspace.whenIdle();
+    const result = inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.partId===partId && note.measureIndex===1 && note.kind==='pitched')!;
+    assert.equal(h.calls.length,1,partId);
+    if (partId==='G') assert.deepEqual(result.tab,{string:2,fret:0});
+    else assert.equal(result.midiPitch,64);
+  }
+});
+
+test('standalone TAB stems follow their exact event selection and restore the original strokes', async t => {
+  const attributes = '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>TAB</sign><line>5</line></clef><staff-details><staff-lines>6</staff-lines></staff-details></attributes>';
+  const tab = (string: number, fret: number) => '<notations><technical><string>'+string+'</string><fret>'+fret+'</fret></technical></notations>';
+  const doc = score(note('low','D',{extra:tab(2,3)}) + note('high','G',{chord:true,extra:tab(1,3)}) + note('next','E',{extra:tab(1,0)}),'',attributes);
+  const h = harness(t); await h.canvas.update(doc,[]);
+  const stem = (id: string) => h.head(id).closest('.vf-tabnote')!.querySelector<SVGElement>(':scope > .vf-stem')!;
+  const first = stem('low'), other = stem('next');
+  assert.equal(stem('high'),first); assert.notEqual(first,other);
+  const original = [first,other].map(node => node.getAttribute('style'));
+  await h.canvas.update(doc,['high']);
+  assert.equal(first.style.stroke,'rgb(255, 159, 26)',first.outerHTML); assert.equal(other.getAttribute('style'),original[1]);
+  await h.canvas.update(doc,['next']);
+  assert.equal(first.getAttribute('style'),original[0]); assert.equal(other.style.stroke,'rgb(255, 159, 26)');
+  await h.canvas.update(doc,[]); assert.deepEqual([first,other].map(node => node.getAttribute('style')),original);
+});
+
+test('marked note heads refresh source fingering titles and labels in place across metadata and locale changes', async t => {
+  const tab = '<notehead parentheses="yes">normal</notehead><notations><technical><string>2</string><fret>3</fret></technical></notations>';
+  const doc = score(note('fragment','D',{extra:tab}) + note('ordinary','D',{extra:tab}));
+  const h = harness(t), page = h.dom.window.document;
+  Object.assign(h.dom.window, {LiveSmithI18n:{t:(text:string, values:Record<string,string>={}) => Object.entries(values).reduce((s,[k,v]) => s.replaceAll('{'+k+'}',v),page.documentElement.lang==='zh-CN'?uiCatalogs['zh-CN'][text]??text:text)}});
+  await h.canvas.update(doc,['fragment']);
+  const head = h.head('fragment'), original = head.getAttribute('aria-label')!, renders = h.globals.scoreRenders;
+  const authorTitle = page.createElementNS('http://www.w3.org/2000/svg','title'); authorTitle.textContent='Original'; head.append(authorTitle); head.focus();
+  const marked = {...doc, sourceFingerings:{fragment:{sourceId:'guitar',localNoteId:'source-note',measureIndex:0,staff:1}}};
+  await h.canvas.update(marked,['fragment']);
+  assert.equal(head.getAttribute('aria-label'), original+' · Source fingering · string 2, fret 3');
+  assert.deepEqual(Array.from(head.querySelectorAll('title'), n=>n.textContent),['Source fingering · string 2, fret 3','Original']);
+  assert.doesNotMatch(h.head('ordinary').getAttribute('aria-label')!,/Source fingering/);
+  page.documentElement.lang='zh-CN'; await h.canvas.update(marked,['fragment']);
+  assert.match(head.getAttribute('aria-label')!,/来源指法 · 2 弦 3 品$/);
+  assert.equal(head.querySelector('title')!.textContent,'来源指法 · 2 弦 3 品');
+  await h.canvas.update(doc,['fragment']);
+  assert.equal(head.querySelector('title'), authorTitle); assert.doesNotMatch(head.getAttribute('aria-label')!,/来源指法/);
+  assert.equal(page.activeElement,head); assert.equal(h.head('fragment'),head); assert.equal(h.globals.scoreRenders,renders);
+});
 
 test('engraved note names track locale and music while the selected head stays accessible', async t => {
   const h = harness(t), doc = chord(), editor = await createScoreEditor(doc);

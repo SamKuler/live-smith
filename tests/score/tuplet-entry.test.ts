@@ -1,3 +1,4 @@
+import { unversionedProjectEnvelope } from './support/portable-project.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseMidi } from 'midi-file';
@@ -144,7 +145,7 @@ test('portable scores admit missing legacy tuplet IDs while preserving explicit 
   const starts=(xml:ReturnType<typeof parseMusicXml>)=>Array.from(xml.getElementsByTagName('tuplet')).filter(mark=>mark.getAttribute('type')==='start');
   const legacy=parseMusicXml(project.sources[0]!.document.xml,true); starts(legacy)[0]!.removeAttribute('id');
   project.sources[0]!.document.xml=serializeMusicXml(legacy);
-  const portable=parseMusicXml(exportScoreOwnerXml(project),true);
+  const portable=parseMusicXml(unversionedProjectEnvelope(exportScoreOwnerXml(project)),true);
   const [legacyBody,authoredBody]=starts(portable);
   assert.ok(legacyBody && authoredBody);
   legacyBody.removeAttribute('id');

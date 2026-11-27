@@ -1,4 +1,9 @@
 export const scoreMessages: Readonly<Record<string, string>> = {
+  'Source fingering · string {string}, fret {fret}': '来源指法 · {string} 弦 {fret} 品',
+  'Source fingerings: {count}': '{count} 个来源指法',
+  'Go to source note': '查看来源音符',
+  'Source {number} · measure {measure} · staff {staff} · {source}': '来源 {number} · 第 {measure} 个小节 · 谱表 {staff} · {source}',
+  'Choose another string and fret, or edit source {number}, measure {measure}, staff {staff} ({source}).': '请更换弦品，或编辑来源 {number} 的第 {measure} 个小节、谱表 {staff}（{source}）。',
   'Send to Live…': '发送到 Live…',
   'Sync starting tempo': '同步起始速度',
   'Create MIDI tracks': '创建 MIDI 轨道',

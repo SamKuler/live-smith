@@ -2,6 +2,7 @@ import { uiMessage } from '../i18n/ui-message.js';
 import type { Element } from '@xmldom/xmldom';
 import { PitchViewError, type WrittenPitch } from './types.js';
 import { child, directText, orderedChild, replaceText } from './xml.js';
+import { pitchDecimalText } from './pitch-arithmetic.js';
 
 const accidentals: Record<string, string> = {
   '-3': 'triple-flat', '-2': 'flat-flat', '-1.5': 'three-quarters-flat', '-1': 'flat', '-0.5': 'quarter-flat',
@@ -22,12 +23,12 @@ export function readAccidental(mark: Element): number | undefined {
 }
 
 /** Change simple pitch fields in place, preserving author formatting and foreign children. */
-export function writeNotationPitch(element: Element, pitch: WrittenPitch): void {
+export function writeNotationPitch(element: Element, pitch: WrittenPitch, decimal = pitchDecimalText): void {
   const order = ['step', 'alter', 'octave'], alter = child(element, 'alter');
   replaceText(orderedChild(element, 'step', order), pitch.step);
   if (pitch.alter || alter) {
     if (pitch.alter || alter!.hasAttributes() || Array.from(alter!.childNodes).some(n => n.nodeType !== 3 && n.nodeType !== 4))
-      replaceText(orderedChild(element, 'alter', order), String(pitch.alter ?? 0));
+      replaceText(orderedChild(element, 'alter', order), decimal(pitch.alter ?? 0));
     else element.removeChild(alter!);
   }
   replaceText(orderedChild(element, 'octave', order), String(pitch.octave));

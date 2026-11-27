@@ -8,7 +8,9 @@ import { matchesDeclarationPosition } from './declaration-index.js';
 import { isDeclarationEdit } from './declaration-edit.js';
 import type { ScoreDeclarationEdit, ScoreDeclarationPosition } from './declaration-types.js';
 import { editSoundingPitch } from './operations.js';
-import { noteInputSoundingPitch } from './note-input-pitch.js';
+import { fretForPitch, noteInputSoundingPitch } from './note-input-pitch.js';
+import { fragmentAttackFret } from './project-tab.js';
+import { uiMessage } from '../i18n/ui-message.js';
 import { isDeepStrictEqual } from 'node:util';
 import type { LeafEditFeedback } from './rhythm-edit.js';
 import type { ProjectNode, ProjectNotation } from './project-notation.js';
@@ -186,14 +188,14 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     }
   }
   const properties = new Map<string, { occurrences: Set<string>; value: unknown }>();
-  function assign(node: ProjectNode, target: string, fields: [string, unknown][]) {
+  function assign(node: ProjectNode, target: string, fields: [string, unknown][], visit = visitKey(node)) {
     for (const [field, value] of fields) {
       const key = JSON.stringify([node.sourceId, target, field]);
       const previous = properties.get(key);
       if (previous && !isDeepStrictEqual(previous.value, value) &&
-          (previous.occurrences.size > 1 || !previous.occurrences.has(visitKey(node)))) conflict();
+          (previous.occurrences.size > 1 || !previous.occurrences.has(visit))) conflict();
       const occurrences = previous?.occurrences ?? new Set<string>();
-      occurrences.add(visitKey(node)); properties.set(key, { occurrences, value });
+      occurrences.add(visit); properties.set(key, { occurrences, value });
     }
   }
   function meterPosition<T extends {partId:string;measureIndex:number;offset:string}>(sourceId:string,position:T):T {
@@ -242,9 +244,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     }
     return declarationKey;
   }
-  const pitchRequests: { operation: RoutedEdit; node: ProjectNode }[] = [];
+  const pitchRequests: { operation: RoutedEdit; node: ProjectNode; visit: string }[] = [];
   const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; sustains: ReadonlySet<string>; command: Extract<ScoreEdit,{type:'insert-event'}> }[]>();
-  const aliases = new Map<string, { occurrence: string; value: unknown; operation: RoutedEdit }>();
+  const aliases = new Map<string, { visits: Set<string>; value: unknown; operation: RoutedEdit; chordSpelling?: readonly (string | number)[] }>();
   function route(edit: ScoreEdit, order: number) {
     if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
       throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
@@ -260,7 +262,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
       refs.push(node); return node.localId;
     }, projection.measures, anchor);
     const fragments=refs.flatMap(ref=>ref.fragmentId?[ref.fragmentId]:[]);
-    const primary = refs[0]!, visit=visitKey(primary), view = { occurrence: primary.occurrenceId, order, ...(fragments.length ? {fragments}:{}), ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
+    const primary = refs[0]!, view = { occurrence: primary.occurrenceId, order, ...('noteId' in routed ? {selectedId:routed.noteId} : {}),
+      ...(fragments.length ? {fragments}:{}), ...(primary.traversal === undefined ? {} : { traversal:primary.traversal }) };
+    const visit = edit.type === 'set-pitch' || edit.type === 'set-tab' || edit.type === 'add-chord-note' ? edit.noteId : visitKey(primary);
     let command=routed;
     if(routed.type==='set-time-signature')command=meterPosition(primary.sourceId,routed);
     else if(routed.type==='move-declaration' && projection.sourceDeclarations(primary.sourceId).some(d=>d.view.id===routed.declarationId && d.view.kind==='time-signature'))
@@ -308,12 +312,31 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
         command=transform;
       }
     }
+    const nativeNote = nativeIndex.notes.get(primary.localId);
+    const segment = 'noteId' in edit ? projection.pitchContext.segments.get(edit.noteId) : undefined;
+    function invalidFingering(): never {
+      const ordinal = projection.sources.findIndex(source => source.id === primary.sourceId);
+      throw new ScoreError('invalid-edit', uiMessage('Choose another string and fret, or edit source {number}, measure {measure}, staff {staff} ({source}).', {
+        number: ordinal + 1, source: projection.sources[ordinal]!.title || uiMessage('Untitled score'),
+        measure: nativeNote!.view.measureIndex + 1, staff: nativeNote!.view.staff,
+      }));
+    }
+    const tab = command.type === 'set-tab' ? command : command.type === 'add-chord-note' && command.input.kind === 'tab' ? command.input : undefined;
+    if (segment && tab) {
+      const fret = fragmentAttackFret(segment, tab.string, tab.fret) ?? invalidFingering();
+      if (command.type === 'set-tab') command = {...command, fret};
+      else if (command.type === 'add-chord-note') command = {...command, input: {kind:'tab', string:tab.string, fret}};
+    }
     if (primary.cropOffset && !primary.cropOffset.equals(0) && (command.type==='set-pitch' || command.type==='add-chord-note' && command.input.kind==='pitched')) {
       const sourceEdit:RoutedPitchEdit={...command,sourcePitchOffset:primary.cropOffset.toFraction()};
       command=sourceEdit;
     }
     const nativeCommand=nativePitchEdit(sourceDocument,command,pitchView,nativeIndex);
-    const nativeNote=nativeIndex.notes.get(primary.localId);
+    if (segment && nativeCommand.type === 'add-chord-note' && nativeCommand.input.kind === 'pitched' && nativeCommand.input.string !== undefined) {
+      const {string} = nativeCommand.input, sounding = noteInputSoundingPitch(nativeNote!, nativeCommand.input);
+      if (fretForPitch(segment.fragment.tuning?.[string - 1], sounding) === undefined || fretForPitch(segment.attack.tuning?.[string - 1], sounding) === undefined)
+        invalidFingering();
+    }
     const operations = operationsFor(primary.sourceId);
     // Written markings belong to a segment. Note properties and chord edits can own the complete sustain.
     const sustained = ['set-cue', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
@@ -321,24 +344,39 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     const targets = command.type==='set-time-signature' ? [declarationKey!] : refs.map(ref => sustained ? ref.sustainId ?? ref.localId : ref.localId);
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
-    if (fields) assign(primary, targets[0]!, fields);
+    if (fields) assign(primary, targets[0]!, fields, visit);
     let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
     if (sustained && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
+    if (nativeCommand.type === 'set-tab') value = fields;
+    let chordSpelling: readonly (string | number)[] | undefined;
     if (nativeCommand.type === 'add-chord-note' && nativeNote) {
-      value = { noteId: targets[0], input: nativeCommand.input, sounding: noteInputSoundingPitch(nativeNote, nativeCommand.input) };
+      const input = nativeCommand.input;
+      value = { string: input.string, sounding: noteInputSoundingPitch(nativeNote, input) };
+      if (input.kind === 'pitched') chordSpelling = [input.pitch.step, input.pitch.alter ?? 0, input.pitch.octave];
     }
     const key = JSON.stringify([primary.sourceId, command.type, targets,
       command.type === 'set-lyric' ? command.verse : command.type === 'set-articulation' ? command.articulation : declarationKey ?? (
       command.type === 'insert-event' || command.type === 'create-tuplet' ? command.position : command.type === 'insert-annotation' ? command.annotation : null)]);
     const prior = aliases.get(key);
-    if (prior && prior.occurrence !== visit && (!fields && declarationKey === undefined || isDeepStrictEqual(value, prior.value))) {
+    if (prior && (prior.visits.size > 1 || !prior.visits.has(visit)) && (!fields && declarationKey === undefined || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();
-      prior.operation.views.push({ ...view, ...('noteId' in command ? { selectedId: command.noteId } : {}) }); return;
+      if (chordSpelling) {
+        if (prior.chordSpelling && !isDeepStrictEqual(chordSpelling, prior.chordSpelling)) conflict();
+        if (!prior.chordSpelling) {
+          prior.chordSpelling = chordSpelling;
+          prior.operation.edit = command;
+        }
+      }
+      const previous = prior.operation.edit;
+      if (previous.type === 'set-tab' && command.type === 'set-tab' && nativeNote?.tuning?.[command.string - 1] !== undefined &&
+          nativeIndex.notes.get(previous.noteId)?.tuning?.[previous.string - 1] === undefined) prior.operation.edit = command;
+      prior.visits.add(visit);
+      prior.operation.views.push(view); return;
     }
     const operation = { edit: command, views: [view] };
-    aliases.set(key, { occurrence: visit, value, operation });
+    aliases.set(key, { visits: new Set([visit]), value, operation, ...(chordSpelling ? { chordSpelling } : {}) });
     operations.push(operation);
-    if (command.type === 'set-pitch') pitchRequests.push({ operation, node: primary });
+    if (command.type === 'set-pitch') pitchRequests.push({ operation, node: primary, visit });
   }
   for (const [order, edit] of edits.entries()) {
     if ('insertion' in edit && edit.insertion) throw new ScoreError('invalid-edit','Open the score source to edit its timeline.');
@@ -346,10 +384,10 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly S
     else route(edit, order);
   }
   // A simultaneous fingering supplies the string even when the old string cannot play the new pitch.
-  for (const { operation, node } of pitchRequests) {
+  for (const { operation, node, visit } of pitchRequests) {
     const fingering = properties.get(JSON.stringify([node.sourceId, node.sustainId, 'string']));
     if (fingering && typeof fingering.value === 'number' &&
-        (fingering.occurrences.size > 1 || !fingering.occurrences.has(visitKey(node)))) {
+        (fingering.occurrences.size > 1 || !fingering.occurrences.has(visit))) {
       operation.edit = { ...operation.edit, requestedTabString: fingering.value };
     }
   }

@@ -28,10 +28,10 @@ test('browser projection and writer share intermediate-anchor, transpose, microt
   }
 });
 
-test('a requested continuation pitch is inverted through the root and roundtrips to the actual written result', async () => {
+for (const alter of [0.5, 0.10000000001]) test(`a requested continuation alteration ${alter} roundtrips through the root to the written result`, async () => {
   const initial = sample(true), index = indexMusicXml(parseMusicXml(initial.xml));
   const edit: ScoreEventTransform = { type: 'transform-events', mode: 'copy', noteIds: ['root', 'tail'], anchorNoteId: 'tail', target: { partId: 'P2', measureIndex: 1, offset: '1' }, lanes: [{ from: { partId: 'P1', voice: '1', staff: 1 }, to: { partId: 'P2', voice: '1', staff: 1 } }] };
-  const desired = { step: 'F' as const, octave: 4, alter: .5 }, pitch = deriveTransformAnchorPitch(index, edit, desired);
+  const desired = { step: 'F' as const, octave: 4, alter }, pitch = deriveTransformAnchorPitch(index, edit, desired);
   assert.ok(pitch); assert.deepEqual(projectEventTransform(index, { ...edit, pitch }).anchor.pitch, desired);
   const result = await (await createScoreEditor(initial)).apply([{ ...edit, pitch }], 0);
   assert.deepEqual(inspectScoreDocument(result.document).notes.find(note => note.id === result.selection[0])!.pitch, desired);

@@ -1,3 +1,4 @@
+import { fretForPitch } from './note-input-pitch.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Document, Element } from '@xmldom/xmldom';
@@ -246,7 +247,6 @@ export function mapScoreTime(document: Document, change: TimeChange) {
             resolveTransformPitch({
               root: {
                 pitch: n.view.pitch,
-                soundingPitch: n.view.midiPitch,
                 transpose: n.transpose,
                 transposeDiatonic: n.transposeDiatonic,
               },
@@ -256,9 +256,8 @@ export function mapScoreTime(document: Document, change: TimeChange) {
             }).pitch
           );
         if (n.view.tab && n.view.midiPitch !== undefined) {
-          const open = context.tuning?.[n.view.tab.string - 1],
-            fret = open === undefined ? -1 : n.view.midiPitch - open;
-          if (!Number.isSafeInteger(fret) || fret < 0)
+          const fret = fretForPitch(context.tuning?.[n.view.tab.string - 1], n.view.midiPitch);
+          if (fret === undefined)
             throw located(m.partId, m.measureIndex, 'The destination tuning cannot play this note on its string.');
           if (fret !== n.view.tab.fret) setTab(element, n.view.tab.string, fret);
         }

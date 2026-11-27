@@ -4,6 +4,7 @@ import { inspectOverwriteIntervals, type OverwriteInterval } from './overwrite-i
 import { beamGroups, projectBeams, repairBeams } from './rhythm-beams.js';
 import { checkDiscardedTupletLayer, discardRetiredTuplet, writeCopiedTuplet } from './tuplet-boundary-copy.js';
 import { planTupletEdit } from './rhythm-tuplet-edit.js';
+import { shiftedPitch } from './pitch-arithmetic.js';
 import Fraction from 'fraction.js';
 import { appendSoundTie, appendVisualTie, isEmptyScoreMark, isPlainSoundTie, visualTies, type SoundTiePair, type TieEdge } from './note-ties.js';
 import { materializePartTime, setSplitDuration, type MeasureSegment } from './measure-structure.js';
@@ -16,7 +17,7 @@ import { contextAt, indexMusicXml, midiToPitch, pitchToMidi, readPitch, type Ind
 import { appendElement, child, childElements, localReferenceId, replaceText, xmlAddressOwners } from './xml.js';
 import { appendOrderedNoteChild, setPitch, setTab } from './operations.js';
 import { resolveTransformPitch } from './event-transform-pitch.js';
-import { noteInputSoundingPitch } from './note-input-pitch.js';
+import { fretForPitch, noteInputSoundingPitch } from './note-input-pitch.js';
 import { cloneStructure, transferRhythmMarks } from './note-structure.js';
 import { numberGeneratedTies, tiedNotes } from './ties.js';
 import { decimalText, durationBeats, onWrittenGrid, rational, spellDuration } from './rhythm-time.js';
@@ -117,6 +118,28 @@ function requireStaffAcrossSpan(measures: IndexedScoreMeasure[], change: Pick<Ch
   }
   const last = parts.at(-1)!;
   if (change.after.end.compare(last.start.add(last.span)) > 0) requireStaff(last, last.span, change.staff);
+}
+
+/** A tuning patch changes the fingering of later attacks, without rearticulating a held note. */
+function durationContextOffsets(measure: IndexedScoreMeasure, staff: number, originals: IndexedScoreNote[]): Fraction[] {
+  return measure.entries.flatMap(({ node, before }) => {
+    if (node.nodeType !== 1 || node.localName !== 'attributes' || node.namespaceURI) return [];
+    const at = measure.start.add(before);
+    const affectsNotation = childElements(node).some(field => {
+      if (field.namespaceURI || field.localName === 'divisions') return false;
+      const scope = Number(field.getAttribute('number') ?? (field.localName === 'clef' || field.localName === 'staff-details' ? 1 : 0));
+      if (scope && scope !== staff && !originals.some(note => note.view.staff === scope && note.view.measureIndex === measure.measureIndex &&
+        at.compare(note.view.at) >= 0 && at.compare(endOf(note)) < 0)) return false;
+      if (field.localName !== 'staff-details') return true;
+      return childElements(field).some(setting => {
+        if (setting.namespaceURI || setting.localName === 'staff-tuning' || setting.localName === 'capo') return false;
+        if (setting.localName !== 'staff-lines') return true;
+        const prior = measure.contexts.findLast(context => context.at.compare(before) < 0);
+        return Number(setting.textContent) !== (prior?.tunings.get(scope)?.raw.length ?? 5);
+      });
+    });
+    return affectsNotation ? [before] : [];
+  });
 }
 
 export interface ClipboardClearEnvelope {
@@ -377,15 +400,16 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
     const initialContext = contextAt(initialMeasure, change.after.start.sub(initialMeasure.start), change.staff);
     const pitchElement = child(template, 'pitch'), writtenPitch = pitchElement && readPitch(pitchElement);
     const sourceNote = change.originals[0], sourceContext = sourceNote ?? initialContext;
-    const soundingPitch = writtenPitch && (sourceNote?.view.midiPitch ?? pitchToMidi(writtenPitch) + initialContext.transpose);
+    const soundingPitch = writtenPitch && (sourceNote?.view.midiPitch ?? pitchToMidi(writtenPitch, initialContext.transpose));
     const technical = childElements(template, 'notations').flatMap(node => childElements(node, 'technical'));
     const stringText = technical.flatMap(node => childElements(node, 'string'))[0]?.textContent;
     const tabString = stringText ? Number(stringText) : undefined;
     for (const measure of index.measures.filter(value => value.partId === change.partId && overlaps(start, end, value.start, value.start.add(value.span)))) {
       touched.add(measure);
       const from = max(start, measure.start), to = min(end, measure.start.add(measure.span));
+      const offsets = edit.type === 'set-duration' ? durationContextOffsets(measure, change.staff, originals) : measure.contexts.map(context => context.at);
       const boundaries = [from, to, ...originals.map(relocated).filter(at => at.compare(from) > 0 && at.compare(to) < 0),
-        ...measure.contexts.map(context => measure.start.add(context.at)).filter(at => at.compare(from) > 0 && at.compare(to) < 0),
+        ...offsets.map(at => measure.start.add(at)).filter(at => at.compare(from) > 0 && at.compare(to) < 0),
         ...(change.split && change.split.compare(from) > 0 && change.split.compare(to) < 0 ? [change.split] : [])].sort((a, b) => a.compare(b)).filter((value, i, values) => i === 0 || !value.equals(values[i - 1]!));
       for (let i = 0; i + 1 < boundaries.length; i++) {
         const left = boundaries[i]!, right = boundaries[i + 1]!;
@@ -428,15 +452,17 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
           if (change.transform) writeTransformTarget(element, change, original!, context, index);
           if (!change.transform && soundingPitch !== undefined && writtenPitch) {
             const currentPitch = readPitch(child(element,'pitch')!);
-            if (pitchToMidi(currentPitch) + context.transpose !== soundingPitch) {
-              const target = resolveTransformPitch({ root: { pitch: writtenPitch, soundingPitch, transpose: sourceContext.transpose,
+            if (pitchToMidi(currentPitch, context.transpose) !== soundingPitch) {
+              const target = resolveTransformPitch({ root: { pitch: writtenPitch, transpose: sourceContext.transpose,
                 transposeDiatonic: sourceContext.transposeDiatonic }, originalPitch: currentPitch, rootTarget: initialContext, target: context });
               setPitch(element,target.pitch);
             }
-            if (tabString !== undefined) {
-              const open = context.tuning?.[tabString - 1];
-              if (open === undefined || !Number.isInteger(soundingPitch - open) || soundingPitch < open) throw new ScoreError('invalid-edit', 'The sustained pitch needs a playable string in every measure.');
-              setTab(element, tabString, soundingPitch - open);
+            const string = edit.type === 'set-duration' && authored ? authored.view.tab?.string : tabString;
+            const keepsFingering = edit.type === 'set-duration' && existing?.view.midiPitch === soundingPitch;
+            if (string !== undefined && !keepsFingering) {
+              const fret = fretForPitch(context.tuning?.[string - 1], soundingPitch);
+              if (fret === undefined) throw new ScoreError('invalid-edit', 'The sustained pitch needs a playable string in every measure.');
+              setTab(element, string, fret);
             }
           }
           output.push({ element, measure, ...(authored?{writtenFrom:authored.element}:{}), at, duration: value.beats, ...('value' in value ? {written: { value: value.value, dots: value.dots }} : {}), group: existing?.chordLeaderId ?? group, voice: change.voice, staff, ...(change.transform ? { transform: change } : {}), leader: existing ? !existing.view.chord : true, ...(existing ? { anchor: existing.element } : {}) });
@@ -513,9 +539,12 @@ export function applyRhythmEdit(document: Document, edit: RhythmEdit, targetPeer
         const context = contextAt(measure, change.after.start.sub(measure.start), change.staff);
         const pitch = noteInputSoundingPitch(context, input);
         if (pitches.has(pitch)) throw new ScoreError('invalid-edit', 'Choose distinct sounding pitches for this chord.'); pitches.add(pitch);
-        setPitch(template, input.kind === 'pitched' ? input.pitch : midiToPitch(pitch - context.transpose));
+        setPitch(template, input.kind === 'pitched' ? input.pitch : midiToPitch(shiftedPitch(pitch, -context.transpose)));
         if (input.string !== undefined || context.clef === 'TAB') {
-          const positions = (context.tuning ?? []).flatMap((open, i) => open !== undefined && Number.isInteger(pitch - open) && pitch >= open && !occupied.has(i + 1) && !notes.some(note => !overwritten.has(note.view.id) && note.view.partId === change.partId && note.view.staff === change.staff && note.view.kind === 'pitched' && note.view.tab?.string === i + 1 && overlaps(change.after.start, change.after.end, new Fraction(note.view.at), endOf(note))) ? [{ string: i + 1, fret: pitch - open }] : []);
+          const positions = (context.tuning ?? []).flatMap((open, i) => {
+            const fret = fretForPitch(open, pitch);
+            return fret !== undefined && !occupied.has(i + 1) && !notes.some(note => !overwritten.has(note.view.id) && note.view.partId === change.partId && note.view.staff === change.staff && note.view.kind === 'pitched' && note.view.tab?.string === i + 1 && overlaps(change.after.start, change.after.end, new Fraction(note.view.at), endOf(note))) ? [{ string: i + 1, fret }] : [];
+          });
           const position = input.string === undefined
             ? positions.sort((a, b) => a.fret - b.fret || a.string - b.string)[0]
             : positions.find(position => position.string === input.string);

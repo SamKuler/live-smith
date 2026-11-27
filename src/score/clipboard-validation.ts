@@ -6,7 +6,7 @@ import type { ScoreClipboardFragment } from './clipboard-fragment.js';
 import { decimalText, durationBeats, rational } from './rhythm-time.js';
 import { clipboardSourceDocument } from './clipboard-source.js';
 import { memberTuplets, timeModificationRatio } from './rhythm-tuplets.js';
-import { indexMusicXml } from './index.js';
+import { indexMusicXml, pitchToMidi } from './index.js';
 import { parseMusicXml, child, childElements, childText } from './xml.js';
 import { assertCompleteSourceTies, tiePitchIdentity } from './ties.js';
 import { NOTE_VALUES, type NoteValue, ScoreError } from './types.js';
@@ -115,7 +115,7 @@ export function parseScoreClipboard(text: string): ScoreClipboardFragment {
         if (!nested.namespaceURI && ['assess', 'wait', 'other-listen'].includes(nested.localName!) && nested.hasAttribute('player') && !declarations.get(lane!.part)!.players.has(nested.getAttribute('player')!)) invalid();
       }
       if (indexed!.view.pitch) {
-        indexed!.view.midiPitch = indexed!.view.midiPitch! + segment.context.transpose;
+        indexed!.view.midiPitch = pitchToMidi(indexed!.view.pitch, segment.context.transpose);
         if (event.source && (!Number.isInteger(indexed!.view.midiPitch) || indexed!.view.midiPitch < 0 || indexed!.view.midiPitch > 127)) invalid();
       }
       if (event.kind !== 'rest') {

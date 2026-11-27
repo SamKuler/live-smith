@@ -1,14 +1,23 @@
+import { pitchFraction, shiftedPitch } from './pitch-arithmetic.js';
 import { pitchToMidi, type IndexedScoreNote } from './index.js';
 import { ScoreError, type ScoreNoteInput } from './types.js';
+
+/** An integer fret is the exact interval between two decimal pitches, including microtonal tunings. */
+export function fretForPitch(open: number | undefined, sounding: number): number | undefined {
+  if (open === undefined || !Number.isFinite(sounding - open)) return;
+  const interval = pitchFraction(sounding).sub(pitchFraction(open));
+  const fret = interval.valueOf();
+  return interval.d === 1n && Number.isSafeInteger(fret) && fret >= 0 ? fret : undefined;
+}
 
 export function tabInputSoundingPitch(note: Pick<IndexedScoreNote, 'tuning'>, string: number, fret: number): number {
   if (!Number.isSafeInteger(string) || string < 1 || !Number.isSafeInteger(fret) || fret < 0) {
     throw new ScoreError('invalid-edit', 'Choose a valid string and fret.');
   }
   if (note.tuning?.[string - 1] === undefined) throw new ScoreError('invalid-edit', 'Set the string tuning before changing this TAB position.');
-  return note.tuning[string - 1]! + fret;
+  return shiftedPitch(note.tuning[string - 1]!, fret);
 }
 
 export function noteInputSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: ScoreNoteInput): number {
-  return input.kind === 'pitched' ? pitchToMidi(input.pitch) + note.transpose : tabInputSoundingPitch(note, input.string, input.fret);
+  return input.kind === 'pitched' ? pitchToMidi(input.pitch, note.transpose) : tabInputSoundingPitch(note, input.string, input.fret);
 }

@@ -1,7 +1,8 @@
+import { pitchDecimalText } from './pitch-arithmetic.js';
 import Fraction from 'fraction.js';
 import { DOMParser, type Element } from '@xmldom/xmldom';
 import type { ScoreClipboardFragment } from './clipboard-fragment.js';
-import { indexMusicXml, midiToPitch } from './index.js';
+import { indexMusicXml } from './index.js';
 import { appendElement, child, childElements, parseMusicXml } from './xml.js';
 import { decimalText, rational } from './rhythm-time.js';
 import { movement } from './rhythm-xml.js';
@@ -15,6 +16,7 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
   const partList = child(document.documentElement!, 'part-list')!;
   const lanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   const segments = fragment.events.flatMap(event => event.segments.map(segment => ({ event, segment, lane: lanes.get(segment.lane)! })));
+  const tuningSnapshots = new Map<Element, readonly (number | undefined)[]>();
   const times = segments.map(({ segment }) => rational(segment.at));
   for (const relation of fragment.fixedRelations) for (const fixed of relation.fixed) times.push(rational(fixed.at));
   for (const event of fragment.events) if (event.tuplet) times.push(rational(event.tuplet.start));
@@ -45,15 +47,14 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
         const context = appendElement(measure, 'attributes');
         const transpose = appendElement(context, 'transpose'); transpose.setAttribute('number', String(lane.staff));
         if (segment.context.transposeDiatonic !== undefined) appendElement(transpose, 'diatonic', String(segment.context.transposeDiatonic));
-        appendElement(transpose, 'chromatic', String(segment.context.transpose));
+        appendElement(transpose, 'chromatic', pitchDecimalText(segment.context.transpose));
         if (segment.context.clef !== undefined) { const clef = appendElement(context, 'clef'); clef.setAttribute('number', String(lane.staff)); appendElement(clef, 'sign', segment.context.clef); }
-        if (segment.context.tuning) {
-          const details = appendElement(context, 'staff-details'); details.setAttribute('number', String(lane.staff)); appendElement(details, 'staff-lines', String(segment.context.tuning.length));
-          segment.context.tuning.forEach((pitch, i) => {
-            if (pitch === null) return;
-            const tuning = appendElement(details, 'staff-tuning'); tuning.setAttribute('line', String(segment.context.tuning!.length - i));
-            const written = midiToPitch(pitch); appendElement(tuning, 'tuning-step', written.step); if (written.alter) appendElement(tuning, 'tuning-alter', String(written.alter)); appendElement(tuning, 'tuning-octave', String(written.octave));
-          });
+        const tuning = segment.context.tuning;
+        if (tuning) {
+          const details = appendElement(context, 'staff-details');
+          details.setAttribute('number', String(lane.staff));
+          appendElement(details, 'staff-lines', String(tuning.length));
+          tuningSnapshots.set(details, Object.freeze(tuning.map(open => open ?? undefined)));
         }
       }
       for (const [i, { segment }] of ordered.entries()) {
@@ -78,7 +79,7 @@ export function clipboardSourceDocument(fragment: ScoreClipboardFragment) {
     }
     if (!childElements(measure, 'note').length) throw new ScoreError('invalid-edit', 'Every fragment part needs a selected note.');
   }
-  const index = indexMusicXml(document), tuplets = new Map<string, RhythmTuplet>();
+  const index = indexMusicXml(document, tuningSnapshots), tuplets = new Map<string, RhythmTuplet>();
   for (const event of fragment.events) if (event.tuplet) {
     const span = { start: rational(event.tuplet.start).add(shift), end: rational(event.tuplet.end).add(shift), complete: event.tuplet.complete };
     for (const segment of event.segments) {
