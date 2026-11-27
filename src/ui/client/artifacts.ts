@@ -10,6 +10,8 @@ import { createLocaleBindings, type LocalizedText } from "./locale-bindings.js";
 import { artifactKey, type ArtifactSelection, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { SessionArtifact, SessionArtifacts, MidiPartPreview } from "../../app/session/session-artifacts.js";
 import type { PluginResultActions } from "./plugin-results.js";
+import { createScoreArtifactDiffView } from "./score-artifact-diff-view.js";
+import type { ScoreArtifactDiffRequest, ScoreArtifactDiffLocationRequest } from "../../app/score/artifact-diff.js";
 import { createMidiArtifactDiffView } from "./midi-artifact-diff-view.js";
 import { isMidiPartPreview, isSessionArtifacts, isSessionArtifactDetail } from "./wire-contracts/artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery } from "../../app/session/search-contracts.js";
@@ -30,6 +32,8 @@ interface Dependencies {
   materialLibrary(input: MaterialLibraryRequest, signal?: AbortSignal): Promise<unknown>;
   libraryAudioUrl(sessionId: string, id: string): string;
   readArtifact(input: { sessionId: string; artifact: ArtifactRef }, signal?: AbortSignal): Promise<unknown>;
+  readScoreArtifactDiff(input: ScoreArtifactDiffRequest, signal?: AbortSignal): Promise<unknown>;
+  readScoreArtifactDiffLocation(input: ScoreArtifactDiffLocationRequest, signal?: AbortSignal): Promise<unknown>;
   readMidiArtifactDiff(input: { sessionId: string; artifactRef: string; baseArtifactRef?: string }, signal?: AbortSignal): Promise<unknown>;
   readMidiPartPreview(input: { sessionId: string; artifactRef: string; partId: string }, signal?: AbortSignal): Promise<unknown>;
   readDeviceParameters(input: ParameterArtifactRead, signal?: AbortSignal): Promise<unknown>;
@@ -527,8 +531,8 @@ function createArtifactLibraryView(deps: Dependencies) {
       let toolOpen: HTMLButtonElement | undefined;
       let scoreOpen: HTMLButtonElement | undefined;
       let scorePreview: ReturnType<typeof createSavedScorePreview> | undefined;
-      const scoreOwner = sessionId!;
-      const scoreOriginal = (signal: AbortSignal, fileId?: string) => readOriginalScoreFile(deps.originalScoreUrl!(scoreOwner, 'artifact', artifact.ref.id, fileId), signal);
+      const scoreOwner = sessionId!, ref = artifact.ref;
+      const scoreOriginal = (signal: AbortSignal, fileId?: string) => readOriginalScoreFile(deps.originalScoreUrl!(scoreOwner, 'artifact', ref.id, fileId), signal);
       let player: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
       let pianoRoll: ReturnType<typeof createMidiPreview> | undefined;
       let plottedPartId: string | undefined;
@@ -607,7 +611,6 @@ function createArtifactLibraryView(deps: Dependencies) {
       let favoritePending = false;
       let favoriteRead: AbortController | undefined;
       let favoriteDirty = false;
-      const ref = artifact.ref;
       if (ref.kind !== "device-parameters") {
         const ownedRef = { kind: ref.kind, id: ref.id };
         const owner = sessionId!;
@@ -685,9 +688,8 @@ function createArtifactLibraryView(deps: Dependencies) {
           }, () => { if (current(owner) && card.isConnected) { actionStatus.hidden = false; bindings.text(actionStatus, () => t("The score editor could not open. Try again.")); } })
             .finally(() => { if (attempt === serial) { pending = false; syncBusy(); } });
         }); actions.append(scoreOpen);
-        if (artifact.score?.document) { scorePreview = createSavedScorePreview(artifact.score.document, artifact.label, (artifact.score.original || artifact.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined, artifact.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal, 'The score file is unavailable.') : undefined); card.append(scorePreview.element); }
       }
-      let diff: ReturnType<typeof createMidiArtifactDiffView> | undefined;
+      let diff: ReturnType<typeof createMidiArtifactDiffView | typeof createScoreArtifactDiffView> | undefined;
       let midiPreview: HTMLElement | undefined;
       if (artifact.audio) {
         card.append(element("h3", "artifact-preview-heading", () => t("Audio preview")), element("p", "field-hint", `${artifact.audio.durationSeconds.toFixed(1)} s · ${artifact.audio.mediaType === "audio/wav" ? "WAV" : "MP3"}`));
@@ -778,7 +780,13 @@ function createArtifactLibraryView(deps: Dependencies) {
           artifact = value; bindings.text(source, () => t(value.sourceLabel)); renderHistory(value);
           if (value.score?.document) {
             if (scorePreview) scorePreview.update(value.score.document, value.label);
-            else { scorePreview = createSavedScorePreview(value.score.document, value.label, (value.score.original || value.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined, value.score.originals, deps.portableScoreUrl ? signal => readOriginalScoreFile(deps.portableScoreUrl!(scoreOwner, 'artifact', artifact.ref.id), signal, 'The score file is unavailable.') : undefined); card.insertBefore(scorePreview.element, provenance); }
+            else {
+              const readOriginal = (value.score.original || value.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined;
+              const portableUrl = deps.portableScoreUrl;
+              scorePreview = createSavedScorePreview(value.score.document, value.label, readOriginal, value.score.originals,
+                portableUrl ? signal => readOriginalScoreFile(portableUrl(scoreOwner, "artifact", ref.id), signal, "The score file is unavailable.") : undefined);
+              card.insertBefore(scorePreview.element, provenance);
+            }
           }
           if (normalizePreviewPart()) { void readPart(); return; }
           if (toolOpen && toolSource) toolOpen.hidden = isDeleted({ kind: "tool", id: toolSource });
@@ -786,20 +794,14 @@ function createArtifactLibraryView(deps: Dependencies) {
           const importedVersion = value.versions?.find((version) => version.id === latestImport?.artifact.id);
           bindings.text(importSummary, () => latestImport ? `${importedVersion ? `v${importedVersion.number} · ${importedVersion.label} · ` : ""}${t(latestImport.status)}` : t("No recorded imports."));
           parameterView?.update(value); player?.refreshLocale();
-          const parentId = value.version?.derivedFromId;
-          const comparisonParentId = parentId && !isDeleted({ kind: value.ref.kind, id: parentId }) ? parentId : undefined;
-          if (value.midi && (comparisonParentId || value.versions?.some(version => version.id !== value.ref.id))) {
-            if (!diff) {
-              diff = createMidiArtifactDiffView({ sessionId: sessionId!, artifact: value, parentId: comparisonParentId, read: deps.readMidiArtifactDiff,
-                isCurrent: () => current() && card.isConnected,
-                onToggle: (open) => { midiPreview!.hidden = open; } });
-              card.insertBefore(diff.element, midiPreview!);
-            } else diff.update(value, comparisonParentId);
-          } else if (diff) {
-            const focused = diff.element.contains(document.activeElement);
-            diff.dispose(); diff.element.remove(); diff = undefined;
-            if (midiPreview) midiPreview.hidden = false;
-            if (focused) detail.focus({ preventScroll: true });
+          if (diff) diff.update(value);
+          else if ((value.midi || scorePreview) && (value.version?.derivedFromId || value.versions?.some(version => version.id !== value.ref.id))) {
+            const common = { sessionId: scoreOwner, artifact: value,
+              isCurrent: () => current(scoreOwner) && card.isConnected && !cardSuspended };
+            diff = scorePreview
+              ? createScoreArtifactDiffView({ ...common, preview: scorePreview, read: deps.readScoreArtifactDiff, locate: deps.readScoreArtifactDiffLocation })
+              : createMidiArtifactDiffView({ ...common, read: deps.readMidiArtifactDiff, onToggle: open => { midiPreview!.hidden = open; } });
+            card.insertBefore(diff.element, scorePreview?.element ?? midiPreview!);
           }
           if (cardSuspended && current() && visible) {
             cardSuspended = false; diff?.resume(); player?.resume();
@@ -837,7 +839,7 @@ function createArtifactLibraryView(deps: Dependencies) {
         invalidateLibrary() { invalidateFavorite?.(); },
         invalidateParameters() { parameterView?.invalidate(); },
         notify(message?: LocalizedText) { actionStatus.hidden = message === undefined; if (message !== undefined) bindings.text(actionStatus, message); },
-        pause() { cardSuspended = true; player?.suspend(); parameterView?.suspend(); scorePreview?.suspend(); },
+        pause() { cardSuspended = true; diff?.dispose(); player?.suspend(); parameterView?.suspend(); scorePreview?.suspend(); },
         suspend() {
           cardSuspended = true; player?.suspend(); parameterView?.suspend(); diff?.dispose();
           scorePreview?.suspend();

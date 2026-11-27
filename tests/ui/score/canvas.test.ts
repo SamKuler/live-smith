@@ -11,13 +11,16 @@ import type { ScoreDocument, ScoreNote, ScoreEdit } from '../../../src/score/typ
 import { prepareScoreEngraving } from '../../../src/ui/client/score/binding.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
+import type { createSavedScorePreview } from '../../../src/ui/client/score/preview.js';
+import { readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
+import { scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
+const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'score-engine', namespace: 'controlled-score' }));
     build.onLoad({ filter: /.*/, namespace: 'controlled-score' }, () => ({ contents: `
@@ -62,7 +65,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createSavedScorePreview: typeof createSavedScorePreview; createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -297,6 +300,41 @@ test('queued XML replacements render the latest document and dispose invalidates
   const update = h.canvas.update(score(note('retired', 'A')), []);
   await new Promise(resolve => setTimeout(resolve, 0)); h.canvas.dispose(); finish(); await update;
   assert.equal(h.canvas.element.querySelector('svg'), null); assert.equal(h.globals.scoreRenders, 1);
+});
+
+test('returning from a saved version while its native engraving loads restores the canonical score and scroll position', async t => {
+  const h = harness(t), current = score(note('current', 'D')), base = score(note('base', 'C'));
+  const preview = h.globals.ScoreCanvas.createSavedScorePreview(scoreOwnerView(current), 'Study');
+  h.dom.window.document.body.append(preview.element); h.beforeClose(() => preview.dispose());
+  const view = preview.element.querySelector<HTMLElement>('.score-canvas-scroll')!;
+  const pair = { sessionId: 'session-1', artifactRef: 'v2', baseArtifactRef: 'v1', version: 2, baseVersion: 1 };
+  const location = (side: 'before' | 'after') => {
+    const doc = side === 'before' ? base : current, id = side === 'before' ? 'base' : 'current';
+    return { ...pair, side, document: scoreOwnerView(doc), note: readNativeScoreDiffNote(doc, undefined, id)! };
+  };
+  await h.started;
+  const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  h.globals.scoreLoadStarted = started.resolve; h.globals.scoreLoadGate = gate.promise;
+  view.scrollTop = 94; view.scrollLeft = 12;
+  const old = preview.showComparisonLocation(location('before'), () => 'v1', () => {});
+  await started.promise;
+  const next = preview.showComparisonLocation(location('after'), () => 'v2', () => {});
+  gate.resolve(); await Promise.all([old, next]);
+  assert.ok(view.querySelector('[data-note-id="current"]')); assert.equal(view.querySelector('[data-note-id="base"]'), null);
+  const returned = Promise.withResolvers<void>(), late = Promise.withResolvers<void>();
+  h.globals.scoreLoadGate = late.promise; h.globals.scoreLoadStarted = returned.resolve;
+  const last = preview.showComparisonLocation(location('before'), () => 'v1', () => {});
+  await returned.promise;
+  assert.ok(view.querySelector('[data-note-id="current"]'));
+  assert.equal(h.dom.window.getComputedStyle(view).visibility, 'hidden', 'Loading the base version still exposes the engraved current version');
+  view.scrollTop = 240;
+  preview.restoreCurrent(); preview.refresh(); late.resolve(); await last;
+  for (let attempt = 0; attempt < 40 && view.scrollTop !== 94; attempt++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual([view.scrollTop, view.scrollLeft], [94, 12]);
+  assert.ok(view.querySelector('[data-note-id="current"]')); assert.equal(view.querySelector('[data-note-id="base"]'), null);
+  assert.equal(preview.element.querySelector<HTMLElement>('.score-export')!.hidden, false);
+  assert.equal(h.dom.window.getComputedStyle(view).visibility, 'visible');
+  assert.equal(h.globals.scoreEngines.length, 1);
 });
 
 test('resize bursts schedule one frame, replace DOM once and preserve focused note and scroll state', async t => {

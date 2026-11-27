@@ -48,6 +48,7 @@ import { createSessionLifecycle } from "./session/session-lifecycle.js";
 import { importMidiArtifact } from "./midi-artifact-import.js";
 import { prepareMidiArtifactImport } from "./midi-artifact-preview.js";
 import { readMidiArtifactDiff } from "./midi/midi-artifact-diff.js";
+import { readScoreArtifactDiff, readScoreArtifactDiffLocation } from "./score/artifact-diff.js";
 import { captureParameterArtifact,readParameterArtifactPreview } from "./parameters/parameter-artifacts.js";
 import { runParameterApplication } from "./parameters/parameter-application.js";
 import { listSessionArtifacts,midiArtifactPreview,readSessionArtifact,readSessionMidiPartPreview,selectSessionArtifact } from "./session/session-artifacts.js";
@@ -3536,6 +3537,23 @@ export async function createAgentRuntime(
         bridge?.publishSessionStateInvalidation(sessionId);
       },
     });
+    const readAuthorizedScoreDifference = async <T>(sessionId: string, signal: AbortSignal, read: () => Promise<T>) => {
+      const assertCurrent = (message: string) => {
+        throwIfAborted(signal);
+        assertLiveSetCurrent();
+        if (sessionId !== activeSessionId) throw new ChatBridgeConflictError(message);
+      };
+      const beforeRead = "Choose the active Session before reading score differences.";
+      const afterRead = "The active Session changed while loading score differences.";
+      assertCurrent(beforeRead);
+      await attachmentSession(sessionId);
+      assertCurrent(afterRead);
+      const result = await read();
+      await attachmentSession(sessionId);
+      assertCurrent(afterRead);
+      return result;
+    };
+
     return {
       readAttachment,
       readAttachmentExport,
@@ -3643,6 +3661,10 @@ export async function createAgentRuntime(
         if (input.sessionId !== activeSessionId) throw new ChatBridgeConflictError("The active Session changed while loading the artifact.");
         return result;
       },
+      readScoreArtifactDiff: (input, signal) =>
+        readAuthorizedScoreDifference(input.sessionId, signal, () => readScoreArtifactDiff({ ...input, storageDirectory, signal })),
+      readScoreArtifactDiffLocation: (input, signal) =>
+        readAuthorizedScoreDifference(input.sessionId, signal, () => readScoreArtifactDiffLocation({ ...input, storageDirectory, signal })),
       readMidiArtifactDiff: async (input, signal) => {
         if (input.sessionId !== activeSessionId) throw new ChatBridgeConflictError("Choose the active Session before reading MIDI differences.");
         await attachmentSession(input.sessionId);

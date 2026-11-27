@@ -2146,9 +2146,15 @@ single-property matching. The dedicated difference view selects one part and
 uses `ui/client/midi-piano-roll.ts` for before/after overlays; it retains the
 canonical source relationship separately from the comparison baseline. Ordinary
 previews use `ui/client/midi-preview.ts` to select piano-roll, guitar or staff views.
+
 The piano-roll component owns beat zoom and horizontal navigation, clips drawing
 to its visible beat interval, and accepts notes and presentation labels without
 storage, Session or Live dependencies.
+
+`ui/client/artifact-version-comparison.ts` 统一 MIDI 与乐谱的基准选择、折叠、重试、取消和语言刷新。已选基准或实际父件被删除时保留不可用选项，由显式选择改变比较对象。各领域保留自己的结果视图。
+`score/note-version-diff.ts` 比较同一作品两份不可变端点的原生音符地址、音高、拍长与精确位置，使用来源内的唯一 note ID。同组叶谱由公开修订流程保持地址空间，独立导入建立新作品。项目来源数组由晋升建立首槽，后续只追加；移除出现项保留来源。叶谱与项目、撤销后再次晋升的两个基础槽沿用这项构造关系，其他项目来源按 source ID 配对。出现项的重复、裁切与命名布局独立于此原生比较范围。
+比较按双方有效的记谱上下文对齐音高；可证明的关系与书写值能否物化分开处理。页面保留准确总数及稳定排序的有限行，不可比的音高保持显式状态。`app/score/artifact-diff.ts` 通过既有乐谱存储读取同会话、同作品的版本对；`/score-artifact-diff` 和 `/score-artifact-diff-location` 复查当前 Session、Live Set、归档与取消，分别返回差异页或所选侧的原生记谱文档及核定地址，沿用通用 HTTP 入参预算。
+`ui/client/score-artifact-diff-view.ts` 校验版本对与定位回执。`score/preview.ts` 在同一个只读画布中展示临时来源，正式版本仍持有导出身份。切换和返回期间的标题与可见谱面保持一致；迟到的读取与刻谱结果失效。返回恢复原谱、滚动、焦点和导出操作。
 Metadata and locale refreshes preserve the viewport; selecting another part resets
 the view to its first notes.
 `midi-import-dialog.ts` owns transient import fields, automatic observation,

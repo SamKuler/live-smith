@@ -1,3 +1,4 @@
+import type { ScoreArtifactDiffLocation } from '../../../app/score/artifact-diff.js';
 import type { ScoreDocumentView } from '../../../score/types.js';
 import { createScoreCanvas } from './canvas.js';
 import { createMusicXmlScoreFile } from '../notation/export.js';
@@ -15,12 +16,17 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
   const status = window.document.createElement('p'); status.className = 'field-hint'; status.hidden = true; status.setAttribute('role', 'alert');
   const canvas = createScoreCanvas();
   let current = document, name = title, disposed = false, generation = 0, exporting: AbortController | undefined;
+  const back = window.document.createElement('button'); back.type = 'button'; back.className = 'secondary action-tooltip'; back.hidden = true;
+  const locationStatus = window.document.createElement('p'); locationStatus.className = 'field-hint'; locationStatus.setAttribute('role', 'status'); locationStatus.hidden = true;
+  let visit: { label: () => string; onReturn: () => void; measureOnly: boolean } | undefined;
+  let savedScroll: { top: number; left: number } | undefined;
+  back.addEventListener('click', () => visit?.onReturn());
   type Choice = typeof notationExportFormats[number] | OriginalChoice;
   const menu = createScoreExportMenu<Choice>([...notationExportFormats, ...originalChoices(files, !!readOriginal)], format => { void exportFile(format); }, format => originalChoiceLabel(files, format)); menu.element.hidden = false;
-  heading.append(label, menu.element); element.append(heading, status, canvas.element);
+  heading.append(label, menu.element, back); element.append(heading, locationStatus, status, canvas.element);
   function error(reason: unknown) { status.hidden = false; status.textContent = reason instanceof Error ? reason.message : t('The score could not be updated. Try again.'); }
   async function exportFile(format: Choice) {
-    if (disposed || exporting) return;
+    if (disposed || visit || exporting) return;
     const controller = new window.AbortController(); exporting = controller; menu.update(true); status.hidden = true;
     try {
       let file: ScoreFile;
@@ -31,17 +37,57 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
       } else file = await createMusicXmlScoreFile(current.xml, format, name, controller.signal);
       if (!disposed && !controller.signal.aborted) await saveScoreFile(file);
     } catch (reason) { if (!disposed && !controller.signal.aborted) error(reason); }
-    finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(false); }
+    finally { if (exporting === controller) exporting = undefined; if (!disposed) menu.update(Boolean(exporting)); }
+  }
+  function refreshLabels() {
+    label.textContent = visit ? visit.label() : t('Score preview');
+    back.hidden = !visit;
+    if (visit) {
+      back.textContent = t('Return to score preview'); back.dataset.tooltip = back.textContent;
+    }
+    locationStatus.hidden = !visit?.measureOnly;
+    locationStatus.textContent = visit?.measureOnly ? t('Showing the measure. The notehead could not be identified.') : '';
+    menu.update(Boolean(exporting)); menu.element.hidden = Boolean(visit);
+  }
+  function paintCurrent() {
+    const ticket = ++generation;
+    void canvas.update(current, []).then(() => {
+      if (disposed || ticket !== generation) return;
+      canvas.element.style.visibility = '';
+      if (savedScroll) {
+        canvas.element.scrollTop = savedScroll.top; canvas.element.scrollLeft = savedScroll.left; savedScroll = undefined;
+      }
+    }).catch(reason => { if (!disposed && ticket === generation) error(reason); });
+  }
+  function restoreCurrent() {
+    if (!visit || disposed) return false;
+    visit = undefined; status.hidden = true; canvas.element.style.visibility = 'hidden';
+    refreshLabels(); paintCurrent(); return true;
   }
   function update(value: ScoreDocumentView, title: string) {
     const changed = current.xml !== value.xml || current.revision !== value.revision;
-    if (changed) { exporting?.abort(); status.hidden = true; }
-    current = value; name = title; label.textContent = t('Score preview'); menu.update(Boolean(exporting));
-    const ticket = ++generation;
-    void canvas.update(value, []).catch(reason => { if (!disposed && ticket === generation) error(reason); });
+    if (changed) { exporting?.abort(); status.hidden = true; visit = undefined; savedScroll = undefined; }
+    current = value; name = title; refreshLabels();
+    if (visit) canvas.refreshAccessibleNames(); else paintCurrent();
+  }
+  async function showComparisonLocation(location: ScoreArtifactDiffLocation, label: () => string, onReturn: () => void) {
+    if (disposed) return;
+    savedScroll ??= { top: canvas.element.scrollTop, left: canvas.element.scrollLeft };
+    visit = { label, onReturn, measureOnly: false }; canvas.element.style.visibility = 'hidden';
+    exporting?.abort(); menu.close(); status.hidden = true; refreshLabels();
+    const ticket = ++generation, note = location.note;
+    const artifactId = location.side === 'before' ? location.baseArtifactRef : location.artifactRef;
+    try {
+      await canvas.update(location.document, [note.noteId], { viewId: JSON.stringify([artifactId, note.sourceId]) });
+      if (disposed || ticket !== generation) return;
+      await canvas.unfoldPosition!(note);
+      if (disposed || ticket !== generation) return;
+      visit.measureOnly = canvas.unresolvedNotes().some(unresolved => unresolved.id === note.noteId);
+      refreshLabels(); canvas.element.style.visibility = ''; canvas.revealPosition!(note);
+    } catch (reason) { if (!disposed && ticket === generation) error(reason); }
   }
   update(document, title);
-  return { element, update, refresh() { if (!disposed) update(current, name); },
-    suspend() { exporting?.abort(); menu.close(); },
+  return { element, update, showComparisonLocation, restoreCurrent, refresh() { if (!disposed) update(current, name); },
+    suspend() { exporting?.abort(); menu.close(); restoreCurrent(); },
     dispose() { disposed = true; ++generation; exporting?.abort(); menu.dispose(); canvas.dispose(); element.remove(); } };
 }

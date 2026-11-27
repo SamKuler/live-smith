@@ -285,6 +285,7 @@ JSDOM 事件派发只验证路由。系统浏览器入口分别使用 Chromium�
 实际 chat DOM 用例位于 `tests/ui/inspector/chat-dialog.score-artifacts.test.ts`；窗口与
 HTTP 集成用例覆盖发布确认丢失、精确 Session 打开、原件导出及取消。模型工具和 MCP
 共用运行时，定向测试验证固定来源修订、分页、原件/MIDI 保留与未知结果核对。
+乐谱版本比较使用 `tests/score/note-version-diff.test.ts` 与 `tests/app/score/artifact-diff.test.ts` 核对来源身份、精确位置、分页和只读准入。真实聊天 DOM 与浏览器还覆盖基准删除、同名分部移动、反向版本查看、未放置来源、语言切换、迟到的读取和刻谱，以及返回后的高亮、焦点和导出身份。
 
 ### MCP 服务验证
 

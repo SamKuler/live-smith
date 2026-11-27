@@ -25,6 +25,9 @@ import type { AgentActionPreview } from "../../agent/action-preview.js";
 import type { SessionEvent } from "../../storage/events.js";
 import { isArtifactRef, type ArtifactRef } from "../../agent/artifact-contracts.js";
 import type { MidiArtifactDiff } from "../midi/midi-artifact-diff.js";
+import type {
+  ScoreArtifactDiff, ScoreArtifactDiffLocation, ScoreArtifactDiffLocationRequest, ScoreArtifactDiffRequest,
+} from "../score/artifact-diff.js";
 import type { MidiPartPreview, SessionArtifactDetail } from "../session/session-artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery, type SessionSearchInput, type SessionSearchResult } from "../session/search-contracts.js";
 import type { SessionFileExport } from "../../storage/file-export.js";
@@ -422,6 +425,8 @@ export interface ChatBridgeOptions {
   readDeviceParameters?(input: ParameterArtifactRead, signal: AbortSignal): Promise<unknown>;
   readSessionArtifact?(input: { sessionId: string; artifact: ArtifactRef }, signal: AbortSignal): Promise<SessionArtifactDetail>;
   readMidiArtifactDiff?(input: { sessionId: string; artifactRef: string; baseArtifactRef?: string }, signal: AbortSignal): Promise<MidiArtifactDiff>;
+  readScoreArtifactDiff?(input: ScoreArtifactDiffRequest, signal: AbortSignal): Promise<ScoreArtifactDiff>;
+  readScoreArtifactDiffLocation?(input: ScoreArtifactDiffLocationRequest, signal: AbortSignal): Promise<ScoreArtifactDiffLocation>;
   readMidiPartPreview?(input: { sessionId: string; artifactRef: string; partId: string }, signal: AbortSignal): Promise<MidiPartPreview>;
   prepareMidiImport?(input: { sessionId: string; artifactRef: string }, signal: AbortSignal): Promise<unknown>;
   readAttachment?(sessionId: string, attachmentId: string, signal: AbortSignal): Promise<{
@@ -1710,6 +1715,8 @@ export async function createChatBridge(
         "/session-search",
         "/session-artifact",
         "/midi-artifact-diff",
+        "/score-artifact-diff",
+        "/score-artifact-diff-location",
         "/midi-artifact-preview",
         "/confirm",
         "/send",
@@ -2344,6 +2351,52 @@ export async function createChatBridge(
           ...(input.baseArtifactRef === undefined ? {} : { baseArtifactRef: input.baseArtifactRef as string }) }, beginReadOnlyBuild(response, handlerTerminal));
         if (closing || response.destroyed) return;
         sendJson(response, result);
+        return;
+      }
+
+      if (request.method === "POST" && (url.pathname === "/score-artifact-diff" || url.pathname === "/score-artifact-diff-location")) {
+        const locating = url.pathname === "/score-artifact-diff-location";
+        const readDiff = options.readScoreArtifactDiff;
+        const readLocation = options.readScoreArtifactDiffLocation;
+        if (locating ? !readLocation : !readDiff) { request.resume(); response.writeHead(404).end("Not found"); return; }
+        const origin = bridgeBaseUrl(server);
+        if (request.headers.host !== new URL(origin).host || request.headers.origin !== undefined && request.headers.origin !== origin) {
+          request.resume();
+          sendJson(response, { error: "Forbidden" }, 403);
+          return;
+        }
+        assertExactQueryParameters(url, ["token"], locating ? "Score artifact diff location" : "Score artifact differences");
+        assertJsonContentType(request);
+        const input = await readRequestBody<Record<string, unknown>>(request);
+        const errorMessage = locating ? "Choose a saved score version and a valid note location." : "Choose a saved score version and a valid difference page.";
+        const allowed = ["sessionId", "artifactRef", "baseArtifactRef", ...(locating ? ["side", "sourceId", "noteId"] : ["offset", "limit"])];
+        if (!input || typeof input !== "object" || Array.isArray(input) ||
+            Object.keys(input).some(key => !allowed.includes(key)) ||
+            !isSafeStorageId(input.sessionId) || !isSafeStorageId(input.artifactRef) ||
+            input.baseArtifactRef !== undefined && !isSafeStorageId(input.baseArtifactRef)) {
+          throw new ChatBridgeRequestValidationError(errorMessage);
+        }
+        const pair = { sessionId: input.sessionId, artifactRef: input.artifactRef,
+          ...(input.baseArtifactRef === undefined ? {} : { baseArtifactRef: input.baseArtifactRef }) };
+        let result: ScoreArtifactDiff | ScoreArtifactDiffLocation;
+        if (locating) {
+          const { side, sourceId, noteId } = input;
+          if (side !== "before" && side !== "after" || sourceId !== undefined && !isSafeStorageId(sourceId) ||
+              typeof noteId !== "string" || noteId.length === 0) {
+            throw new ChatBridgeRequestValidationError(errorMessage);
+          }
+          result = await readLocation!({ ...pair, side, noteId, ...(sourceId === undefined ? {} : { sourceId }) },
+            beginReadOnlyBuild(response, handlerTerminal));
+        } else {
+          const { offset, limit } = input;
+          if (offset !== undefined && (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) ||
+              limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 256)) {
+            throw new ChatBridgeRequestValidationError(errorMessage);
+          }
+          result = await readDiff!({ ...pair, ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) },
+            beginReadOnlyBuild(response, handlerTerminal));
+        }
+        if (!closing && !response.destroyed) sendJson(response, result);
         return;
       }
 
@@ -3066,7 +3119,7 @@ export async function createChatBridge(
       if (pluginBodyMayBeUnread) request.resume();
       if (
         request.method === "POST" &&
-        ["/command", "/session-model-capabilities", "/session-tools", "/midi-import-preview", "/session-artifacts", "/session-events", "/send-receipt", "/session-search", "/session-artifact", "/midi-artifact-diff", "/midi-artifact-preview", "/confirm", "/send", "/steer", "/stop",
+        ["/command", "/session-model-capabilities", "/session-tools", "/midi-import-preview", "/session-artifacts", "/session-events", "/send-receipt", "/session-search", "/session-artifact", "/midi-artifact-diff", "/score-artifact-diff", "/score-artifact-diff-location", "/midi-artifact-preview", "/confirm", "/send", "/steer", "/stop",
           "/plugin-apps/open", "/plugin-apps/call", "/plugin-apps/resource", "/plugin-apps/close", "/plugin-apps/resources", "/plugin-apps/resource-templates"].includes(
           requestPath,
         )

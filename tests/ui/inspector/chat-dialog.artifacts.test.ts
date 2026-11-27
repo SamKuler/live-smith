@@ -1024,7 +1024,7 @@ test("changing the MIDI comparison baseline cancels its previous read and accept
   } finally { release(); h.close(); }
 });
 
-test("an expanded first version gains comparison when its first sibling arrives", async () => {
+test("a parentless MIDI version retains the selected comparison after its only sibling disappears", async () => {
   const entries = versions().slice(0, 1);
   const s = await setup(false, entries); const { h } = s;
   try {
@@ -1035,6 +1035,11 @@ test("an expanded first version gains comparison when its first sibling arrives"
     assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, 'midi-a');
     assert.equal(h.document.querySelectorAll('.artifact-version-select option').length, 2);
     assert.deepEqual([...h.document.querySelectorAll<HTMLOptionElement>('.artifact-diff-baseline option')].map((option) => option.value), ['midi-v2']);
+    const baseline = h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')!;
+    entries.pop(); action(h, 'Refresh artifacts'); await h.settle();
+    assert.equal(h.document.querySelector('.artifact-diff-baseline select'), baseline);
+    assert.equal(baseline.value, 'midi-v2'); assert.equal(baseline.selectedOptions[0]!.disabled, true);
+    assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-version-select')!.value, 'midi-a');
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
 });
@@ -1076,7 +1081,7 @@ test("new comparison baselines preserve expanded state and a pending unchanged c
   } finally { release(); h.close(); }
 });
 
-test("an unavailable active sibling comparison aborts and falls back to the surviving source", async () => {
+test("an unavailable selected sibling aborts its comparison until another baseline is chosen", async () => {
   const entries = versions();
   const s = await setup(false, entries); const { h } = s;
   let release!: () => void; const gate = new Promise<void>((resolve) => { release = resolve; });
@@ -1098,14 +1103,18 @@ test("an unavailable active sibling comparison aborts and falls back to the surv
     await waitForCondition(() => Boolean(signal), 'Expected pending sibling comparison');
     entries.splice(1, 1); action(h, 'Refresh artifacts'); await h.settle();
     assert.equal(signal!.aborted, true);
-    assert.equal(h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')!.value, 'midi-a');
+    const baseline = h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')!;
+    assert.equal(baseline.value, 'midi-v2'); assert.equal(baseline.selectedOptions[0]!.disabled, true);
+    assert.equal(baseline.selectedOptions[0]!.textContent, 'v2 · unavailable');
+    assert.deepEqual(requests, ['midi-a', 'midi-v2']);
+    h.select('.artifact-diff-baseline select', 'midi-a'); await h.settle();
     assert.deepEqual(requests, ['midi-a', 'midi-v2', 'midi-a']);
     release(); await h.settle();
     assert.deepEqual(h.errors, []);
   } finally { release(); h.close(); }
 });
 
-test("a deleted MIDI comparison baseline falls back to the surviving sibling or the note preview", async () => {
+test("a deleted MIDI parent remains visible and the surviving sibling requires explicit selection", async () => {
   const entries = versions();
   const s = await setup(false, entries); const { h } = s;
   let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
@@ -1131,21 +1140,20 @@ test("a deleted MIDI comparison baseline falls back to the surviving sibling or 
     await waitForCondition(() => Boolean(sourceRead), "Expected the original comparison");
     const comparison = h.document.querySelector<HTMLDetailsElement>(".artifact-diff")!;
     deleteInPeer();
-    await waitForCondition(() => requested.includes("midi-v2"), "Expected comparison against the surviving sibling");
-    assert.equal(sourceRead!.aborted, true);
-    assert.equal(comparison.open, true);
-    assert.equal(comparison.querySelector('option[value="midi-a"]'), null);
+    await waitForCondition(() => sourceRead?.aborted === true, "Expected deleted parent read cancellation");
     const baseline = comparison.querySelector<HTMLSelectElement>(".artifact-diff-baseline select")!;
-    assert.equal(baseline.value, "midi-v2");
-    const requestsAfterFallback = [...requested];
-    baseline.focus();
-    release();
-    deleteInPeer();
-    await waitForCondition(() => !h.document.querySelector(".artifact-diff"), "Expected comparison to disappear when no baseline remains");
+    assert.equal(comparison.open, true); assert.equal(baseline.value, "midi-a");
+    assert.equal(baseline.selectedOptions[0]!.textContent, "v1 · unavailable");
+    assert.deepEqual(requested, ["midi-a"]);
+    h.select(".artifact-diff-baseline select", "midi-v2");
+    await waitForCondition(() => requested.includes("midi-v2"), "Expected the selected sibling comparison");
+    release(); deleteInPeer();
+    await waitForCondition(() => baseline.disabled, "Expected unavailable comparison choices");
+    assert.equal(baseline.value, "midi-v2"); assert.equal(baseline.selectedOptions[0]!.textContent, "v2 · unavailable");
+    assert.equal(comparison.querySelector(".artifact-diff-chart"), null);
+    h.click(".artifact-diff > summary"); await h.settle();
     assert.equal(h.document.querySelector<HTMLElement>(".artifact-midi-preview-section")!.hidden, false);
-    assert.equal(h.document.activeElement, h.document.querySelector(".artifact-detail"));
-    assert.match(h.document.querySelector(".artifact-version-source")!.textContent!, /Source version unavailable/);
-    assert.deepEqual(requested, requestsAfterFallback);
+    assert.deepEqual(requested, ["midi-a", "midi-v2"]);
     assert.deepEqual(h.errors, []);
   } finally { release(); h.close(); }
 });

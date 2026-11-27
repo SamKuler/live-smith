@@ -3517,6 +3517,12 @@ label {
 .artifact-diff-legend .after::before { background: var(--color-accent); }
 
 .artifact-diff-baseline { @apply my-2; }
+.artifact-score-changes { @apply m-0 grid min-w-0 list-none p-0; }
+.artifact-score-change { @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-divider py-2; }
+.artifact-score-change-fields { @apply grid min-w-0 gap-1 text-small text-muted; flex: 1 1 15rem; overflow-wrap: anywhere; }
+.artifact-score-change-fields strong { @apply font-medium text-text; }
+.artifact-score-change-actions { @apply flex items-center gap-1; }
+.artifact-score-preview-heading h3 { min-width: 0; overflow-wrap: anywhere; }
 
 .plugin-result-file { @apply grid min-w-0 gap-2; }
 

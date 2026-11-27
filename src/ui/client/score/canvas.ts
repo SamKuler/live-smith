@@ -24,6 +24,7 @@ let engraving: ReturnType<typeof importEngraver> | undefined;
 
 /** OSMD owns engraving; canonical note IDs own editing and selection. */
 export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
+  refreshAccessibleNames(): void;
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings(): AnnotationBindings;
   declarationBindings(): DeclarationBindings;
@@ -558,7 +559,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (current?.sourceFingerings !== document.sourceFingerings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
-    revealPosition, unfoldPosition, setRestExpansion,
+    revealPosition, unfoldPosition, setRestExpansion, refreshAccessibleNames,
     restDisplay:()=>({available:!!source?.restRanges.length,expanded:expandedRests}),
     refreshEntry,
     cancelInteraction,

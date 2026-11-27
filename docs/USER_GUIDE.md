@@ -271,7 +271,8 @@ the selected part. Summaries cover transposition, pitch, timing, length and
 velocity. The chart places both versions on the same beat and pitch scales.
 Renamed parts can still match through a unique MIDI channel; ambiguous parts
 or notes may appear as additions and removals. The comparison covers note data;
-tempo, meter and controller events remain in the saved files.
+tempo, meter and controller events remain in the saved files. A removed comparison
+version remains marked unavailable. Choose another saved version to continue.
 
 MIDI preview and comparison share a scrollable piano roll. Zoom, move
 horizontally, focus the first notes or changes, or choose **Full view**. Long
@@ -293,6 +294,14 @@ selection and the **Export MIDI**, **Import into Live**
 and **Open artifact** actions. Each card refers to its saved version. Older
 text-only results remain available through Artifacts. Saving a MIDI file uses
 local artifact storage; importing it into Live is a separate edit.
+
+### Comparing score versions
+
+在乐谱产物中展开 **版本对比**，查看当前版本与来源版本的差异，或选择同一作品中的其他保存版本作为比较基准。标题按“基准 → 当前”标明方向；被删除的基准保留不可用状态，可以手动选择其他版本继续查看。
+
+比较按分部、小节和精确拍点列出音符的新增、移除以及音高、拍长、位置变化。工程按每份来源的原生记谱比较，反复与重复片段共享同一条差异记录。歌词、奏法、排版及演奏控制可分别打开各版本查看。
+
+点击差异行中的版本号，在同一块谱面中查看对应的原生音符。界面标明版本、来源和音高表示；可唯一定位的音符会高亮，其余情况显示小节定位。选择 **返回乐谱预览** 恢复当前版本的完整谱面、比较位置和导出操作。比较与查看均为只读操作。
 
 ### Importing saved MIDI
 
