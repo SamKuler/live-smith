@@ -462,7 +462,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
 
 /** Older TAB pitch edits derived fret from the raw string. Only the temporary replay uses that context. */
 function replayPortablePitches(source: ScoreDocumentV2, edits: ScoreEdit[], pitchView: ScorePitchView, version: ScoreProjectionVersion) {
-  const apply = (document: ScoreDocumentV2) => scorePerformanceView(applyLeafScoreEdits(document, edits, undefined, pitchView).document);
+  const apply = (document: ScoreDocumentV2) => scorePerformanceView(applyLeafScoreEdits(document, edits, pitchView).document);
   if (version >= 1) return apply(source);
   const original = parseMusicXml(source.xml, true);
   const details = (root: Element) => childElements(root, 'part').flatMap(part => childElements(part, 'measure')

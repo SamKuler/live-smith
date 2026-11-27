@@ -1292,7 +1292,7 @@ export function createScoreWorkspace(options: {
         throw new Error('The score revision changed. Reload before editing.');
       }
       draft.inspection = result;
-      form.show(result, !fullProject() ? 'edit' : tuningSourceAvailable(result) ? 'source' : 'unavailable');
+      form.show(result, canOpenTuningSource(result));
       if (focusForm && focused()) form.focus();
       refreshControls();
     }, reason => {
@@ -1305,12 +1305,12 @@ export function createScoreWorkspace(options: {
   function tuningCurrent(draft: NonNullable<typeof tuningDraft>) {
     return !draft.stale && draft.revision === state.document.revision && draft.revision >= owner.document.revision;
   }
-  function tuningSourceAvailable(inspection: ScoreStaffTuningInspection) {
-    return options.actions.sourceView && owner.sources?.some(source => source.id === inspection.source.sourceId);
+  function canOpenTuningSource(inspection: ScoreStaffTuningInspection) {
+    return fullProject() && Boolean(options.actions.sourceView && owner.sources?.some(source => source.id === inspection.source.sourceId));
   }
   function openTuningSource() {
     const draft = tuningDraft, inspection = draft?.inspection;
-    if (!draft || !inspection || !tuningCurrent(draft) || !fullProject() || !tuningSourceAvailable(inspection)) return;
+    if (!draft || !inspection || !tuningCurrent(draft) || !canOpenTuningSource(inspection)) return;
     const { sourceId, position } = inspection.source, revision = draft.revision;
     if (draft.form.element.contains(document.activeElement)) canvas.element.focus({ preventScroll: true });
     setEditingView(owner, sourceId, FULL_SCORE_LAYOUT_ID);
@@ -1331,7 +1331,7 @@ export function createScoreWorkspace(options: {
   }
   function submitTuning() {
     const draft = tuningDraft;
-    if (!draft || !tuningCurrent(draft) || fullProject() || busy || readOnly || historyPending) return;
+    if (!draft || !tuningCurrent(draft) || busy || readOnly || historyPending) return;
     try {
       const command = draft.form.command(); if (!command) return;
       const hadFocus = draft.form.element.contains(document.activeElement);

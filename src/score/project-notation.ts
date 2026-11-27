@@ -562,16 +562,38 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     return { start, end, sustains };
   }
   const sources = Array.from(inputs, ([id, source]) => ({ id, title: source.title }));
-  return { view, pitchContext, sources, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, writtenNavigationIds, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
+  function displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
+    const ids = displays.get(occurrence);
+    const common = ids?.get(id);
+    const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));
+    return visibleOnly && result && !xml.getElementById(result) ? undefined : result;
+  }
+  let fragmentsByMember: Map<string, { id: string; start: Fraction; end: Fraction }[]> | undefined;
+  function displayNoteAt(occurrence: string, traversal: number | undefined, localId: string, offset: Fraction) {
+    const first = displayId(occurrence,localId,traversal);
+    const node = first && nodes.get(first);
+    if (first && node && node.localId === localId && offset.equals(node.cropOffset ?? 0)) return first;
+    const key = (visit: string, pass: number | undefined, id: string) => JSON.stringify([visit,pass,id]);
+    if (!fragmentsByMember) {
+      fragmentsByMember = new Map();
+      const visibleNotes = bars?.notes ?? indexMusicXml(xml).notes;
+      for (const [id, node] of nodes) {
+        const note = node.sustainId && visibleNotes.get(id);
+        if (!note) continue;
+        const member = key(node.occurrenceId, node.traversal, node.localId);
+        const fragments = fragmentsByMember.get(member) ?? [];
+        const start = node.cropOffset ?? new Fraction(0);
+        fragments.push({ id, start, end: start.add(note.view.duration) });
+        fragmentsByMember.set(member, fragments);
+      }
+    }
+    return fragmentsByMember.get(key(occurrence,traversal,localId))?.find(f => f.start.equals(offset) || f.start.compare(offset) < 0 && offset.compare(f.end) < 0)?.id;
+  }
+  return { view, pitchContext, sources, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, writtenNavigationIds, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
     const source=inputs.get(sourceId)!;
     if (!mode || mode===nativePitchView(source.root)) return source.index.declarations;
     return indexMusicXml(projectDeclarationDocument(source.document.xml,mode,id)).declarations;
-  }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId(occurrence: string, id: string, traversal?: number, visibleOnly = false) {
-      const ids = displays.get(occurrence);
-      const common = ids?.get(id);
-      const result = traversal === undefined || common && laneIds.has(common) ? common : ids?.get(JSON.stringify([traversal,id]));
-      return visibleOnly && result && !xml.getElementById(result) ? undefined : result;
-    },
+  }, sectionAnchors, get playbackEnd() { return playbackEnd(); }, writtenTarget, measures, displayId,
     sourceNode(id:string) {return nodes.get(id);},
     resolve(id: string, occurrence?: string): ProjectNode {
       const node = nodes.get(id);

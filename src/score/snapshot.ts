@@ -15,6 +15,8 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /** Shared admission for JSON persistence and editors; the returned document owns every nested value. */
+export function snapshotScoreDocument(value: ScoreDocumentV2): ScoreDocumentV2;
+export function snapshotScoreDocument(value: unknown): ScoreDocument;
 export function snapshotScoreDocument(value: unknown): ScoreDocument {
   const input = object(cloneJsonValue(value));
   if (input.format !== 'musicxml' || input.version !== 1 && input.version !== 2 || !Number.isSafeInteger(input.revision) || (input.revision as number) < 0 || typeof input.xml !== 'string') {

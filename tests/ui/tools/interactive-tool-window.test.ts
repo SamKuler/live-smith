@@ -1515,11 +1515,21 @@ test('two authored score mounts inspect and edit a project source through the pu
   a.dispose(); b.dispose();
 });
 
-test('authored SDK and the embedded workspace read tuning without publishing component state', async t => {
+test('embedded tuning reads stay private and Apply supports project history in the current layout', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
   const { owner, sourceId } = fragmentTuningProject();
+  const { id: noteId, partId, measureIndex, staff } = inspectScoreDocument(scoreOwnerView(owner)).notes[0]!;
+  const visiblePosition = { partId, measureIndex, offset: '0', staff };
+  const layoutId = 'solo';
+  owner.layouts = [{ id: layoutId, name: 'Guitar solo', partIds: [partId] }];
   const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');
   const draft = await createScoreDraft(fixture.directory, fixture.session.id, { id: 'embedded-tuning', document: owner, projectKey: 'fixture' });
+  const commands: Record<string, unknown>[] = [];
+  const operation = fixture.state.scores.operation.bind(fixture.state.scores);
+  t.mock.method(fixture.state.scores, 'operation', (...args: Parameters<typeof operation>) => {
+    if (args[1] === 'scoreEdit') commands.push(args[2] as Record<string, unknown>);
+    return operation(...args);
+  });
   const { ui, sdk } = await connectAuthoredSdk(t, dom, fixture); installNotationDom(ui.window); await sdk.ready();
   const handle = sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!, { source: { kind: 'score-draft', draftId: draft.id } });
   const before = await handle.ready(); t.after(() => handle.dispose());
@@ -1531,18 +1541,70 @@ test('authored SDK and the embedded workspace read tuning without publishing com
   assert.equal(read.capo.value, 5);
   await assert.rejects(handle.getStaffTuning(position, revision + 1, { sourceId }));
 
-  const pane = scoreDoc(handle.element), noteId = inspectScoreDocument(before.workspace.document).notes[0]!.id;
-  await waitForCondition(() => Boolean(pane.querySelector(`[data-note-id="${noteId}"]`)));
-  const note = pane.querySelector<SVGElement>(`[data-note-id="${noteId}"]`)!;
-  note.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  const pane = scoreDoc(handle.element);
+  const note = () => pane.querySelector<SVGElement>(`[data-note-id="${noteId}"]`);
+  const layout = () => pane.querySelector<HTMLButtonElement>(`[data-layout-id="${layoutId}"]`)!;
+  const concert = pane.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!;
   const score = [...pane.querySelectorAll<HTMLButtonElement>('button[aria-haspopup=menu]')].find(button => button.textContent?.startsWith('Score'))!;
-  score.click(); pane.querySelector<HTMLButtonElement>('button:has([data-label="Tuning and capo…"])')!.click();
+  const tuning = pane.querySelector<HTMLButtonElement>('button:has([data-label="Tuning and capo…"])')!;
+  const openTuning = () => { score.click(); tuning.click(); };
   const capo = () => pane.querySelector<HTMLInputElement>('.score-tuning-properties [name="tuning-capo"]');
+  const apply = () => pane.querySelector<HTMLButtonElement>('.score-tuning-properties [data-label=Apply]')!;
+  const setCapo = (value: string) => {
+    capo()!.value = value;
+    capo()!.dispatchEvent(new ui.window.Event('input', { bubbles: true }));
+  };
+  await waitForCondition(() => Boolean(note()));
+  layout().click();
+  await waitForCondition(() => layout().getAttribute('aria-pressed') === 'true' && !tuning.disabled);
+  score.click(); concert.click();
+  await waitForCondition(() => concert.getAttribute('aria-checked') === 'true' && !tuning.disabled);
+  note()!.dispatchEvent(new ui.window.MouseEvent('click', { bubbles: true }));
+  openTuning();
   await waitForCondition(() => capo()?.value === '5');
-  assert.equal(capo()?.readOnly, true);
-  assert.equal(note.getAttribute('aria-pressed'), 'true');
+  assert.equal(note()?.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(handle.getState(), before);
   assert.equal(notifications, 0);
+
+  async function expectTuning(nextRevision: number, value: number, fret: number) {
+    await waitForCondition(() => handle.getState().workspace.document.revision === nextRevision && !capo() &&
+      !tuning.disabled && note()?.getAttribute('aria-pressed') === 'true');
+    assert.equal(layout().getAttribute('aria-pressed'), 'true');
+    assert.equal(concert.getAttribute('aria-checked'), 'true');
+    assert.equal(pane.querySelector<HTMLSelectElement>('[name=score-source]')!.value, '');
+    const visible = await handle.getStaffTuning(visiblePosition, nextRevision, { layoutId, pitchView: 'concert' });
+    const native = await handle.getStaffTuning(position, nextRevision, { sourceId });
+    assert.deepEqual([visible, native].map(({ capo }) => [capo.value, capo.declaredHere]), [[value, true], [value, true]]);
+    const rendered = inspectScoreDocument(handle.getState().workspace.document).notes.find(note => note.id === noteId)!;
+    assert.deepEqual([rendered.midiPitch, rendered.tab], [62, { string: 2, fret }]);
+  }
+  setCapo('2');
+  apply().click();
+  await expectTuning(revision + 1, 2, 1);
+  assert.equal(commands.length, 1);
+  const command = commands[0]!;
+  assert.deepEqual(command.edits, [{ type: 'set-staff-tuning', position: visiblePosition, capo: 2 }]);
+  assert.equal(command.expectedRevision, revision);
+  assert.equal(command.pitchView, 'concert');
+  assert.equal(Object.hasOwn(command, 'sourceId'), false);
+
+  pane.querySelector<HTMLButtonElement>('[data-icon-label=Undo]')!.click();
+  await expectTuning(revision + 2, 5, 3);
+  pane.querySelector<HTMLButtonElement>('[data-icon-label=Redo]')!.click();
+  await expectTuning(revision + 3, 2, 1);
+
+  openTuning();
+  await waitForCondition(() => capo()?.value === '2');
+  setCapo('3');
+  const pendingApply = apply();
+  assert.equal(pendingApply.disabled, false);
+  await fixture.bridge.close();
+  await waitForCondition(() => pane.querySelector<HTMLElement>('.score-workspace')?.inert === true);
+  pendingApply.click();
+  assert.equal(capo(), null);
+  assert.equal(tuning.disabled, true);
+  assert.equal(commands.length, 1);
+  assert.equal(handle.getState().workspace.document.revision, revision + 3);
 });
 
 test('authored SDK pitch reads stay private and edits use the requested representation', async t => {

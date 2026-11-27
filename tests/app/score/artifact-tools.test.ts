@@ -18,7 +18,8 @@ import { createScoreEditor } from '../../../src/score/editor.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
 import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
-import type { ScoreEdit, WrittenPitch } from '../../../src/score/types.js';
+import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
+import type { ScoreEdit, ScoreNote, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
 import { listScoreArtifacts, readScoreArtifactOriginal, saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
@@ -58,7 +59,8 @@ test('model tuning reads expose native positions and respect layout and Session 
   const args = { position, layoutId: 'guitar-layout', pitchView: 'concert', limit: 2 };
   const result = await h.inspect(id, 'staff-tuning', args);
   assert.equal(result.failed, undefined, result.content);
-  const page = JSON.parse(result.content), native = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 };
+  const page = JSON.parse(result.content) as { tuning: ScoreStaffTuningInspection; total: number; nextOffset?: number };
+  const native = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 };
   assert.deepEqual(page.tuning.source, { sourceId, position: native });
   assert.deepEqual(page.tuning.position, position);
   assert.equal(page.tuning.documentRevision, project.revision);
@@ -90,18 +92,85 @@ test('model tuning reads expose native positions and respect layout and Session 
   const other = await createSession(storageDirectory, { title: 'Other', projectKey: 'set', scope: { kind: 'selection', identity: 'set', label: 'Set' } });
   const foreign = createScoreArtifactToolset({ ...h.input, sessionId: other.id });
   assert.equal((await foreign.callTool({ id: 'read', name: 'inspect_score_artifact', arguments: JSON.stringify({ artifactRef: id, section: 'staff-tuning', ...args }) })).failed, true);
-  const edit = { type: 'set-staff-tuning', position: native, capo: 0 };
+  const edit = { type: 'set-staff-tuning', position: page.tuning.source.position, capo: 0 };
+  const sourceScope = { sourceId: page.tuning.source.sourceId };
   const save = (edits: typeof edit[], view = {}) => h.save({ revisionOf: id, expectedRevision: project.revision, edits, ...view });
-  assert.equal((await save([{ ...edit, position }])).invalidArguments, true);
+  assert.equal((await save([edit])).invalidArguments, true);
+  assert.equal((await save([{ ...edit, position }], sourceScope)).invalidArguments, true);
   assert.equal((await save([edit], { sourceId: 'foreign' })).invalidArguments, true);
-  const unchanged = await save([{ ...edit, capo: 5 }], { sourceId });
+  const unchanged = await save([{ ...edit, capo: 5 }], sourceScope);
   assert.equal(unchanged.failed, undefined, unchanged.content);
   assert.equal(JSON.parse(unchanged.content).unchanged, true);
-  const revised = await save([edit], { sourceId });
+  const revised = await save([edit], sourceScope);
   assert.equal(revised.failed, undefined, revised.content);
   const next = JSON.parse((await h.inspect(revised.artifacts![0]!.id, 'staff-tuning', { position: native, sourceId })).content);
   assert.deepEqual(next.tuning.capo, { value: 0, declaredHere: true });
   assert.deepEqual(JSON.parse((await h.inspect(id, 'staff-tuning', { position: native, sourceId })).content).tuning, source.tuning);
+});
+
+test('model saves project tuning and equivalent TAB edits together from inspected coordinates', async t => {
+  const h = await setup(t), { storageDirectory, sessionId } = h.input;
+  const { owner, sourceId, localNoteId } = fragmentTuningProject();
+  owner.occurrences.push({ id: 'whole', sourceId, at: '2' });
+  const layoutId = 'guitar-layout', pitchView = 'concert';
+  owner.layouts = [{ id: layoutId, name: 'Guitar', partIds: [scoreOwnerStructure(owner).parts[0]!.id] }];
+  const bytes = Buffer.from(owner.sources[0]!.document.xml);
+  const first = await saveScoreArtifact(storageDirectory, sessionId, { document: owner, label: 'Guitar', source: { kind: 'editor' },
+    original: { name: 'Guitar.musicxml', mediaType: 'application/vnd.recordare.musicxml+xml', bytes } });
+
+  const page = async (id: string, section: string, args?: Record<string, unknown>) => {
+    const result = await h.inspect(id, section, args);
+    assert.equal(result.failed, undefined, result.content);
+    return JSON.parse(result.content);
+  };
+  const notes = async (id: string, source?: string): Promise<(ScoreNote & { offset: string })[]> =>
+    (await page(id, 'notes', source ? { sourceId: source, pitchView } : { pitchView })).notes.filter((note: ScoreNote) => note.kind === 'pitched');
+  const beforeNotes = await notes(first.id);
+  assert.deepEqual(beforeNotes.map(note => [note.at, note.midiPitch]), [['0', 62], ['2', 62]]);
+  const crop = beforeNotes[0]!, whole = beforeNotes[1]!;
+  const { partId, measureIndex, offset, staff } = crop;
+  const tuningQuery = { position: { partId, measureIndex, offset, staff }, layoutId, pitchView };
+  const tuning = async (id: string): Promise<ScoreStaffTuningInspection> => (await page(id, 'staff-tuning', tuningQuery)).tuning;
+  const before = await tuning(first.id);
+  const beforeNative = await page(first.id, 'xml', { sourceId });
+  assert.deepEqual(before.source, { sourceId, position: { partId: 'P', measureIndex: 0, offset: '1', staff: 1 } });
+  assert.deepEqual(before.capo, { value: 5, declaredHere: true });
+
+  const edits: ScoreEdit[] = [
+    { type: 'set-staff-tuning', position: before.position, capo: 2 },
+    { type: 'set-tab', noteId: crop.id, string: 2, fret: 0 },
+    { type: 'set-tab', noteId: whole.id, string: 2, fret: 2 },
+  ];
+  const request = { revisionOf: first.id, expectedRevision: before.documentRevision, pitchView: before.pitchView };
+  const saved = await h.save({ ...request, edits });
+  assert.equal(saved.failed, undefined, saved.content);
+  const id = saved.artifacts![0]!.id;
+  const after = await tuning(id);
+  assert.equal(after.documentRevision, before.documentRevision + 1);
+  assert.equal(after.pitchView, pitchView);
+  assert.deepEqual(after.position, before.position);
+  assert.deepEqual(after.source, before.source);
+  assert.deepEqual(after.capo, { value: 2, declaredHere: true });
+  assert.deepEqual(after.strings[1], { string: 2, pitch: { step: 'B', octave: 3 }, effectiveOpen: 61, declaredHere: false });
+  assert.deepEqual((await notes(id, sourceId)).map(note => [note.id, note.midiPitch, note.tab]), [[localNoteId, 61, { string: 2, fret: 2 }]]);
+  assert.deepEqual((await notes(id)).map(note => [note.id, note.midiPitch, note.tab]),
+    [[crop.id, 61, { string: 2, fret: 0 }], [whole.id, 61, { string: 2, fret: 2 }]]);
+  const sources = await page(id, 'sources'), occurrences = await page(id, 'occurrences');
+  assert.deepEqual(sources.sources.map((source: { id: string }) => source.id), [sourceId]);
+  assert.deepEqual(occurrences.occurrences, owner.occurrences.map(occurrence => ({ ...occurrence, at: occurrence.at ?? '0' })));
+  assert.deepEqual(JSON.parse(saved.content).artifacts[0].version, { groupId: first.id, number: 2, derivedFromId: first.id });
+
+  const versions = await listScoreArtifacts(storageDirectory, sessionId);
+  assert.deepEqual(versions.artifacts.map(artifact => artifact.id).sort(), [first.id, id].sort());
+  const rejected = await h.save({ ...request, edits: [edits[0], edits[1], { type: 'set-tab', noteId: whole.id, string: 2, fret: 5 }] });
+  assert.equal(rejected.invalidArguments, true, rejected.content);
+  assert.deepEqual(await listScoreArtifacts(storageDirectory, sessionId), versions);
+  assert.deepEqual(await tuning(first.id), before);
+  assert.deepEqual(await notes(first.id), beforeNotes);
+  assert.deepEqual(await page(first.id, 'xml', { sourceId }), beforeNative);
+  for (const artifactId of [first.id, id]) {
+    assert.deepEqual(await readScoreArtifactOriginal(storageDirectory, sessionId, artifactId), { metadata: first.original, bytes });
+  }
 });
 
 test('model tuning pages enumerate a wide imported staff within the item budget', async t => {

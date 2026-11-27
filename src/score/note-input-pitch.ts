@@ -1,5 +1,5 @@
 import { pitchFraction, shiftedPitch } from './pitch-arithmetic.js';
-import { pitchToMidi, type IndexedScoreNote } from './index.js';
+import { midiToPitch, pitchToMidi, type IndexedScoreNote } from './index.js';
 import { ScoreError, type ScoreNoteInput } from './types.js';
 
 /** An integer fret is the exact interval between two decimal pitches, including microtonal tunings. */
@@ -20,4 +20,11 @@ export function tabInputSoundingPitch(note: Pick<IndexedScoreNote, 'tuning'>, st
 
 export function noteInputSoundingPitch(note: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: ScoreNoteInput): number {
   return input.kind === 'pitched' ? pitchToMidi(input.pitch, note.transpose) : tabInputSoundingPitch(note, input.string, input.fret);
+}
+
+/** The pitch and spelling written by a new event at its attack. */
+export function entryNotePitch(context: Pick<IndexedScoreNote, 'transpose' | 'tuning'>, input: ScoreNoteInput) {
+  const sounding = noteInputSoundingPitch(context,input);
+  const pitch = input.kind === 'pitched' ? input.pitch : midiToPitch(shiftedPitch(sounding,-context.transpose));
+  return {sounding,pitch};
 }

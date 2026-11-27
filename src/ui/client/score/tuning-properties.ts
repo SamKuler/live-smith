@@ -35,8 +35,7 @@ export function createTuningProperties(options: {
   const apply = button('Apply', options.onSubmit, actions), openSource = button('Open source', options.onOpenSource, actions);
   const cancel = button('Cancel', options.onCancel, actions), reload = button('Reload fields', options.onReload, actions);
   element.append(location, group, actions, status);
-  let position = options.position, busy = false, stale = false;
-  let mode: 'edit' | 'source' | 'unavailable' | undefined;
+  let position = options.position, busy = false, stale = false, canOpenSource = false;
   const fields: ReturnType<typeof createField<unknown>>[] = [];
   let read: (() => ScoreStaffTuningEdit) | undefined;
 
@@ -46,9 +45,8 @@ export function createTuningProperties(options: {
     const original = value === null ? '' : display(value);
     const control = input(name, original, caption(), type, wrapper);
     const label = control.closest('label')!.querySelector('span')!; delete label.dataset.label;
-    control.readOnly = mode !== 'edit';
     const restore = createScoreIconButton('', 'M4 11a8 8 0 1 1 2 6M4 5v6h6');
-    restore.hidden = mode !== 'edit'; wrapper.append(restore);
+    wrapper.append(restore);
     let touched = false, clear = false;
 
     function dirty() {
@@ -87,15 +85,14 @@ export function createTuningProperties(options: {
     location.textContent = [part ? scorePartLabel(options.parts, part.id) : position.partId,
       t('Measure {measure}', { measure: part?.measures[position.measureIndex]?.number || String(position.measureIndex + 1) }),
       t('Staff {staff}', { staff: String(position.staff) }), `${t('Quarter beat')} ${new Fraction(position.offset).add(1).toFraction()}`].join(' · ');
-    status.textContent = stale ? t('The score changed. Reload these fields.')
-      : mode === 'unavailable' ? t('The linked score source is unavailable.') : !mode ? t('Reading tuning and capo…') : '';
+    status.textContent = stale ? t('The score changed. Reload these fields.') : !read ? t('Reading tuning and capo…') : '';
     for (const field of fields) field.translate();
   }
   function refresh() {
-    group.hidden = !mode;
+    group.hidden = !read;
     for (const field of fields) field.setBusy(busy || stale);
-    openSource.hidden = mode !== 'source'; openSource.disabled = busy || stale;
-    apply.hidden = mode !== 'edit'; apply.disabled = busy || stale || !fields.some(field => field.dirty());
+    openSource.hidden = !canOpenSource; openSource.disabled = busy || stale;
+    apply.hidden = !read; apply.disabled = busy || stale || !fields.some(field => field.dirty());
     reload.hidden = !stale; reload.disabled = busy; cancel.disabled = busy;
   }
   element.addEventListener('keydown', event => {
@@ -108,8 +105,8 @@ export function createTuningProperties(options: {
 
   return {
     element, translate,
-    show(inspection: ScoreStaffTuningInspection, access: NonNullable<typeof mode>) {
-      position = inspection.position; mode = access;
+    show(inspection: ScoreStaffTuningInspection, sourceAvailable: boolean) {
+      position = inspection.position; canOpenSource = sourceAvailable;
       const strings = inspection.strings.map(item => {
         const field = createField(`string-${item.string}`, () => t('String {string}', { string: String(item.string) }), item.pitch, item.declaredHere,
           writtenPitchLabel, control => parseOpenString(control.value), 'Enter a note name and octave, such as E4 or D♭3.');
@@ -127,13 +124,13 @@ export function createTuningProperties(options: {
           const pitch = field.change(); return pitch === undefined ? [] : [{ string, pitch }];
         });
         const nextCapo = capo.change();
-        return { type: 'set-staff-tuning', position: inspection.source.position,
+        return { type: 'set-staff-tuning', position: inspection.position,
           ...(changes.length ? { strings: changes } : {}), ...(nextCapo === undefined ? {} : { capo: nextCapo }) };
       };
       translate(); refresh();
     },
     command() { return apply.hidden || apply.disabled ? undefined : read?.(); },
-    focus() { (stale ? reload : mode === 'edit' ? fields[0]?.control ?? apply : mode === 'source' ? openSource : cancel).focus({ preventScroll: true }); },
+    focus() { (stale ? reload : fields[0]?.control ?? cancel).focus({ preventScroll: true }); },
     setBusy(value: boolean) { busy = value; refresh(); },
     invalidate() { stale = true; translate(); refresh(); },
     dispose() { element.remove(); },

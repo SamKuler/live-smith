@@ -5,7 +5,8 @@ import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
 import { applyScoreEdit } from './operations.js';
-import { applyRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
+import type { RetainedNotesObserver } from './retained-note-segments.js';
+import { applyRhythmEdit, isRhythmEdit, type RhythmEffect } from './rhythm-edit.js';
 import { assertUnambiguousTie, indexScoreTies, scoreSustainKeys } from './ties.js';
 import { sourceSpans, type SourceSpan } from './source-spans.js';
 import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNote } from './types.js';
@@ -273,9 +274,9 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       }
       if(change.scope==='score')for(const backend of backends)backend.insertTime({boundaryBeat:change.at.toFraction(),durationBeats:change.delta.toFraction(),});
     },
-    apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>): RhythmEffect {
-      if (edit.type === 'create-tuplet' || edit.type === 'edit-tuplet' || edit.type === 'set-duration' || edit.type === 'insert-event' || edit.type === 'split-event' || edit.type === 'transform-events') {
-        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView));
+    apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>, onRetained?: RetainedNotesObserver): RhythmEffect {
+      if (isRhythmEdit(edit)) {
+        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, onRetained));
       }
       const before = indexMusicXml(document), selected = before.notes.get(edit.noteId);
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');

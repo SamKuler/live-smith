@@ -209,7 +209,7 @@ test('two voices retain independent TAB and ordinary authored parentheses remain
   assert.deepEqual(indexScoreView(editor.documentView(),true).notes.get(highId)?.view.tab,{string:2,fret:3});
 });
 
-for (const kind of ['SMF','Clip'] as const) test(`${kind} cropped TAB edits preserve backing identity, residual timing, and unselected notes through undo and redo`, async () => {
+async function recordedGuitar(kind: 'SMF' | 'Clip') {
   const {owner,sourceId,localNoteId} = fragmentTuningProject();
   const imported = kind === 'Clip' ? (await importClipScore([
     {pitch:62,startTime:0.02,duration:1.95,velocity:87,releaseVelocity:49,probability:0.8},
@@ -232,6 +232,11 @@ for (const kind of ['SMF','Clip'] as const) test(`${kind} cropped TAB edits pres
   owner.sources[0]!.document = backing;
   owner.occurrences.push({id:'whole',sourceId,at:'2'});
   const displayId = projectNotation(owner).displayId(owner.occurrences[0]!.id,held.id)!;
+  return {owner,sourceId,backing,held,displayId};
+}
+
+for (const kind of ['SMF','Clip'] as const) test(`${kind} cropped TAB edits preserve backing identity, residual timing, and unselected notes through undo and redo`, async () => {
+  const {owner,sourceId,backing,held,displayId} = await recordedGuitar(kind);
   const editor = await createScoreOwnerEditor(owner);
   const before = await projectScoreNotes(owner), original = editor.snapshot();
   assert.deepEqual(before.notes.map(n=>n.pitch),[62,62,71]);
@@ -253,6 +258,38 @@ for (const kind of ['SMF','Clip'] as const) test(`${kind} cropped TAB edits pres
   assert.deepEqual(afterDuration.notes.map(n=>({...n,end:n.pitch===67?undefined:n.end})),
     beforeDuration.notes.map(n=>({...n,end:n.pitch===67?undefined:n.end})));
   assert.deepEqual(await editor.undo(4),{...redone,revision:5});
+});
+
+for (const kind of ['SMF','Clip'] as const) test(`${kind} project retuning keeps expression and creates one recorded note across chord aliases`, async () => {
+  const {owner, sourceId, backing, held, displayId} = await recordedGuitar(kind);
+  const projection = projectNotation(owner), crop = owner.occurrences[0]!.id;
+  const position = {partId:projection.displayId(crop,held.partId)!,measureIndex:0,offset:'0',staff:1};
+  const whole = projection.displayId('whole',held.id)!;
+  const tune = {type:'set-staff-tuning' as const,position,capo:2};
+  const editor = await createScoreOwnerEditor(owner);
+  const tuned = (await editor.apply([tune],0)).document;
+  assert.ok(tuned.version === 3);
+  assert.deepEqual(tuned.sources[0]!.document.groups,backing.groups);
+  assert.deepEqual(tuned.sources[0]!.document.bindings,backing.bindings);
+  assert.deepEqual(await editor.undo(1),{...owner,revision:2});
+  const before = (await projectScoreNotes(owner)).notes;
+  const spelled = {type:'add-chord-note' as const,noteId:whole,input:{kind:'pitched' as const,string:3,pitch:{step:'B' as const,alter:-1,octave:3}}};
+  const mixed = await editor.apply([tune,tab(displayId,2,0),tab(whole,2,2),chord(displayId,3,1),spelled],2);
+  assert.ok(mixed.document.version === 3);
+  const notes = (await projectScoreNotes(mixed.document)).notes;
+  assert.deepEqual(notes.filter(n=>n.pitch!==58),before.map(n=>({...n,pitch:n.pitch===62?61:n.pitch})));
+  assert.equal(notes.filter(n=>n.pitch===58).length,2);
+  const leaf = mixed.document.sources[0]!.document;
+  const written = indexScoreView(editor.documentView(sourceId),true).view.notes;
+  const added = written.filter(n=>n.midiPitch===58);
+  assert.equal(added.length,1);
+  assert.deepEqual(added[0]!.pitch,spelled.input.pitch);
+  assert.deepEqual(leaf.bindings.filter(b=>b.noteId!==added[0]!.id),backing.bindings);
+  assert.equal(leaf.bindings.filter(b=>b.noteId===added[0]!.id).length,1);
+  assert.equal(leaf.groups[0]!.id,backing.groups[0]!.id);
+  assert.deepEqual(importPortableScore(importScoreDocument(exportScoreOwnerXml(mixed.document))),{...mixed.document,revision:0});
+  assert.deepEqual(await editor.undo(3),{...owner,revision:4});
+  assert.deepEqual(await editor.redo(4),{...mixed.document,revision:5});
 });
 
 test('a cropped source location retains the native measure and staff even when the visible layout starts at zero', async () => {

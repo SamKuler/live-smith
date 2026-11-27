@@ -15,7 +15,9 @@ import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { parseScoreOwnerEdits, parseScoreInsertion } from './commands.js';
 import { projectNotation } from './project-notation.js';
-import { acceptProjectFeedback, routeProjectEdits, projectedFeedback } from './project-edits.js';
+import { projectEditSource, type ProjectEditSource } from './project-edit-source.js';
+import { projectedFeedback } from './project-edit-feedback.js';
+import { routeProjectEdits } from './project-edits.js';
 import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
@@ -208,12 +210,22 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (!commands.length) return { document: snapshot(), selection: [] };
       if (!work.pitchView && 'pitchError' in prepared) throw prepared.pitchError;
       const pitchView=work.pitchView??prepared.view.pitchView;
-      const projection=prepared,routed=routeProjectEdits(projection,notation,pitchView);
+      const projection = prepared;
+      const leaves = new Map<string, ProjectEditSource>();
+      const documents = new Map(score.sources.map(source => [source.id, source.document]));
+      const routed = routeProjectEdits(projection, notation, pitchView, sourceId => {
+        let source = leaves.get(sourceId);
+        if (!source) {
+          source = projectEditSource(documents.get(sourceId)!, pitchView, () => projection.sourceNativeIndex(sourceId).index);
+          leaves.set(sourceId, source);
+        }
+        return source;
+      });
       let changed = false;
       const sources = score.sources.map(source => {
-        const operations = routed.get(source.id);
-        if (!operations) return source;
-        const result = applyLeafScoreEdits(source.document, operations.map(op => op.edit), (i, feedback) => acceptProjectFeedback(projection,source.id,operations[i]!,feedback),pitchView);
+        const leaf = leaves.get(source.id);
+        if (!leaf) return source;
+        const result = leaf.finish();
         if (isDeepStrictEqual(source.document, result.document)) return source;
         changed = true;
         return { ...source, document: result.document };
@@ -222,16 +234,16 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (changed) {
         const candidate={...score,sources};
         await commit(candidate,revision,work,undefined,view=>{
-          if ('resolve' in view) feedback=projectedFeedback(view,routed);
+          if ('resolve' in view) feedback=projectedFeedback(view,routed,leaves);
         });
       } else {
         await Promise.resolve(); assertWorkCurrent(work); current(revision);
-        feedback=projectedFeedback(projection,routed);
+        feedback=projectedFeedback(projection,routed,leaves);
       }
       return { ...feedback!, document: snapshot() };
     }
     const document = leaf(work.sourceId);
-    return edit(document, applyLeafScoreEdits(document, notation,undefined,work.pitchView), revision, work);
+    return edit(document, applyLeafScoreEdits(document, notation,work.pitchView), revision, work);
   }
   return {
     snapshot, apply, leaf,

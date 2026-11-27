@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { projectNotation } from '../../../src/score/project-notation.js';
 import type { ScoreStaffTuningInspection, ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../../../src/score/staff-tuning-types.js';
 import { scoreWorkspaceState, type ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScoreWorkspaceActions } from '../../../src/ui/client/score/workspace.js';
@@ -151,41 +152,151 @@ test('Escape on the tuning fields or canvas cancels the draft and returns score 
   }
 });
 
+async function projectTuningWorkspace(t: test.TestContext, sourceViewAvailable = true, waitForInspection?: (result: ScoreStaffTuningInspection) => Promise<ScoreStaffTuningInspection>) {
+  const { owner, sourceId, localNoteId } = fragmentTuningProject();
+  const cropped = owner.occurrences[0]!;
+  owner.occurrences.push({ ...cropped, id: 'second' });
+  const projection = projectNotation(owner);
+  const displayIds = [cropped.id, 'second'].map(id => projection.displayId(id, localNoteId)!);
+  const positions = [cropped.id, 'second'].map(id => ({
+    partId: projection.displayId(id, 'P')!, measureIndex: 0, offset: '0', staff: 1,
+  }));
+  owner.layouts = [{ id: 'solo', name: 'Guitar solo', partIds: [positions[0]!.partId] }];
+  const editor = await createScoreOwnerEditor(owner), edits: unknown[] = [], queries: unknown[] = [];
+  const h = await tuningWorkspace(t, {
+    ...(sourceViewAvailable ? { async sourceView(id, _revision, pitchView, layout) {
+      return scoreWorkspaceState(editor, id, pitchView, layout);
+    } } : {}),
+    async inspectStaffTuning(where, revision, scope) {
+      queries.push(JSON.parse(JSON.stringify([where, revision, scope])));
+      const result = editor.staffTuningAt(where, scope);
+      return waitForInspection ? await waitForInspection(result) : result;
+    },
+    async edit(commands, revision, pitchView) {
+      const scope = { ...(h.view.sourceId ? { sourceId: h.view.sourceId } : {}), ...(pitchView ? { pitchView } : {}) };
+      const payload = JSON.parse(JSON.stringify(commands));
+      edits.push([payload, revision, scope]);
+      const result = await editor.apply(payload, revision, scope);
+      // The score window receives the owner publication ahead of its mutation receipt.
+      const published = scoreWorkspaceState(editor, undefined, sourceViewAvailable ? undefined : pitchView);
+      await h.view.update(published);
+      const state = scope.sourceId ? scoreWorkspaceState(editor, scope.sourceId, pitchView) : published;
+      return { ...state, ...(result.selection ? { edit: { selection: result.selection } } : {}) };
+    },
+    async history(direction, revision) {
+      await editor[direction](revision);
+      return scoreWorkspaceState(editor, undefined, sourceViewAvailable ? undefined : h.view.pitchView);
+    },
+  }, scoreWorkspaceState(editor, undefined, 'concert'));
+  const layout = (id: string) => h.view.element.querySelector<HTMLButtonElement>(`[data-layout-id="${id}"]`)!;
+  return { ...h, editor, sourceId, displayIds, positions, edits, queries, layout };
+}
+
+for (const [layoutId, sourceViewAvailable] of [['full-score', true], ['solo', true], ['full-score', false]] as const) {
+  test(`${layoutId} applies tuning in place with ${sourceViewAvailable ? 'optional' : 'no'} source navigation`, async t => {
+    const h = await projectTuningWorkspace(t, sourceViewAvailable);
+    if (layoutId === 'solo') {
+      h.layout(layoutId).click(); await h.view.whenIdle();
+      h.control('Concert pitch').click(); await h.view.whenIdle();
+    }
+    const displayId = h.displayIds[0]!, position = h.positions[0]!;
+    const canvas = h.view.element.querySelector<HTMLElement>('[data-canvas]')!;
+    const expectView = () => {
+      assert.deepEqual([h.view.sourceId, h.view.layoutId, h.view.pitchView], [undefined, layoutId, 'concert']);
+      assert.deepEqual(Array.from(h.view.selection()), [displayId]);
+      assert.deepEqual(h.reveals, []);
+      assert.equal(!!canvas.querySelector(`[data-note-id="${h.displayIds[1]}"]`), layoutId === 'full-score');
+    };
+    const capos = () => h.positions.map(position => h.editor.staffTuningAt(position).capo);
+    const secondStrings = () => h.positions.map(position => h.editor.staffTuningAt(position).strings[1]!.pitch);
+    const capo = (value: number) => ({ value, declaredHere: true });
+    const b3 = { step: 'B', octave: 3 }, c4 = { step: 'C', octave: 4 };
+    assert.deepEqual(capos(), [capo(5), capo(5)]);
+    assert.deepEqual(secondStrings(), [b3, b3]);
+    await h.clickNote(displayId); h.open(); await h.view.whenIdle();
+    const queryScope = { ...(layoutId === 'solo' ? { layoutId } : {}), pitchView: 'concert' };
+    assert.deepEqual(h.queries, [[position, 0, queryScope]]);
+    assert.equal(h.button('Open source').hidden, !sourceViewAvailable);
+    assert.equal(h.field('capo').value, '5');
+    assert.equal(h.field('capo').readOnly, false);
+    h.type('string-2', 'C4');
+    h.type('capo', '2');
+    h.field('capo').focus();
+    if (layoutId === 'solo') {
+      h.field('capo').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    } else {
+      h.button('Apply').click();
+    }
+    await h.view.whenIdle();
+    assert.deepEqual(h.edits, [[[{
+      type: 'set-staff-tuning', position, strings: [{ string: 2, pitch: c4 }], capo: 2,
+    }], 0, { pitchView: 'concert' }]]);
+    assert.equal(h.editor.snapshot().revision, 1, h.view.element.querySelector('.score-error')?.textContent ?? '');
+    assert.equal(h.form(), null);
+    assert.equal(h.document.activeElement, canvas);
+    expectView();
+    assert.deepEqual(capos(), [capo(2), capo(2)]);
+    assert.deepEqual(secondStrings(), [c4, c4]);
+    assert.deepEqual(h.editor.staffTuningAt({ partId: 'P', measureIndex: 0, offset: '1', staff: 1 }, { sourceId: h.sourceId }).capo, capo(2));
+    assert.deepEqual(inspectScoreDocument(h.editor.documentView()).notes.filter(note => h.displayIds.includes(note.id)).map(note => note.tab),
+      [{ string: 2, fret: 0 }, { string: 2, fret: 0 }]);
+
+    h.control('Undo').click(); await h.view.whenIdle();
+    assert.equal(h.editor.snapshot().revision, 2);
+    assert.deepEqual(capos(), [capo(5), capo(5)]);
+    assert.deepEqual(secondStrings(), [b3, b3]);
+    expectView();
+    h.control('Redo').click(); await h.view.whenIdle();
+    assert.equal(h.editor.snapshot().revision, 3);
+    assert.deepEqual(capos(), [capo(2), capo(2)]);
+    assert.deepEqual(secondStrings(), [c4, c4]);
+    expectView();
+    h.open(); await h.view.whenIdle();
+    assert.deepEqual(h.queries.at(-1), [position, 3, queryScope]);
+    assert.equal(h.field('string-2').value, 'C4');
+    assert.equal(h.field('capo').value, '2');
+  });
+}
+
 test('the full score and named layout open a cropped beat at its exact editable source position', async t => {
   for (const layoutId of [undefined, 'solo']) {
     const { owner, sourceId, displayId } = fragmentTuningProject();
     const initial = await createScoreOwnerEditor(owner);
     const displayPart = inspectScoreDocument(initial.documentView()).notes.find(note => note.id === displayId)!.partId;
     owner.layouts = [{ id: 'solo', name: 'Guitar solo', partIds: [displayPart] }];
-    const editor = await createScoreOwnerEditor(owner), queries: unknown[] = [];
+    const editor = await createScoreOwnerEditor(owner), queries: unknown[] = [], writes: unknown[] = [];
     const h = await tuningWorkspace(t, {
       async sourceView(id, _revision, pitchView, layout) { return scoreWorkspaceState(editor, id, pitchView, layout); },
       async inspectStaffTuning(where, revision, scope) {
         queries.push(JSON.parse(JSON.stringify([where, revision, scope]))); return editor.staffTuningAt(where, scope);
       },
       async edit(edits, revision, pitchView) {
-        assert.equal(h.view.sourceId, sourceId);
-        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision, { sourceId, ...(pitchView ? { pitchView } : {}) });
-        return { ...scoreWorkspaceState(editor, sourceId, pitchView), edit: { selection: result.selection ?? [] } };
+        const scope = { ...(h.view.sourceId ? { sourceId: h.view.sourceId } : {}), ...(pitchView ? { pitchView } : {}) };
+        const payload = JSON.parse(JSON.stringify(edits));
+        writes.push([payload, revision, scope]);
+        const result = await editor.apply(payload, revision, scope);
+        return { ...scoreWorkspaceState(editor, scope.sourceId, pitchView), edit: { selection: result.selection ?? [] } };
       },
     }, scoreWorkspaceState(editor));
     if (layoutId) {
       h.view.element.querySelector<HTMLButtonElement>(`[data-layout-id="${layoutId}"]`)!.click(); await h.view.whenIdle();
     }
     await h.clickNote(displayId); h.open(); await h.view.whenIdle();
-    assert.equal(h.field('capo').readOnly, true);
     assert.equal(h.field('capo').value, '5');
-    assert.equal(h.button('Apply').hidden, true);
     assert.deepEqual(queries, [[{ partId: displayPart, measureIndex: 0, offset: '0', staff: 1 }, 0,
       { ...(layoutId ? { layoutId } : {}), pitchView: 'written' }]]);
+    h.type('capo', '2');
     h.button('Open source').click(); await h.view.whenIdle();
     const sourcePosition = { partId: 'P', measureIndex: 0, offset: '1', staff: 1 };
     assert.equal(h.view.sourceId, sourceId);
     assert.deepEqual(h.reveals.at(-1), { ...sourcePosition, voice: '1' });
     assert.deepEqual(queries[1], [sourcePosition, 0, { sourceId, pitchView: 'written' }]);
     assert.equal(h.field('capo').readOnly, false);
+    assert.equal(h.field('capo').value, '5');
+    assert.deepEqual(writes, []);
     assert.equal(h.button('Restore inheritance for Capo').disabled, false);
     h.type('capo', '0'); h.button('Apply').click(); await h.view.whenIdle();
+    assert.deepEqual(writes, [[[{ type: 'set-staff-tuning', position: sourcePosition, capo: 0 }], 0, { sourceId, pitchView: 'written' }]]);
     assert.equal(editor.snapshot().revision, 1);
     assert.deepEqual(editor.staffTuningAt(sourcePosition, { sourceId }).capo, { value: 0, declaredHere: true });
     assert.equal(h.form(), null);
@@ -238,32 +349,78 @@ test('tuning uses the current note-entry position and a late reply leaves focus 
   assert.equal(h.document.activeElement, external);
 });
 
-test('an unavailable or superseded source view cannot launch an editor for the wrong view', async t => {
-  for (const sourceViewAvailable of [false, true]) {
-    const { owner, sourceId, displayId } = fragmentTuningProject();
-    const editor = await createScoreOwnerEditor(owner), started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
-    const queries: (string | undefined)[] = [];
-    const h = await tuningWorkspace(t, {
-      async inspectStaffTuning(where, _revision, scope) { queries.push(scope.sourceId); return editor.staffTuningAt(where, scope); },
-      ...(sourceViewAvailable ? { async sourceView(id, _revision, pitchView, layout) {
-        if (id === sourceId) { started.resolve(); await gate.promise; }
-        return scoreWorkspaceState(editor, id, pitchView, layout);
-      } } : {}),
-    }, scoreWorkspaceState(editor));
-    await h.clickNote(displayId); h.open(); await h.view.whenIdle();
-    if (!sourceViewAvailable) {
-      assert.equal(h.button('Open source').hidden, true);
-      assert.equal(h.field('capo').value, '5');
-      assert.equal(h.form()!.querySelector('[role=status]')?.textContent, 'The linked score source is unavailable.');
-      continue;
-    }
-    h.button('Open source').click(); await started.promise;
-    const source = h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!;
-    source.value = ''; source.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
-    await h.view.whenIdle(); gate.resolve(); await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(queries, [undefined]);
-    assert.deepEqual(h.reveals, []);
-    assert.equal(h.form(), null);
-    assert.equal(h.view.sourceId, undefined);
-  }
+test('a superseded source view cannot launch an editor for the wrong view', async t => {
+  const { owner, sourceId, displayId } = fragmentTuningProject();
+  const editor = await createScoreOwnerEditor(owner), started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+  const queries: (string | undefined)[] = [];
+  const h = await tuningWorkspace(t, {
+    async inspectStaffTuning(where, _revision, scope) { queries.push(scope.sourceId); return editor.staffTuningAt(where, scope); },
+    async sourceView(id, _revision, pitchView, layout) {
+      if (id === sourceId) { started.resolve(); await gate.promise; }
+      return scoreWorkspaceState(editor, id, pitchView, layout);
+    },
+  }, scoreWorkspaceState(editor));
+  await h.clickNote(displayId); h.open(); await h.view.whenIdle();
+  h.button('Open source').click(); await started.promise;
+  const source = h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!;
+  source.value = ''; source.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+  await h.view.whenIdle(); gate.resolve(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(queries, [undefined]);
+  assert.deepEqual(h.reveals, []);
+  assert.equal(h.form(), null);
+  assert.equal(h.view.sourceId, undefined);
+});
+
+test('project read-only mode cancels an open tuning draft and prevents its submission', async t => {
+  const h = await projectTuningWorkspace(t);
+  await h.clickNote(h.displayIds[0]!); h.open(); await h.view.whenIdle();
+  h.type('capo', '2');
+  const apply = h.button('Apply');
+  assert.equal(apply.disabled, false);
+  h.view.setReadOnly(true);
+  apply.click();
+  h.control('Tuning and capo…').dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  await h.view.whenIdle();
+  assert.equal(h.form(), null);
+  assert.equal(h.control('Tuning and capo…').disabled, true);
+  assert.deepEqual(h.edits, []);
+  assert.equal(h.editor.snapshot().revision, 0);
+});
+
+test('a project draft cannot apply after an external owner revision arrives', async t => {
+  const h = await projectTuningWorkspace(t);
+  await h.clickNote(h.displayIds[0]!); h.open(); await h.view.whenIdle();
+  h.type('capo', '2');
+  await h.editor.apply([{ type: 'set-staff-tuning',
+    position: { partId: 'P', measureIndex: 0, offset: '1', staff: 1 }, capo: 3,
+  }], 0, { sourceId: h.sourceId });
+  await h.view.update(scoreWorkspaceState(h.editor)); await h.view.whenIdle();
+  h.button('Apply').dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.edits, []);
+  assert.equal(h.editor.snapshot().revision, 1);
+  h.button('Reload fields').click(); await h.view.whenIdle();
+  assert.equal(h.field('capo').value, '3');
+  assert.equal(h.view.pitchView, 'concert');
+  assert.deepEqual(h.queries.at(-1), [h.positions[0], 1, { pitchView: 'concert' }]);
+});
+
+test('a tuning reply from the previous layout leaves the new draft and its focus intact', async t => {
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  let first = true;
+  const h = await projectTuningWorkspace(t, true, async result => {
+    if (first) { first = false; started.resolve(); await release.promise; }
+    return result;
+  });
+  await h.clickNote(h.displayIds[0]!); h.open(); await started.promise;
+  h.layout('solo').click(); await h.view.whenIdle();
+  assert.equal(h.form(), null);
+  h.open(); await h.view.whenIdle();
+  h.type('capo', '2');
+  release.resolve(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(h.view.layoutId, 'solo');
+  assert.deepEqual(h.queries.at(-1), [h.positions[0], 0, { layoutId: 'solo', pitchView: h.view.pitchView }]);
+  assert.equal(h.field('capo').value, '2');
+  assert.equal(h.document.activeElement, h.field('string-1'));
+  h.button('Cancel').click(); await h.view.whenIdle();
+  assert.deepEqual(h.edits, []);
 });

@@ -7,8 +7,7 @@ import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
 import { preserveOverwriteReferences, inspectEntryWindow, retireOverwriteTremolos, reconcileOverwriteSpans } from './overwrite-entry.js';
 import { validateRestoredSoundTies, validateTiePlaybackRoute } from './tie-playback-routes.js';
-import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
-import { reanchorProjectEdit } from './project-edits.js';
+import { measureMemberChanges, type RetainedNotesObserver } from './retained-note-segments.js';
 import { applyMeterEdit } from './meter-edit.js';
 import { applyDeclarationEdit, isDeclarationEdit } from './declaration-edit.js';
 import { mixedXmlParts } from './mixed-parts.js';
@@ -29,14 +28,10 @@ import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import type { ScoreDocument, ScoreDocumentV2, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
+import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
-/** Compute a complete candidate without publishing content, revision or history. */
-export function applyLeafScoreEdits(document: ScoreDocumentV2, edits: readonly ScoreEdit[], feedback: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult & { document: ScoreDocumentV2 };
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult;
-export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], feedback?: (index: number, value: LeafEditFeedback) => void, pitchView?:ScorePitchView): ScoreEditResult {
-  if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
+/** Keep the notation and all performance backends in one unpublished transaction. */
+export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePitchView, changes?: { retained: RetainedNotesObserver; rebar(): void }) {
   const next = parseMusicXml(document.xml);
   const working = scorePerformanceView(document);
   const backends = working.groups.map(group => {
@@ -53,30 +48,35 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
   const removedNoteIds = new Set<string>();
   const retainedSelection = new Set<string>();
   let effect: RhythmEffect = { removedNoteIds: [], sustains: [], selection: [] };
-  // Project commands in one revision were all routed against the same rendered score.
-  let projectClock:MeasureTimeline|undefined;
-  for (const [index, routed] of edits.entries()) {
-    const visible=projectClock ? reanchorProjectEdit(routed,projectClock,measureTimeline(indexMusicXml(next))) : routed;
-    const edit=nativePitchEdit(next,visible,pitchView);
+  let indexed: ReturnType<typeof indexMusicXml> | undefined;
+  function readNotation() {
+    return { document: next, index: indexed ??= indexMusicXml(next) };
+  }
+  function applyOne(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
+    const beforeEdit = indexed;
+    const edit = nativePitchEdit(next, visible, pitchView, beforeEdit);
+    indexed = undefined;
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
       if (edit.type === 'set-staff-tuning') {
-        const before = indexMusicXml(next);
+        const before = beforeEdit ?? indexMusicXml(next);
         if (writeStaffTuning(before,edit)) refingerStaff(before,indexMusicXml(next),edit.position,sourceTransaction.sustainKeys);
         hasFeedback = true;
         annotationSelection = undefined; declarationSelection = undefined;
         effect = {removedNoteIds:[],sustains:[],selection:[]};
-        continue;
+        feedback?.({ selection: [] });
+        return;
       }
       if (isDeclarationEdit(edit)) {
         let result: import('./types.js').ScoreEditFeedback | undefined;
         if (edit.type === 'set-time-signature' || (edit.type === 'move-declaration' || edit.type === 'delete-declaration') &&
           indexMusicXml(next).declarations.some(d=>d.view.id===edit.declarationId&&d.view.kind==='time-signature')) {
-          if(feedback && index+1<edits.length)projectClock ??= measureTimeline(indexMusicXml(parseMusicXml(document.xml)));
           sourceTransaction.structure(next,()=>{
             const changed=applyMeterEdit(next,edit);
             working.meterPlayback='primary-part';
             result=changed.feedback;
+            if (changes && changed.segments.length) changes.retained(measureMemberChanges(changed.segments,readNotation().index));
+            changes?.rebar();
             return changed.segments;
           });
         } else {
@@ -86,9 +86,9 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
         }
         if (result) {
           hasFeedback = true; annotationSelection = undefined; declarationSelection = result.declarationSelection;
-          effect = { removedNoteIds: [], sustains: [], selection: [] }; feedback?.(index,result);
+          effect = { removedNoteIds: [], sustains: [], selection: [] }; feedback?.(result);
         }
-        continue;
+        return;
       }
       if (edit.type === 'insert-measures') {
         const meters = working.meterProjections?.length ? projectedMeterMaps(serializeMusicXml(next)) : undefined;
@@ -101,7 +101,7 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
           return {...value,changes};
         });
         hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
-        effect = {removedNoteIds:[],sustains:[],selection:[],cursor:inserted.cursor}; continue;
+        effect = {removedNoteIds:[],sustains:[],selection:[],cursor:inserted.cursor}; return;
       }
       if (edit.type === 'delete-part') {
         const baseline = working.meterProjections?.find(value => value.partId === edit.partId);
@@ -124,11 +124,11 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
         effect = { ...effect, selection: effect.selection.filter(id => remaining.notes.has(id)) };
         if (declarationSelection && !remaining.declarations.some(d => d.view.id === declarationSelection)) declarationSelection = undefined;
         if (annotationSelection && !remaining.annotations.annotations.some(value => value.view.id === annotationSelection) && !remaining.annotations.directions.some(value => value.view.id === annotationSelection)) annotationSelection = undefined;
-        continue;
+        return;
       }
       const cursor = applyStructureEdit(next, edit);
       if (cursor) { hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined; effect = { removedNoteIds: [], sustains: [], selection: [], cursor }; }
-      continue;
+      return;
     }
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
@@ -137,8 +137,8 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       const touched = tieEditNotes(next,edit);
       const marking = touched.length ? sourceTransaction.ties(next,touched,()=>applyAnnotationEdit(next,edit)) : applyAnnotationEdit(next,edit); annotationSelection = marking.annotationSelection;
       if(touched.length && marking.annotationSelection) validateTiePlaybackRoute(next,marking.annotationSelection,working.groups);
-      feedback?.(index, marking);
-      effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; continue;
+      feedback?.(marking);
+      effect = { removedNoteIds: [], sustains: [], selection: marking.selection }; return;
     }
     const overwrite = edit.type === 'insert-event' && (edit.placement === 'overwrite' || !!edit.insertion);
     const verifyReferences = overwrite || edit.type === 'transform-events' && edit.mode === 'copy' ? preserveOverwriteReferences(next) : undefined;
@@ -153,14 +153,14 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
       }
     }
     const noteSpans = edit.type === 'delete-note' || isTimeEdit(edit) || overwrite ? captureNoteSpans(next) : [];
-    if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) continue;
-    effect = isTimeEdit(edit) ? applyTimeEdit(next,edit,sourceTransaction) : sourceTransaction.apply(next, edit);
+    if (edit.type === 'delete-note' && removedNoteIds.has(edit.noteId) && !next.getElementById(edit.noteId)) return;
+    effect = isTimeEdit(edit) ? applyTimeEdit(next,edit,sourceTransaction) : sourceTransaction.apply(next, edit, changes?.retained);
     if (effect.restoredSoundTies) validateRestoredSoundTies(next, effect.restoredSoundTies, working.groups);
     if (overwrite) reconcileOverwriteSpans(next, noteSpans);
     else if (noteSpans.length) reconcileRemovedNoteSpans(next, noteSpans);
     verifyReferences?.();
     const overwriteMarkPositions = inspectMarks?.(indexMusicXml(next));
-    feedback?.(index, { selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}),
+    feedback?.({ selection: effect.selection, ...(effect.cursor ? { cursor: effect.cursor } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}),
       ...(effect.retainsNoteTarget ? { retainsNoteTarget: true } : {}),
       ...(effect.byOriginalNote ? { byOriginalNote: effect.byOriginalNote } : {}), ...(overwriteMarkPositions?.length ? {overwriteMarkPositions} : {}) });
     if (effect.retainsNoteTarget) {
@@ -169,21 +169,33 @@ export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Sco
     } else retainedSelection.clear();
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
-  indexMusicXml(next);
-  const results = sourceTransaction.finish();
-  const groups = working.groups.map((group, i) => {
-    const result = results[i]!;
-    if (group.kind === 'midi') {
-      const midi = result as import('./types.js').MidiScoreBacking;
-      return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
-    }
-    const { partId: _partId, bindings: _bindings, ...clip } = result as import('./types.js').ClipScoreBacking;
-    return { ...group, ...clip };
-  });
-  const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
-  if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!));
-  const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
-  return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+  function finish() {
+    indexMusicXml(next);
+    const results = sourceTransaction.finish();
+    const groups = working.groups.map((group, i) => {
+      const result = results[i]!;
+      if (group.kind === 'midi') {
+        const midi = result as import('./types.js').MidiScoreBacking;
+        return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
+      }
+      const { partId: _partId, bindings: _bindings, ...clip } = result as import('./types.js').ClipScoreBacking;
+      return { ...group, ...clip };
+    });
+    const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
+    if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!));
+    const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
+    return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
+  }
+  return { readNotation, applyOne, finish };
+}
+
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView): ScoreEditResult;
+export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly ScoreEdit[], pitchView?: ScorePitchView): ScoreEditResult {
+  if (!edits.length) return { document: cloneJsonValue(document), selection: [] };
+  const transaction = beginLeafScoreEdits(document, pitchView);
+  for (const edit of edits) transaction.applyOne(edit);
+  return transaction.finish();
 }
 
 export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, target: ScorePasteTarget, lanes: readonly ClipboardLaneMapping[] | undefined): ScoreEditResultWithFeedback {

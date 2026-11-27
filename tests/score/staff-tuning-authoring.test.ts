@@ -42,8 +42,8 @@ test('a cropped entrance reads its exact source slot, where only the capo is loc
   assert.deepEqual(value.source, { sourceId, position: { ...position, offset: '1' } });
   assert.deepEqual(value.capo, { value: 5, declaredHere: true });
   assert.deepEqual(value.strings[1], { string: 2, pitch: { step: 'B', octave: 3 }, effectiveOpen: 64, declaredHere: false });
-  await assert.rejects(editor.apply([{ ...raise, position: { ...position, partId } }], 0), /score source/);
-  await editor.apply([{ ...raise, position: { ...position, offset: '1' } }], 0, { sourceId });
+  await editor.apply([{ ...raise, position: value.position }], 0);
+  assert.equal(editor.staffTuningAt(value.source.position, {sourceId}).strings[0]!.declaredHere, true);
   assert.equal(editor.staffTuningAt({ ...position, partId }).strings[0]!.declaredHere, true);
 });
 
@@ -223,22 +223,28 @@ test('named layout visibility, artificial gaps and cropped right edges resolve b
   assert.throws(() => editor.staffTuningAt({ ...position, partId: second }, { layoutId: 'extract' }), /visible score part/);
   assert.throws(() => editor.staffTuningAt({ ...position, partId }, { layoutId: 'extract' }), /measure within the score occurrence/);
   assert.throws(() => editor.staffTuningAt({ ...at('1', 1), partId }, { layoutId: 'extract' }), /position within the measure/);
+  for (const target of [{...position,partId},{...at('1',1),partId}])
+    await assert.rejects(editor.apply([{...raise,position:target}],0));
+  assert.deepEqual(editor.snapshot(),owner);
   const visible = editor.staffTuningAt({ ...at('0', 1), partId }, { layoutId: 'extract', pitchView: 'concert' });
   assert.equal(visible.pitchView, 'concert');
   assert.deepEqual(visible.source, { sourceId, position });
   assert.throws(() => editor.staffTuningAt(position, { sourceId, layoutId: 'extract' }), /source or a score layout/);
 });
 
-test('archived projection generations 0 and 1 reopen, accept native tuning and round-trip through generation 2', async () => {
+test('archived projection generations 0 and 1 reopen, accept project tuning and round-trip through generation 2', async () => {
   for (const generation of [0, 1]) {
     const xml = readFileSync(new URL('./fixtures/alternate-generation-' + generation + '.musicxml', import.meta.url), 'utf8');
     const owner = importPortableScore(importScoreDocument(xml)); assert.ok(owner.version === 3);
     const editor = await createScoreOwnerEditor(owner), sourceId = owner.sources[0]!.id, target = { ...position, staff: 2 };
     assert.equal(editor.staffTuningAt(target, { sourceId }).strings[0]!.pitch?.step, 'E');
-    await editor.apply([{ ...raise, position: target, strings: [{ string: 1, pitch: { step: 'D', octave: 4 } }] }], 0, { sourceId });
+    const partId = projectNotation(owner).displayId(owner.occurrences[0]!.id,target.partId)!;
+    const shown = editor.staffTuningAt({...target,partId});
+    assert.equal(shown.source.sourceId,sourceId);
+    await editor.apply([{ ...raise, position: shown.position, strings: [{ string: 1, pitch: { step: 'D', octave: 4 } }] }], 0);
     const reopened = importPortableScore(importScoreDocument(exportScoreOwnerXml(editor.snapshot())));
     assert.deepEqual(reopened, { ...editor.snapshot(), revision: 0 });
-    assert.equal((await createScoreOwnerEditor(reopened)).staffTuningAt(target, { sourceId }).strings[0]!.pitch?.step, 'D');
+    assert.equal((await createScoreOwnerEditor(reopened)).staffTuningAt(shown.source.position, { sourceId }).strings[0]!.pitch?.step, 'D');
   }
 });
 
