@@ -1,3 +1,4 @@
+import { twoNotePhrase } from '../../score/support/musicxml.js';
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
@@ -416,4 +417,16 @@ test('the embedded editor resolves native word IDs across a long part layout and
     ', word metadata '+Buffer.byteLength(JSON.stringify(named.workspace.document.layoutWords)));
   h.switchSet();await assert.rejects(h.call('scoreEdit',{...selected(next),edits:[{type:'set-layout',layout}]}));
   assert.deepEqual((await read(next)).workspace.document,named.workspace.document);
+});
+
+test('the embedded score command edits the admitted draft in one revision and rejects replay at the stale revision', async t => {
+  const h = await setup(t);
+  const draft = await createScoreDraft(h.directory,h.session.id,{id:'retrograde',document:importScoreDocument(twoNotePhrase)});
+  const opened = await h.call('scoreOpen',{source:{kind:'score-draft',draftId:draft.id}}) as ToolScoreState;
+  const args = {...selected(opened),edits:[{type:'retrograde-events',noteIds:['first','last']}]};
+  const changed = await h.call('scoreEdit',args) as ToolScoreState;
+  assert.equal(changed.workspace.document.revision,opened.workspace.document.revision+1);
+  assert.equal(inspectScoreDocument(changed.workspace.document).notes.find(n=>n.id==='last')!.at,'0');
+  await assert.rejects(h.call('scoreEdit',args), (error: unknown) =>
+    error instanceof ToolScoreOperationError && error.reason instanceof Error && /revision/i.test(error.reason.message));
 });

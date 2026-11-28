@@ -217,7 +217,7 @@ export function removeOverwrittenGraces(index: ReturnType<typeof indexMusicXml>,
   return graces.length > 0;
 }
 
-export function preserveOverwriteReferences(doc: Document) {
+export function preserveOverwriteReferences(doc: Document, targets?: Set<Element>) {
   const root = doc.documentElement!, elements = [root, ...Array.from(root.getElementsByTagName('*'))];
   const referenced = elements.flatMap(el => Array.from(el.attributes).flatMap(attribute =>
     xmlReferenceTokens(el,attribute).map(({id}) => ({el,attribute,id}))));
@@ -225,6 +225,10 @@ export function preserveOverwriteReferences(doc: Document) {
   const references = referenced.flatMap(({el,attribute,id}) => original?.has(id)
     ? [{el,attribute,id,owner:original.get(id)}] : []);
   const bookmarks = elements.filter(el => el.namespaceURI === root.namespaceURI && el.localName === 'bookmark' && bookmarkTarget(el));
+  if (targets) {
+    for (const {owner} of references) if (owner) targets.add(owner);
+    for (const bookmark of bookmarks) targets.add(bookmarkTarget(bookmark)!);
+  }
   return () => {
     const current = references.length ? xmlAddressOwners([root, ...Array.from(root.getElementsByTagName('*'))]) : undefined;
     if (references.some(({el,attribute,id,owner}) => {

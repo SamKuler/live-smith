@@ -1189,3 +1189,16 @@ test(`reusing a released part address commits its old default and historical cap
   }
   assert.equal(h.writes(),0);
 });
+
+test('retrograding captured notes enters the existing link review before writing their reflected Clip times', async t => {
+  const original = [{pitch:60,startTime:0,duration:0.5,velocity:90},{pitch:64,startTime:0.5,duration:1,velocity:75}];
+  const h = await fixture(t,'arrangement',undefined,{notes:original});
+  const ids = inspectScoreDocument(h.state.snapshot().workspace.document).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
+  await h.state.trustedOperate('edit',{...h.input(),edits:[{type:'retrograde-events',noteIds:ids}]});
+  assert.equal(h.writes(),0);
+  await h.enable(); assert.equal(h.state.snapshot().live?.status,'review'); assert.equal(h.writes(),0);
+  await h.state.trustedOperate('live_confirm',{...h.input(),token:h.state.snapshot().live!.preview!.token});
+  await h.synced();
+  assert.equal(h.writes(),1);
+  assert.deepEqual(h.clipData.notes.map(n=>[n.pitch,n.startTime,n.duration]).sort(),[[60,1,0.5],[64,0,1]]);
+});

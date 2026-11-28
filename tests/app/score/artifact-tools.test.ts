@@ -27,7 +27,7 @@ import { listScoreArtifacts, readScoreArtifact as readOwnerArtifact, readScoreAr
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
-import { annotatedScore } from '../../score/support/musicxml.js';
+import { annotatedScore, twoNotePhrase } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { clarinetScore } from './support/transposing-score.js';
@@ -860,4 +860,14 @@ test('model revisions reject replacing a native part in one batch before publish
   assert.match(result.content, /part ID/i);
   assert.deepEqual((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.map(artifact => artifact.id), [id]);
   assert.deepEqual((await readOwnerArtifact(h.input.storageDirectory, h.input.sessionId, id)).document, source.document);
+});
+
+test('the model revises a selected phrase into a new immutable score version with its original at the same reference', async t => {
+  const h = await setup(t), saved = await h.save({label:'Phrase',xml:twoNotePhrase}), id = saved.artifacts![0]!.id;
+  const first = JSON.parse((await h.inspect(id,'notes')).content);
+  const changed = await h.save({revisionOf:id,expectedRevision:first.documentRevision,edits:[{type:'retrograde-events',noteIds:['last','first']}]});
+  assert.equal(changed.failed,undefined,changed.content);
+  const notes = async (ref: string) => JSON.parse((await h.inspect(ref,'notes')).content).notes as ScoreNote[];
+  assert.equal((await notes(changed.artifacts![0]!.id)).find(n=>n.id==='first')!.at,'1');
+  assert.equal((await notes(id)).find(n=>n.id==='first')!.at,'0');
 });

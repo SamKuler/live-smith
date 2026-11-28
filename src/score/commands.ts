@@ -108,6 +108,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'insert-time': { position, durationBeats:rational, scope:timeScope },
   'remove-time': { position, durationBeats:rational, scope:timeScope },
   'delete-events': { noteIds, insertion },
+  'retrograde-events': { noteIds },
   'scale-rhythm': { noteIds, factor: { enum: ['double', 'half'] } },
   'set-duration': { noteIds, duration, insertion },
   'split-event': { noteId, offset: rational },

@@ -227,7 +227,7 @@ function matchCopiedTuplet(source: RhythmTuplet, target: MarkedTuplet, delta: Fr
 export type BoundaryCopy = NonNullable<ReturnType<typeof matchCopiedTuplet>>;
 
 export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[], written: PlannedNote[],
-  destinationTuplet: (note:IndexedScoreNote) => RhythmTuplet | undefined, retired?: ReadonlySet<string>) {
+  destinationTuplet: (note:IndexedScoreNote) => RhythmTuplet | undefined, retired?: ReadonlySet<string>, reflectedSpan?: (members: readonly IndexedScoreNote[]) => {start: Fraction; end: Fraction}) {
   const selected = new Set<string>(), byElement = new Map<Element,ProjectedTuplet>();
   const groups = new Map<string,ProjectedTuplet>();
   for (const change of changes) for (const note of change.originals) {
@@ -288,7 +288,13 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
       if ([...members.values()].some(c => c.partId !== first.partId || c.voice !== first.voice || !first.retime && !c.after.start.sub(c.before!.start).equals(delta))) {
         throw new ScoreError('invalid-edit',uiMessage('Keep the complete tuplet in one destination voice.'));
       }
-      target = { ...source, start:first.retime?.(source.start) ?? source.start.add(delta), end:first.retime?.(source.end) ?? source.end.add(delta) };
+      target = { ...source, ...(reflectedSpan ? reflectedSpan(source.members!) :
+        {start:first.retime?.(source.start) ?? source.start.add(delta), end:first.retime?.(source.end) ?? source.end.add(delta)}) };
+      if (reflectedSpan && !source.group) {
+        if (written.some(p => p.at.compare(target.start) < 0 || p.at.add(p.duration).compare(target.end) > 0))
+          throw new ScoreError('invalid-edit', 'The sustained note and its tuplet need compatible reversed boundaries.');
+        retainInferredTuplet(source, written, target);
+      }
       if (existing && (!compatible || target.start.compare(existing.start) < 0 || target.end.compare(existing.end) > 0))
         throw new ScoreError('invalid-edit',uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
       const marked = copyTargets.get(group);
@@ -307,6 +313,107 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
   for (const group of projected) if (group.correspondence && counts.get(group.correspondence.endpoints[0]!.target)! > 1)
     group.correspondence = undefined;
   return projected;
+}
+
+function explicitTupletUnit(portion: Element | undefined, fallback: WrittenDuration | undefined) {
+  const value = portion && childText(portion, 'tuplet-type');
+  return value ? {value: value as WrittenDuration['value'], dots: childElements(portion!, 'tuplet-dot').length} : fallback;
+}
+
+function carrierTupletValues(mark: Element, carrier: Element) {
+  const time = child(carrier, 'time-modification'), actualSide = child(mark, 'tuplet-actual'), normalSide = child(mark, 'tuplet-normal');
+  const normalType = time && childText(time, 'normal-type');
+  const type = (normalType ?? childText(carrier, 'type')) as WrittenDuration['value'] | undefined;
+  const inherited = type && {value:type, dots: normalType ? childElements(time!, 'normal-dot').length : childElements(carrier, 'dot').length};
+  const unit = explicitTupletUnit(actualSide, inherited);
+  return {
+    actual: Number(actualSide && childText(actualSide, 'tuplet-number') || time && childText(time, 'actual-notes')),
+    normal: Number(normalSide && childText(normalSide, 'tuplet-number') || time && childText(time, 'normal-notes')),
+    unit: unit && NOTE_VALUES.includes(unit.value) ? unit : undefined,
+    normalUnit: explicitTupletUnit(normalSide, unit),
+  };
+}
+
+function tupletUnit(plan: PlannedNote) {
+  const time = child(plan.element, 'time-modification');
+  const normal = time && childText(time, 'normal-type');
+  return normal ? { value: normal, dots: childElements(time!, 'normal-dot').length } : plan.written;
+}
+
+/** Preserve the normal unit of a bracketless run when its first note changes. */
+function retainInferredTuplet(source: RhythmTuplet, written: readonly PlannedNote[], target: {start: Fraction; end: Fraction}) {
+  const head = written.find(p => p.at.equals(target.start) && p.leader) ?? written.find(p => p.at.equals(target.start));
+  const original = source.members!.find(n => source.start.equals(n.view.at) && !n.view.chord)!;
+  const sourceTime = child(original.element, 'time-modification')!;
+  const normal = childText(sourceTime, 'normal-type') ?? childText(original.element, 'type');
+  const dots = childElements(sourceTime, 'normal-dot').length, current = head && tupletUnit(head);
+  if (!head || !normal || current?.value === normal && current.dots === dots) return;
+  const time = child(head.element, 'time-modification')!;
+  if (!child(time, 'normal-type')) {
+    replaceText(orderedChild(time, 'normal-type', ['actual-notes', 'normal-notes', 'normal-type', 'normal-dot']), normal);
+    for (let i = childElements(time, 'normal-dot').length; i < dots; ++i) appendElement(time, 'normal-dot');
+  }
+}
+
+/** A bracket keeps its two authored endpoints when its members exchange places. */
+export function reflectedTupletMarks(groups: ReadonlyMap<string, MarkedTuplet>, written: ReadonlyMap<Element, PlannedNote[]>,
+  reflectedSpan: (members: readonly IndexedScoreNote[]) => {start: Fraction; end: Fraction}) {
+  const marks = new Map<Element,Element>();
+  for (const group of groups.values()) {
+    const plans = group.notes.flatMap(note => written.get(note.element) ?? []);
+    if (!plans.length || !plans.some(p => p.transform)) continue;
+    const span = reflectedSpan(group.notes);
+    const atStart = plans.filter(p => p.at.equals(span.start)), atEnd = plans.filter(p => p.at.add(p.duration).equals(span.end));
+    const head = atStart.find(p => p.leader) ?? atStart[0], tail = atEnd.find(p => p.leader) ?? atEnd[0];
+    if (!head || !tail || !group.stop || plans.some(p => p.at.compare(span.start) < 0 || p.at.add(p.duration).compare(span.end) > 0))
+      throw new ScoreError('invalid-edit', 'The sustained note and its tuplet need compatible reversed boundaries.');
+    marks.set(group.start,head.element); marks.set(group.stop,tail.element);
+  }
+  return marks;
+}
+
+/** Preserve each effective local ratio as its start moves between nested subdivisions. */
+export function retainReflectedTupletValues(before: ReadonlyMap<string, MarkedTuplet>, moved: ReadonlyMap<Element,Element>,
+  notes: ReadonlyMap<string, IndexedScoreNote>) {
+  if (!moved.size) return;
+  let after = markedTuplets(notes.values()), changedDepth: number | undefined;
+  const sameUnit = (a: WrittenDuration | undefined, b: WrittenDuration | undefined) => a?.value === b?.value && a?.dots === b?.dots;
+  const groups = [...before.values()].filter(group => moved.has(group.start)).sort((a,b) => a.view.depth - b.view.depth);
+  for (const group of groups) {
+    const {id, depth} = group.view;
+    if (changedDepth !== undefined && depth > changedDepth) {
+      // Implicit child counts use their parent's effective ratio.
+      after = markedTuplets(notes.values());
+      changedDepth = undefined;
+    }
+    const current = after.get(id);
+    if (!current || current.start !== group.start || current.stop !== group.stop)
+      throw new ScoreError('invalid-edit','The sustained note and its tuplet need compatible reversed boundaries.');
+    const {actual, normal, unit} = group.view;
+    const normalUnit = explicitTupletUnit(child(group.start, 'tuplet-normal'), unit);
+    if (current.view.actual === actual && current.view.normal === normal && sameUnit(current.view.unit, unit) &&
+      sameUnit(explicitTupletUnit(child(current.start, 'tuplet-normal'), current.view.unit), normalUnit)) continue;
+    const owner = notes.get(group.start.parentElement!.parentElement!.getAttribute('id')!)!;
+    const carrier = notes.get(owner.chordLeaderId)!.element;
+    for (const side of ['actual', 'normal'] as const) {
+      // The normal unit inherits the effective actual unit after any newly explicit declaration.
+      const fallback = carrierTupletValues(group.start, carrier);
+      const desired = side === 'actual' ? unit : normalUnit, count = side === 'actual' ? actual : normal;
+      const unitChanged = desired && !sameUnit(side === 'actual' ? fallback.unit : fallback.normalUnit, desired);
+      const countChanged = Number.isSafeInteger(count) && count > 0 && fallback[side] !== count;
+      if (!countChanged && !unitChanged) continue;
+      changedDepth = depth;
+      const target = orderedChild(group.start, 'tuplet-' + side, ['tuplet-actual','tuplet-normal']);
+      const fields = ['tuplet-number','tuplet-type','tuplet-dot'];
+      if (countChanged) replaceText(orderedChild(target,'tuplet-number',fields),String(count));
+      if (unitChanged && desired) {
+        const dots = childElements(target, 'tuplet-dot');
+        if (dots.length > desired.dots) throw new ScoreError('invalid-edit','The sustained note and its tuplet need compatible reversed boundaries.');
+        replaceText(orderedChild(target,'tuplet-type',fields),desired.value);
+        for (let i=dots.length; i<desired.dots; i++) appendElement(target,'tuplet-dot');
+      }
+    }
+  }
 }
 
 export interface ScoreTupletGroup {
@@ -414,17 +521,10 @@ export function markedTuplets(notes: Iterable<IndexedScoreNote>): Map<string, Ma
     let open=active.get(lane); if (!open) { open=[]; active.set(lane,open); }
     const marks=members.flatMap(tupletMarks);
     for (const mark of marks.filter(value=>value.getAttribute('type')==='start')) {
-      const id=mark.getAttribute('id')!, time=child(note.element,'time-modification');
-      const a=child(mark,'tuplet-actual'), n=child(mark,'tuplet-normal');
-      const actual=Number(a&&childText(a,'tuplet-number') || time&&childText(time,'actual-notes'));
-      const normal=Number(n&&childText(n,'tuplet-number') || time&&childText(time,'normal-notes'));
-      const type=a&&childText(a,'tuplet-type') || time&&childText(time,'normal-type') || childText(note.element,'type');
-      const unit=NOTE_VALUES.includes(type as WrittenDuration['value']) ? {value:type as WrittenDuration['value'],
-        dots:a&&child(a,'tuplet-type') ? childElements(a,'tuplet-dot').length : time&&child(time,'normal-type') ? childElements(time,'normal-dot').length : childElements(note.element,'dot').length } : undefined;
+      const id=mark.getAttribute('id')!;
+      const {actual, normal, unit, normalUnit} = carrierTupletValues(mark, note.element);
       const bracket=mark.getAttribute('bracket'), group:MarkedTuplet={start:mark,notes:[],view:{id,partId,voice,staff,noteIds:[],actual,normal,
         ...(unit ? {unit} : {}),bracket:bracket==='yes' ? true : bracket==='no' ? false : null,canReshape:false,depth:0}};
-      const normalType=n&&childText(n,'tuplet-type');
-      const normalUnit=normalType ? {value:normalType as WrittenDuration['value'],dots:childElements(n!,'tuplet-dot').length} : unit;
       if(unit && normalUnit && NOTE_VALUES.includes(normalUnit.value) && normalUnit.dots<=3 && unit.dots<=3 && [actual,normal].every(x=>Number.isSafeInteger(x)&&x>0))
         group.localRatio=durationBeats(normalUnit).mul(normal).div(durationBeats(unit).mul(actual));
       if (groups.has(id)) duplicates.add(id); else groups.set(id,group);

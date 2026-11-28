@@ -1,5 +1,5 @@
 import Fraction from 'fraction.js';
-import { rhythmScaleError } from './position-label.js';
+import { rhythmPositionError } from './position-label.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
 import { measureTimeline } from './measure-timeline.js';
 import { graceGroupTiming, graceTimingGroups, makeTimeClock, makeTimeInsertions } from './midi-export-grace.js';
@@ -13,7 +13,7 @@ import type { Change, PlannedNote } from './rhythm-edit.js';
 import { writtenNoteBeat } from './section-note-beats.js';
 import { sourceNoteProjector, type XmlPlayback } from './source-playback.js';
 import { scopedNoteStates } from './note-playback-controls.js';
-import { scaleRouteTable, type RoutingSnapshot, type RoutedPeer } from './rhythm-scale-routes.js';
+import { rhythmRouteTable, type RoutingSnapshot, type RoutedPeer } from './rhythm-scale-routes.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
 import type { RecordedPlayback } from './source-sync.js';
 import { tieNumber } from './ties.js';
@@ -22,11 +22,11 @@ import { child } from './xml.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
 type ReadRecording = (id: string) => RecordedPlayback | undefined;
-type ScaleMembers = ReadonlyMap<string, readonly string[]>;
+type RhythmMembers = ReadonlyMap<string, readonly string[]>;
 interface Visits { timing: string[]; routes: string[] }
 
 /** Project the selected source identities at their current recorded endpoints and notation state. */
-function scaleVisits(index: Index, members: ScaleMembers, readRecording: ReadRecording | undefined,
+function rhythmVisits(index: Index, members: RhythmMembers, readRecording: ReadRecording | undefined,
   groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>, current: RoutingSnapshot | undefined, validate: boolean,
   previousRoutes?: ReadonlyMap<string, PlaybackRoute>) {
   const result = new Map<string, Visits>();
@@ -68,7 +68,7 @@ function scaleVisits(index: Index, members: ScaleMembers, readRecording: ReadRec
     if (!starts.has(at) && !ends.has(at)) continue;
     const { make, before, after } = graceGroupTiming(group);
     if (starts.has(at) && (!!make || !!after || !before) || ends.has(at) && !!before)
-      rhythmScaleError(index, source, 'Resolve the attached grace notes in {part}, staff {staff}, voice {voice}, {position}.');
+      rhythmPositionError(index, source, 'Resolve the attached grace notes in {part}, staff {staff}, voice {voice}, {position}.');
   }
   const mapTime = makeTimeClock(makeTimeInsertions(occurrences));
 
@@ -81,7 +81,7 @@ function scaleVisits(index: Index, members: ScaleMembers, readRecording: ReadRec
     const address = defaults.get(index.notes.get(change)!.view.partId), owner = address && groupById.get(address);
     return !owner || owner.kind !== 'midi' || !!owner.routing;
   });
-  const routes = scaleRouteTable(index, groups, defaults, auto, current, clock, path, runs);
+  const routes = rhythmRouteTable(index, groups, defaults, auto, current, clock, path, runs);
   const expressions: XmlPlayback['expressions'] = [];
   const events = selected.flatMap(visit => {
     const { source, runIndex, pass } = visit, run = runs[runIndex]!, change = owners.get(source.view.id)!;
@@ -116,22 +116,22 @@ function scaleVisits(index: Index, members: ScaleMembers, readRecording: ReadRec
   const joined = joinPlaybackTies(events,
     (event, edge) => JSON.stringify([event.change, event.runIndex, tieNumber(event.source, edge)]),
     (attack, release) => { attack.right = release.right; attack.releaseOffset = release.releaseOffset; });
-  const invalid = 'The scaled performance has an invalid endpoint in {part}, staff {staff}, voice {voice}, {position}.';
+  const invalid = 'The edited performance has an invalid endpoint in {part}, staff {staff}, voice {voice}, {position}.';
   for (const event of joined) {
-    if (validate && (event.start.compare(0) < 0 || event.end.compare(event.start) <= 0)) rhythmScaleError(index, event.source, invalid);
+    if (validate && (event.start.compare(0) < 0 || event.end.compare(event.start) <= 0)) rhythmPositionError(index, event.source, invalid);
     append(event.change, event.runIndex, event.pass, event.left, event.right, event.attackOffset, event.releaseOffset, event.route);
   }
   const project = sourceNoteProjector({ clock, runs, itinerary: path, expressions, mapTime });
   for (const [change, { binding, note, groupId }] of recorded) for (const [traversal, run] of runs.entries()) {
     const visit = project(binding, note.start, note.end, traversal);
     if (!visit) continue;
-    if (validate && (visit.on.compare(0) < 0 || visit.off.compare(visit.on) <= 0)) rhythmScaleError(index, binding.notes[0]!, invalid);
+    if (validate && (visit.on.compare(0) < 0 || visit.off.compare(visit.on) <= 0)) rhythmPositionError(index, binding.notes[0]!, invalid);
     if (!(visit.velocity ?? note.velocity)) continue;
     const address = routes.recorded(groupId, !!groupById.get(groupId)?.routing, binding.notes, note.start, note.route);
     const prior = previousRoutes?.get(change);
     if (prior && (prior.owner !== address.owner || prior.track !== address.track || prior.port !== address.port ||
       visit.channel === undefined && prior.channel !== address.channel))
-      rhythmScaleError(index, binding.notes[0]!, 'The instrument changes at the scaled attack in {part}, staff {staff}, voice {voice}, {position}.');
+      rhythmPositionError(index, binding.notes[0]!, 'The instrument changes at the edited attack in {part}, staff {staff}, voice {voice}, {position}.');
     const duration = note.end.sub(note.start);
     const from = run.cursor.add(visit.start.sub(run.start)), to = run.cursor.add(visit.end.sub(run.start));
     append(change, traversal, undefined, visit.start.sub(note.start).div(duration), visit.end.sub(note.start).div(duration),
@@ -141,19 +141,19 @@ function scaleVisits(index: Index, members: ScaleMembers, readRecording: ReadRec
 }
 
 /** The callback reads candidate recordings after the source transaction has updated their timing. */
-export function captureScaledPlayback(index: Index, changes: Change[], readRecording: ReadRecording | undefined,
+export function captureRhythmPlayback(index: Index, changes: Change[], readRecording: ReadRecording | undefined,
   groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>, current?: RoutingSnapshot) {
-  const original = scaleVisits(index, new Map(changes.map(change => [change.originals[0]!.view.id, change.originals.map(note => note.view.id)])), readRecording, groups, defaults, current, false);
+  const original = rhythmVisits(index, new Map(changes.map(change => [change.originals[0]!.view.id, change.originals.map(note => note.view.id)])), readRecording, groups, defaults, current, false);
   return (next: Index, written: readonly PlannedNote[]) => {
     const members = new Map<string, string[]>();
     for (const plan of written) {
       const key = plan.transform!.originals[0]!.view.id, ids = members.get(key) ?? []; ids.push(plan.element.getAttribute('id')!); members.set(key, ids);
     }
-    const candidate = scaleVisits(next, members, readRecording, groups, defaults, current, true);
+    const candidate = rhythmVisits(next, members, readRecording, groups, defaults, current, true);
     for (const change of changes) {
       const source = next.notes.get(change.originals[0]!.view.id)!, before = original.result.get(source.view.id), after = candidate.result.get(source.view.id);
-      if (JSON.stringify(before?.timing) !== JSON.stringify(after?.timing)) rhythmScaleError(next, source, 'The scaled note changes its playback visit in {part}, staff {staff}, voice {voice}, {position}.');
-      if (JSON.stringify(before?.routes) !== JSON.stringify(after?.routes)) rhythmScaleError(next, source, 'The instrument changes at the scaled attack in {part}, staff {staff}, voice {voice}, {position}.');
+      if (JSON.stringify(before?.timing) !== JSON.stringify(after?.timing)) rhythmPositionError(next, source, 'The edited note changes its playback visit in {part}, staff {staff}, voice {voice}, {position}.');
+      if (JSON.stringify(before?.routes) !== JSON.stringify(after?.routes)) rhythmPositionError(next, source, 'The instrument changes at the edited attack in {part}, staff {staff}, voice {voice}, {position}.');
     }
     const changedPeers = new Map<string, string[]>(), previousRoutes = new Map<string, PlaybackRoute>();
     for (const [id, before] of original.peers) {
@@ -162,6 +162,6 @@ export function captureScaledPlayback(index: Index, changes: Change[], readRecor
       changedPeers.set(after.noteIds[0]!, after.noteIds);
       previousRoutes.set(after.noteIds[0]!, before.route);
     }
-    if (changedPeers.size) scaleVisits(next, changedPeers, readRecording, groups, defaults, current, false, previousRoutes);
+    if (changedPeers.size) rhythmVisits(next, changedPeers, readRecording, groups, defaults, current, false, previousRoutes);
   };
 }

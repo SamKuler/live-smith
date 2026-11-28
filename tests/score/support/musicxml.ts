@@ -17,3 +17,5 @@ export const annotatedScore = `<?xml version="1.0" encoding="UTF-8"?>
     <barline location="right"><bar-style>light-heavy</bar-style></barline>
   </measure><measure number="2"><attributes><divisions>12</divisions></attributes><note id="rest"><rest measure="yes"/><duration>48</duration><voice>1</voice></note></measure></part>
 </score-partwise>`;
+
+export const twoNotePhrase = '<score-partwise><part-list><score-part id="P"><part-name>Cello</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes><note id="first"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>eighth</type></note><note id="last"><pitch><step>D</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type></note></measure></part></score-partwise>';

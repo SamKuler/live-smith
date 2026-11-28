@@ -34,7 +34,7 @@ export function printedBeat(index: ReturnType<typeof indexMusicXml>, position: S
   return uiMessage('{bar} · {beat}', { bar, beat: unit ? uiMessage('Beat {beat} (1/{unit})', { beat, unit }) : uiMessage('Quarter beat {beat}', { beat }) });
 }
 
-export function rhythmScaleError(index: ReturnType<typeof indexMusicXml>, note: IndexedScoreNote, message: string): never {
+export function rhythmPositionError(index: ReturnType<typeof indexMusicXml>, note: IndexedScoreNote, message: string): never {
   const { partId, staff, voice } = note.view;
   throw new ScoreError('invalid-edit', uiMessage(message, { part: partLabelMessage(index.view.parts, partId), staff, voice,
     position: printedBeat(index, noteViewPosition(index.view, note.view)) }));

@@ -220,9 +220,10 @@ export interface LyricFlowEdit {
   verses: { verse: string; text: string }[];
   conflicts?: 'preserve' | 'replace';
 }
+export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
 export type ScoreEdit = ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
-  | ScoreEventTransform | ScoreIntervalEdit
+  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }

@@ -17,7 +17,7 @@ export interface RoutedPeer { route: PlaybackRoute; noteIds: string[] }
 export type RoutingSnapshot = () => ReturnType<typeof transactionPerformance>;
 
 /** Read receiving tracks and first-use channel reservations without projecting unrelated MIDI expressions. */
-export function scaleRouteTable(index: ReturnType<typeof indexMusicXml>, groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>,
+export function rhythmRouteTable(index: ReturnType<typeof indexMusicXml>, groups: readonly ScorePerformanceGroup[], defaults: ReadonlyMap<string, string>,
   auto: boolean, current: RoutingSnapshot | undefined, clock: MeasureTimeline, path: PlaybackItinerary, runs: PlaybackRun[]) {
   const first = index.measures[0]!.element;
   const list = childElements(first.ownerDocument!.documentElement!, 'part-list')[0]!;
@@ -43,7 +43,7 @@ export function scaleRouteTable(index: ReturnType<typeof indexMusicXml>, groups:
   const snapshot = current(), bindings = playbackBindingMembers(snapshot.bindings, index);
   const addressed = new Map(snapshot.bindings.map(b => [b.noteId, playbackBindingKey(b.source.groupId, b.source.sourceId)]));
   // Reserve addresses from playing fragments. Selected sources and peers whose address changes
-  // resolve their complete binding in scaleVisits.
+  // resolve their complete binding in rhythmVisits.
   function routingMembers(groupId: string, sourceId: string) {
     return bindings.get(playbackBindingKey(groupId, sourceId))!.notes.filter(note => !note.alternate && !note.view.cue);
   }

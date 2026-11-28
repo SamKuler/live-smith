@@ -5,7 +5,7 @@ import { contextAt, type indexMusicXml, type IndexedScoreNote } from './index.js
 import { tiedNotes, assertCompleteSourceTies } from './ties.js';
 import { rational } from './rhythm-time.js';
 import { memberTuplets, ratioFor, type RhythmTuplet } from './rhythm-tuplets.js';
-import { rhythmScaleError } from './position-label.js';
+import { rhythmPositionError } from './position-label.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { ScoreError, type ScoreEventLane, type ScoreEventTransform, type ScoreTransformTarget } from './types.js';
 import type { Change } from './rhythm-edit.js';
@@ -26,7 +26,7 @@ export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml
   function tupletFor(note:IndexedScoreNote) {
     if (!tupletCache.has(note.view.id)) {
       if (closeGroups && Array.from(note.element.getElementsByTagNameNS(note.element.namespaceURI,'tremolo')).some(mark=>['start','stop'].includes(mark.getAttribute('type')??'')))
-        rhythmScaleError(index, note, 'Resolve the paired tremolo in {part}, staff {staff}, voice {voice}, {position}.');
+        rhythmPositionError(index, note, 'Resolve the paired tremolo in {part}, staff {staff}, voice {voice}, {position}.');
       tupletCache.set(note.view.id,lookupTuplet(note));
     }
     return tupletCache.get(note.view.id);

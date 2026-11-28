@@ -22,8 +22,8 @@ import { createInsertMeasuresProperties } from './insert-measures-properties.js'
 import { createDeletePartProperties } from './delete-part-properties.js';
 import { createAddPartProperties, type AddPartReferences, type ScoreStaffReference } from './add-part-properties.js';
 import { createPartProperties } from './part-properties.js';
-import { createRhythmScaleProperties } from './rhythm-scale-properties.js';
-import type { ScoreRhythmScale } from '../../../score/types.js';
+import { createRhythmPassageProperties } from './rhythm-scale-properties.js';
+import type { ScoreRetrograde, ScoreRhythmScale } from '../../../score/types.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
 import { disambiguateScoreLabels, formatScoreMessage, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel } from './labels.js';
@@ -249,7 +249,7 @@ export function createScoreWorkspace(options: {
   const sourcePicker = document.createElement('select'); sourcePicker.name = 'score-source'; sourcePicker.setAttribute('aria-label', t('Score source'));
   documentBar.append(heading, sourcePicker);
   if (options.toolbar) documentBar.append(options.toolbar);
-  const scaleRhythm = button('Scale rhythm…');
+  const scaleRhythm = button('Scale rhythm…'), retrograde = button('Retrograde…');
   const move = button('Move…'), copy = button('Copy to…'), partsButton = button('Parts…'), addPartButton = button('Add part…'), deletePartButton = button('Delete part…'), insertMeasuresButton = button('Insert measures…');
   const cutClipboard = button('Cut'), copyClipboard = button('Copy'), pasteClipboard = button('Paste'), pasteCue = button('Paste as cue');
   const savePassage = button('Save selection to Library…'), insertPassage = button('Insert passage from Library…');
@@ -290,7 +290,7 @@ export function createScoreWorkspace(options: {
     { button: pasteClipboard, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read()); } },
     { button: pasteCue, onActivate: event => { if (event.isTrusted && options.actions.clipboard) acceptPaste(options.actions.clipboard.read(), undefined, {}); } },
     savePassage, insertPassage, 'separator', selectAll, remove, menuFind, menuFindSymbols, 'separator',
-    ...transposeItems, 'separator', cueNote, beaming, move, copy, scaleRhythm, split]);
+    ...transposeItems, 'separator', cueNote, beaming, move, copy, scaleRhythm, retrograde, split]);
   const documentInfoButton = button('Score information…');
   documentInfoButton.addEventListener('click', openDocumentInfo);
   const newLayout = button('New part layout…'), layoutSettings = button('Layout settings…'), pageViewButton = button('Page view');
@@ -610,7 +610,7 @@ export function createScoreWorkspace(options: {
   type ViewPosition = { cursor: ScorePosition | undefined; selection: FoundAnnotations | { kind: 'notes'; ids: string[]; writtenIds?: string[] | undefined; anchor?: string | undefined } | { kind: 'symbol' | 'tuplet'; id: string } };
   let snapValue = '1';
   const snap = createScoreSnap(snapValue, value => { snapValue = value; }); positionContent.append(snap.element);
-  let transformDraft: { ticket: ScoreSelectionTicket; prior: ViewPosition; form: ReturnType<typeof createTransformProperties | typeof createRhythmScaleProperties> } | undefined;
+  let transformDraft: { ticket: ScoreSelectionTicket; prior: ViewPosition; form: ReturnType<typeof createTransformProperties | typeof createRhythmPassageProperties> } | undefined;
   let beamDraft: ReturnType<typeof createBeamProperties> | undefined;
   let examinedBeams: { index: typeof indexed; selection: ViewSelection; result?: ReturnType<typeof beamSelection> };
   function currentBeamSelection() {
@@ -1139,7 +1139,7 @@ export function createScoreWorkspace(options: {
     savePassage.disabled = busy || readOnly || !!historyPending || !notes.length || !selectedAnchor();
     insertPassage.disabled = busy || readOnly || !!historyPending;
     pasteCue.disabled = pasteClipboard.disabled = !options.actions.clipboard || busy || readOnly || !!historyPending;
-    scaleRhythm.disabled = move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
+    retrograde.disabled = scaleRhythm.disabled = move.disabled = copy.disabled = busy || readOnly || !!historyPending || !notes.length;
     newLayout.hidden = layoutSettings.hidden = !!selectedSource;
     newLayout.disabled = layoutSettings.disabled = busy || readOnly || !!historyPending;
     refreshRestMenu();
@@ -1375,13 +1375,13 @@ export function createScoreWorkspace(options: {
   }
   function cancelDrag() { dragTicket = undefined; dragPrior = undefined; }
   function cancelInteractions() { canvas.cancelInteraction?.(); cancelDrag(); }
-  function openTransform(mode: 'move' | 'copy' | 'scale') {
+  function openTransform(mode: 'move' | 'copy' | 'scale' | 'retrograde') {
     const ticket = frozenSelection(); if (!ticket || !validTicket(ticket)) return;
     const prior = transformDraft?.prior ?? capturePosition(); closeContextDrafts();
     stopEntry();
     const cancel = () => { closeTransform(true); render(); };
-    if (mode === 'scale') {
-      const form = createRhythmScaleProperties(indexed,ticket.noteIds,submitTransform,cancel);
+    if (mode === 'scale' || mode === 'retrograde') {
+      const form = createRhythmPassageProperties(indexed,ticket.noteIds,mode,submitTransform,cancel);
       transformDraft = { ticket, prior, form }; properties.append(form.element); render(); form.focus();
       return;
     }
@@ -1404,7 +1404,7 @@ export function createScoreWorkspace(options: {
     const canonical = selectedSource ? sourceReceipt?.document : owner.document;
     return document.revision === canonical?.revision && document.xml === canonical.xml;
   }
-  function commitTransform(command: ScoreEventTransform | ScoreRhythmScale, ticket: ScoreSelectionTicket, before?: ViewPosition, focusTarget?: { partId: string; staff: number; sharedAt: string }) {
+  function commitTransform(command: ScoreEventTransform | ScoreRhythmScale | ScoreRetrograde, ticket: ScoreSelectionTicket, before?: ViewPosition, focusTarget?: { partId: string; staff: number; sharedAt: string }) {
     if (!validTicket(ticket) || command.type === 'transform-events' && unchangedTransform(command)) return;
     if (before) restorePosition(before, false);
     const submitted = transformDraft, intent = contextIntent;
@@ -3228,6 +3228,7 @@ export function createScoreWorkspace(options: {
   partsButton.addEventListener('click', () => openParts());
   addPartButton.addEventListener('click', openAddPart);
   deletePartButton.addEventListener('click', openDeletePart);
+  retrograde.addEventListener('click', () => openTransform('retrograde'));
   scaleRhythm.addEventListener('click', () => openTransform('scale'));
   move.addEventListener('click', () => openTransform('move')); copy.addEventListener('click', () => openTransform('copy'));
   addAnnotation.addEventListener('click', () => { openSymbol(); symbolForm?.focus(); });

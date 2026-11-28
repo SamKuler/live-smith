@@ -48,7 +48,7 @@ interface BeamGroup {
   number: number;
   members: IndexedScoreNote[];
 }
-type WrittenBeamMember = ScoreEventLane & { element: Element; at: Fraction; end: Fraction; value: string | undefined };
+type WrittenBeamMember = ScoreEventLane & { explicitRest?: true; element: Element; at: Fraction; end: Fraction; value: string | undefined };
 interface WrittenBeamGroup {
   number: number;
   members: WrittenBeamMember[];
@@ -109,6 +109,32 @@ export function beamGroups(notes: IndexedScoreNote[]): BeamGroup[] {
   return groups;
 }
 
+export function fixedPassageBeams(groups: readonly BeamGroup[], selected: ReadonlySet<string>) {
+  if (!groups.some(g => g.members.some(n => selected.has(n.view.id)))) return;
+  function connections(groups: readonly BeamGroup[], original: (el: Element) => Element) {
+    const edges = new Map<Element, {owner: Element; level: number; previous?: Element; next?: Element; value: string}>();
+    for (const group of groups) for (const [i,note] of group.members.entries()) {
+      if (selected.has(original(note.element).getAttribute('id')!)) continue;
+      const previous = group.members[i-1], next = group.members[i+1];
+      for (const mark of childElements(note.element,'beam').filter(mark => beamLevel(mark) === group.number))
+        edges.set(mark, {owner: note.element, level: group.number, value: directText(mark),
+          ...(previous ? {previous:original(previous.element)} : {}), ...(next ? {next:original(next.element)} : {})});
+    }
+    return edges;
+  }
+  const fixed = connections(groups, el => el);
+  if (!fixed.size) return;
+  return (notes: ReadonlyMap<string,IndexedScoreNote>, written: readonly PlannedNote[]) => {
+    const sources = new Map(written.map(plan => [plan.element, plan.writtenFrom ?? plan.element]));
+    const edges = connections(beamGroups([...notes.values()]), el => sources.get(el) ?? el);
+    for (const [mark, old] of fixed) {
+      const current = edges.get(mark);
+      if (current?.owner !== old.owner || current.level !== old.level || current.value !== old.value || current.previous !== old.previous || current.next !== old.next)
+        throw new ScoreError('invalid-edit','Select the complete beam group to reverse its connections.');
+    }
+  };
+}
+
 function plannedMember(plan: PlannedNote): WrittenBeamMember {
   return {
     partId: plan.measure.partId,
@@ -158,11 +184,12 @@ export function projectBeams(
       const owner = 'copies' in target ? target.copies.get(n.view.id) : n.element;
       if (!owner) return [];
       const written = writtenByMember.get(owner);
-      if (written) return written.map(plannedMember);
+      const sourceRest = n.view.kind === 'rest' ? {explicitRest: true as const} : {};
+      if (written) return written.map(plan => ({...plannedMember(plan), ...sourceRest}));
       if ('copies' in target || target.removed.has(n.view.id)) return [];
       return [
         {
-          element: n.element,
+          element: n.element, ...sourceRest,
           partId: n.view.partId,
           voice: n.view.voice,
           staff: n.view.staff,
@@ -235,7 +262,7 @@ export function repairBeams(targets: WrittenBeamGroup[], copies: WrittenBeamGrou
             parent?.get(previous.element) !== parent?.get(note.element))) flush();
         const supported = beamDepth(note.element,note.end.sub(note.at),note.value);
         if (!hasBeamFlag(note.element) && supported >= level && (level === 1 || parent?.has(note.element)) &&
-            (child(note.element,'pitch') || child(note.element,'unpitched'))) run.push(note);
+            (child(note.element,'pitch') || child(note.element,'unpitched') || note.explicitRest)) run.push(note);
         else flush();
       }
       flush();

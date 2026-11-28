@@ -4,7 +4,7 @@ import { importScoreDocument, inspectScoreDocument } from '../../../src/score/do
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import { annotatedScore } from '../../score/support/musicxml.js';
+import { annotatedScore, twoNotePhrase } from '../../score/support/musicxml.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 function search(h: Awaited<ReturnType<typeof scoreWorkspaceHarness>>, language: 'en' | 'zh-CN' = 'en') {
@@ -211,4 +211,26 @@ test('the shortcut uses actual canvas focus and Escape respects composition and 
   assert.equal(c.document.activeElement, outside);
   c.open(); c.key(c.query, 'Escape');
   assert.equal(c.document.activeElement, c.trigger);
+});
+
+test('Chinese command search previews the frozen retrograde range and applies a single reversible edit', async t => {
+  const leaf = importScoreDocument(twoNotePhrase);
+  const h = await scoreWorkspaceHarness(t,leaf,undefined,{locale:'zh-CN'});
+  await h.view.whenIdle(); await h.clickNote('last'); await h.clickNote('first',{ctrlKey:true});
+  const c = search(h,'zh-CN'); c.open(); c.type('选区逆行'); c.key(c.query,'Enter');
+  const form = h.view.element.querySelector<HTMLElement>('.score-rhythm-scale')!;
+  assert.match(form.querySelector('output')!.textContent!, /起点.*终点/);
+  const submit = form.querySelector<HTMLButtonElement>('button[data-label=Retrograde]')!;
+  assert.equal(c.document.activeElement, submit);
+  submit.click(); await h.view.whenIdle();
+  assert.equal(h.calls.length,1); assert.equal(h.calls[0]!.revision,0);
+  const edit = h.calls[0]!.edits[0]!;
+  assert.equal(edit.type,'retrograde-events');
+  if (edit.type === 'retrograde-events') assert.deepEqual([...edit.noteIds].sort(),['first','last']);
+  assert.equal(inspectScoreDocument(h.snapshot().document).notes.find(n=>n.id==='first')!.at,'1');
+  h.control('Undo').click(); await h.view.whenIdle(); assert.equal(h.snapshot().document.xml,leaf.xml);
+  await h.clickNote('first'); await h.clickNote('last',{ctrlKey:true}); c.open(); c.type('选区逆行'); c.key(c.query,'Enter');
+  const stale = h.view.element.querySelector<HTMLButtonElement>('.score-rhythm-scale button[data-label=Retrograde]')!;
+  h.view.setReadOnly(true); stale.click();
+  assert.equal(h.calls.length,1);
 });

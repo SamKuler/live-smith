@@ -60,7 +60,7 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:projectDeclarationPosition(edit.position,measures,local) };
     case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change
       ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
-    case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
+    case 'retrograde-events': case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
     case 'add-chord-note': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
@@ -169,12 +169,12 @@ function addressEdit(projection: ProjectNotation, edit: ProjectedEdit): ProjectE
     bindings.set(id,node);
     refs.push(node); return node.localId;
   });
-  if (routed.type === 'scale-rhythm' && edit.type === 'scale-rhythm') {
+  if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events') {
     const sourceId=refs[0]!.sourceId;
     const visible=indexScoreView(projection.view,true), native=projection.sourceNativeIndex(sourceId).index;
     if (!projection.wholeSourceVisit(sourceId) || refs.some((ref,i)=>ref.cropOffset && !ref.cropOffset.equals(0) ||
         ref.traversal!==undefined || visible.notes.get(edit.noteIds[i]!)?.view.duration!==native.notes.get(ref.localId)?.view.duration))
-      throw new ScoreError('invalid-edit','Open the score source to scale a cropped or repeated passage.');
+      throw new ScoreError('invalid-edit','Open the score source to edit a cropped or repeated passage.');
   }
   if (routed.type === 'insert-event') {
     const pos = routed.position, offset = rational(pos.offset);
@@ -210,7 +210,7 @@ function pairedTabStrings(projection: ProjectNotation, edits: readonly ScoreEdit
       const meter = routed.type === 'set-time-signature' || (routed.type === 'move-declaration' || routed.type === 'delete-declaration') &&
         projection.sourceDeclarations(first.sourceId).some(d => d.view.id === routed.declarationId && d.view.kind === 'time-signature');
       if (edit.type === 'set-staff-tuning' || meter) sources.delete(first.sourceId);
-      else if (edit.type === 'scale-rhythm' || edit.type === 'set-duration' || edit.type === 'transform-events' || edit.type === 'split-event' || edit.type === 'delete-note') {
+      else if (edit.type === 'retrograde-events' || edit.type === 'scale-rhythm' || edit.type === 'set-duration' || edit.type === 'transform-events' || edit.type === 'split-event' || edit.type === 'delete-note') {
         for (const ref of refs) if (ref.sustainId) sources.get(ref.sourceId)?.delete(ref.sustainId);
       } else if (routed.type === 'insert-event' && routed.placement === 'overwrite') {
         // Overwrite owns the actual source sustains in its window.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { importScoreDocument } from '../../../src/score/document.js';
+import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 test('Edit previews scale collisions, cancels and commits a single revision-bound operation', async t => {
@@ -30,4 +30,22 @@ test('Edit previews scale collisions, cancels and commits a single revision-boun
   await h.editor.apply([{ type: 'set-pitch', noteId: 'b', pitch: { step: 'D', octave: 4 } }], h.editor.snapshot().revision);
   h.view.update(h.snapshot()); await h.view.whenIdle(); prior.apply.click();
   assert.equal(h.calls.length, 1); assert.equal(prior.field.isConnected, false);
+});
+
+test('retrograde previews the logically expanded selection count while committing only the frozen selected head', async t => {
+  const triplet=(id:string,step:string,mark='')=>'<note id="'+id+'"><pitch><step>'+step+'</step><octave>4</octave></pitch><duration>2</duration><voice>1</voice><type>eighth</type><time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes><normal-type>eighth</normal-type></time-modification>'+mark+'</note>';
+  const leaf=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Strings</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>6</divisions></attributes>'+triplet('a','C','<notations><tuplet id="trip" type="start"/></notations>')+triplet('b','D')+triplet('c','E','<notations><tuplet type="stop"/></notations>')+'</measure></part></score-partwise>');
+  const h=await scoreWorkspaceHarness(t,leaf,undefined,{locale:'zh-CN'}); await h.view.whenIdle(); await h.clickNote('b');
+  const open = () => {
+    h.view.element.querySelector('[role=menu][aria-label="编辑"]')!.previousElementSibling!.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+    h.control('Retrograde…').click();
+    return h.view.element.querySelector<HTMLElement>('.score-rhythm-scale')!;
+  };
+  const form=open(); assert.match(form.querySelector('output')!.textContent!,/3 项/);
+  form.querySelector<HTMLButtonElement>('[data-label=Retrograde]')!.click(); await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)),[{revision:0,edits:[{type:'retrograde-events',noteIds:['b']}]}]);
+  const notes=inspectScoreDocument(h.snapshot().document).notes.filter(n=>n.kind==='pitched');
+  assert.deepEqual(Object.fromEntries(notes.map(n=>[n.id,n.at])),{c:'0',b:'1/3',a:'2/3'});
+  const closed = open();
+  assert.doesNotMatch(closed.querySelector('output')!.textContent!,/3 项/);
 });

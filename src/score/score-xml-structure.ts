@@ -119,14 +119,24 @@ export function migrateAttack(source: Element, destination: Element, ambiguous: 
     destination.replaceChild(mark, appendOrderedNoteChild(destination, name));
   }
 }
+function tupletEditorial(element: Element, layer: Element) {
+  return element.namespaceURI === layer.namespaceURI && ['footnote','level'].includes(element.localName!);
+}
+
+/** A sole tuplet endpoint carries the entire layer, including its editorial data and address. */
+export function tupletOwnsLayer(mark: Element) {
+  const layer = mark.parentElement!;
+  return childElements(layer).every(el => el === mark || tupletEditorial(el, layer));
+}
+
 /** Keep a tuplet in its own MusicXML editorial layer when its carrier changes. */
 export function placeCopiedTupletBoundary(mark: Element, destination: Element) {
   const layer = mark.parentNode as Element;
   if (layer.parentNode === destination) return;
-  const editorial = (el: Element) => el.namespaceURI === layer.namespaceURI && ['footnote', 'level'].includes(el.localName!);
+  const editorial = (el: Element) => tupletEditorial(el, layer);
   const entries = childElements(layer);
   let placed = layer;
-  if (entries.some(el => el !== mark && !editorial(el))) {
+  if (!tupletOwnsLayer(mark)) {
     // A shared layer can be split only when its editorial context can be repeated without duplicating addresses.
     const unsafe = Array.from(layer.attributes).some(attr => attr.name !== 'print-object' && attr.namespaceURI !== 'http://www.w3.org/2000/xmlns/') ||
       Array.from(layer.childNodes).some(node => node.nodeType !== 1 && !(node.nodeType === 3 && !node.nodeValue?.trim())) ||
