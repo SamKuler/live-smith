@@ -1,3 +1,5 @@
+export const removeScoreRowIcon = 'M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7';
+
 export function createScoreIconButton(label: string, path: string): HTMLButtonElement {
   const button = document.createElement('button');
   button.type = 'button';

@@ -14,7 +14,7 @@ import { createHostAbortController } from '../../../src/runtime/host.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
-import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/project.js';
+import { appendScoreSource, projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
 import { projectPitchXml } from '../../../src/score/layout-pitch.js';
 import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
 import { ToolScoreOperationError } from '../../../src/app/tools/interactive-scores.js';
@@ -382,4 +382,28 @@ test('shared score edits preserve source identities and omit feedback for struct
   await assert.rejects(h.call('scoreEdit', { ...selected(second), edits: [{ type: 'set-part-name', partId: ids[0], name: 'Stale' }] }));
   const mixed = await h.call('scoreEdit', { ...selected(changed), edits: [...pitch(changed), { type: 'set-part-name', partId: ids[0], name: 'Solo' }] }) as ToolScoreUpdate;
   assert.ok(mixed.edit?.selection.length);
+});
+
+test('the embedded editor resolves native word IDs across a long part layout and scopes writes to its owner',async t=>{
+  const h=await setup(t);
+  const measures=Array.from({length:128},(_,i)=>`<measure number="${i+1}">${i?'':'<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>'}<direction><direction-type><words id="cue-${i}">Cue ${i}</words></direction-type></direction><note><rest/><duration>4</duration></note></measure>`).join('');
+  const leaf=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Violin</part-name></score-part></part-list><part id="P">'+measures+'</part></score-partwise>');
+  const project=projectFromLeaf(leaf); const layout={id:'desk',name:'Desk'};project.layouts=[layout];
+  const draft=await createScoreDraft(h.directory,h.session.id,{id:'long-part-layout',document:project});
+  const open=await h.call('scoreOpen',{source:{kind:'score-draft',draftId:draft.id}}) as ToolScoreState;
+  const read=async(state:ToolScoreState)=>await h.call('scoreSourceView',{...selected(state),layoutId:'desk'}) as ToolScoreState;
+  const before=await read(open);
+  const ref=Object.values(before.workspace.document.layoutWords!.visible!).find(word=>word.annotationId==='cue-127')!;
+  assert.deepEqual(ref,{sourceId:project.sources[0]!.id,annotationId:'cue-127'});
+  const edits=[{type:'set-layout',layout:{...layout,hiddenWords:[ref]}}];
+  await assert.rejects(h.call('scoreEdit',{...selected(open),sourceId:ref.sourceId,edits}));
+  const next=await h.call('scoreEdit',{...selected(open),edits}) as ToolScoreState;
+  const named=await read(next);
+  assert.equal(named.workspace.document.layoutWords!.hidden[0]!.text,'Cue 127');
+  assert.equal(Object.keys(named.workspace.document.layoutWords!.visible!).length,127);
+  assert.equal(next.workspace.document.layoutWords,undefined);
+  t.diagnostic('128-measure scoreSourceView JSON bytes '+Buffer.byteLength(JSON.stringify(named))+
+    ', word metadata '+Buffer.byteLength(JSON.stringify(named.workspace.document.layoutWords)));
+  h.switchSet();await assert.rejects(h.call('scoreEdit',{...selected(next),edits:[{type:'set-layout',layout}]}));
+  assert.deepEqual((await read(next)).workspace.document,named.workspace.document);
 });

@@ -1,4 +1,5 @@
-import { formatUiMessage, uiMessage } from '../../../i18n/ui-message.js';
+import { formatUiMessage, uiMessage, type UiMessage } from '../../../i18n/ui-message.js';
+import { partLabelMessage } from '../../../score/position-label.js';
 import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
@@ -18,9 +19,16 @@ export function scoreNameLabels(kind: 'part' | 'instrument', names: readonly (st
   return names.map((name, index) => name?.trim() ? name : unnamedScoreLabel(kind, index));
 }
 
+export function formatScoreMessage(label: UiMessage | number | boolean): string {
+  if (typeof label !== 'object') return String(label);
+  const i18n = window.LiveSmithI18n;
+  return i18n?.format?.(label) ?? i18n?.t(label.source, Object.fromEntries(
+    Object.entries(label.values).map(([key, value]) => [key, formatScoreMessage(value)]))) ?? formatUiMessage(label);
+}
+
 /** Display labels follow document order; identity stays in each option value. */
 export function scorePartLabel(parts: readonly ScorePart[], partId: string): string {
-  return disambiguateScoreLabels(scoreNameLabels('part', parts.map(part => part.name)))[parts.findIndex(part => part.id === partId)]!;
+  return formatScoreMessage(partLabelMessage(parts, partId, formatScoreMessage));
 }
 
 /** Canonical values remain command data; these keys share the score's display vocabulary. */

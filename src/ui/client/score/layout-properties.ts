@@ -137,6 +137,7 @@ export function createLayoutProperties(options: {
   let busy = false;
   function value(): ScoreLayout {
     const result: ScoreLayout = { id: layout.id, name: full ? layout.name : name.value.trim() };
+    if (layout.hiddenWords) result.hiddenWords = layout.hiddenWords;
     if (!full && !all.checked) result.partIds = visible().map(part => part.id);
     if (pageOverride && paper.value !== 'custom') result.page = {
       paper: paper.value as ScorePageSettings['paper'], orientation: orientation.value as ScorePageSettings['orientation'],

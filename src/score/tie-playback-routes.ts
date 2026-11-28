@@ -8,10 +8,8 @@ import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { child } from './xml.js';
-import { boundPartChannels, partInstruments } from './playback-instruments.js';
-import { declaredInstrumentChannels } from './playback-routing.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
-import { notePlaybackControls, noteStatesInRun } from './note-playback-controls.js';
+import { scopedNoteStates } from './note-playback-controls.js';
 import {
   playbackRuns,
   playbackHasTail,
@@ -19,7 +17,7 @@ import {
   occurrenceEdges,
 } from './playback-clock.js';
 import { playbackItinerary } from './playback-itinerary.js';
-import { playbackNoteContext, resolvePlaybackNote } from './playback-note.js';
+import { playbackNoteContext, readPlaybackExpression } from './playback-note.js';
 import { ScoreError, type ScorePerformanceGroup } from './types.js';
 
 /** Compare the two attacks with the same instrument declarations, changes and pass conditions as score playback. */
@@ -110,12 +108,7 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
     if (!edges.has(candidate) && !candidate.alternate && candidate.view.partId === part && voices.has(candidate.view.voice) && child(candidate.element,'tie'))
       endpoints.push(candidate);
   }
-  const declaration = endpoints[0]!.partDeclaration;
-  const list = declaration.parentNode as Element;
-  // An edit compares instrument identities. SMF channel allocation belongs to export.
-  const { channels } = declaredInstrumentChannels(list, boundPartChannels(groups), false);
-  const instruments = partInstruments(declaration, channels);
-  const clock = measureTimeline(index), changes = notePlaybackControls(index.measures,clock,{part,dynamics:true});
+  const clock = measureTimeline(index);
   const path = playbackItinerary(clock),
     runs = playbackRuns(path),
     fine = playbackFine(index, clock, path, runs.at(-1));
@@ -132,6 +125,7 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
     notes.set(occurrence.source.view.id, occurrence);
     visits.set(occurrence.runIndex, notes);
   }
+  const states=scopedNoteStates(index,clock,path,runs,occurrences.filter(o=>endpointIds.has(o.source.view.id)),groups);
   if (hasGrace) applyGraceTiming(occurrences);
   function fail(note: IndexedScoreNote, reason: string): never {
     if (!locate) throw new ScoreError('invalid-edit', reason);
@@ -149,12 +143,11 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
     const visitPairs = new Set([...notes.values()].flatMap(occurrence => edges.get(occurrence.source) ?? []));
     if (!visitPairs.size) continue;
     const visitEndpoints = [...notes.values()].map(occurrence => occurrence.source);
-    const states = noteStatesInRun(clock,path,run,visitEndpoints,changes,instruments);
     const active = (note: IndexedScoreNote, edge: TieEdge, validate = true) => {
       const occurrence = notes.get(note.view.id);
       if (!occurrence || !soundTieAtPass(note,edge,occurrence.pass)) return undefined;
-      const context = playbackNoteContext(note, states.get(note.view.id)!);
-      const sound = validate ? resolvePlaybackNote(context) : context;
+      const context = playbackNoteContext(note, states.get(occurrence)!);
+      const sound = validate ? readPlaybackExpression(context) : context;
       if (sound.pitch === undefined || sound.velocity === 0) return undefined;
       const measure = clock.measureMap.get(measureKey(part, note.view.measureIndex))!,
         start = clock.at(measure, new Fraction(note.view.at));
@@ -184,7 +177,8 @@ function validateTiePairs(index: ReturnType<typeof indexMusicXml>, pairs: readon
       if (first.port !== last.port || first.channel !== last.channel || first.pitch !== last.pitch) {
         if (sound) {
           const stopBar = clock.measureMap.get(measureKey(part,stop.view.measureIndex))!;
-          const origin = states.get(stop.view.id)?.routeOrigin;
+          const visit=notes.get(stop.view.id);
+          const origin=visit && states.get(visit)?.routeOrigin;
           const location = origin && first.instrument.id === last.instrument.id ? clock.locate(part,origin.at) : undefined;
           const bar = location?.kind === 'measure' ? location.measure : stopBar;
           const offset = location?.kind === 'measure' ? location.offset : new Fraction(stop.view.at).sub(stopBar.start);

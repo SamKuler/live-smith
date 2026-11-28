@@ -325,6 +325,7 @@ function request(method: string, params: unknown = {}): Promise<ScoreWindowComma
   const id = String(++serial);
   return new Promise((resolve, reject) => {
     const wire = JSON.stringify({ id, instanceId: configuration.instanceId, method, params });
+    if (method === 'edit' && new TextEncoder().encode(wire).byteLength > 1024 * 1024) { reject(new Error(t('The score edit exceeds the 1 MiB request limit.'))); return; }
     if ((method.startsWith('clipboard_') || method.startsWith('passage_')) && new TextEncoder().encode(wire).byteLength > 1024 * 1024) { reject(new Error(t('The score clipboard fragment exceeds the 1 MiB request limit.'))); return; }
     pending.set(id, { method, resolve, reject });
     try { socket.send(wire); }

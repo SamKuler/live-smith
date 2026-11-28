@@ -2,7 +2,7 @@ import type { UiLocale } from '../../../i18n/languages.js';
 import type { InstrumentChoice } from '../../../score/instrument-definition.js';
 import type { NotationPresetActions } from './notation-preset-browser.js';
 import type { NewScoreOptions } from '../../score-state.js';
-import { createScoreIconButton } from './icon-button.js';
+import { createScoreIconButton, removeScoreRowIcon } from './icon-button.js';
 import { createScoreInstrumentPicker } from './instrument-picker.js';
 import { disambiguateScoreLabels } from './labels.js';
 
@@ -35,7 +35,7 @@ export function createNewScoreForm(options: {
   function makeRow(preset: InstrumentChoice) {
     const node = document.createElement('li'), caption = document.createElement('span');
     const up = createScoreIconButton('', 'm6 14 6-6 6 6'), down = createScoreIconButton('', 'm6 10 6 6 6-6');
-    const remove = createScoreIconButton('', 'M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 10v7m4-7v7');
+    const remove = createScoreIconButton('', removeScoreRowIcon);
     const row = { node, caption, preset, up, down, remove };
     function move(delta: number) {
       const index = rows.indexOf(row), adjacent = rows[index + delta]!;

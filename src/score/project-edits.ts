@@ -31,7 +31,8 @@ export function projectDeclarationPosition<T extends { partId: string; measureIn
 }
 
 /** Translate a displayed position back to its source measure. A dragged crop anchor also has a source offset. */
-function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, traversal?: number) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
+type ProjectedEdit = Exclude<ScoreEdit, {type:'flow-lyrics'}>;
+function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string, traversal?: number) => string, measures: ProjectNotation['measures'], anchor: ProjectNode | undefined): ScoreEdit {
   const position = <T extends { partId: string }>(display: T): T => {
     const value=measures.originalPosition(display);
     const origin = 'measureIndex' in value ? measures.local(value.partId, value.measureIndex as number) : undefined;
@@ -58,7 +59,7 @@ function localEdit(edit: ScoreEdit, local: (id: string, occurrence?: string, tra
     case 'move-declaration': return { ...edit, declarationId:local(edit.declarationId), position:projectDeclarationPosition(edit.position,measures,local) };
     case 'set-beaming': return { ...edit, noteIds: edit.noteIds.map(id => local(id)), change: 'beforeNoteId' in edit.change
       ? { ...edit.change, beforeNoteId: local(edit.change.beforeNoteId) } : edit.change };
-    case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
+    case 'scale-rhythm': case 'set-duration': return { ...edit, noteIds: edit.noteIds.map(id => local(id)) };
     case 'edit-tuplet': return { ...edit, tupletId:local(edit.tupletId) };
     case 'set-unpitched': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
     case 'add-chord-note': return {...edit,noteId:local(edit.noteId),input:input(edit.input)};
@@ -150,7 +151,7 @@ interface ProjectEditAddress {
   bindMembers?: (members: ReadonlyMap<ProjectNode,{id:string;offset:Fraction}>) => ScoreEdit;
   entrySpan?: ReturnType<ProjectNotation['entrySpan']>;
 }
-function addressEdit(projection: ProjectNotation, edit: ScoreEdit): ProjectEditAddress {
+function addressEdit(projection: ProjectNotation, edit: ProjectedEdit): ProjectEditAddress {
   if (edit.type === 'set-duration') return {routed:edit, refs:edit.noteIds.map(id => projection.resolve(id))};
   if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
     throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
@@ -167,6 +168,13 @@ function addressEdit(projection: ProjectNotation, edit: ScoreEdit): ProjectEditA
     bindings.set(id,node);
     refs.push(node); return node.localId;
   });
+  if (routed.type === 'scale-rhythm' && edit.type === 'scale-rhythm') {
+    const sourceId=refs[0]!.sourceId;
+    const visible=indexScoreView(projection.view,true), native=projection.sourceNativeIndex(sourceId).index;
+    if (!projection.wholeSourceVisit(sourceId) || refs.some((ref,i)=>ref.cropOffset && !ref.cropOffset.equals(0) ||
+        ref.traversal!==undefined || visible.notes.get(edit.noteIds[i]!)?.view.duration!==native.notes.get(ref.localId)?.view.duration))
+      throw new ScoreError('invalid-edit','Open the score source to scale a cropped or repeated passage.');
+  }
   if (routed.type === 'insert-event') {
     const pos = routed.position, offset = rational(pos.offset);
     const sourceId = refs[0]!.sourceId, clock = projection.sourceClock(sourceId);
@@ -201,7 +209,7 @@ function pairedTabStrings(projection: ProjectNotation, edits: readonly ScoreEdit
       const meter = routed.type === 'set-time-signature' || (routed.type === 'move-declaration' || routed.type === 'delete-declaration') &&
         projection.sourceDeclarations(first.sourceId).some(d => d.view.id === routed.declarationId && d.view.kind === 'time-signature');
       if (edit.type === 'set-staff-tuning' || meter) sources.delete(first.sourceId);
-      else if (edit.type === 'set-duration' || edit.type === 'transform-events' || edit.type === 'split-event' || edit.type === 'delete-note') {
+      else if (edit.type === 'scale-rhythm' || edit.type === 'set-duration' || edit.type === 'transform-events' || edit.type === 'split-event' || edit.type === 'delete-note') {
         for (const ref of refs) if (ref.sustainId) sources.get(ref.sourceId)?.delete(ref.sustainId);
       } else if (routed.type === 'insert-event' && routed.placement === 'overwrite') {
         // Overwrite owns the actual source sustains in its window.
@@ -266,7 +274,7 @@ function editBatch(projection: ProjectNotation, sourceId: string, source?: Proje
   };
 }
 
-export function routeProjectEdits(projection: ProjectNotation, edits: readonly ScoreEdit[], pitchView=projection.view.pitchView, candidate?: (id: string) => ProjectEditSource) {
+export function routeProjectEdits(projection: ProjectNotation, edits: readonly ProjectedEdit[], pitchView=projection.view.pitchView, candidate?: (id: string) => ProjectEditSource) {
   let visibleBeamNotes: ReturnType<typeof indexScoreView> | undefined;
   const addresses = edits.map(edit => {
     if ('insertion' in edit && edit.insertion) throw new ScoreError('invalid-edit','Open the score source to edit its timeline.');

@@ -1,5 +1,7 @@
 import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { octaveClefEngraver } from '../notation/octave-clefs.js';
+import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
+import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
 import Fraction from 'fraction.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
@@ -48,29 +50,40 @@ interface StaveModifier { getCategory(): string; draw(stave: ReturnType<VexFlowM
 
 /** Capture ownership while VexFlow draws: its modifier containers and tie IDs are shared by chord heads. */
 export function selectionEngraver(library: typeof import('opensheetmusicdisplay'), {
-  glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true,
+  glyphs = [], expressions = [], declarations = [], getSource, captureGlyphs = true, wordOwners,
 }: {
   glyphs?: EngravingGlyph[]; expressions?: DrawnExpression[]; declarations?: DrawnDeclaration[];
-  getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean;
+  getSource?: () => ScoreEngravingSource | undefined; captureGlyphs?: boolean; wordOwners?: EngravedWordOwners | undefined;
 }): typeof OpenSheetMusicDisplay {
   const tabTieKinds = new Map<string, NoteSpanKind>([
     [library.TieTypes.SIMPLE, 'tie'], [library.TieTypes.HAMMERON, 'hammer-on'],
     [library.TieTypes.PULLOFF, 'pull-off'], [library.TieTypes.SLIDE, 'slide'],
   ]);
   return class extends octaveClefEngraver(library) {
+    private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
     override async load(...args: Parameters<OpenSheetMusicDisplay['load']>) {
+      if (wordOwners && typeof args[0] === 'string') {
+        const native = new DOMParser().parseFromString(this.OnXMLRead(args[0]), 'application/xml');
+        this.bindWords = identifyEngravedWords(native,wordOwners,library.IXmlElement);
+        args[0] = native;
+      }
       const auto = this.EngravingRules.AutoBeamNotes;
       const flags = getSource?.()?.beamMarks;
-      if (!flags || ![...flags.values()].includes('flag')) return super.load(...args);
+      const writtenFlags = flags && [...flags.values()].includes('flag');
       // OSMD prepares its initial graphical notes during load. Start without auto-beam ownership,
       // then register explicit flags before the first layout that draws the score.
-      this.EngravingRules.AutoBeamNotes = false;
+      if (writtenFlags) this.EngravingRules.AutoBeamNotes = false;
       try { return await super.load(...args); }
-      finally { this.EngravingRules.AutoBeamNotes = auto; }
+      finally {
+        this.bindWords = undefined;
+        if (writtenFlags) this.EngravingRules.AutoBeamNotes = auto;
+      }
     }
     override updateGraphic() {
+      this.bindWords?.(this.Sheet);
+      this.bindWords = undefined;
       const source = getSource?.();
       const small = source?.crossStaffBeams.size
         ? installWrittenCrossStaffBeams(this.Sheet, source.crossStaffBeams, library.Beam, note => {
@@ -94,6 +107,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
+      if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
         if (!measure) continue;
         const part = measure.ParentStaff.ParentInstrument.IdString, column = measure.parentSourceMeasure.measureListIndex;

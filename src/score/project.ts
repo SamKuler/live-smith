@@ -9,6 +9,7 @@ import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles } from 
 import {adoptProjectTiming} from './midi-export-mixed.js';
 import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './project-timing.js';
 import { cloneJsonValue } from '../model/json-clone.js';
+import { layoutWordLookup, layoutWordOrigin } from './layout-words.js';
 import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
 import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
 import type {ScoreDocumentInfo,ScoreLayout,ScoreProjectTiming} from './types.js';
@@ -76,7 +77,7 @@ function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOw
     const document = snapshotScoreDocument(source.document);
     if (document.version !== 2) invalid();
     if (source.originalId !== undefined && !isSafeStorageId(source.originalId)) invalid();
-    return { id: source.id, document, ...(source.originalId ? { originalId: source.originalId } : {}) };
+    return { id: source.id, document:projectSourceContent(document), ...(source.originalId ? { originalId: source.originalId } : {}) };
   });
   const ids = new Set(sources.map(source => source.id));
   const layoutDefaultsSourceId = value.layoutDefaultsSourceId;
@@ -102,7 +103,8 @@ function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOw
   const documentInfo = snapshotProjectDocumentInfo(value.documentInfo);
   const project:ScoreProjectV3 = { ...(documentInfo ? { documentInfo } : {}), ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
   if (value.layouts !== undefined) {
-    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projectNotation(project,'stable','native-pitch',undefined,version).view.xml,true).documentElement!));
+    const projection=projectNotation(project,'stable','native-pitch',undefined,version);
+    const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection));
     if (layouts.length) project.layouts=layouts;
   }
   return project;
@@ -166,8 +168,13 @@ export interface AppendScoreSourceOptions {
   playback?: { current?: OccurrencePlayback; addition?: OccurrencePlayback };
 }
 
+/** A project's source snapshot carries native music. Word visibility belongs to the project layouts. */
+function projectSourceContent(document:ScoreDocumentV2) {
+  for (const layout of document.layouts ?? []) delete layout.hiddenWords;
+  return document;
+}
 function makeProjectSource(document: ScoreDocument, id = createStorageId('source'), originalId?: string): ScoreProjectSource {
-  return {id, document:scorePerformanceView(document), ...(originalId ? {originalId} : {})};
+  return {id, document:projectSourceContent(scorePerformanceView(document)), ...(originalId ? {originalId} : {})};
 }
 function makeOccurrence(item: ScoreProjectSource, beat = 0, window?: OccurrencePlayback): ScoreProjectOccurrence {
   return {...window, id:'occurrence_' + item.id, sourceId:item.id, ...(beat ? {at:clipNumberFraction(beat).toFraction()} : {})};
@@ -192,6 +199,7 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
     };
     project.layouts=document.layouts.map(layout=>({...cloneJsonValue(layout),
       ...(layout.partIds?{partIds:layout.partIds.map(lanePart)}:{}),
+      ...(layout.hiddenWords?{hiddenWords:layout.hiddenWords.map(ref=>({...ref,sourceId:source.id}))}:{}),
       ...(layout.breaks?{breaks:layout.breaks.flatMap(mapMeasure)}:{}),
       ...(layout.multiMeasureRests?{multiMeasureRests:{splitBefore:layout.multiMeasureRests.splitBefore.flatMap(mapMeasure)}}:{})}));
   }
@@ -249,7 +257,7 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
 export function scoreLayoutContext(owner:ScoreOwnerDocument,layoutId?:string,pitchView?:ScorePitchView,restBaseline?:RestStyleBaseline[],version:ScoreProjectionVersion = 2) {
   const project=owner.version===3?projectNotation(owner,'stable','native-pitch',undefined,version):undefined;
   const base=project?.view??scoreOwnerView(owner);
-  const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline);
+  const layout=projectScoreLayout(base,owner.layouts,layoutId,restBaseline,project ? id=>layoutWordOrigin(id,project) : undefined);
   const nativeFull=!project && layout.layout.id===FULL_SCORE_LAYOUT_ID;
   const requested=pitchView??(nativeFull?base.pitchView:undefined);
   const visible=projectVisiblePitch(layout.xml,project?.pitchContext,requested,version);
@@ -299,7 +307,8 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
     const portable = { ...owner, sources: owner.sources.map(({ id, document }) => ({ id, document })) };
     writeScoreField(root, SCORE_PROJECT_FIELD, portableData(portable,view.pitchView));
   } else if (owner.layouts?.length || !full) {
-    const layouts=full ? owner.layouts : [view.layout];
+    const {hiddenWords:_hiddenWords,...printedLayout}=view.layout;
+    const layouts=full ? owner.layouts : [printedLayout];
     const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
     writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {}),...(restBaseline.length?{restBaseline}:{})}));
   }
@@ -329,7 +338,7 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
     try {
       const metadata:unknown=JSON.parse(layoutFields[0]!);
       if (!isPlainJsonObject(metadata)) throw Error('Invalid layout metadata.');
-      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root));
+      const layouts=snapshotLayouts(metadata.layouts,layoutPartMeasures(root),layoutWordLookup(()=>indexMusicXml(root.ownerDocument!)));
       if (metadata.restBaseline!==undefined) {
         const layout=layouts.find(item=>item.id===FULL_SCORE_LAYOUT_ID) ?? (layouts.length===1?layouts[0]:undefined);
         if (layout?.multiMeasureRests) {
@@ -447,7 +456,7 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   if (matches(projected,expected)) return project;
   try {
     const baseline=indexMusicXml(expected.ownerDocument!).notes;
-    const changes:ScoreEdit[]=[];
+    const changes: Extract<ScoreEdit,{type:'set-pitch'}>[]=[];
     for (const note of indexMusicXml(body.ownerDocument!).view.notes) {
       const prior=baseline.get(note.id)?.view.pitch;
       if (note.pitch && prior && !pitchesEqual(prior,note.pitch))

@@ -5,10 +5,11 @@ import { indexMusicXml } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import type { Element } from '@xmldom/xmldom';
 import { carryLayoutDirections } from './layout-directions.js';
+import { wordKey } from './layout-words.js';
 import { groups } from './part-groups.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
-import type { ScoreDocumentView, ScoreLayout, ScorePageSettings } from './types.js';
+import type { ScoreDocumentView, ScoreLayout, ScoreLayoutWord, ScorePageSettings } from './types.js';
 import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
@@ -112,10 +113,10 @@ function writePage(root:Element,page:ScorePageSettings) {
 }
 
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
-export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[]) {
+export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const layout=namedScoreLayout(layouts,layoutId);
   const {sourceFingerings, ...fields} = view;
-  const xml = layoutXml(view.xml, layout, restBaseline);
+  const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin);
   let references = sourceFingerings;
   if (references && layout.partIds) {
     const root = parseMusicXml(xml, true).documentElement!;
@@ -171,7 +172,7 @@ export function layoutBreakMeasures(root:Element,layout:ScoreLayout) {
   return result;
 }
 
-export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[]) {
+export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyleBaseline[],wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   if (layout.id===FULL_SCORE_LAYOUT_ID && !layout.page && !layout.breaks && !layout.partIds && !layout.multiMeasureRests) return xml;
   const document=parseMusicXml(xml,true), root=document.documentElement!, list=child(root,'part-list')!;
 
@@ -180,6 +181,14 @@ export function layoutXml(xml:string, layout:ScoreLayout, restBaseline?:RestStyl
     takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
     takeScoreFields(root,SCORE_NOTATION_FIELD);
     takeScoreFields(root,LAYOUT_FIELD);
+  }
+  if (layout.hiddenWords?.length) {
+    const hidden=new Set(layout.hiddenWords.map(wordKey));
+    for (const word of Array.from(root.getElementsByTagNameNS(root.namespaceURI,'words'))) {
+      const id=word.getAttribute('id');
+      const ref=id && (wordOrigin ? wordOrigin(id) : {annotationId:id});
+      if (ref && hidden.has(wordKey(ref))) replaceText(word,'');
+    }
   }
   const visible=layout.partIds && new Set(layout.partIds);
   if (visible) {

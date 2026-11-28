@@ -13,12 +13,17 @@ function velocity(value: number, attack: boolean): number {
 }
 
 /** Rational source notes shared by score playback and the standalone Clip writer. */
-export function clipPlaybackNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin' | 'sources'>) {
+export function orderedClipNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin' | 'sources'>) {
   const origin = clipRational(backing.sourceOrigin);
-  return  backing.sources.filter(source => !source.muted).map((source, occurrence) => {
+  return backing.sources.filter(source => !source.muted).map((source, occurrence) => {
     const start = clipNumberFraction(source.startTime).sub(origin), end = start.add(clipNumberFraction(source.duration));
-    return { source, occurrence, start, end, velocity: velocity(source.velocity ?? 100, true), release: velocity(source.releaseVelocity ?? 64, false) };
+    return { source, occurrence, start, end };
   }).sort((a, b) => a.start.compare(b.start) || a.end.compare(b.end) || a.occurrence - b.occurrence);
+}
+
+export function clipPlaybackNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin' | 'sources'>) {
+  return orderedClipNotes(backing).map(note => ({ ...note,
+    velocity: velocity(note.source.velocity ?? 100, true), release: velocity(note.source.releaseVelocity ?? 64, false) }));
 }
 
 /** Export the saved performance with an explicit fixed origin and deterministic MIDI 1.0 conversion. */

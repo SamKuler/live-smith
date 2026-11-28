@@ -241,6 +241,8 @@ test('linked edits, undo, redo and notation-only commits share source diff with 
   await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' }); await h.synced(); assert.equal(h.clipData.notes[0]!.pitch, 62);
   const id = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(note => note.kind === 'pitched')!.id;
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'set-lyric', noteId: id, verse: '1', text: 'phrase' }] }); await h.synced(); assert.equal(h.writes(), 3);
+  await h.state.trustedOperate('edit',{...h.input(),edits:[{type:'flow-lyrics',target:{kind:'selection',noteIds:[id]},verses:[{verse:'2',text:'山'},{verse:'3',text:'la'}]}]});
+  await h.synced(); assert.equal(h.writes(),3); assert.deepEqual(h.clipData.notes,[{...original,pitch:62}]);
 });
 
 test('saved gestures reach Live and settle their own revisions in admission order', async t => {

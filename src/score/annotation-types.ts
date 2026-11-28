@@ -138,6 +138,10 @@ export interface SpanAnnotation extends AnnotationBase {
   endType?: 'stop' | 'discontinue';
 }
 export type ScoreAnnotation = PointAnnotation | SpanAnnotation | AnnotationEndpoint;
+export function hasAnnotationContent(mark: ScoreAnnotation): boolean {
+  return mark.kind !== 'words' || !!mark.text.trim();
+}
+
 export interface ScoreDirection {
   id: string;
   position: DirectionPosition;

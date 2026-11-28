@@ -7,9 +7,9 @@ import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { SCORE_CLEFS } from './clefs.js';
-import { NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
-export const MAX_SCORE_EDIT_COMMANDS = 4096;
+export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
 const noteId: Schema = { type: 'string', minLength: 1 };
 const pitch: Schema = { type: 'object', additionalProperties: false, required: ['step', 'octave'], properties: {
   step: { enum: [...WRITTEN_PITCH_STEPS] }, octave: { type: 'integer', minimum: 0, maximum: 9 }, alter: { type: 'number' },
@@ -100,6 +100,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'insert-time': { position, durationBeats:rational, scope:timeScope },
   'remove-time': { position, durationBeats:rational, scope:timeScope },
   'delete-events': { noteIds, insertion },
+  'scale-rhythm': { noteIds, factor: { enum: ['double', 'half'] } },
   'set-duration': { noteIds, duration, insertion },
   'split-event': { noteId, offset: rational },
   'insert-event': { position, duration, insertion, placement: { enum: ['empty', 'overwrite'] }, content: { oneOf: [
@@ -112,6 +113,15 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'add-chord-note': { noteId, input },
   'delete-note': { noteId },
   'set-tab': { noteId, string, fret },
+  'flow-lyrics': {
+    target: { oneOf: [
+      { type: 'object', additionalProperties: false, required: ['kind','position'], properties: { kind: { const: 'voice' }, position } },
+      { type: 'object', additionalProperties: false, required: ['kind','noteIds'], properties: { kind: { const: 'selection' }, noteIds } },
+    ] },
+    verses: { type: 'array', minItems: 1, maxItems: MAX_SCORE_EDIT_COMMANDS, items: { type: 'object', additionalProperties: false,
+      required: ['verse','text'], properties: { verse: { ...noteId, pattern: '^\\S+$' }, text: { ...noteId, description: 'Space separates words, hyphen separates syllables, and a standalone underscore extends the last syllable by one attack. Each verse starts at the same attack. Example: Ma-ry sang _ _. Use sourceId in a project.' } } } },
+    conflicts: { enum: ['preserve','replace'] },
+  },
   'set-lyric': { noteId, verse: { type: 'string', minLength: 1 }, text: { type: 'string' } },
   'set-articulation': { noteId, articulation: { enum: [...SCORE_ARTICULATIONS] }, enabled: { type: 'boolean' } },
 };
@@ -130,7 +140,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
     ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),

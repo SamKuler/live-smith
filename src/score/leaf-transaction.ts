@@ -4,6 +4,7 @@ import { writeStaffTuning } from './staff-tuning-write.js';
 import { refingerStaff } from './staff-tuning-fingering.js';
 import { nativePitchEdit, staffKeyEdits } from './layout-pitch-edits.js';
 import type { ScorePitchView } from './types.js';
+import { layoutWordLookup } from './layout-words.js';
 import { layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { applyTimeEdit, isTimeEdit } from './time-edit.js';
 import { captureOverwriteMarks } from './event-transform-xml.js';
@@ -26,7 +27,7 @@ import { createClipScoreTransaction } from './clip-sync.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import type { RhythmEffect, LeafEditFeedback } from './rhythm-edit.js';
 import { createSourceScoreTransaction } from './source-sync.js';
-import { scorePerformanceView } from './performance-groups.js';
+import { scorePerformanceView, transactionPerformance } from './performance-groups.js';
 import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
@@ -41,7 +42,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     const bindings = working.bindings.filter(binding => binding.source.groupId === group.id)
       .map(binding => ({ noteId: binding.noteId, sourceIds: [binding.source.sourceId] }));
     return group.kind === 'midi'
-      ? createMidiScoreTransaction(group.id, { performance: group.performance, parts: group.parts, endpointResiduals: group.endpointResiduals, bindings }, next, group.routing === 'part')
+      ? createMidiScoreTransaction(group,bindings,next)
       : createClipScoreTransaction(group.id, { ...group, partId: '', bindings }, next);
   });
   const defaults = new Map(working.defaults.map(value => [value.partId, value.groupId]));
@@ -181,19 +182,10 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     for (const id of effect.removedNoteIds) removedNoteIds.add(id);
   }
   function finish() {
-    indexMusicXml(next);
+    const finalIndex = indexMusicXml(next);
     const results = sourceTransaction.finish();
-    const groups = working.groups.map((group, i) => {
-      const result = results[i]!;
-      if (group.kind === 'midi') {
-        const midi = result as import('./types.js').MidiScoreBacking;
-        return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
-      }
-      const { partId: _partId, bindings: _bindings, ...clip } = result as import('./types.js').ClipScoreBacking;
-      return { ...group, ...clip };
-    });
-    const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
-    if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!));
+    const {groups,bindings}=transactionPerformance(working.groups,results);
+    if (working.layouts) working.layouts = pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
     return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
   }
@@ -214,7 +206,11 @@ export function pasteLeafScoreClipboard(document: ScoreDocument, text: string, t
   const verifyReferences = preserveOverwriteReferences(next), inspectMarks = captureOverwriteMarks(indexMusicXml(next));
   const feedback = pasteScoreFragment(next, working, text, target, lanes, cue);
   verifyReferences();
-  inspectMarks?.(indexMusicXml(next));
+  if (inspectMarks || working.layouts) {
+    const finalIndex=indexMusicXml(next);
+    inspectMarks?.(finalIndex);
+    if (working.layouts) working.layouts=pruneLayouts(working.layouts,layoutPartMeasures(next.documentElement!),layoutWordLookup(()=>finalIndex));
+  }
   return { document: snapshotScoreDocument({ ...working, xml: serializeMusicXml(next) }), ...feedback };
 }
 

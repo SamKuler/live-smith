@@ -224,7 +224,7 @@ await editor.saveVersion(state.workspace.document.revision);
 音符标记、泛音、倚音、延音及演奏线条、小节线、反复与跳转共用 `insert-annotation`、`update-annotation`、`delete-annotation`。具体判别联合由 `src/score/symbol-types.ts` 定义，字段接纳由共享 Schema 提供。修改 imported 对象时先读取 `editableFields` 和诊断，再提交对应字段。
 `set-project-meter` 使用 `at`、`groups`、可选 `eventId` 与 `symbol`；零拍的 `pickup` 和后续位置的 `firstBarLength` 表示首个短小节长度，传 `null` 清除。`set-project-tempo` 使用 `at`、`bpm` 及可选 `ramp: {endAt,endBpm}`；省略 ramp 即普通速度点。`remove-project-timing` 使用 `eventId`。这些工程命令单独成批，在完整工程视图提交，可将独立文档升级为工程。模型以 `inspect_score_artifact` 的 `timing` 分页读取相同事件，组件从 `state.workspace.timing` 取得状态。
 
-工作区的 `layouts` 列出所有者保存的布局。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayout`）或 `remove-layout`。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
+工作区的 `layouts` 列出所有者保存的布局。通过省略 `sourceId` 的独立批次提交 `set-layout`（完整 `ScoreLayout`）或 `remove-layout`。命名分谱的 `partIds` 使用完整文档中的规范分部 ID，省略时包含所有分部。`full-score` 是保留的总谱 ID。命名分谱的 `hiddenWords` 条目使用普通文字的原生 `annotationId`，工程条目还包含该文字的 `sourceId`。通过 `section="annotations"` 读取叶谱或指定来源的原生 ID；编辑布局时，仅在引用条目内提供来源 ID。移除一条引用即可恢复该文字。模型通过 `inspect_score_artifact(section="layouts")` 列出设置，使用 `section="xml", layoutId` 分页取得同一版本的可移植 MusicXML。
 `ScoreLayout.multiMeasureRests: { splitBefore: [{ partId, measureIndex }] }` 启用当前布局的自动多小节休止；空数组使用自动分界，省略该设置沿用原谱的休止写法。分界使用当前布局的分部 ID 与从零开始的小节索引，与换行、分页的坐标一致。界面、MusicXML/MXL、PDF 与 SVG 使用同一规划。窗口临时展开状态独立于保存布局。
 `insert-event`、`set-duration`、`delete-events` 和剪贴板剪切、粘贴可携带 `insertion: { scope: "voice" | "part" | "score" }`。范围作用于单份来源。多来源工程通过 `sourceId` 提交这些操作。
 

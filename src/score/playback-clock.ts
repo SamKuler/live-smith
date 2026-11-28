@@ -63,6 +63,13 @@ export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>,
   }));
 }
 
+/** Combine visit clipping, grace timing and authored offsets in the coordinates used by bound recordings. */
+export function offsetPlaybackNote(note: {start: Fraction; end: Fraction}, timing: {start: Fraction; end: Fraction; attack: Fraction; release: Fraction},
+  mapTime:(at:Fraction,endpoint?:boolean)=>Fraction) {
+  const start=note.start.add(timing.attack), end=note.end.add(timing.release);
+  return {start,end,startOffset:start.sub(mapTime(timing.start)),endOffset:end.sub(mapTime(timing.end,true))};
+}
+
 /** Source offsets and ties at entry/exit are clipped to the performed run. */
 export function occurrenceEdges(source:IndexedScoreNote,start:Fraction,run:PlaybackRun,runIndex:number,final:boolean) {
   const end=start.add(source.view.duration);

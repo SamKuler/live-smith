@@ -285,10 +285,10 @@ export function planTupletTransforms(changes: Change[], notes: IndexedScoreNote[
     let target: RhythmTuplet, correspondence: ReturnType<typeof matchCopiedTuplet>;
     if (complete) {
       const delta = first.after.start.sub(first.before!.start);
-      if ([...members.values()].some(c => c.partId !== first.partId || c.voice !== first.voice || !c.after.start.sub(c.before!.start).equals(delta))) {
+      if ([...members.values()].some(c => c.partId !== first.partId || c.voice !== first.voice || !first.retime && !c.after.start.sub(c.before!.start).equals(delta))) {
         throw new ScoreError('invalid-edit',uiMessage('Keep the complete tuplet in one destination voice.'));
       }
-      target = { ...source, start:source.start.add(delta), end:source.end.add(delta) };
+      target = { ...source, start:first.retime?.(source.start) ?? source.start.add(delta), end:first.retime?.(source.end) ?? source.end.add(delta) };
       if (existing && (!compatible || target.start.compare(existing.start) < 0 || target.end.compare(existing.end) > 0))
         throw new ScoreError('invalid-edit',uiMessage('Keep the transformed tuplet inside one compatible destination group.'));
       const marked = copyTargets.get(group);

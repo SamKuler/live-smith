@@ -3,7 +3,7 @@ import { endpointGroup, spanKind, spanProperties, spanStart, spanStop } from './
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote } from './index.js';
-import { child, childElements, childText, definesXmlId } from './xml.js';
+import { child, childElements, childText, xmlAddressOwners } from './xml.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { NOTE_VALUES } from './types.js';
@@ -107,19 +107,16 @@ export function readTempo(element: Element): Extract<PointAnnotation, {
 }
 export function indexAnnotations(document: Document, measures: IndexedScoreMeasure[], notes: Map<string, IndexedScoreNote>): AnnotationIndex {
   const annotations: IndexedAnnotation[] = [], directions: IndexedDirection[] = [], endpoints: IndexedAnnotation[] = [];
-  const ids = new Map<string, number>(), order = new Map<Element, number>();
+  const order = new Map<Element, number>();
   const chordLeaders=new Set([...notes.values()].filter(note=>note.view.chord).map(note=>note.chordLeaderId));
   let sequence = 0;
   const pending = [document.documentElement!];
   while (pending.length) {
     const node = pending.pop()!;
     order.set(node, sequence++);
-    const id = node.getAttribute('id');
-    if (id && definesXmlId(node))
-      ids.set(id, (ids.get(id) ?? 0) + 1);
     pending.push(...childElements(node).reverse());
   }
-  const ambiguousIds = new Set([...ids].filter(([, count]) => count > 1).map(([id]) => id));
+  const ambiguousIds = new Set([...xmlAddressOwners(order.keys())].filter(([, owner]) => !owner).map(([id]) => id));
   function base(element: Element, position: DirectionPosition, measure: IndexedScoreMeasure, place = placement(element)): AnnotationBase {
     const diagnostics: AnnotationDiagnostic[] = [];
     if (ambiguousIds.has(element.getAttribute('id')!))

@@ -145,12 +145,17 @@ export function placeTupletBoundary(mark: Element, destination: Element) {
   if (mark.parentNode !== container) container.appendChild(mark);
 }
 
-export function migrateEnd(source: Element, destination: Element, placeTuplet = placeTupletBoundary): void {
+export function migrateRelease(source: Element, destination: Element): void {
   if (source === destination) return;
   for (const key of ['release','end-dynamics']) if (source.hasAttribute(key)) {
     destination.setAttribute(key, source.getAttribute(key)!);
     source.removeAttribute(key);
   }
+}
+
+export function migrateEnd(source: Element, destination: Element, placeTuplet = placeTupletBoundary): void {
+  if (source === destination) return;
+  migrateRelease(source,destination);
   for (const container of childElements(source, 'notations')) for (const group of childElements(container)) {
     if (group.namespaceURI !== source.namespaceURI) continue;
     const nested = group.localName === 'technical' || group.localName === 'ornaments';

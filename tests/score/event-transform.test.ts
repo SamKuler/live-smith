@@ -216,6 +216,22 @@ test('complete note spans and lyric extensions copy independently, and a moved s
   const invalid = await createScoreEditor(initial); await assert.rejects(async () => await invalid.apply([transform('move', ['a'], 'a', 0, '3')], 0), /order/u); assert.deepEqual(invalid.snapshot(), initial);
 });
 
+test('copying lyric endpoints independently respects staff ownership and leaves a valid lyric branch',async()=>{
+  const mark=(staff:number,type:'start'|'stop')=>`<staff>${staff}</staff><lyric number="1">${type==='start'?'<text>la</text>':''}<extend type="${type}"/></lyric>`;
+  const initial=score([attributes+'<attributes><staves>2</staves></attributes>'+note('a',1,mark(1,'start'))+note('b',1,mark(1,'stop'))+'<backup><duration>24</duration></backup>'+note('low-a',1,mark(2,'start'),'F')+note('low-b',1,mark(2,'stop'),'F'),rest('target')]);
+  for(const [ids,expected] of [[['a','b'],['start','stop']],[['b'],[]]] as const){
+    const editor=await createScoreEditor(initial), result=await editor.apply([transform('copy',[...ids],ids[0],1)],0);
+    const xml=parseMusicXml(result.document.xml), copies=result.selection.map(id=>xml.getElementById(id)!);
+    const lyrics=copies.flatMap(n=>Array.from(n.getElementsByTagName('lyric')));
+    assert.deepEqual(lyrics.map(l=>child(l,'extend')!.getAttribute('type')),expected);
+    assert.equal(xml.getElementById('low-a')!.getElementsByTagName('extend')[0]!.getAttribute('type'),'start');
+  }
+  const editor=await createScoreEditor(initial);
+  await assert.rejects(editor.apply([{type:'insert-event',placement:'overwrite',position:{partId:'P1',measureIndex:0,staff:1,voice:'1',offset:'0'},
+    duration:{value:'quarter',dots:0},content:{kind:'rest'}}],0),/marking endpoints/);
+  assert.deepEqual(editor.snapshot(),initial);
+});
+
 test('cross-part note instrument and play references resolve to the declared destination instrument', async () => {
   const initial = importScoreDocument(`<score-partwise><part-list><score-part id="P1"><part-name>One</part-name><score-instrument id="I1"><instrument-name>One</instrument-name></score-instrument></score-part><score-part id="P2"><part-name>Two</part-name><score-instrument id="I2"><instrument-name>Two</instrument-name></score-instrument></score-part></part-list><part id="P1"><measure number="1">${attributes}${note('a', 1, '<instrument id="I1"/><play id="I1"><mute>on</mute></play>')}${rest('r', 3)}</measure></part><part id="P2"><measure number="1">${attributes}${rest('t')}</measure></part></score-partwise>`);
   const result = await (await createScoreEditor(initial)).apply([{ type: 'transform-events', mode: 'copy', noteIds: ['a'], anchorNoteId: 'a', target: { partId: 'P2', measureIndex: 0, offset: '0' }, lanes: [{ from: { partId: 'P1', voice: '1', staff: 1 }, to: { partId: 'P2', voice: '1', staff: 1 } }] }], 0), xml = parseMusicXml(result.document.xml), copied = xml.getElementById(result.selection[0]!)!;

@@ -44,6 +44,99 @@ function harness(t:test.TestContext) {
   return {window,api:(window as unknown as {ScorePages:{createScoreCanvas:typeof createScoreCanvas;createMusicXmlScoreFile:typeof createMusicXmlScoreFile}}).ScorePages};
 }
 
+test('the formatter leaves room for a long lyric up to its own stop on the canvas and exported SVG', async t => {
+  const {window, api} = harness(t);
+  const xml = '<score-partwise><part-list><score-part id="V"><part-name>Voice</part-name></score-part></part-list><part id="V">'+
+    '<measure number="1"><attributes><divisions>1</divisions></attributes>'+['C','D','E','F','G'].map((step,i) =>
+      `<note id="n${i}"><pitch><step>${step}</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>`).join('')+'</measure></part></score-partwise>';
+  const canvas = api.createScoreCanvas(()=>{}), readOnly = api.createScoreCanvas();
+  window.document.body.append(canvas.element,readOnly.element);
+  t.after(()=>{canvas.dispose();readOnly.dispose();});
+  function geometry(root:ParentNode) {
+    const points = (node:Element) => (node.getAttribute('d')!.match(/-?[\d.]+/g) ?? []).map(Number);
+    const lines = Array.from(root.querySelectorAll('.osmd-extender path'),points);
+    const stems = Array.from(root.querySelectorAll('.vf-stem path, path.vf-stem'),points);
+    assert.equal(lines.length,2); assert.equal(stems.length,5);
+    assert.notEqual(lines[0]![1],lines[1]![1]); assert.equal(lines[0]![2],lines[1]![2]);
+    assert.ok(lines.every(l => l[0]! < l[2]!));
+    return { lines, stems };
+  }
+  const offsets: number[] = [];
+  let short: ReturnType<typeof geometry> | undefined;
+  for (const [word,stop] of [['la',3],['overwhelmed',3],['strengths',4],['la',3]] as const) {
+    const editor = await createScoreOwnerEditor(importScoreDocument(xml));
+    const tail = stop === 3 ? '_ next' : '_ _';
+    await editor.apply([{type:'flow-lyrics',target:{kind:'selection',noteIds:['n0','n1','n2','n3','n4']},
+      verses:[{verse:'1',text:'Hel-lo '+word+' '+tail},{verse:'2',text:'晴 天 好 '+tail}]}],0);
+    const source = editor.documentView(), before = source.xml;
+    await canvas.update(source,[],{pageView:true});
+    const rendered = geometry(canvas.element);
+    await readOnly.update(source,[],{pageView:true});
+    assert.deepEqual(geometry(readOnly.element),rendered);
+    if (word === 'la') { if (short) assert.deepEqual(rendered,short); short = rendered; }
+    const svg = await api.createMusicXmlScoreFile(source.xml,'svg','Voice');
+    assert.deepEqual(geometry(new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes),'image/svg+xml')),rendered);
+    offsets.push(rendered.lines[0]![2]! - rendered.stems[stop]![0]!);
+    assert.equal(source.xml,before);
+  }
+  assert.ok(offsets.every(offset => Math.abs(offset-offsets[0]!) < .02));
+});
+
+test('a long lyric on the last note clears its barline and reaches the next measure across a system break', async t => {
+  const {window,api} = harness(t), canvas = api.createScoreCanvas(()=>{});
+  window.document.body.append(canvas.element); t.after(()=>canvas.dispose());
+  const note = (id:number) => '<note id="n'+id+'"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice><type>quarter</type></note>';
+  const paths = (root:ParentNode) => Array.from(root.querySelectorAll('.osmd-extender path'),p => p.getAttribute('d')!);
+  for (const systemBreak of [false,true]) {
+    const measure = (number:number, setup:string) => '<measure number="'+number+'">'+setup+
+      Array.from({length:4},(_,i)=>note((number-1)*4+i)).join('')+'</measure>';
+    const source = importScoreDocument('<score-partwise><part-list><score-part id="V"><part-name>Voice</part-name></score-part></part-list><part id="V">'+
+      measure(1,'<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>')+
+      measure(2,systemBreak?'<print new-system="yes"/>':'')+'</part></score-partwise>');
+    const editor = await createScoreOwnerEditor(source);
+    await editor.apply([{type:'flow-lyrics',target:{kind:'selection',noteIds:['n3','n4']},verses:[{verse:'1',text:'overwhelmed _'},{verse:'2',text:'好 _'}]}],0);
+    const view = editor.documentView();
+    await canvas.update(view,[],{pageView:true});
+    const svg = await api.createMusicXmlScoreFile(view.xml,'svg','Voice');
+    const screen = paths(canvas.element);
+    assert.deepEqual(paths(new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes),'image/svg+xml')),screen);
+    assert.equal(screen.length,systemBreak?4:2);
+    for (const path of screen) {
+      const [left,,right] = path.match(/-?[\d.]+/g)!.map(Number);
+      assert.ok(right!>left!);
+    }
+  }
+});
+
+test('explicit lyric stops share canvas and SVG endpoints through a complete intermediate system on two staves',async t=>{
+  const {window,api}=harness(t);
+  const xml=(stop=1)=>{
+    const lyric=(verse:string,text:string,type:string)=>`<lyric number="${verse}">${text?'<syllabic>single</syllabic><text>'+text+'</text>':''}<extend type="${type}"/></lyric>`;
+    const note=(staff:number,b:number,i:number)=>{
+      const first=b===0&&i===0, v1=staff===1?'top':'bass';
+      const marks=(first?lyric('1',v1,'start'):b===2&&i===(staff===1?stop:2)?lyric('1','','stop'):'')
+        +(staff===1?(first?lyric('2','other','start'):b===2&&i===0?lyric('2','','stop'):''):'');
+      return `<note id="n${staff}${b}${i}"><pitch><step>C</step><octave>${staff===1?4:2}</octave></pitch><duration>1</duration><voice>S</voice><type>quarter</type><staff>${staff}</staff>${marks}</note>`;
+    };
+    return importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Choir</part-name></score-part></part-list><part id="P">'+[0,1,2].map(b=>
+      '<measure number="'+(b+1)+'">'+(b?'<print new-system="yes"/>':'<attributes><divisions>1</divisions><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>')+
+      [0,1,2,3].map(i=>note(1,b,i)).join('')+'<backup><duration>4</duration></backup>'+[0,1,2,3].map(i=>note(2,b,i)).join('')+'</measure>').join('')+'</part></score-partwise>');
+  };
+  const geometry=(root:ParentNode)=>Array.from(root.querySelectorAll('.osmd-extender path'),p=>(p.getAttribute('d')!.match(/-?[\d.]+/gu)??[]).map(Number)).sort((a,b)=>a[1]!-b[1]!);
+  const svg=async(d:ReturnType<typeof xml>)=>new window.DOMParser().parseFromString(new TextDecoder().decode((await api.createMusicXmlScoreFile(d.xml,'svg','Lyrics')).bytes),'image/svg+xml');
+  const source=xml(), canvas=api.createScoreCanvas(()=>{}); window.document.body.append(canvas.element);t.after(()=>canvas.dispose());
+  await canvas.update(source,[],{pageView:true}); const screen=geometry(canvas.element), standalone=geometry(await svg(source));
+  assert.equal(screen.length,9); assert.deepEqual(screen,standalone);
+  for(let i=0;i<9;i+=3) {
+    const [a,b,c]=screen.slice(i,i+3);assert.ok(a![1]!<b![1]! && b![1]!<c![1]!);
+    assert.ok(screen.slice(i,i+3).every(l=>l[2]!>l[0]! && l[1]===l[3]));
+  }
+  assert.equal(screen[3]![2],screen[4]![2]);assert.equal(screen[4]![2],screen[5]![2]);
+  const later=geometry(await svg(xml(2)));
+  assert.deepEqual(later.filter((_,i)=>i!==6),standalone.filter((_,i)=>i!==6));
+  assert.ok(later[6]![2]!>standalone[6]![2]!);
+});
+
 test('selected part page view and standalone SVG share physical staves, headers and breaks across pages',async t=>{
   const {window,api}=harness(t), source=score(), original=source.xml;
   const projected=layoutXml(original,violin), selected:string[]=[];
@@ -377,4 +470,30 @@ test('standalone SVG keeps the same two measured cue and ordinary cross-staff gr
   }
   assert.equal(svg.querySelectorAll('.vf-beam').length,2);
   assert.equal(paths.length,1,'the unmeasured grace note has a separate stem');
+});
+
+test('a hidden enclosed word draws no glyph or hit target in page view and SVG export',async t=>{
+  const {window,api}=harness(t), original=score();
+  const marks='<direction placement="above"><direction-type><words id="target" enclosure="rectangle" default-x="5">HideSolo</words><words id="keep">KeepSibling</words></direction-type></direction>';
+  const leaf=importScoreDocument(original.xml.replace('<note',marks+'<note'));
+  const editor=await createScoreOwnerEditor(leaf), layout={id:'desk',name:'Desk'};
+  await editor.apply([{type:'set-layout',layout}],0);
+  const canvas=api.createScoreCanvas(()=>{});window.document.body.append(canvas.element);t.after(()=>canvas.dispose());
+  const selected=()=>editor.documentView(undefined,undefined,'desk');
+  await canvas.update(selected(),[],{pageView:true});
+  assert.match(canvas.element.textContent!,/HideSolo/u);
+  await editor.apply([{type:'set-layout',layout:{...layout,hiddenWords:[{annotationId:'target'}]}}],1);
+  await canvas.update(selected(),[],{pageView:true});
+  const marksOnPage=canvas.annotationBindings().glyphs;
+  assert.ok(marksOnPage.some(g=>g.ids.includes('keep')));
+  assert.ok(marksOnPage.every(g=>!g.ids.includes('target')));
+  const clean=leaf.xml.replace(/<words id="target"[^>]*>HideSolo<\/words>/u,'');
+  async function engraving(xml:string) {
+    const file=await api.createMusicXmlScoreFile(xml,'svg','Desk');
+    const svg=new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes),'image/svg+xml');
+    return [...svg.querySelectorAll('text,path,rect,line,ellipse,polygon,polyline,circle')].map(node=>[node.localName,node.textContent,...['d','points','width','height','x','y','x1','y1','x2','y2','transform'].map(key=>node.getAttribute(key))]);
+  }
+  assert.doesNotMatch(canvas.element.textContent!,/HideSolo/u);
+  assert.match(canvas.element.textContent!,/KeepSibling/u);
+  assert.deepEqual(await engraving(selected().xml),await engraving(clean));
 });

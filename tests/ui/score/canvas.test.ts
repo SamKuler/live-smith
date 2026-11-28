@@ -2338,3 +2338,77 @@ test('a pasted cue moved across staves keeps its selectable heads and shared bea
   await h.canvas.update(await editor.redo(4), ids);
   assert.equal(selectedBeam().length, 1);
 });
+
+test('independently engraved words select their native leaves at the same beat, including identical labels', async t=>{
+  const h=harness(t);
+  for (const lower of ['SiblingWord','NorthWord']) {
+    const xml=score('<direction placement="above"><direction-type><words id="north">NorthWord</words></direction-type></direction>'+
+      '<direction placement="below"><direction-type><words id="south">'+lower+'</words></direction-type><sound tempo="84"/></direction>'+note('n','C'));
+    await h.canvas.update(xml,[]);
+    const glyphs=h.canvas.annotationBindings().glyphs.filter(g=>g.element.textContent==='NorthWord'||g.element.textContent===lower);
+    assert.deepEqual(Array.from(glyphs,g=>Array.from(g.ids)).sort(),[['north'],['south']]);
+    if (lower!=='NorthWord') for (const glyph of glyphs) {
+      glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+      assert.deepEqual(Array.from((h.selections.at(-1)! as {annotationIds:string[]}).annotationIds),[glyph.element.textContent==='NorthWord'?'north':'south']);
+    }
+  }
+});
+
+test('native tempo categories, word languages, formatted runs and ink agree with an untagged score across interleaved loads',async t=>{
+  const h=harness(t), api=h.globals.ScoreCanvas;
+  const peer=api.createScoreCanvas(()=>{}), plain=api.createScoreCanvas();
+  for(const canvas of [peer,plain]) {
+    h.dom.window.document.body.append(canvas.element);h.beforeClose(()=>canvas.dispose());
+    Object.defineProperty(canvas.element,'clientWidth',{value:960});
+  }
+  const fixture=(id:string)=>score('<direction placement="above"><direction-type><words id="'+id+'-first" xml:lang="zh-Hant" font-style="italic" enclosure="rectangle">轻</words><words id="'+id+'-next" xml:lang="ja" font-weight="bold">く</words></direction-type></direction>'+
+    note('n1','C')+'<direction placement="above"><direction-type><words id="'+id+'-tempo" xml:lang="it">Allegro</words></direction-type><sound tempo="93"/></direction>'+note('n2','D')+
+    '<direction placement="below"><direction-type><words id="'+id+'-tempo2" xml:lang="x-lsword-0">Andante</words></direction-type></direction>'+note('n3','E'));
+  function model(engine:OpenSheetMusicDisplay) {
+    return Array.from(engine.Sheet.SourceMeasures,m=>({
+      words:m.StaffLinkedExpressions.flatMap(groups=>groups.flatMap(group=>group.EntriesList.map(entry=>[entry.label,entry.expression.language,entry.expression.Placement]))),
+      tempos:m.TempoExpressions.flatMap(group=>group.EntriesList.map(entry=>[entry.label,entry.Expression.language,entry.Expression.Placement,group.PlaybackTempoInBpm])),
+    }));
+  }
+  const ink=(root:HTMLElement)=>Array.from(root.querySelectorAll('svg text, svg path, svg rect, svg line, svg polygon, svg ellipse'),node=>[node.localName,node.textContent,
+    ...['lang','xml:lang','font-size','font-family','font-style','font-weight','d','x','y','width','height','x1','y1','x2','y2','transform'].map(key=>node.getAttribute(key))]);
+  await plain.update(fixture('plain'),[]);
+  const reference=model(h.globals.scoreEngines[0]!);
+  assert.ok(reference[0]!.words.some(([,lang])=>lang==='zh-Hant'));
+  assert.ok(reference[0]!.tempos.some(([label,lang])=>label==='Allegro' && lang==='it'));
+  assert.ok(reference[0]!.tempos.some(([label,lang])=>label==='Andante' && lang==='x-lsword-0'));
+  const gated=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>();let loads=0;
+  h.globals.scoreLoadGate=gated.promise;h.globals.scoreLoadStarted=()=>{if(++loads===2)entered.resolve();};
+  const simultaneous=Promise.all([h.canvas.update(fixture('one'),[]),peer.update(fixture('two'),[])]);
+  await entered.promise;gated.resolve();await simultaneous;
+  for(const [i,canvas] of [h.canvas,peer].entries()){
+    assert.deepEqual(model(h.globals.scoreEngines[i+1]!),reference);
+    assert.deepEqual(ink(canvas.element),ink(plain.element));
+    const id=i?'two':'one';
+    const ids=Array.from(canvas.annotationBindings().glyphs,glyph=>Array.from(glyph.ids));
+    for(const expected of [[id+'-first',id+'-next'],[id+'-tempo'],[id+'-tempo2']])
+      assert.ok(ids.some(items=>JSON.stringify(items)===JSON.stringify(expected)));
+  }
+  await h.canvas.update(fixture('reloaded'),[]);
+  assert.ok(h.canvas.annotationBindings().glyphs.every(g=>g.ids.every(id=>id.startsWith('reloaded-'))));
+  assert.ok(peer.annotationBindings().glyphs.every(g=>g.ids.every(id=>id.startsWith('two-'))));
+  assert.deepEqual(ink(h.canvas.element),ink(plain.element));
+});
+
+test('clicking grouped words selects the leaves that OSMD read while undrawn native text stays selectable',async t=>{
+  const h=harness(t);
+  for(const input of ['<![CDATA[ImportedSolo]]>', 'Imported<!--annotation-->Solo', 'ImportedSolo<ext:mark xmlns:ext="urn:editor"/>', 'ImportedSolo']){
+    const merged=input==='ImportedSolo';
+    const doc=score('<direction><direction-type><words id="first" xml:lang="it" font-style="italic">'+input+
+      '</words><words id="sibling" xml:lang="de" font-weight="bold">SiblingWord</words></direction-type><sound tempo="84"/></direction>'+note('n','C'));
+    await h.canvas.update(doc,[],{pageView:true});
+    const native=inspectScoreDocument(doc).annotations.find(mark=>mark.id==='first')!;
+    assert.ok(native.kind==='words');assert.equal(native.text,'ImportedSolo');
+    const binding=h.canvas.annotationBindings();
+    const glyph=binding.glyphs.find(item=>item.element.textContent===(merged?'ImportedSoloSiblingWord':'SiblingWord'))!;
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+    const selected=h.selections.at(-1)!;assert.ok('annotationIds' in selected);
+    assert.deepEqual(Array.from(selected.annotationIds),merged?['first','sibling']:['sibling']);
+    assert.equal(binding.unrendered.includes('first'),!merged);
+  }
+});

@@ -2,6 +2,7 @@ import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Document } from '@xmldom/xmldom';
 import { indexMusicXml } from './index.js';
+import { clipPlaybackNotes } from './clip-midi-export.js';
 import { clipFractionNumber, clipRational } from './clip-time.js';
 import { snapshotClipBacking } from './clip-validation.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
@@ -15,6 +16,10 @@ export function createClipScoreTransaction(groupId: string, backing: ClipScoreBa
   const byId = new Map(sources.map(source => [source.current!.id, source]));
   const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => byId.get(id)!)]));
   const operations: SourceOperations<SourceCell> = {
+    playback(source) {
+      const note=clipPlaybackNotes({sourceOrigin:backing.sourceOrigin,sources:[source.current!]})[0];
+      return {groupId,sourceId:source.current!.id,note};
+    },
     endpoints(source) { return { startResidual:source.startResidual,endResidual:source.endResidual,releaseVelocity:source.current!.releaseVelocity }; },
     rearticulate(source,span,endpoints) {
       source.startResidual=endpoints.startResidual;source.endResidual=endpoints.endResidual;

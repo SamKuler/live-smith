@@ -1,6 +1,8 @@
 import Fraction from 'fraction.js';
 import { contextAt, type indexMusicXml } from '../../../score/index.js';
 import { durationBeats } from '../../../score/rhythm-time.js';
+import { meterBeatType, noteViewPosition } from '../../../score/position-label.js';
+export { noteViewPosition } from '../../../score/position-label.js';
 import { requireTiedNotes, type ScoreTieIndex } from '../../../score/ties.js';
 import { timeModificationRatio } from '../../../score/rhythm-tuplets.js';
 import { child } from '../../../score/xml.js';
@@ -24,10 +26,6 @@ export function inputVoice(index: ScoreIndex, target: StaffPosition, current?: S
 export function notePosition(index: Index, note: ScoreNote): ScorePosition {
   return noteViewPosition(index.view, note);
 }
-export function noteViewPosition(index: ScoreIndex, note: ScoreNote): ScorePosition {
-  const measure = index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
-  return { partId: note.partId, measureIndex: note.measureIndex, offset: new Fraction(note.at).sub(measure.at).toFraction(), voice: note.voice, staff: note.staff };
-}
 
 export function positionMeasure(index: Index, position: ScorePosition) {
   const measures = index.measures.filter(measure => measure.partId === position.partId);
@@ -36,8 +34,7 @@ export function positionMeasure(index: Index, position: ScorePosition) {
 
 /** Mixed-denominator and unmetered measures use an explicit quarter-note unit. */
 export function positionBeatType(index: Index, position: ScorePosition): number | undefined {
-  const groups = positionMeasure(index, position)?.meterGroups;
-  return groups?.length && groups.every(group => group.beatType === groups[0]!.beatType) ? groups[0]!.beatType : undefined;
+  return meterBeatType(positionMeasure(index, position)?.meterGroups);
 }
 
 export function positionContext(index: Index, position: ScorePosition) {

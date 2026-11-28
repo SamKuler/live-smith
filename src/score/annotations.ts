@@ -1,3 +1,6 @@
+import { uiMessage } from '../i18n/ui-message.js';
+import { planLyricFlow, lyricLocation } from './lyric-flow.js';
+import { annotationIds } from './annotation-xml.js';
 import { transferInterval } from './layout-pitch-interval.js';
 import { transposeHarmony } from './layout-pitch.js';
 import { pitchPosition } from './layout-pitch-edits.js';
@@ -12,9 +15,9 @@ import { harmonyGroups, readLyric, readTempo } from './annotation-index.js';
 import { numberText, createDirection, failAnnotation, identify, moveTimedElement, orderedChild, removeAnnotationElement, replaceText, setPlacement } from './annotation-xml.js';
 import { assignSpanNumber, deleteSpan, insertSpan, uniqueAnnotation, updateSpan } from './annotation-spans.js';
 import { DYNAMIC_SYMBOLS, type AnnotationChange, type AnnotationEndpoint, type AnnotationInsert, type DynamicMark, type HarmonyDegree, type PitchClass, type SpanAnnotation } from './annotation-types.js';
-import type { ScoreAnnotationEdit, ScoreEdit, ScoreEditFeedback } from './types.js';
+import { ScoreError, type ScoreAnnotationEdit, type ScoreEdit, type ScoreEditFeedback } from './types.js';
 import { notationChildren } from './notations.js';
-export function isAnnotationEdit(edit: ScoreEdit): edit is ScoreAnnotationEdit { return ['set-lyric', 'set-articulation', 'insert-annotation', 'update-annotation', 'delete-annotation', 'update-direction', 'move-harmony', 'delete-direction', 'resolve-annotation-span', 'delete-annotation-endpoint'].includes(edit.type); }
+export function isAnnotationEdit(edit: ScoreEdit): edit is ScoreAnnotationEdit { return ['flow-lyrics', 'set-lyric', 'set-articulation', 'insert-annotation', 'update-annotation', 'delete-annotation', 'update-direction', 'move-harmony', 'delete-direction', 'resolve-annotation-span', 'delete-annotation-endpoint'].includes(edit.type); }
 function marks(element: Element, values: DynamicMark[]): void {
   const existing = childElements(element).filter(value => value.namespaceURI === element.namespaceURI && (value.localName === 'other-dynamics' || DYNAMIC_SYMBOLS.includes(value.localName as typeof DYNAMIC_SYMBOLS[number])));
   for (let i = 0; i < values.length; i++) {
@@ -232,8 +235,34 @@ export function tieEditNotes(document:Document,edit:ScoreAnnotationEdit):string[
   }
   return [];
 }
+const lyricOrder = ['syllabic','text','extend','end-line','end-paragraph','footnote','level'];
+function createLyric(note: Element, verse: string, ids?: Set<string>) {
+  const lyric = identify(appendOrderedNoteChild(note, 'lyric'), ids);
+  lyric.setAttribute('number', verse);
+  return lyric;
+}
 export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdit): ScoreEditFeedback {
   const selected = (id?: string): ScoreEditFeedback => ({ selection: [], ...(id ? { annotationSelection: id } : {}) });
+  if (edit.type === 'flow-lyrics') {
+    const index = indexMusicXml(document), plan = planLyricFlow(index, edit);
+    const conflict = plan.writes.find(write => write.existing);
+    if (conflict && edit.conflicts !== 'replace') throw new ScoreError('invalid-edit',uiMessage('Verse {verse}, {position}: confirm replacing “{text}”.',{verse:conflict.verse,position:lyricLocation(conflict.note,index),text:conflict.previous!}));
+    let ids: Set<string> | undefined;
+    for (const { note, verse, value, existing } of plan.writes) {
+      if (!value) { removeAnnotationElement(existing!); continue; }
+      const lyric = existing ?? createLyric(note.element, verse, ids ??= annotationIds(document));
+      if (lyric.parentNode !== note.element) note.element.replaceChild(lyric,appendOrderedNoteChild(note.element,'lyric'));
+      for (const name of ['syllabic','text','extend'] as const) {
+        const field = value[name];
+        if (field === undefined) { const old = child(lyric,name); if (old) lyric.removeChild(old); }
+        else {
+          const node = orderedChild(lyric,name,lyricOrder);
+          if (name === 'extend') node.setAttribute('type',field); else replaceText(node,field);
+        }
+      }
+    }
+    return { selection: edit.target.kind === 'selection' ? edit.target.noteIds : [] };
+  }
   if (edit.type === 'set-lyric' || edit.type === 'set-articulation') {
     const note = indexMusicXml(document).notes.get(edit.noteId);
     if (!note)
@@ -258,8 +287,7 @@ export function applyAnnotationEdit(document: Document, edit: ScoreAnnotationEdi
         replaceText(child(target, 'text')!, edit.text);
       }
       else {
-        const created = identify(appendOrderedNoteChild(note.element, 'lyric'));
-        created.setAttribute('number', edit.verse);
+        const created = createLyric(note.element, edit.verse);
         appendElement(created, 'text', edit.text);
       }
     }

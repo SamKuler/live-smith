@@ -5,6 +5,7 @@ import { contextAt, type indexMusicXml, type IndexedScoreNote } from './index.js
 import { tiedNotes, assertCompleteSourceTies } from './ties.js';
 import { rational } from './rhythm-time.js';
 import { memberTuplets, ratioFor, type RhythmTuplet } from './rhythm-tuplets.js';
+import { rhythmScaleError } from './position-label.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { ScoreError, type ScoreEventLane, type ScoreEventTransform, type ScoreTransformTarget } from './types.js';
 import type { Change } from './rhythm-edit.js';
@@ -18,19 +19,41 @@ export function transformError(message: string): never {
 }
 
 /** Expand the selected logical events independently of their eventual destination. */
-export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml>, noteIds: readonly string[], anchorNoteId: string, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>) {
+export function resolveTransformSelection(index: ReturnType<typeof indexMusicXml>, noteIds: readonly string[], anchorNoteId: string, sourcePeers?: (id: string) => readonly string[] | undefined, sourceTuplets?: ReadonlyMap<string, RhythmTuplet>, closeGroups = false) {
   const lookup = (id: string) => { const note = index.notes.get(id); if (!note) throw new ScoreError('missing-note', 'The selected note is no longer in this score.'); return note; };
-  const tupletFor=memberTuplets([...index.notes.values()],sourceTuplets,'outer');
+  const lookupTuplet=memberTuplets([...index.notes.values()],sourceTuplets,'outer');
+  const tupletCache=new Map<string,RhythmTuplet | undefined>();
+  function tupletFor(note:IndexedScoreNote) {
+    if (!tupletCache.has(note.view.id)) {
+      if (closeGroups && Array.from(note.element.getElementsByTagNameNS(note.element.namespaceURI,'tremolo')).some(mark=>['start','stop'].includes(mark.getAttribute('type')??'')))
+        rhythmScaleError(index, note, 'Resolve the paired tremolo in {part}, staff {staff}, voice {voice}, {position}.');
+      tupletCache.set(note.view.id,lookupTuplet(note));
+    }
+    return tupletCache.get(note.view.id);
+  }
   const selected = new Set<string>(), events: IndexedScoreNote[][] = [];
-  for (const id of noteIds) {
+  const pending = new Set(noteIds);
+  const chords = new Map<string, IndexedScoreNote[]>();
+  if (closeGroups) for (const note of index.notes.values()) {
+    const members = chords.get(note.chordLeaderId) ?? [];
+    members.push(note); chords.set(note.chordLeaderId, members);
+  }
+  for (const id of pending) {
     if (selected.has(id)) continue;
     const note = lookup(id);
     if (note.view.grace) transformError('Grace notes are attached to this selection. Choose notes without attached grace notes.');
     const peers = (note.view.kind !== 'rest' ? sourcePeers?.(id)?.map(lookup) ?? tiedNotes(note, index.notes.values()) : [note]).sort((a, b) => new Fraction(a.view.at).compare(b.view.at));
     if (note.view.kind !== 'rest') assertCompleteSourceTies(peers);
-    if ([...index.notes.values()].some(n => n.view.grace && n.view.partId === note.view.partId && n.view.voice === note.view.voice && new Fraction(n.view.at).equals(peers[0]!.view.at))) transformError('Grace notes are attached to this selection. Choose notes without attached grace notes.');
+    if (!closeGroups && [...index.notes.values()].some(n => n.view.grace && n.view.partId === note.view.partId && n.view.voice === note.view.voice && new Fraction(n.view.at).equals(peers[0]!.view.at))) transformError('Grace notes are attached to this selection. Choose notes without attached grace notes.');
     for (let i = 1; i < peers.length; i++) if (!endOf(peers[i - 1]!).equals(peers[i]!.view.at)) transformError('Select the complete continuous sustained note.');
-    peers.forEach(n => selected.add(n.view.id)); events.push(peers);
+    for (const n of peers) {
+      selected.add(n.view.id);
+      if (closeGroups) {
+        for (const member of chords.get(n.chordLeaderId)!) pending.add(member.view.id);
+        for (const member of tupletFor(n)?.members ?? []) pending.add(member.view.id);
+      }
+    }
+    events.push(peers);
   }
   // A complete rhythmic group carries its plain rest members as part of its time structure.
   const tuplets = new Map<string,RhythmTuplet>();

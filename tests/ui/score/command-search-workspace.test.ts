@@ -52,6 +52,18 @@ test('command search opens the symbol query in the selected language', async t =
   assert.equal(h.view.element.querySelector('[role=search]')?.getAttribute('aria-label'), '查找符号');
 });
 
+test('Chinese command search opens the rhythm factors for the currently selected passage',async t=>{
+  const h=await scoreWorkspaceHarness(t,undefined,undefined,{locale:'zh-CN'});
+  await h.view.whenIdle();await h.clickNote('bass');
+  const c=search(h,'zh-CN');c.open();c.type('节奏增减值');c.key(c.query,'Enter');
+  const factor=h.view.element.querySelector<HTMLSelectElement>('[name=scale-rhythm-factor]')!;
+  assert.equal(c.document.activeElement,factor);
+  factor.value='half';factor.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  factor.closest('div')!.querySelector<HTMLButtonElement>('button[data-label=Apply]')!.click();
+  await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls)),[{revision:0,edits:[{type:'scale-rhythm',factor:'half',noteIds:['bass']}]}]);
+});
+
 test('the Help menu opens search, arrow navigation runs the same command and yields focus to its form', async t => {
   const h = await scoreWorkspaceHarness(t); await h.view.whenIdle();
   const c = search(h);

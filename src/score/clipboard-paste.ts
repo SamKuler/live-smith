@@ -43,7 +43,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
   const eventPeers = new Map(fragment.events.flatMap(event => event.segments.map(segment => [segment.id, event.segments.map(value => value.id)] as const)));
   const backends=working.groups.map(group=>{
     const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
-    return group.kind==='midi'?createMidiScoreTransaction(group.id,{...group,bindings},document,group.routing==='part'):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
+    return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
   });
   const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections,undefined,working.groups);
   let clearEnvelope: ClipboardClearEnvelope | undefined;

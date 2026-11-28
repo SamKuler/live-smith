@@ -82,7 +82,8 @@ export function layoutDirectionInventory() {
       const facts = directionFacts(copy,written,played,phase);
       const controls = new Map<string,Element>();
       const retained = facts.marks.filter(mark => {
-        if (!known.has(mark.key)) return true;
+        // Empty words keep their XML address without adding a visible marking.
+        if (!known.has(mark.key) || mark.node.localName === 'words' && !mark.node.namespaceURI && !annotationText(mark.node).trim()) return true;
         if (!facts.soundKey && mark.implicit && !known.has(mark.implicit)) {
           if (!mark.implicitRate) return true;
           const sound = copy.ownerDocument!.createElementNS(copy.namespaceURI,'sound');

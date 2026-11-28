@@ -1,3 +1,4 @@
+import { lyricExtensions, plainLyricEndpoint } from './lyric-relations.js';
 import Fraction from 'fraction.js';
 import { randomUUID } from 'node:crypto';
 import type { Attr, Document, Element } from '@xmldom/xmldom';
@@ -15,12 +16,12 @@ const walk = (element: Element): Element[] => [element, ...childElements(element
 const uid = () => `ls-copy-${randomUUID()}`;
 function spanKey(endpoint: Endpoint) {
   const e = endpoint.element, n = endpoint.note.view;
-  const scope = ['extend', 'tremolo', 'hammer-on', 'pull-off'].includes(e.localName!) ? [n.voice, e.localName === 'extend' ? (e.parentNode as Element).getAttribute('number') ?? '1' : e.getAttribute('number') ?? '1'] : [e.getAttribute('number') ?? '1'];
+  const scope = ['tremolo', 'hammer-on', 'pull-off'].includes(e.localName!) ? [n.voice, e.getAttribute('number') ?? '1'] : [e.getAttribute('number') ?? '1'];
   return JSON.stringify([n.partId, e.localName, ...scope]);
 }
 function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unresolved: Endpoint[] } {
   const endpoints: Endpoint[] = [];
-  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && isNoteSpanMark(element)) {
+  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && element.localName !== 'extend' && isNoteSpanMark(element)) {
     const type = element.getAttribute('type') ?? '';
     if (['start', 'stop', 'continue'].includes(type)) endpoints.push({ element, note, type, order: endpoints.length });
   }
@@ -30,6 +31,8 @@ function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unre
   const indexedEndpoint = (id: string): Endpoint => { const entry = slurs.find(e => e.view.id === id)!; return { element: entry.element, note: entry.note!, type: (entry.view as AnnotationEndpoint).type, order: entry.order }; };
   const spans: Span[] = index.annotations.annotations.filter(e => e.view.kind === 'slur').map(e => { const view = e.view as SpanAnnotation; return { kind: 'slur', endpoints: [view.startEndpointId, ...view.continueEndpointIds, view.endEndpointId].map(indexedEndpoint) }; });
   const unresolved: Endpoint[] = slurs.filter(e => !(e.view as AnnotationEndpoint).spanId).map(e => indexedEndpoint(e.view.id));
+  const lyrics = lyricExtensions(index);
+  spans.push(...lyrics.spans.map(endpoints => ({kind:'extend',endpoints}))); unresolved.push(...lyrics.unresolved);
   for (const group of groups.values()) {
     group.sort((a, b) => new Fraction(a.note.view.at).compare(b.note.view.at) || a.order - b.order);
     let open: Endpoint[] = [];
@@ -135,7 +138,13 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     const involved = span.endpoints.filter(selectedEndpoint);
     if (!involved.length) continue;
     if (mode === 'copy' && involved.length !== span.endpoints.length) {
-      for (const endpoint of involved) { const copy = copies.get(endpoint.element)!; copy.parentNode!.removeChild(copy); }
+      for (const endpoint of involved) {
+        const copy = copies.get(endpoint.element)!, parent = copy.parentNode as Element;
+        if (span.kind === 'extend' && !childElements(parent,'text').length) {
+          if (!plainLyricEndpoint(parent,copy)) transformError('Copy the complete lyric extension to retain its engraving and annotation data.');
+          parent.parentNode!.removeChild(parent);
+        } else parent.removeChild(copy);
+      }
     } else {
       complete.push(span);
       if (mode === 'copy') for (const fixed of span.fixed ?? []) {
@@ -191,6 +200,7 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
     finish(fixedAddresses?: ReadonlyMap<string, Element | null>) {
       const after = indexMusicXml(destination), owning = new Map<Element, IndexedScoreNote>();
       for (const note of after.notes.values()) for (const element of walk(note.element)) owning.set(element, note);
+      const lyricEnds = complete.some(span => span.kind === 'extend') ? new Map(lyricExtensions(after).spans.map(span => [span[0]!.element,span])) : undefined;
       const copiedFixed = new Map<Span, Element[]>();
       if (mode === 'copy') for (const span of complete) if (span.fixed?.length) {
         const first = span.endpoints[0]!, target = owning.get(copies.get(first.element)!);
@@ -229,7 +239,11 @@ export function prepareTransformXml(document: Document, index: ReturnType<typeof
         const first = owners[0]!, end = owners.at(-1)!;
         if (owners.some(n => n!.view.partId !== first.view.partId) || new Fraction(first.view.at).compare(end.view.at) > 0 || owners.some(n => new Fraction(n!.view.at).compare(first.view.at) < 0 || new Fraction(n!.view.at).compare(end.view.at) > 0)) transformError('Keep paired marking endpoints in time order within one part.');
         const orders = elements.map(e => xmlOrder.get(e)!);
-        if (new Set(elements.map((element, i) => spanKey({ element, note: owners[i]!, type: span.endpoints[i]!.type, order: 0 }))).size !== 1) transformError('Keep paired note markings in the same voice and lyric verse.');
+        if (span.kind === 'extend') {
+          const paired = lyricEnds!.get(elements[0]!);
+          if (paired?.length !== elements.length || paired.some((p,i) => p.element !== elements[i]))
+            transformError('Keep the lyric extension on its original voice and verse with unambiguous endpoints.');
+        } else if (new Set(elements.map((element, i) => spanKey({ element, note: owners[i]!, type: span.endpoints[i]!.type, order: 0 }))).size !== 1) transformError('Keep paired note markings in the same voice and lyric verse.');
         if (mode === 'move' && span.fixed?.some(e => e.partId !== first.view.partId || e.at.compare(first.view.at) < 0 || e.at.compare(end.view.at) > 0 || xmlOrder.get(e.element)! < Math.min(...orders) || xmlOrder.get(e.element)! > Math.max(...orders))) transformError('Keep continuation markings between their starting and ending notes.');
         if (span.endpoints.slice(1, -1).some((_, i) => orders[i + 1]! < Math.min(orders[0]!, orders.at(-1)!) || orders[i + 1]! > Math.max(orders[0]!, orders.at(-1)!))) transformError('Keep paired marking endpoints in their original note order.');
         if (span.kind === 'slur') assignSpanNumber(destination, 'slur', elements[0]!.getAttribute('id')!, elements.at(-1)!.getAttribute('id')!, elements.slice(1, -1).map(e => e.getAttribute('id')!), Number(elements[0]!.getAttribute('number') ?? 1));

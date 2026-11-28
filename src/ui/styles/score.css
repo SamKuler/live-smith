@@ -115,8 +115,9 @@
 .score-document-bar .score-file-controls { margin-inline-start: auto; }
 .score-document-bar > .score-export { flex: 0 0 auto; }
 .score-properties-dock {
+  --score-dock-max-height: 40dvh;
   min-width: 0;
-  max-height: 40dvh;
+  max-height: var(--score-dock-max-height);
   overflow: auto;
   border-top: 1px solid var(--color-divider);
   background: var(--color-pane);
@@ -281,7 +282,7 @@
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
 .score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-shortcut-dialog .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-lyric-rows .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .score-export-menu .score-menu-icon { display: flex; align-items: center; gap: var(--spacing-2); }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
@@ -310,7 +311,7 @@
 .tool-score-editor { min-width: 0; }
 .tool-score-editor .score-workspace { height: auto; grid-template-rows: auto auto auto auto; }
 .tool-score-editor .score-workspace-body { min-height: 22rem; max-height: 70dvh; }
-.tool-score-editor .score-properties-dock { max-height: min(18rem, 40dvh); }
+.tool-score-editor .score-properties-dock { --score-dock-max-height: min(18rem, 40dvh); }
 .tool-score-editor .score-canvas-scroll { max-height: 36rem; }
 @media (max-width: 600px) {
   .score-document-bar h1 { flex-basis: 100%; }
@@ -373,6 +374,27 @@
 .score-command-search > [role='status'] { margin: 0; padding: var(--spacing-2) var(--spacing-3); }
 
 .score-annotation-properties { display: flex; flex-wrap: wrap; align-items: center; gap: var(--spacing-2); width: 100%; min-width: 0; }
+.score-lyric-flow {
+  display: grid;
+  align-items: stretch;
+  grid-template-rows: minmax(0, 1fr) auto;
+  max-height: calc(var(--score-dock-max-height) - 2 * var(--spacing-3) - 1px);
+}
+.score-lyric-fields { min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.score-lyric-flow fieldset {
+  display: grid; gap: var(--spacing-2); min-width: 0; border: 0; margin: 0; padding: 0;
+}
+.score-lyric-flow fieldset > button { justify-self: start; }
+.score-lyric-rows { display: grid; gap: var(--spacing-2); }
+.score-lyric-rows .score-property-group { margin: 0; }
+.score-lyric-rows label:has(textarea) { flex: 1 1 12em; }
+.score-lyric-flow [name='lyric-verse'] { width: 5em; }
+.score-lyric-flow textarea { width: 100%; height: auto; min-height: 3em; resize: vertical; font: inherit; }
+.score-lyric-preview { max-height: 8em; overflow: auto; overflow-wrap: anywhere; }
+.score-lyric-preview p { margin: 0; }
+.score-rhythm-scale { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; }
+.score-rhythm-scale output { max-height: min(8em, 15dvh); overflow: auto; white-space: pre-line; }
+.score-rhythm-scale > .score-property-group { grid-column: 1 / -1; }
 .score-annotation-properties > .score-property-group { max-width: 100%; }
 .score-annotation-properties input.score-annotation-text { width: min(26em, 100%); }
 .score-annotation-properties select { width: auto; max-width: min(26em, 100%); }

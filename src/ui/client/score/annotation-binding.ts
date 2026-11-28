@@ -1,10 +1,10 @@
 import type { MultiExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiExpression.js';
 import type { MultiTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/MultiTempoExpression.js';
-import type { AbstractExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/AbstractExpression.js';
 import type { InstantaneousTempoExpression } from 'opensheetmusicdisplay/build/dist/src/MusicalScore/VoiceData/Expressions/InstantaneousTempoExpression.js';
 import Fraction from 'fraction.js';
 import type { Fraction as OsmdFraction, OpenSheetMusicDisplay, Note } from 'opensheetmusicdisplay';
-import type { ScoreAnnotation } from '../../../score/annotation-types.js';
+import type { EngravedWordOwners } from './word-engraving.js';
+import { hasAnnotationContent, type ScoreAnnotation } from '../../../score/annotation-types.js';
 import { NOTE_SPANS, type NoteMark } from '../../../score/symbol-types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { DrawnExpression, EngravingGlyph } from './engraving-ownership.js';
@@ -36,8 +36,8 @@ function matchesNoteMark(mark: NoteMark, glyph: EngravingGlyph, category: string
 }
 
 /** OSMD source objects establish location; ambiguous source merges retain every canonical candidate. */
-export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
-  const annotations = source.index.annotations, glyphs = new Map<Element, Set<string>>();
+export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), wordOwners: EngravedWordOwners, drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
+  const annotations = source.index.annotations.filter(hasAnnotationContent), glyphs = new Map<Element, Set<string>>();
   const noteIds = new Map<Note, string>(heads.map(head => [head.sourceNote, head.note.id]));
   function add(element: Node | undefined, candidates: readonly ScoreAnnotation[]) {
     if (!(element instanceof Element) || !container.contains(element) || !candidates.length) return;
@@ -120,20 +120,25 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
         for (const line of graphical.Lines) add(line.SVGElement, candidates);
         continue;
       }
-      const expression = graphical.SourceExpression as AbstractExpression & { ParentMultiExpression?: MultiExpression; ParentMultiTempoExpression?: MultiTempoExpression };
+      const expression = graphical.SourceExpression;
       const unknown = 'sourceMultiExpression' in graphical ? graphical.sourceMultiExpression as MultiExpression : undefined;
-      const multi = unknown ?? expression?.ParentMultiExpression ?? expression?.ParentMultiTempoExpression;
-      if (!multi) continue;
-      let candidates = expressionAt(multi, part, staff).filter(value => ['words', 'dynamics', 'tempo'].includes(value.kind));
-      if (expression && 'isMetronomeMark' in expression && expression.isMetronomeMark) candidates = tempoCandidates(expression as InstantaneousTempoExpression, part);
-      // Words may be reclassified as dynamics or tempo, and adjacent words may share one label.
-      if (graphical instanceof library.GraphicalInstantaneousDynamicExpression) {
-        const text = graphical.Label?.Label.text;
-        const matched = candidates.filter(value => value.kind === 'words' || value.kind === 'dynamics' && value.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join('') === text);
-        if (matched.length) candidates = matched;
+      const drawnWords = unknown && new Set<object>([...unknown.UnknownList, ...unknown.MoodList]);
+      const wordIds = unknown && drawnWords ? unknown.EntriesList.flatMap(entry => drawnWords.has(entry.expression) ? wordOwners.get(entry.expression) ?? [] : [])
+        : expression && wordOwners.get(expression);
+      if (wordIds) {
+        add(graphical.Label?.SVGNode,wordIds.flatMap(id => {
+          const mark = byId.get(id); return mark?.kind === 'words' ? [mark] : [];
+        }));
+        continue;
       }
-      if (!(graphical instanceof library.GraphicalInstantaneousDynamicExpression) && !(expression && 'isMetronomeMark' in expression && expression.isMetronomeMark)) candidates = candidates.filter(value => value.kind === 'words');
-      add(graphical.Label?.SVGNode, candidates);
+      if (graphical instanceof library.GraphicalInstantaneousDynamicExpression) {
+        const dynamic = graphical.InstantaneousDynamic, text = graphical.Label?.Label.text;
+        const candidates = expressionAt(dynamic.ParentMultiExpression,part,staff).filter(value => value.kind === 'dynamics');
+        const matched = candidates.filter(value => value.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join('') === text);
+        add(graphical.Label?.SVGNode, matched.length ? matched : candidates);
+      } else if (expression && 'isMetronomeMark' in expression && expression.isMetronomeMark) {
+        add(graphical.Label?.SVGNode, tempoCandidates(expression as InstantaneousTempoExpression,part));
+      }
     }
   }
   const present = new Set([...glyphs.values()].flatMap(ids => [...ids]));

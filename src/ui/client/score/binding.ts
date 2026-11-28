@@ -1,3 +1,5 @@
+import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
+import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
 import { beamMarkAddress, takeWrittenCrossStaffBeams } from './beam-engraving.js';
 import { beamLevel } from '../../../score/rhythm-beams.js';
@@ -19,6 +21,7 @@ import { appendElement, child, childElements, childText, directText, parseMusicX
 export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
   documentInfo: ReturnType<typeof readScoreDocumentInfo>;
+  lyricStops: Map<string, { start: LyricAddress; stop: LyricAddress; verse: string }>;
   restRanges: {start:number;end:number}[];
   index: ScoreIndex;
   tuplets: ScoreTupletGroup[];
@@ -48,6 +51,7 @@ export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentO
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
 export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngravingSource {
   const document = parseMusicXml(xml, true), canonical = indexMusicXml(document), index = canonical.view, timeline = measureTimeline(canonical);
+  const lyricSpans = lyricExtensions(canonical).spans;
   const brackets=markedTuplets(canonical.notes.values()),entryGrid=tupletEntryGrid(canonical.notes.values(),brackets.values());
   const measures = new Set(canonical.measures.map(measure => measure.element)), originalByElement = new Map(canonical.measures.map(measure => [measure.element, measure]));
   const timeCuts = new Map<number, Map<string, Fraction>>(), internalTimes: { at: Fraction; groupIndex: number }[] = [];
@@ -251,6 +255,28 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
     const origin = timeline.at(sourceMeasure, new Fraction(note.at));
     fragments.set(fragment.id, { note, fragmentOffset: shared.sub(origin).toFraction(), sharedAt: shared.toFraction() });
   }
+  const lyricStops: ScoreEngravingSource['lyricStops'] = new Map();
+  if (lyricSpans.length) {
+    const fragmentAddresses = new Map<string, LyricAddress[]>();
+    for (const note of renderIndex.notes) {
+      const fragment = fragments.get(note.id);
+      if (!fragment) continue;
+      const addresses = fragmentAddresses.get(fragment.note.id) ?? [];
+      const offset = new Fraction(fragment.sharedAt).sub(intervals[note.measureIndex]!.start).toFraction();
+      addresses.push({part:note.partId, staff:note.staff, voice:note.voice, column:note.measureIndex, offset});
+      fragmentAddresses.set(fragment.note.id,addresses);
+    }
+    const repeated = new Set<string>();
+    for (const span of lyricSpans) {
+      const first = span[0]!, end = span.at(-1)!;
+      if (span.some(e => e.note.view.staff !== first.note.view.staff)) continue;
+      const origin = fragmentAddresses.get(first.note.view.id)?.[0], stop = fragmentAddresses.get(end.note.view.id)?.at(-1);
+      if (!origin || !stop) continue;
+      const verse = lyricVerse(first.element.parentNode as XmlElement), key = lyricAddressKey(origin,verse);
+      if (lyricStops.has(key)) repeated.add(key); else lyricStops.set(key,{start:origin,stop,verse});
+    }
+    for (const key of repeated) lyricStops.delete(key);
+  }
   const groups = new Map<string, string>();
   for (const group of Array.from(document.getElementsByTagName('part-group'))) {
     const token = (group.getAttribute('number') ?? '1').replace(/[\x20\x09\x0d\x0a]+/g, ' ').replace(/^ | $/g, '');
@@ -309,7 +335,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   }
   materializeSilentBars(rendered);
   const documentInfo = readScoreDocumentInfo(document.documentElement!);
-  return { documentInfo, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

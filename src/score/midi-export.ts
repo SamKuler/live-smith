@@ -4,7 +4,8 @@ import {instrument,partInstruments,boundPartChannels,playbackInteger as integer}
 import { Buffer } from 'node:buffer';
 import { playbackFine } from './playback-fine.js';
 import { hasPlaybackPitch, isSoundingPlaybackNote, playbackNoteContext, resolvePlaybackNote, playbackDynamics as percent, type PlaybackNoteContext } from './playback-note.js';
-import { indexPlaybackTies, tieNumber, soundTieAtPass } from './ties.js';
+import { joinPlaybackTies } from './playback-ties.js';
+import { indexPlaybackTies, tieNumber } from './ties.js';
 import { allocatePlaybackLanes, declaredInstrumentChannels } from './playback-routing.js';
 import { soundInstruction, unsupportedPlayback } from './playback-diagnostic.js';
 import { scorePerformanceView } from './performance-groups.js';
@@ -21,7 +22,7 @@ import { parseMusicXml, child, childElements, childText, XML_NAMESPACE } from '.
 import { ScoreError, type ScoreDocument } from './types.js';
 import { playbackItinerarySteps, playbackContains } from './playback-itinerary.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
-import { notePositionInRun, occurrenceEdges, playbackRuns, playbackHasTail, playbackContext, playbackNoteOccurrences, restoredPlaybackMaps, type PlaybackRun } from './playback-clock.js';
+import { offsetPlaybackNote, notePositionInRun, occurrenceEdges, playbackRuns, playbackHasTail, playbackContext, playbackNoteOccurrences, restoredPlaybackMaps, type PlaybackRun } from './playback-clock.js';
 import { DEFAULT_PLAYBACK_TEMPO, globalControlsAt, playbackPasses } from './global-controls.js';
 import { soundingPlaybackPoints, pedalMidiValue, projectsInstrumentField } from './playback-control-specs.js';
 import { applyGraceTiming, type GraceTimingNote, type PlayedNote } from './midi-export-grace.js';
@@ -108,37 +109,15 @@ function* sourceEvents(measures: IndexedScoreMeasure[], clock: MeasureTimeline, 
   }
   return result.sort((a, b) => a.at.compare(b.at));
 }
-function failTie(note: PlayedNote, reason: string): never {
-  const { partId, measureIndex, staff, id } = note.source.view;
-  return fail(uiMessage('Part {part}, measure {measure}, staff {staff}, note {note}: {reason}', {
-    part: partId, measure: measureIndex + 1, staff, note: id, reason: uiMessage(reason),
-  }));
-}
 function mergeTies(notes: PlayedNote[], projection: boolean): PlayedNote[] {
-  const sounding = notes.filter(isSoundingPlaybackNote).sort((a, b) => a.start.compare(b.start));
-  const active = new Map<string, PlayedNote[]>(), result: PlayedNote[] = [];
-  const key = (note: PlayedNote, type: 'start' | 'stop') => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source, type), note.port, note.channel, note.pitch, note.traversal]);
-  for (const note of sounding) {
-    const start = note.tieStart ?? soundTieAtPass(note.source,'start',note.pass);
-    const stop = note.tieStop ?? soundTieAtPass(note.source,'stop',note.pass);
-    let origin = note;
-    if (stop) {
-      const candidates = active.get(key(note, 'stop')) ?? [];
-      const matches = candidates.filter(value => value.end.equals(note.start));
-      if (matches.length !== 1) failTie(note, 'A sound tie has a missing or ambiguous contiguous note.');
-      origin = matches[0]!; origin.end = note.end; origin.release = note.release; if(note.endIntervalIndex!==undefined)origin.endIntervalIndex=note.endIntervalIndex;
-      origin.sourceComplete = origin.sourceComplete && note.sourceComplete;
-      if (origin.sourceNoteIds !== note.sourceNoteIds) origin.sourceNoteIds = new Set([...origin.sourceNoteIds, ...note.sourceNoteIds]);
-      candidates.splice(candidates.indexOf(origin), 1);
-    } else {
-      result.push(note);
-      if (!projection && result.length > 4096) fail('MIDI performance may contain at most 4096 notes.');
-    }
-    if (start) { const identity = key(note, 'start'), candidates = active.get(identity) ?? []; candidates.push(origin); active.set(identity, candidates); }
-  }
-  for (const candidates of active.values()) if (candidates.length)
-    failTie(candidates[0]!, 'A sound tie has no contiguous stopping note in the playback sequence.');
-  return result;
+  return joinPlaybackTies(notes.filter(isSoundingPlaybackNote),
+    (note, edge) => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source,edge), note.port, note.channel, note.pitch, note.traversal]),
+    (attack, release) => {
+      attack.release = release.release;
+      if (release.endIntervalIndex !== undefined) attack.endIntervalIndex = release.endIntervalIndex;
+      attack.sourceComplete = attack.sourceComplete && release.sourceComplete;
+      if (attack.sourceNoteIds !== release.sourceNoteIds) attack.sourceNoteIds = new Set([...attack.sourceNoteIds, ...release.sourceNoteIds]);
+    }, projection ? undefined : 4096);
 }
 
 /** Derives a bounded MIDI 1.0 performance. Unspecified grace groups borrow 1/8
@@ -394,11 +373,11 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
   const mapTime = applyGraceTiming([...timing.keys()], signal, options.parts ? performed : undefined);
   for (const value of timed) value.at = mapTime(value.at, true);
   for (const [note, value] of timing) {
-    note.start = note.start.add(value.attack);
-    note.end = note.end.add(value.release);
+    const adjusted=offsetPlaybackNote(note,value,mapTime);
+    note.start=adjusted.start; note.end=adjusted.end;
     if (value.expression) {
-      value.expression.startOffset = note.start.sub(mapTime(value.start));
-      value.expression.endOffset = note.end.sub(mapTime(value.end,true));
+      value.expression.startOffset=adjusted.startOffset;
+      value.expression.endOffset=adjusted.endOffset;
     }
   }
   const releaseTail = hiddenEnds.reduce((last, note) => note.end.compare(last) > 0 ? note.end : last,new Fraction(0));

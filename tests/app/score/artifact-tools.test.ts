@@ -22,7 +22,7 @@ import { appendScoreSource, scoreOwnerStructure } from '../../../src/score/proje
 import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
 import type { ScoreEdit, ScoreNote, WrittenPitch } from '../../../src/score/types.js';
 import { createSession, deleteSession, setSessionArchived } from '../../../src/storage/sessions.js';
-import { listScoreArtifacts, readScoreArtifactOriginal, saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { listScoreArtifacts, readScoreArtifact as readOwnerArtifact, readScoreArtifactOriginal, saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifacts.js';
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
@@ -48,6 +48,24 @@ async function setup(t: test.TestContext) {
   return { input, tools, call, save, inspect, controller, invalidate: () => { current = false; } };
 }
 const pitchEdit = (step: WrittenPitch['step'] = 'G', noteId = 'melody'): ScoreEdit => ({ type: 'set-pitch', noteId, pitch: { step, octave: 4 } });
+
+test('model lyric flow revises one inspected project source and preserves the immutable original artifact',async t=>{
+  const h=await setup(t), leaf=importScoreDocument(annotatedScore), project=appendScoreSource(leaf,leaf), sourceId=project.sources[0]!.id;
+  const word = inspectScoreDocument(leaf).annotations.find(mark => mark.kind === 'words')!;
+  project.layouts = [{id:'desk',name:'Desk',hiddenWords:[{sourceId,annotationId:word.id}]}];
+  const artifact=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{document:project,label:'Voices',source:{kind:'editor'}});
+  const original=JSON.parse((await h.inspect(artifact.id,'notes',{sourceId})).content);
+  const note=original.notes.find((n:{kind:string})=>n.kind==='pitched');
+  const edit={type:'flow-lyrics',target:{kind:'selection',noteIds:[note.id]},verses:[{verse:'3',text:'歌'},{verse:'4',text:'song'}]};
+  const args={revisionOf:artifact.id,expectedRevision:original.documentRevision,edits:[edit]};
+  assert.equal((await h.save(args)).invalidArguments,true);
+  const saved=await h.save({...args,sourceId});assert.equal(saved.failed,undefined,saved.content);
+  const reopened = await readOwnerArtifact(h.input.storageDirectory,h.input.sessionId,saved.artifacts![0]!.id);
+  assert.deepEqual(reopened.document.layouts,project.layouts);
+  const lyrics=async(id:string,source:string)=>JSON.parse((await h.inspect(id,'annotations',{sourceId:source})).content).annotations.filter((a:{kind:string;verse:string})=>a.kind==='lyric'&&['3','4'].includes(a.verse));
+  assert.equal((await lyrics(saved.artifacts![0]!.id,sourceId)).length,2);
+  assert.equal((await lyrics(artifact.id,sourceId)).length,0);assert.equal((await lyrics(saved.artifacts![0]!.id,project.sources[1]!.id)).length,0);
+});
 
 test('model tuning reads expose native positions and respect layout and Session ownership', async t => {
   const h = await setup(t), { owner, sourceId } = fragmentTuningProject();
@@ -728,12 +746,20 @@ test('model-authored insert mode shifts the saved score through the same revisio
 
 test('layout edits publish an immutable version and model inspection reads its complete layout', async t=>{
   const h=await setup(t), saved=await h.save(), first=saved.artifacts![0]!.id;
-  const layout={id:'solo',name:'Solo',partIds:['P1']};
+  const page=JSON.parse((await h.inspect(first,'annotations')).content);
+  const annotationId=page.annotations.find((mark:{kind:string})=>mark.kind==='words').id;
+  const layout={id:'solo',name:'Solo',partIds:['P1'],hiddenWords:[{annotationId}]};
   const revised=await h.save({revisionOf:first,expectedRevision:0,edits:[{type:'set-layout',layout}]});
   assert.equal(revised.failed,undefined,revised.content);
   const second=revised.artifacts![0]!.id;
   assert.deepEqual(JSON.parse((await h.inspect(second,'layouts')).content).layouts,[layout]);
   assert.deepEqual(JSON.parse((await h.inspect(first,'layouts')).content).layouts,[]);
+  const external=createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'editor',clientName:'Music editor'}});
+  const restored=await external.callTool({id:'restore',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:second,expectedRevision:1,
+    edits:[{type:'set-layout',layout:{id:layout.id,name:layout.name,partIds:layout.partIds}}]})});
+  assert.equal(restored.failed,undefined,restored.content);
+  const latest=await h.inspect(restored.artifacts![0]!.id,'layouts');
+  assert.equal(JSON.parse(latest.content).layouts[0].hiddenWords,undefined);
 });
 
 test('model XML pages return the portable score for the requested layout', async t => {

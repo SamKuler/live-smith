@@ -1,3 +1,4 @@
+import { layoutWordLookup } from './layout-words.js';
 import { layoutPartMeasures, snapshotLayouts } from './layouts.js';
 import { snapshotClipBacking } from './clip-validation.js';
 import { endpointResiduals } from './midi-endpoints.js';
@@ -23,7 +24,7 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
     invalid('format, version, revision or XML is unsupported.');
   }
   const parsed = parseMusicXml(input.xml), index = indexMusicXml(parsed);
-  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!));
+  const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!),layoutWordLookup(()=>index));
   if (input.version === 2) return {...snapshotV2(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {})};
   const result: ScoreDocument = { format: 'musicxml', version: 1, revision: input.revision as number, xml: serializeMusicXml(parsed), ...(layouts?.length ? {layouts} : {}) };
   if (input.midi !== undefined && input.clipSource !== undefined) invalid('MIDI and Clip sources are mutually exclusive.');

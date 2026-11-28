@@ -5,16 +5,17 @@ import { indexMusicXml } from './index.js';
 import { sourceBackend, type SourceOperations } from './source-sync.js';
 import { endpointResiduals } from './midi-endpoints.js';
 import { roundTick } from './rhythm-time.js';
-import { applyMidiPerformanceEditsWithResult, insertMidiPerformanceTime, midiTrackPortAt, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
-import { ScoreError, type MidiScoreBacking } from './types.js';
+import { checkedNoteTicks, applyMidiPerformanceEditsWithResult, insertMidiPerformanceTime, midiTrackPortAt, performanceNotes, type MidiPerformanceEdit, type MidiPerformanceNote } from './midi-performance.js';
+import { ScoreError, type ScorePerformanceGroup, type MidiScoreBacking } from './types.js';
 
 type NoteInput = Omit<Extract<MidiPerformanceEdit, { type: 'insert-note' }>, 'type'>;
 interface SourceNote { articulationPort?:number; original?: MidiPerformanceNote; current: NoteInput | undefined; startResidual: Fraction; endResidual: Fraction; structuralStartShift: number; structuralEndShift: number }
 
 /** One gesture resolves exact source identities and validates MIDI pairing at its final state. */
-export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBacking, document: Document, partRouted = false) {
+export function createMidiScoreTransaction(backing: Extract<ScorePerformanceGroup,{kind:'midi'}>, inputBindings: MidiScoreBacking['bindings'], document: Document) {
+  const groupId=backing.id, partRouted=backing.routing==='part';
   let insertedTime=false;
-  const residuals = new Map(endpointResiduals(backing, indexMusicXml(document)).map(value => [value.sourceId, value]));
+  const residuals = new Map(endpointResiduals({...backing,bindings:inputBindings}, indexMusicXml(document)).map(value => [value.sourceId, value]));
   const events = new Map(backing.performance.tracks.flatMap(track => track.events).map(event => [event.id, event]));
   function originalEncoding(note:MidiPerformanceNote) {
     const off=events.get(note.offEventId)!;
@@ -25,7 +26,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
       startResidual: new Fraction(residuals.get(note.id)!.startTicks), endResidual: new Fraction(residuals.get(note.id)!.endTicks) };
   });
   const originals = new Map(sources.map(source => [source.original!.id, source]));
-  const bindings = new Map(backing.bindings.map(binding => [binding.noteId, binding.sourceIds.map(id => {
+  const bindings = new Map(inputBindings.map(binding => [binding.noteId, binding.sourceIds.map(id => {
     const source = originals.get(id); if (!source) throw new ScoreError('invalid-edit', 'The bound source MIDI note is missing.'); return source;
   })]));
   function route(partId: string) {
@@ -50,6 +51,11 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
     sources.push(source); return source;
   }
   const operations: SourceOperations<SourceNote> = {
+    playback(source) {
+      const note=source.current!, ppq=backing.performance.ticksPerQuarterNote;
+      const {startTick,endTick}=checkedNoteTicks(note.startTick,note.endTick,ppq);
+      return { groupId, ...(source.original ? {sourceId:source.original.id} : {}), note:{start:new Fraction(startTick,ppq),end:new Fraction(endTick,ppq),velocity:note.velocity,route:{owner:groupId,track:groupId+':'+note.trackId,port:operations.endpoints(source).port!,channel:note.channel-1}} };
+    },
     endpoints(source) {
       const ppq=backing.performance.ticksPerQuarterNote;
       return {startResidual:source.startResidual.div(ppq),endResidual:source.endResidual.div(ppq),releaseVelocity:source.current!.releaseVelocity,
@@ -57,22 +63,24 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
     },
     rearticulate(source,span,endpoints) {
       const ppq=backing.performance.ticksPerQuarterNote;
-      if(endpoints.port!==undefined) source.articulationPort=endpoints.port;
       source.startResidual=endpoints.startResidual.mul(ppq); source.endResidual=endpoints.endResidual.mul(ppq);
       if(endpoints.releaseVelocity!==undefined) source.current!.releaseVelocity=endpoints.releaseVelocity;
       if(endpoints.encoding) source.current!.noteOffEncoding=endpoints.encoding;
       operations.reshape(source,undefined,span);
+      if(endpoints.port!==undefined) source.articulationPort=endpoints.port;
     },
     create: newSource,
     setTarget(source, { partId, pitch }) {
       const part = route(partId);
       if (!part) throw new ScoreError('invalid-edit', 'The score part has no destination MIDI track and channel.');
+      if (source.current!.trackId !== part.trackId) delete source.articulationPort;
       source.current = { ...source.current!, pitch, trackId: part.trackId, channel: part.channel };
     },
     reshape(source, _before, after) {
       const ppq = backing.performance.ticksPerQuarterNote;
-      source.current = { ...source.current!,
-        startTick: roundTick(new Fraction(after.start).mul(ppq).add(source.startResidual)),
+      const startTick = roundTick(new Fraction(after.start).mul(ppq).add(source.startResidual));
+      if (startTick !== source.current!.startTick) delete source.articulationPort;
+      source.current = { ...source.current!, startTick,
         endTick: roundTick(new Fraction(after.end).mul(ppq).add(source.endResidual)) };
     },
     remove(source) { source.current = undefined; },
@@ -96,7 +104,7 @@ export function createMidiScoreTransaction(groupId: string, backing: MidiScoreBa
         if (source.original) {
           identities.set(source, source.original.id);
           if (!source.current) edits.push({ type: 'delete-note', id: source.original.id });
-          else if (source.current.releaseVelocity !== source.original.releaseVelocity || source.current.noteOffEncoding !== originalEncoding(source.original) || source.current.pitch !== source.original.pitch || source.current.startTick !== source.original.startTick || source.current.endTick !== source.original.endTick || source.current.trackId !== source.original.trackId || source.current.channel !== source.original.channel) edits.push({ type: 'update-note', id: source.original.id, ...(source.articulationPort!==undefined?{port:source.articulationPort}:{}), ...(source.current.releaseVelocity!==undefined?{releaseVelocity:source.current.releaseVelocity}:{}), ...(source.current.noteOffEncoding?{noteOffEncoding:source.current.noteOffEncoding}:{}), pitch: source.current.pitch, startTick: source.current.startTick, endTick: source.current.endTick, trackId: source.current.trackId, channel: source.current.channel });
+          else if (source.articulationPort !== undefined && source.articulationPort !== source.original.port || source.current.releaseVelocity !== source.original.releaseVelocity || source.current.noteOffEncoding !== originalEncoding(source.original) || source.current.pitch !== source.original.pitch || source.current.startTick !== source.original.startTick || source.current.endTick !== source.original.endTick || source.current.trackId !== source.original.trackId || source.current.channel !== source.original.channel) edits.push({ type: 'update-note', id: source.original.id, ...(source.articulationPort!==undefined?{port:source.articulationPort}:{}), ...(source.current.releaseVelocity!==undefined?{releaseVelocity:source.current.releaseVelocity}:{}), ...(source.current.noteOffEncoding?{noteOffEncoding:source.current.noteOffEncoding}:{}), pitch: source.current.pitch, startTick: source.current.startTick, endTick: source.current.endTick, trackId: source.current.trackId, channel: source.current.channel });
         } else if (source.current) { edits.push({ type: 'insert-note', ...source.current, ...(source.articulationPort!==undefined?{port:source.articulationPort}:{}) }); inserted.push(source); }
       }
       const result = applyMidiPerformanceEditsWithResult(backing.performance, edits, insertedTime ? {

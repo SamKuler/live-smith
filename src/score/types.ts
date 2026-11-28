@@ -43,7 +43,9 @@ export interface ScorePageSettings {
 }
 export interface ScoreLayoutMeasureRef { partId:string; measureIndex:number }
 export interface ScoreLayoutBreak extends ScoreLayoutMeasureRef { kind:'system'|'page' }
-export interface ScoreLayout { id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[]; multiMeasureRests?:{splitBefore:ScoreLayoutMeasureRef[]} }
+export interface ScoreLayoutWord { sourceId?: string; annotationId: string }
+export interface HiddenLayoutWord { ref: ScoreLayoutWord; text: string; partName: string; measureIndex: number; offset: string; displayIds: string[] }
+export interface ScoreLayout { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[]; multiMeasureRests?:{splitBefore:ScoreLayoutMeasureRef[]} }
 /** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
 export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};
 export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }
@@ -92,6 +94,8 @@ export interface ScoreDocumentView {
   revision: number;
   xml: string;
   diagnostics?: UiMessage[];
+  /** Native word identities and recovery labels for this named layout. */
+  layoutWords?: { visible?: Record<string, ScoreLayoutWord>; hidden: HiddenLayoutWord[] };
   /** Visible continuations whose parenthesized fingering belongs to the source attack. */
   sourceFingerings?: Readonly<Record<string, ScoreSourceFingering>>;
 }
@@ -177,7 +181,15 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'dissolve' } };
 export type ScoreBeamChange = { kind: 'auto' | 'group' } | { kind: 'split-primary' | 'split-secondary'; beforeNoteId: string };
 export type ScoreBeamEdit = { type: 'set-beaming'; noteIds: string[]; change: ScoreBeamChange };
-export type ScoreEdit = ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
+export const MAX_SCORE_EDIT_COMMANDS = 4096;
+export interface LyricFlowEdit {
+  type: 'flow-lyrics';
+  target: { kind: 'voice'; position: ScorePosition } | { kind: 'selection'; noteIds: string[] };
+  verses: { verse: string; text: string }[];
+  conflicts?: 'preserve' | 'replace';
+}
+export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
+export type ScoreEdit = ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform | ScoreIntervalEdit
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
@@ -248,7 +260,7 @@ export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangemen
 export interface ScoreEditFeedback { projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
-export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation'}>;
+export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
 export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit>;
 
 export class ScoreError extends UiMessageError {

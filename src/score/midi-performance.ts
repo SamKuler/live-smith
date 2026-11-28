@@ -158,6 +158,14 @@ function integer(value: number, minimum: number, maximum: number, label: string)
   return value;
 }
 
+/** The recording and its projected playback share the same positive integer tick interval. */
+export function checkedNoteTicks(startTick:number,endTick:number,ppq:number) {
+  const maxTick=MAX_BEATS*ppq;
+  integer(startTick,0,maxTick-1,'Note start tick');
+  integer(endTick,startTick+1,maxTick,'Note end tick');
+  return {startTick,endTick};
+}
+
 /** Validate deserialized state before event identities enter an editing transaction. */
 export function validateMidiPerformanceState(value: unknown): asserts value is MidiPerformanceState {
   function record(value: unknown): Record<string, unknown> {
@@ -260,7 +268,6 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     return [note.id, { note: { ...note, startTick: on.tick, endTick: off.tick }, on, off }];
   }));
   const relocated = new Set<string>(), requestedPorts = new Map<string,number>();
-  const maxTick = MAX_BEATS * state.ticksPerQuarterNote;
   let changed = false;
   function trackFor(id: string): MidiPerformanceTrack {
     const track = tracks.get(id);
@@ -270,8 +277,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
   for (const edit of edits) {
     if (edit.type === 'insert-note') {
       const track = trackFor(edit.trackId);
-      const startTick = integer(edit.startTick, 0, maxTick - 1, 'Note start tick');
-      const endTick = integer(edit.endTick, startTick + 1, maxTick, 'Note end tick');
+      const {startTick,endTick}=checkedNoteTicks(edit.startTick,edit.endTick,state.ticksPerQuarterNote);
       const channel = integer(edit.channel, 1, 16, 'MIDI channel') - 1;
       const pitch = integer(edit.pitch, 0, 127, 'MIDI pitch');
       const velocity = integer(edit.velocity, 1, 127, 'MIDI velocity');
@@ -304,8 +310,7 @@ export function applyMidiPerformanceEditsWithResult(state: MidiPerformanceState,
     }
     const pitch = integer(edit.pitch ?? pair.note.pitch, 0, 127, 'MIDI pitch');
     const channel = integer(edit.channel ?? pair.note.channel, 1, 16, 'MIDI channel');
-    const startTick = integer(edit.startTick ?? pair.on.tick, 0, maxTick - 1, 'Note start tick');
-    const endTick = integer(edit.endTick ?? pair.off.tick, startTick + 1, maxTick, 'Note end tick');
+    const {startTick,endTick}=checkedNoteTicks(edit.startTick??pair.on.tick,edit.endTick??pair.off.tick,state.ticksPerQuarterNote);
     const velocity = integer(edit.velocity ?? pair.note.velocity, 1, 127, 'MIDI velocity');
     if (destination !== track) {
       track.events = track.events.filter(event => event.id !== pair.on.id && event.id !== pair.off.id);

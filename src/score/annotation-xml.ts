@@ -2,7 +2,7 @@ import { Decimal } from 'decimal.js';
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { child, childElements, childText, appendElement, replaceText, orderedChild } from './xml.js';
+import { child, childElements, childText, appendElement, replaceText, orderedChild, XML_NAMESPACE } from './xml.js';
 import { indexMusicXml, contextAt, type IndexedScoreMeasure } from './index.js';
 import { measureDivisions, normalizeMeasureDivisions, restoreInheritedDivisions } from './rhythm-xml.js';
 import { decimalText, rational } from './rhythm-time.js';
@@ -13,22 +13,27 @@ export function numberText(value:number):string {
   return decimalText(new Fraction(new Decimal(value.toString()).toFixed()));
 }
 export function failAnnotation(message = 'Choose a valid annotation edit.'): never { throw new ScoreError('invalid-edit', message); }
-export function newAnnotationId(document: Document): string {
+export function annotationIds(document: Document): Set<string> {
   const ids = new Set<string>(), pending = [document.documentElement!];
   while (pending.length) {
     const node = pending.pop()!;
     const id = node.getAttribute('id');
     if (id)
       ids.add(id);
+    const xmlId = node.getAttributeNS(XML_NAMESPACE, 'id');
+    if (xmlId) ids.add(xmlId);
     pending.push(...childElements(node));
   }
+  return ids;
+}
+export function newAnnotationId(document: Document, ids = annotationIds(document)): string {
   let id: string;
   do {
     id = `ls-annotation-${randomUUID()}`;
   } while (ids.has(id));
-  return id;
+  ids.add(id); return id;
 }
-export function identify(element: Element): Element { element.setAttribute('id', newAnnotationId(element.ownerDocument!)); return element; }
+export function identify(element: Element, ids?: Set<string>): Element { element.setAttribute('id', newAnnotationId(element.ownerDocument!, ids)); return element; }
 export { replaceText, orderedChild } from './xml.js';
 export const directionOrder = ['direction-type', 'offset', 'footnote', 'level', 'voice', 'staff', 'sound', 'listening'];
 export const harmonyOrder = ['root', 'numeral', 'function', 'kind', 'inversion', 'bass', 'degree', 'frame', 'offset', 'footnote', 'level', 'staff'];

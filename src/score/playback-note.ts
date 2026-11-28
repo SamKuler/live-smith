@@ -41,21 +41,28 @@ export function playbackNoteContext(source: IndexedScoreNote, state: SourceNoteS
   return { source, instrument, pitch, port: instrument.port, channel: instrument.channel, velocity,
     ...(authoredVelocity === undefined ? {} : { authoredVelocity }) };
 }
+/** Read timing, identity and note expression without requiring MIDI to encode independent techniques. */
+export function readPlaybackExpression(context: PlaybackNoteContext): ResolvedPlaybackNote {
+  const {source,pitch,velocity}=context;
+  if (source.view.cue) return {...context,velocity:0,release:64};
+  if (source.view.kind==='unpitched' && pitch===undefined)
+    throw new ScoreError('unsupported-musicxml','Unpitched notes require an explicit MIDI instrument note mapping.');
+  if (velocity===undefined) throw new ScoreError('unsupported-musicxml',uiMessage('MIDI export requires a finite {label}.',{label:uiMessage('dynamic')}));
+  const authoredRelease=source.element.hasAttribute('end-dynamics')?playbackDynamics(source.element.getAttribute('end-dynamics')!):undefined;
+  return {...context,velocity,release:authoredRelease??64,...(authoredRelease===undefined?{}:{authoredRelease})};
+}
+
 /** Validate MIDI expression when the note has an occurrence on the selected path. */
 export function resolvePlaybackNote(context: PlaybackNoteContext): ResolvedPlaybackNote {
-  const { source, pitch, velocity } = context, element = source.element;
+  const { source, pitch } = context, element = source.element;
   if (source.view.cue) return { ...context, velocity: 0, release: 64 };
   if (child(element, 'play') || element.getAttribute('pizzicato') === 'yes') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret explicit note playback techniques.');
   if (hasPlaybackPitch(source)) {
     if (source.unsupportedPlayback === 'doubling') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret doubled instrument transposition.');
     if (source.unsupportedPlayback === 'repeat') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet expand measure or beat repeat shorthand.');
-    if (source.view.kind === 'unpitched') {
-      if (pitch === undefined) throw new ScoreError('unsupported-musicxml', 'Unpitched notes require an explicit MIDI instrument note mapping.');
-    } else if (!Number.isSafeInteger(pitch) || pitch! < 0 || pitch! > 127) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export cannot represent this {label}.', { label: uiMessage('sounding MIDI pitch') }));
+    if (source.view.kind !== 'unpitched' && (!Number.isSafeInteger(pitch) || pitch! < 0 || pitch! > 127)) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export cannot represent this {label}.', { label: uiMessage('sounding MIDI pitch') }));
   }
-  if (velocity === undefined) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('dynamic') }));
-  const authoredRelease = element.hasAttribute('end-dynamics') ? playbackDynamics(element.getAttribute('end-dynamics')!) : undefined;
-  return { ...context, velocity, release: authoredRelease ?? 64, ...(authoredRelease === undefined ? {} : { authoredRelease }) };
+  return readPlaybackExpression(context);
 }
 export function isSoundingPlaybackNote(note: Pick<ResolvedPlaybackNote, 'pitch' | 'velocity'>): boolean {
   return note.pitch !== undefined && note.velocity > 0;

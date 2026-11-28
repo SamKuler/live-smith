@@ -16,7 +16,7 @@ export { resolveEventTransform, transformError } from './event-transform-plan.js
 export function transformedSource(change: Change, at: Fraction): IndexedScoreNote | undefined {
   if (!change.transform) return;
   const sourceAt = at.sub(change.after.start).add(change.before!.start);
-  return [...change.originals].reverse().find(n => new Fraction(n.view.at).compare(sourceAt) <= 0) ?? change.originals[0];
+  return change.originals.findLast(n => change.retime ? change.retime(new Fraction(n.view.at)).compare(at) <= 0 : new Fraction(n.view.at).compare(sourceAt) <= 0) ?? change.originals[0];
 }
 export function transformInstrument(instruments: readonly string[], refs: readonly string[], sourcePart: string, targetPart: string, preserve: boolean, requested?: string, rest = false): { instrument?: string; required: boolean } {
   if (requested && !instruments.includes(requested)) transformError('Choose an instrument declared by the destination part.');

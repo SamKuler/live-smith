@@ -5,6 +5,20 @@ import { parseMusicXml } from './xml.js';
 import { projectedMeterMaps } from './meter-projection.js';
 import { type ScoreDocument, type ScoreDocumentV2, type ScorePerformanceGroup } from './types.js';
 
+export function transactionPerformance(input:readonly ScorePerformanceGroup[],results:readonly (import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking)[]) {
+    const groups = input.map((group, i) => {
+      const result = results[i]!;
+      if (group.kind === 'midi') {
+        const midi = result as import('./types.js').MidiScoreBacking;
+        return { id: group.id, kind: 'midi' as const, ...(group.routing ? { routing: group.routing } : {}), performance: midi.performance, parts: midi.parts, endpointResiduals: midi.endpointResiduals! };
+      }
+      const { partId: _partId, bindings: _bindings, ...clip } = result as import('./types.js').ClipScoreBacking;
+      return { ...group, ...clip };
+    });
+    const bindings = results.flatMap((result, i) => result.bindings.flatMap(binding => binding.sourceIds.map(sourceId => ({ noteId: binding.noteId, source: { groupId: groups[i]!.id, sourceId } }))));
+  return {groups,bindings};
+}
+
 /** Construct the same local source identities every time a legacy document is read. */
 export function scorePerformanceView(document: ScoreDocument): ScoreDocumentV2 {
   if (document.version === 2) return cloneJsonValue(document);

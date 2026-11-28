@@ -1,3 +1,5 @@
+import {transactionPerformance} from './performance-groups.js';
+import type { PlaybackRoute } from './mixed-part-route.js';
 import { serializeMusicXml } from './xml.js';
 import { projectedMeterMaps } from './meter-projection.js';
 import { mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
@@ -14,6 +16,13 @@ import { ScoreError, type ScoreSourceEdit, type ScoreIntervalEdit, type ScoreNot
 import { insertScoreMeasures, type InsertMeasures, type InsertMeasuresEffect } from './insert-measures.js';
 import { measureTimeline } from './measure-timeline.js';
 
+/** A captured event owns its exact current recording. Muted Clip notes contribute no MIDI attack. */
+export interface RecordedPlayback {
+  groupId:string;
+  sourceId?: string;
+  note: { start: Fraction; end: Fraction; velocity: number; route?: PlaybackRoute } | undefined;
+}
+
 export interface ArticulationEndpoints {
   startResidual: Fraction;
   endResidual: Fraction;
@@ -22,6 +31,7 @@ export interface ArticulationEndpoints {
   port?: number;
 }
 interface ArticulationOperations<T> {
+  playback(source:T): RecordedPlayback;
   endpoints(source: T): ArticulationEndpoints;
   rearticulate(source: T, span: SourceSpan, endpoints: ArticulationEndpoints): void;
 }
@@ -55,6 +65,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
   };
   return {
     groupId, bindings: new Map([...initial].flatMap(([id, sources]) => sources.map(source => [id, handle(source)] as const))),
+    playback: source => operations.playback(source.value as Source),
     endpoints: source => operations.endpoints(source.value as Source),
     rearticulate: (source,span,endpoints) => operations.rearticulate(source.value as Source,span,endpoints),
     create: (note, inherit) => handle(operations.create(note, inherit?.value as Source | undefined)),
@@ -69,7 +80,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []) {
+export function createSourceScoreTransaction<Result extends import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -155,11 +166,14 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       }
       const source = sustain.source.kind === 'retain' ? inherited : sustain.source.kind === 'copy' && !inherited ? undefined : create(note, inherited);
       if (source) {
-        const backend = byGroup.get(source.groupId)!; backend.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });
+        const backend = byGroup.get(source.groupId)!;
+        const preserveRoute = 'preserveRoute' in sustain && sustain.preserveRoute;
+        if (!preserveRoute) backend.setTarget(source, { partId: first.partId, pitch: first.midiPitch! });
         const before=inherited?beforeSpans.get(inherited):undefined;
         if(before) {
           backend.rebase(source,{start:new Fraction(before.local.start).add(new Fraction(shared.start).sub(before.shared.start)).toFraction(),end:new Fraction(before.local.end).add(new Fraction(shared.end).sub(before.shared.end)).toFraction()},sustain.after);
-          backend.reshape(source,undefined,sustain.after);
+          if (preserveRoute) backend.rearticulate(source,sustain.after,backend.endpoints(source));
+          else backend.reshape(source,undefined,sustain.after);
         }
         else backend.rebase(source,shared,sustain.after);
         reshaped.add(source);
@@ -173,7 +187,14 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
       const ids=[...bindings].filter(([,value])=>value===source).map(([noteId])=>({noteId,sourceIds:['source']}));
       const current=sourceSpans(ids,after).get('source');if(current)byGroup.get(source.groupId)!.rebase(source,old.local,current);
     }
-    return effect;
+    const {verifyPlayback, ...completed} = effect;
+    verifyPlayback?.();
+    return completed;
+  }
+  function currentPerformance() { return transactionPerformance(groups,backends.map(backend=>backend.finish(bindings))); }
+  function recordedPlayback(id:string) {
+    const source=bindings.get(id);
+    return source && byGroup.get(source.groupId)!.playback(source);
   }
   return {
     rhythm,
@@ -281,7 +302,7 @@ export function createSourceScoreTransaction<Result>(backends: SourceBackend<Res
     },
     apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>, onRetained?: RetainedNotesObserver): RhythmEffect {
       if (isRhythmEdit(edit)) {
-        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, groups, onRetained));
+        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, groups, onRetained, recordedPlayback,defaults,currentPerformance));
       }
       const before = indexMusicXml(document), selected = before.notes.get(edit.noteId);
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');

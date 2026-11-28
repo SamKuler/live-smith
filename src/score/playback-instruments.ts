@@ -24,7 +24,8 @@ export function midiUnpitchedKey(text: string | undefined): number | undefined {
   return Number.isInteger(value) && value >= 1 && value <= 128 ? value - 1 : undefined;
 }
 
-export function instrument(element: Element, fallback: Instrument): Instrument {
+/** Fields that identify the sounding instrument and its route. */
+export function routedInstrument(element: Element, fallback: Instrument): Instrument {
   const value = (name: string) => childText(element, name);
   const channel = value('midi-channel'),
     program = value('midi-program'),
@@ -32,8 +33,6 @@ export function instrument(element: Element, fallback: Instrument): Instrument {
     bank = value('midi-bank');
   const percussionKey = midiUnpitchedKey(unpitched);
   if (unpitched !== undefined && percussionKey === undefined) fail(uiMessage('MIDI export cannot represent this {label}.', {label:uiMessage('unpitched MIDI note')}));
-  if (value('elevation') !== undefined && playbackNumber(value('elevation')!, 'elevation') !== 0)
-    fail('MIDI 1.0 export does not represent spatial elevation.');
   return {
     ...fallback,
     id: element.getAttribute('id') ?? fallback.id,
@@ -43,6 +42,17 @@ export function instrument(element: Element, fallback: Instrument): Instrument {
     ...(program === undefined ? {} : { program: playbackInteger(Number(program), 1, 128, 'MIDI program') - 1 }),
     ...(percussionKey === undefined ? {} : {unpitched:percussionKey}),
     ...(bank === undefined ? {} : { bank: playbackInteger(Number(bank), 1, 16384, 'MIDI bank') - 1 }),
+  };
+}
+
+/** Convert the remaining spatial and mix fields to MIDI 1.0 controls. */
+export function instrument(element: Element, fallback: Instrument): Instrument {
+  const value=(name:string)=>childText(element,name);
+  const route=routedInstrument(element,fallback);
+  if (value('elevation') !== undefined && playbackNumber(value('elevation')!, 'elevation') !== 0)
+    fail('MIDI 1.0 export does not represent spatial elevation.');
+  return {
+    ...route,
     ...(value('volume') === undefined
       ? {}
       : { volume: playbackInteger(Math.round(playbackNumber(value('volume')!, 'volume') * 1.27), 0, 127, 'MIDI volume') }),
@@ -93,15 +103,16 @@ export function declaredInstrumentChannels(list: Element, bound = new Map<string
   return { channels, occupied };
 }
 
-export function partInstruments(declaration: Element, channels: ReadonlyMap<Element, number>): Instrument[] {
+export function partInstruments(declaration: Element, channels: ReadonlyMap<Element, number>, read=instrument, selected?:ReadonlySet<string>): Instrument[] {
   const id = declaration.getAttribute('id')!,
     definitions = childElements(declaration, 'midi-instrument'), port = instrumentPort(declaration);
   const values: Instrument[] = [];
   for (const definition of definitions.length ? definitions : [declaration]) {
+    if (selected && !selected.has(definition.getAttribute('id') ?? id)) continue;
     const channel = channels.get(definition);
     if (channel === undefined) fail('MIDI export has exhausted the available instrument channels.');
     values.push(
-      instrument(definition, {
+      read(definition, {
         id: definition.getAttribute('id') ?? id,
         port,
         channel: channel!,

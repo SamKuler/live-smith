@@ -4,7 +4,8 @@ import { snapshotScoreDocument } from './snapshot.js';
 import { inspectScoreStaffTuning } from './staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope, ScoreStaffTuningInspection } from './staff-tuning-types.js';
 import type { ScorePitchView } from './types.js';
-import { namedScoreLayout, editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
+import { layoutWordLookup, layoutWordView } from './layout-words.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout, editLayouts, layoutPartMeasures, pruneLayouts } from './layouts.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
 import { measureTimeline } from './measure-timeline.js';
@@ -27,7 +28,7 @@ import { prepareScoreClipboard } from './clipboard-fragment.js';
 import type { ClipboardLaneMapping } from './clipboard-paste.js';
 import { applyLeafScoreEdits, cutLeafScoreClipboard, pasteLeafScoreClipboard } from './leaf-transaction.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutContext, scoreLayoutView, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
+import { arrangeScore, appendScoreSource, projectFromLeaf, type AppendScoreSourceOptions, projectSource, scoreOwnerView, scoreLayoutContext, snapshotScoreOwner, type ScoreOwnerDocument, type ScoreProjectV3 } from './project.js';
 import { isLayoutEdit, isArrangementEdit, ScoreError, PitchViewError, type ScoreDocument, type ScoreDocumentView, type ScoreEdit, type ScoreOwnerEdit, type ScoreEditFeedback, type ScoreEditResult, type ScorePasteTarget, type ScoreStructureEdit } from './types.js';
 
 export type ScoreEditorWork = {
@@ -132,8 +133,10 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string) {
     if (layoutId!==undefined) {
       if (sourceId!==undefined) throw new ScoreError('invalid-edit','Choose a score source or a score layout.');
-      const {layout:_layout,page:_page,...view}=scoreLayoutView(score,layoutId,pitchView);
-      return view;
+      const {project,view:{layout,page:_page,...view}}=scoreLayoutContext(score,layoutId,pitchView);
+      const words=layoutId===FULL_SCORE_LAYOUT_ID ? undefined : layoutWordView(view.xml,layout.hiddenWords??[],
+        layoutWordLookup(project ?? (()=>indexMusicXml(parseMusicXml(leaf().xml,true)))),project);
+      return {...view,...(words?{layoutWords:words}:{})};
     }
     if (sourceId!==undefined && score.version!==3) throw new ScoreError('invalid-edit','Choose a score source to edit.');
     if (sourceId===undefined && 'pitchError' in prepared) {
@@ -159,8 +162,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   async function commit<D extends ScoreOwnerDocument>(candidate: D, expectedRevision: number, work: ScoreEditorWork, options: { save?: (document: D) => Promise<void>; inspect?: (view: ReturnType<typeof prepare>) => void; documentInfoOnly?: true } = {}) {
     candidate = { ...candidate, revision: nextRevision() };
     const candidateView = await Promise.resolve(prepare(candidate,work));
-    if (candidate.version===3 && candidate.layouts) {
-      const layouts=pruneLayouts(candidate.layouts,layoutPartMeasures(parseMusicXml(candidateView.view.xml,true).documentElement!));
+    if (candidate.version===3 && candidate.layouts && 'sourceNode' in candidateView) {
+      const layouts=pruneLayouts(candidate.layouts,layoutPartMeasures(parseMusicXml(candidateView.view.xml,true).documentElement!),layoutWordLookup(candidateView));
       if (layouts.length) candidate.layouts=layouts;
       else delete candidate.layouts;
     }
@@ -224,7 +227,9 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const layoutEdits=commands.filter(isLayoutEdit);
     if (layoutEdits.length) {
       if (work.sourceId!==undefined || commands.length!==layoutEdits.length) throw new ScoreError('invalid-edit','Edit layouts together in a separate score transaction.');
-      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(parseMusicXml(prepared.view.xml,true).documentElement!));
+      const body=parseMusicXml(prepared.view.xml,true);
+      const words=layoutWordLookup('sourceNode' in prepared ? prepared : ()=>indexMusicXml(body));
+      const layouts=editLayouts(score.layouts,layoutEdits,layoutPartMeasures(body.documentElement!),words);
       if (!isDeepStrictEqual(layouts,score.layouts??[])) {
         const {layouts:_old,...owner}=score;
         await commit({...owner,...(layouts.length?{layouts}:{})},revision,work);
@@ -247,12 +252,16 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const notation = commands.filter(edit => edit.type !== 'set-document-info' && !isArrangementEdit(edit) && !isLayoutEdit(edit));
     if (score.version === 3 && work.sourceId === undefined && 'resolve' in prepared) {
       if (!commands.length) return { document: snapshot(), selection: [] };
+      const projected = notation.map(edit => {
+        if (edit.type === 'flow-lyrics') throw new ScoreError('invalid-edit', 'Open a source score to enter lyrics.');
+        return edit;
+      });
       if (!work.pitchView && 'pitchError' in prepared) throw prepared.pitchError;
       const pitchView=work.pitchView??prepared.view.pitchView;
       const projection = prepared;
       const leaves = new Map<string, ProjectEditSource>();
       const documents = new Map(score.sources.map(source => [source.id, source.document]));
-      const routed = routeProjectEdits(projection, notation, pitchView, sourceId => {
+      const routed = routeProjectEdits(projection, projected, pitchView, sourceId => {
         let source = leaves.get(sourceId);
         if (!source) {
           source = projectEditSource(documents.get(sourceId)!, pitchView, () => projection.sourceNativeIndex(sourceId).index);

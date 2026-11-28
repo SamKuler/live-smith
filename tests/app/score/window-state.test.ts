@@ -11,6 +11,8 @@ import { runInNewContext } from 'node:vm';
 import test from 'node:test';
 import Fraction from 'fraction.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
+import { importScoreFile } from '../../../src/score/files.js';
+import { importPortableScore } from '../../../src/score/project.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { contextAt, indexScoreView } from '../../../src/score/index.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
@@ -628,4 +630,27 @@ test('MusicXML export projects a saved layout at its exact draft revision',async
   const length = (midi: typeof full) => Math.max(...midi.tracks.map(track => track.events.at(-1)!.tick)) / midi.ticksPerQuarterNote;
   assert.deepEqual(performanceNotes(empty),[]);
   assert.equal(length(empty),length(full));
+});
+
+test('a saved part hide reopens with a recoverable word, portable part files and exact imported bytes',async t=>{
+  const h=await harness(t);
+  const original=Buffer.from('<score-partwise><part-list><score-part id="P"><part-name>Desk</part-name></score-part></part-list><part id="P"><measure number="1"><direction><direction-type><words id="cue">Quietly</words></direction-type></direction><note><rest/><duration>4</duration></note></measure></part></score-partwise>');
+  const opened=await h.state.importFile('Piece.musicxml',original);
+  const layout={id:'desk',name:'First desk',hiddenWords:[{annotationId:'cue'}]};
+  await h.state.operate('edit',{...h.input(),edits:[{type:'set-layout',layout}]});
+  await h.state.close();
+  const state=await createScoreWindowState({...h.options,source:{kind:'draft',id:opened.draft.id}});t.after(()=>state.close());
+  const input={draftId:opened.draft.id,expectedRevision:1};
+  const read=await state.operate('source_view',{...input,layoutId:layout.id});
+  assert.deepEqual(read.workspace.document.layoutWords!.hidden.map(word=>[word.text,word.displayIds]),[['Quietly',['cue']]]);
+  assert.deepEqual((await state.exportOriginal(opened.draft.id)).bytes,original);
+  for (const format of ['musicxml','mxl'] as const) {
+    const full=importPortableScore(importScoreFile(await state.exportFile(input,format),'full.'+format));
+    assert.deepEqual(full.layouts,[layout]);
+    const scoped=importPortableScore(importScoreFile(await state.exportFile({...input,layoutId:layout.id},format),'desk.'+format));
+    assert.deepEqual(scoped.layouts,[{id:'desk',name:'First desk'}]);
+    assert.ok(scoped.version!==3);
+    const word=inspectScoreDocument(scoped).annotations.find(a=>a.id==='cue')!;
+    assert.ok(word.kind==='words'); assert.equal(word.text,'');
+  }
 });

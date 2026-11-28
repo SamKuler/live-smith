@@ -31,7 +31,11 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
   let value = '';
   if ('kind' in target) {
     if (target.kind === 'words' || target.kind === 'rehearsal') value = target.text;
-    else if (target.kind === 'lyric') value = `${t('Verse')} ${target.verse} · ${target.runs.map(run => run.text).join(' · ')}`;
+    else if (target.kind === 'lyric') {
+      const text = target.runs.map(run => run.text).filter(Boolean).join(' · ');
+      const extend = {start:'Lyric extension start', continue:'Lyric extension continuation', stop:'Lyric extension end', untyped:'Lyric extension'};
+      value = [t('Verse')+' '+target.verse, text || (target.extend && t(extend[target.extend]))].filter(Boolean).join(' · ');
+    }
     else if (target.kind === 'tempo') value = target.value ? `${t(noteValueLabel(target.value.beat.value))}${'.'.repeat(target.value.beat.dots)} = ${target.value.perMinute}` : '';
     else if (target.kind === 'dynamics') value = target.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join(' ');
     else if (target.kind === 'harmony') value = target.chords.map(chord => `${chord.root ? chord.root.step + (chord.root.alter ? ` (${chord.root.alter > 0 ? '+' : ''}${chord.root.alter})` : '') : chord.numeral ?? chord.function ?? ''} ${t(harmonyKindLabel(chord.kind))}`).join(' / ');
@@ -56,6 +60,8 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
 export function createAnnotationProperties(options: {
   index: ScoreIndex; target?: AnnotationTarget | undefined; category: AnnotationCategory; position: ScorePosition; note?: ScoreNote | undefined;
   onCategory(category: AnnotationCategory): void; onSubmit(): void; onCancel(): void; onReload(): void;
+  onHideWord?: (() => void) | undefined;
+  onLyricFlow(verse: string): void;
   onPick(active: boolean): void; onTarget(id: string): void;
   projectBeat?: string | undefined; section?: ScoreSection | undefined;
   initialVerse?: string | undefined; onNextLyric?: ((verse: string) => void) | undefined;
@@ -223,6 +229,7 @@ export function createAnnotationProperties(options: {
         return [{ type: 'set-lyric', noteId: options.note.id, verse: verse.value, text: text.value }];
       };
     }
+    button('Enter lyrics in bulk…', () => options.onLyricFlow(verse.value));
     const next = button('Apply and continue', () => options.onNextLyric?.(verse.value));
     next.dataset.title = 'Apply and move to the next note';
     const translateNext = () => { next.title = t(next.dataset.title!); next.setAttribute('aria-label', next.title); }; translateNext(); translations.push(translateNext);
@@ -276,6 +283,7 @@ export function createAnnotationProperties(options: {
   if (target?.diagnostics.length) { const diagnostics = document.createElement('div'); diagnostics.className = 'score-annotation-diagnostics'; for (const diagnostic of target.diagnostics) { const line = document.createElement('p'); line.dataset.label = diagnostic.message.source; line.textContent = t(diagnostic.message.source); diagnostics.append(line); } element.append(diagnostics); }
   const actions = group;
   const apply = button('Apply', options.onSubmit, actions), cancel = button('Cancel', options.onCancel, actions), reload = button('Reload annotation fields', options.onReload, actions); reload.hidden = true; apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
+  if (options.onHideWord) button('Hide in this layout', options.onHideWord, actions).dataset.scoreAction = 'hide-layout-word';
   const stale = document.createElement('output'); stale.dataset.label = 'The score changed. Reload these fields before applying.'; stale.textContent = t(stale.dataset.label); stale.hidden = true; actions.prepend(stale);
   let blocked = false, invalidated = false;
   function refreshDisabled() {

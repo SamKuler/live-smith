@@ -13,6 +13,7 @@ import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
 import type { ScoreDocumentView, ScoreNote, ScorePosition } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
+import type { EngravedWordOwners } from './word-engraving.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
 import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCanvasInteractions, ScoreTransformTicket, ScoreTransformDrop } from './workspace.js';
 import { watchScoreFocus } from './focus-ownership.js';
@@ -42,6 +43,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
   let focusId: string | undefined, resizeFrame: number | undefined, previousWidth = 0;
   let restoringFocus = false, focusRequest: ReturnType<typeof watchScoreFocus> | undefined;
+  const wordOwners: EngravedWordOwners | undefined = onSelect ? new WeakMap() : undefined;
   const glyphs: EngravingGlyph[] = [], drawnExpressions: DrawnExpression[] = [], drawnDeclarations: DrawnDeclaration[] = [];
   let annotationBindings: AnnotationBindings = { glyphs: [], unrendered: [], unresolved: [] }, decoration: ScoreCanvasDecoration = {};
   let declarationBindings: DeclarationBindings = { glyphs: [], unrendered: [] };
@@ -194,7 +196,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       if (ids.every((id): id is string => id !== undefined)) addPaint(glyph.element, ids, glyph.kind === 'tie');
     }
     focusByElement.clear();
-    annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, drawnExpressions, canvas, library, glyphs) : { glyphs: [], unrendered: [], unresolved: [] };
+    annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, drawnExpressions, canvas, library, wordOwners!, glyphs) : { glyphs: [], unrendered: [], unresolved: [] };
     declarationBindings = onSelect ? bindScoreDeclarations(source!, drawnDeclarations) : { glyphs: [], unrendered: [] };
     focusTargets = onSelect ? bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding })) : [];
     if (onSelect || options.entry) for (const range of source!.restRanges) {
@@ -475,7 +477,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
           drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: true,
           drawPartAbbreviations: true, drawMeasureNumbers: true, pageFormat: 'Endless', defaultColorMusic: color('--color-text'),
           colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily, ...(pageView ? pageEngravingOptions : {}) } as const;
-        if (!renderer) { renderer = new (selectionEngraver(library, { glyphs, expressions: drawnExpressions, declarations: drawnDeclarations, getSource: () => source, captureGlyphs: !!onSelect }))(canvas, settings); renderer.setLogLevel('error'); } else {
+        if (!renderer) { renderer = new (selectionEngraver(library, { glyphs, expressions: drawnExpressions, declarations: drawnDeclarations, wordOwners, getSource: () => source, captureGlyphs: !!onSelect }))(canvas, settings); renderer.setLogLevel('error'); } else {
           const { drawingParameters, ...options } = settings;
           renderer.setOptions(options);
         }
