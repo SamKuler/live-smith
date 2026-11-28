@@ -1,5 +1,7 @@
 import { twoNotePhrase } from '../../score/support/musicxml.js';
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
+import { createHash } from 'node:crypto';
+import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { Buffer } from 'node:buffer';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -50,6 +52,18 @@ async function setup(t: test.TestContext) {
   const call = (method: string, params: unknown = {}) => state.operate('score', { scope, method, params });
   return { directory, session, tool, midi, bytes, state, scope, call, open, changes, cleanup(action: () => Promise<void>) { cleanups.push(action); }, switchSet() { current = false; } };
 }
+test('an embedded MIDI capture publishes the edited attack while preserving its original bytes',async t=>{
+  const h=await setup(t), opened=await h.call('scoreOpen',{source:{kind:'midi-input',artifactRef:h.midi.id}}) as ToolScoreState;
+  const note=inspectScoreDocument(opened.workspace.document).notes.find(n=>n.kind==='pitched')!;
+  const changed=await h.call('scoreEdit',{...selected(opened),edits:[{type:'set-note-velocity',noteId:note.id,velocity:97}]}) as ToolScoreState;
+  const saved=await h.call('scoreSaveVersion',selected(changed)) as ToolScoreState;
+  assert.equal(saved.published?.documentRevision,changed.workspace.document.revision);
+  const bytes=await h.state.scores.exportMidi(h.scope,selected(saved),createHostAbortController().signal);
+  assert.deepEqual(performanceNotes(parseMidiPerformance(bytes)).map(n=>[n.pitch,n.velocity]),[[60,97],[48,90]]);
+  const original=(await readScoreOriginal(h.directory,h.session.id,saved.draftId))!;
+  assert.equal(createHash('sha256').update(original.bytes).digest('hex'),createHash('sha256').update(h.bytes).digest('hex'));
+});
+
 test('an embedded generated editor reads, writes and reopens review comments at its admitted revision',async t=>{
   const h=await setup(t),opened=await h.call('scoreOpen',{source:{kind:'midi-input',artifactRef:h.midi.id}}) as ToolScoreState;
   const note=inspectScoreDocument(opened.workspace.document).notes.find(n=>n.kind==='pitched')!;

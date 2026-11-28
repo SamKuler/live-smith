@@ -4,7 +4,35 @@ import test from 'node:test';
 import { createScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreEditor } from '../../src/score/editor.js';
 import { importClipScore } from '../../src/score/clip-source.js';
+import { refreshClipNotation } from '../../src/score/clip-refresh.js';
+import { parseMusicXml } from '../../src/score/xml.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
+
+test('captured velocity compares the complete MusicXML decimal before MIDI rounding or saturation', async () => {
+  const capture = await importClipScore([{pitch:60,startTime:.125,duration:.875,velocity:77.5}], {title:'Tied capture',sourceEndBeat:4});
+  const ids = capture.clipSource.bindings.filter(b=>b.sourceIds.length).map(b => b.noteId);
+  assert.equal(ids.length,2);
+  for (const [left, right, value] of [
+    ['100.1','100.2',null], ['160','250',null], ['100.0000000000000000000001','100',null],
+    ['0x64','100',null], ['1e2','1e2',null], ['-1','-1',null], ['+99.0','099.',89],
+  ] as const) {
+    const xml = parseMusicXml(capture.document.xml);
+    ids.forEach((id,i) => xml.getElementById(id)!.setAttribute('dynamics',i ? right : left));
+    const score = {...capture.document,xml:xml.toString()}, editor = await createScoreEditor(score);
+    const before = await projectLinkedClip(score,'legacy-clip','P1');
+    assert.equal(before[0]!.velocity,value ?? 77.5,left);
+    assert.equal(editor.documentView().noteVelocities?.[ids[0]!],value ?? 'mixed',left);
+    const observed = before.map(n => ({...n,velocity:67}));
+    const after = await refreshClipNotation(score,'legacy-clip','P1',before,observed);
+    const retained = parseMusicXml(after.document.xml);
+    assert.deepEqual(ids.map(id => retained.getElementById(id)!.getAttribute('dynamics')),value === null ? [left,right] : [null,null],left);
+    assert.deepEqual(await projectLinkedClip(after.document,'legacy-clip','P1'),observed);
+    const revised = await editor.apply([{type:'set-note-velocity',noteId:ids[1]!,velocity:90}],0);
+    assert.equal((await projectLinkedClip(revised.document,'legacy-clip','P1'))[0]!.velocity,90);
+    const uniform = parseMusicXml(revised.document.xml);
+    assert.deepEqual(ids.map(id => uniform.getElementById(id)!.getAttribute('dynamics')),['100','100']);
+  }
+});
 
 test('target part excludes other parts and rejects actual source ID collisions', async () => {
   const source = (await importClipScore([{ pitch: 60, startTime: 0, duration: 1, velocity: 80 }], { title: 'source' })).document;

@@ -54,6 +54,20 @@ async function harness(t: test.TestContext, twoParts = false) {
   return { dom, editor, carrier, original, calls, button, change, selected, hold };
 }
 
+test('the embedded note property writes the selected attack through the shared score handle', async t => {
+  const h = await harness(t);
+  h.carrier.handle.element.querySelector<HTMLButtonElement>('[data-note-id="'+h.original+'"]')!.click();
+  h.button('Attack velocity…').click();
+  const input=h.change('note-velocity','119');
+  input.form!.requestSubmit();
+  await until(()=>h.editor.documentView().noteVelocities?.[h.original]===119);
+  assert.ok(h.calls.includes('scoreEdit'));
+  await until(()=>!h.carrier.handle.element.querySelector('[name="note-velocity"]'));
+  h.button('Undo').click();
+  await until(()=>h.editor.snapshot().revision===3);
+  assert.equal(h.editor.documentView().noteVelocities?.[h.original],undefined);
+});
+
 test('embedded editor submits the supplied layout when editing a comment', async t => {
   const { carrier, editor, original } = await harness(t);
   const edits: ScoreOwnerEdit[] = [{ type: 'add-review-comment', text: 'Entrance', target: [{ kind: 'note', noteId: original }] }];

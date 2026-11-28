@@ -6,7 +6,7 @@ import { indexMusicXml } from './index.js';
 import { parseMusicXml } from './xml.js';
 import { performanceNotes } from './midi-performance.js';
 import { clipFractionNumber, clipNumberFraction, clipRational } from './clip-time.js';
-import { indexPlaybackBindings, playbackBindingKey } from './playback-bindings.js';
+import { indexPlaybackBindings, linkedAttackVelocity, playbackBindingKey } from './playback-bindings.js';
 import { projectXmlPlayback } from './midi-export.js';
 import { ScoreError, type ScoreDocument, type ClipScoreSource } from './types.js';
 
@@ -29,9 +29,13 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
     if (owners.has(source.id)) fail('A linked Clip source identity conflicts with a projected note.');
     owners.add(source.id); result.push(source);
   };
+  function attack(binding: NonNullable<ReturnType<typeof selected>>) {
+    const velocity = linkedAttackVelocity(binding);
+    return velocity === undefined ? {} : { velocity };
+  }
   for (const source of target.sources) {
     const binding = selected(groupId, source.id);
-    if (binding) result.push(binding.alternate || binding.cue ? { ...source, muted: true } : source);
+    if (binding) result.push(binding.alternate || binding.cue ? { ...source, muted: true } : { ...source, ...attack(binding) });
   }
   for (const group of score.groups) {
     if (group.id === groupId) continue;
@@ -40,7 +44,7 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
         const binding = selected(group.id, source.id);
         if (!binding || binding.alternate) continue;
         const { id, selected: _selected, ...fields } = source;
-        add({ ...fields, id: identity('ref', [group.id, id]), startTime: clipFractionNumber(clipNumberFraction(source.startTime).sub(clipRational(group.sourceOrigin)).add(origin)), selected: false,
+        add({ ...fields, ...attack(binding), id: identity('ref', [group.id, id]), startTime: clipFractionNumber(clipNumberFraction(source.startTime).sub(clipRational(group.sourceOrigin)).add(origin)), selected: false,
           ...(binding.cue ? { muted: true } : {}) });
       }
     } else {
@@ -51,7 +55,7 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
         add({
           id: identity('ref', [group.id, source.id]), pitch: source.pitch,
           startTime: clipFractionNumber(new Fraction(source.startTick, ppq).add(origin)), duration: clipFractionNumber(new Fraction(source.endTick - source.startTick, ppq)),
-          velocity: source.velocity, releaseVelocity: source.releaseVelocity, selected: false,
+          velocity: source.velocity, ...attack(binding), releaseVelocity: source.releaseVelocity, selected: false,
           ...(binding.cue ? { muted: true } : {}),
         });
       }

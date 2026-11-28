@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import type { IndexedScoreNote } from './index.js';
 import type { SourceNoteState } from './midi-export-state.js';
 import { child } from './xml.js';
@@ -23,6 +24,26 @@ export const velocityToSoundDynamics = (velocity: number) => String(velocity / d
 export function playbackDynamicValue(value: string): number | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(0, Math.min(127, Math.round(parsed * dynamicsScale))) : undefined;
+}
+/** XML Schema decimal accepts an optional sign and decimal point; zero may carry either sign. */
+function noteDynamics(note: IndexedScoreNote): Decimal | 'invalid' | null {
+  const raw = note.element.getAttribute('dynamics');
+  if (raw === null) return null;
+  const text = raw.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
+  if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(text)) return 'invalid';
+  const value = new Decimal(text);
+  return value.lt(0) ? 'invalid' : value;
+}
+/** Compare the written percentages at source precision before converting a common value to MIDI. */
+export function noteVelocityValue(notes: readonly IndexedScoreNote[]): number | 'mixed' | null {
+  const first = noteDynamics(notes[0]!);
+  if (first === 'invalid') return 'mixed';
+  for (let i = 1; i < notes.length; i++) {
+    const next = noteDynamics(notes[i]!);
+    if (next === 'invalid' || (first === null || next === null ? first !== next : !first.eq(next))) return 'mixed';
+  }
+  if (first === null) return null;
+  return playbackDynamicValue(first.toString()) ?? 'mixed';
 }
 export function playbackDynamics(value: string): number {
   const parsed = playbackDynamicValue(value);

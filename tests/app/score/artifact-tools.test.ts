@@ -30,7 +30,7 @@ import { listStoredEntries } from '../../../src/storage/sqlite.js';
 import { annotatedScore, twoNotePhrase } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
-import { clarinetScore } from './support/transposing-score.js';
+import { clarinetLayoutProject, clarinetScore } from './support/transposing-score.js';
 import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
 import { interceptStoredMutationSetup, interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
@@ -49,6 +49,27 @@ async function setup(t: test.TestContext) {
   const inspect = (artifactRef: string, section = 'summary', page: Record<string, unknown> = {}) => call('inspect_score_artifact', { artifactRef, section, ...page });
   return { input, tools, call, save, inspect, controller, invalidate: () => { current = false; } };
 }
+test('model note inspection and immutable revision saves share the native attack override',async t=>{
+  const h=await setup(t),original=(await h.save()).artifacts![0]!.id;
+  const save=await h.save({revisionOf:original,expectedRevision:0,edits:[{type:'set-note-velocity',noteId:'chord',velocity:67}]});
+  assert.equal(save.failed,undefined,save.content);
+  const version=save.artifacts![0]!.id;
+  const field=async(id:string)=>JSON.parse((await h.inspect(id,'notes')).content).notes.find((n:{id:string})=>n.id==='chord').attackVelocity;
+  assert.equal(await field(original),null);assert.equal(await field(version),67);
+  const reset=await h.save({revisionOf:version,expectedRevision:1,edits:[{type:'set-note-velocity',noteId:'chord',velocity:null}]});
+  assert.equal(await field(reset.artifacts![0]!.id),null);
+});
+
+test('a named part reports the same native attack in concert and written notation',async t=>{
+  const h=await setup(t),project=clarinetLayoutProject();
+  const first=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{label:'Clarinets',document:project,source:{kind:'editor'}});
+  const page=async(id:string,pitchView:string)=>JSON.parse((await h.inspect(id,'notes',{layoutId:'solo',pitchView})).content).notes[0];
+  const visible=await page(first.id,'concert');assert.equal(visible.pitch.step,'C');
+  const saved=await h.save({revisionOf:first.id,expectedRevision:0,pitchView:'concert',edits:[{type:'set-note-velocity',noteId:visible.id,velocity:105}]});
+  assert.equal(saved.failed,undefined,saved.content);
+  const result=await page(saved.artifacts![0]!.id,'written');assert.deepEqual([result.pitch.step,result.attackVelocity],['D',105]);
+});
+
 test('the artifact save endpoint publishes a replacement written head with identical music and a detached review',async t=>{
   const h=await setup(t);
   const xml='<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>';
@@ -425,7 +446,8 @@ test('notes and parts pages expose exact IDs and rational times; Unicode XML pag
     assert.equal(page.paginationUnit, 'items'); assert.equal(page.timing.unit, 'quarter-note-beats');
     notes.push(...page.notes);
   }
-  assert.deepEqual(notes.map(({ offset: _offset, ...note }) => note), indexed.notes);
+  assert.deepEqual(notes.map(({ offset: _offset, attackVelocity: _attack, ...note }) => note), indexed.notes);
+  assert.deepEqual(notes.map(n => [n.id,n.attackVelocity]), [['melody',75],['chord',null],['next',null],['bass',null],['rest','unavailable']]);
   assert.equal(notes.find(note => note.id === 'next').offset, '1/3');
   assert.equal(notes.find(note => note.kind === 'rest').measureIndex, 1);
   const part = JSON.parse((await h.inspect(id, 'parts', { limit: 1 })).content);

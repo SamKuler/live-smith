@@ -1,3 +1,4 @@
+import { noteVelocityTargets } from './note-velocity.js';
 import {transactionPerformance} from './performance-groups.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
 import { serializeMusicXml } from './xml.js';
@@ -198,6 +199,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
   }
   return {
     rhythm,
+    velocityTargets(index: ReturnType<typeof indexMusicXml>) { return noteVelocityTargets(index, bindings, groups); },
     sustainKeys(notes:ReturnType<typeof indexMusicXml>['notes']) {
       const ids = new Map([...active].map((source,i)=>[source,String(i)]));
       return scoreSustainKeys(notes,new Map([...bindings].map(([noteId,source])=>[noteId,ids.get(source)!])));

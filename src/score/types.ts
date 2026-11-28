@@ -128,6 +128,8 @@ export interface ScoreDocumentView {
   layoutWords?: { visible?: Record<string, ScoreLayoutWord>; hidden: HiddenLayoutWord[] };
   /** Exact native sounding semitones for visible notes whose engraving changes that value. */
   soundingPitchOverrides?: Readonly<Record<string, string>>;
+  /** Native attack overrides and editing availability, keyed by visible note ID. */
+  noteVelocities?: Readonly<Record<string, number | 'mixed' | 'unavailable'>>;
   /** Native classifications when an engraved spelling rounds across a range boundary. */
   rangeStatusOverrides?: Readonly<Record<string, InstrumentRangeStatus>>;
   /** Visible continuations whose parenthesized fingering belongs to the source attack. */
@@ -217,6 +219,7 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'ratio'; actual: number; normal: number }
   | { kind:'dissolve' } };
 export type ScoreBeamChange = { kind: 'auto' | 'group' } | { kind: 'split-primary' | 'split-secondary'; beforeNoteId: string };
+export type ScoreVelocityEdit = { type: 'set-note-velocity'; noteId: string; velocity: number | null };
 export type ScoreBeamEdit = { type: 'set-beaming'; noteIds: string[]; change: ScoreBeamChange };
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 export interface LyricFlowEdit {
@@ -236,7 +239,7 @@ export interface ScoreVoiceExchange {
 }
 export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
-export type ScoreEdit = ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
+export type ScoreEdit = ScoreVelocityEdit | ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
   | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
@@ -308,7 +311,7 @@ export interface ScoreEditFeedback { createdCommentIds?:string[]; projectTimingS
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange | ScoreVelocityEdit>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

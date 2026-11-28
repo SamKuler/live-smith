@@ -124,9 +124,12 @@ test("actual MCP service authors, inspects and revises immutable scores under it
   assert.equal(before.documentRevision, page.documentRevision);
   const revised = await h.result("save_score_artifact", { revisionOf: first, expectedRevision: before.documentRevision,
     edits: [{ type: "set-pitch", noteId: page.notes[0]!.id, pitch: { step: "G", octave: 4 } },
+      { type: "set-note-velocity", noteId: page.notes[0]!.id, velocity: 118 },
       { type: "set-staff-tuning", position: before.source.position, capo: 2 }] });
   assert.equal(revised.status, "completed", JSON.stringify(revised));
   const second = (revised.result as { artifacts: { artifactRef: string }[] }).artifacts[0]!.artifactRef;
+  const attacks=await h.result('inspect_score_artifact',{artifactRef:second,section:'notes',limit:1});
+  assert.equal((attacks.result as {notes:{attackVelocity:number}[]}).notes[0]!.attackVelocity,118);
   assert.deepEqual((await tuning(second)).capo, { value: 2, declaredHere: true });
   assert.deepEqual(await tuning(first), before);
   const artifact = (await readScoreArtifact(h.directory, h.grant.client.sessionId, second)).artifact;

@@ -16,6 +16,7 @@ import type { HiddenLayoutWord, ScoreLayoutWord, ScoreLayoutEdit, ScorePitchView
 import { sectionMarkId,sectionDirectionId } from '../../../score/section-mark.js';
 import { markedTuplets, tupletEntryGrid, type ScoreTupletGroup } from '../../../score/rhythm-tuplets.js';
 import { beamSelection } from '../../../score/manual-beaming.js';
+import { createVelocityProperties } from './velocity-properties.js';
 import { createBeamProperties } from './beam-properties.js';
 import { createTupletProperties } from './tuplet-properties.js';
 import { lyricFlowProperties, type LyricDraft } from './lyric-flow-properties.js';
@@ -279,6 +280,7 @@ export function createScoreWorkspace(options: {
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
   const beaming = button('Beaming…');
+  const velocityButton = button('Attack velocity…');
   const cueNote = button('Cue note');
   cueNote.setAttribute('role','menuitemcheckbox');
   cueNote.addEventListener('click', () => {
@@ -420,7 +422,7 @@ export function createScoreWorkspace(options: {
   position.append(positionSummary, positionContent);
   const rangeHint = document.createElement('output');
   rangeHint.className = 'score-range-hint';
-  properties.append(selectedLabel, rangeHint, pitchGroup, durationGroup, apply, insertRest, position);
+  properties.append(selectedLabel, rangeHint, pitchGroup, durationGroup, apply, velocityButton, insertRest, position);
   const screenInput = createScreenNoteInput({
     t, onInput: input => enqueue(false, input), onClose: closeScreenInput,
     onTuning: () => openTuning(tuningPosition()),
@@ -594,7 +596,7 @@ export function createScoreWorkspace(options: {
   let symbolSubmission: { form: SymbolForm; generation: number } | undefined;
   const symbolPicker = document.createElement('div'); symbolPicker.className = 'score-property-group'; symbolPicker.hidden = true;
   properties.append(symbolPicker);
-  const notePropertyNodes = [selectedLabel, rangeHint, pitchGroup, durationGroup, apply, insertRest, position];
+  const notePropertyNodes = [selectedLabel, rangeHint, pitchGroup, durationGroup, apply, velocityButton, insertRest, position];
   let ties = indexScoreTies(indexed.notes.values()), tuplets = markedTuplets(indexed.notes.values());
   let entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values());
   let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
@@ -618,7 +620,7 @@ export function createScoreWorkspace(options: {
   let snapValue = '1';
   const snap = createScoreSnap(snapValue, value => { snapValue = value; }); positionContent.append(snap.element);
   let transformDraft: { ticket: ScoreSelectionTicket; prior: ViewPosition; form: ReturnType<typeof createTransformProperties | typeof createRhythmPassageProperties | typeof createVoiceExchangeProperties> } | undefined;
-  let beamDraft: ReturnType<typeof createBeamProperties> | undefined;
+  let selectionForm: (ReturnType<typeof createBeamProperties> & { refresh?(busy: boolean): void }) | undefined;
   let examinedBeams: { index: typeof indexed; selection: ViewSelection; result?: ReturnType<typeof beamSelection> };
   function currentBeamSelection() {
     if (examinedBeams?.index === indexed && examinedBeams.selection === selection) return examinedBeams.result;
@@ -1010,7 +1012,7 @@ export function createScoreWorkspace(options: {
   }
   function hasContextDraft() {
     return !!documentInfoForm || !!layoutForm || !!clefDraft || !!partForm || !!addPartForm || !!deletePartForm || !!insertForm
-      || !!beamDraft || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm || !!tuningDraft;
+      || !!selectionForm || !!tupletDraft || !!symbolForm || !symbolPicker.hidden || !!transformDraft || !!clipboardForm || !!tuningDraft;
   }
   function showPitchFields(value: WrittenPitch) {
     const alter = String(value.alter ?? 0);
@@ -1047,7 +1049,7 @@ export function createScoreWorkspace(options: {
     const cueFlags = [...selectedIds()].map(id => indexed.notes.get(id)!.view.cue);
     const cueChecked = cueFlags.some(Boolean) ? cueFlags.every(Boolean) ? 'true' : 'mixed' : 'false';
     cueNote.setAttribute('aria-checked', cueChecked);
-    properties.hidden = (!reviewPanel.element.hidden && !contextDraftActive) || !!beamDraft || !!documentInfoForm || !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
+    properties.hidden = (!reviewPanel.element.hidden && !contextDraftActive) || !!selectionForm || !!documentInfoForm || !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
     const found = selectedAnnotations();
@@ -1162,8 +1164,11 @@ export function createScoreWorkspace(options: {
     partsButton.disabled = addPartButton.disabled = busy || readOnly || !!historyPending || !index.parts.length;
     tuningButton.hidden = !options.actions.inspectStaffTuning;
     tuningButton.disabled = busy || readOnly || !!historyPending || !inputPosition() && !tuningPosition();
+    velocityButton.hidden = entering || selection.kind !== 'notes' || !selection.ids.size;
+    velocityButton.disabled = unavailable || velocitySelection().some(({state}) => state === 'unavailable');
     beaming.disabled = busy || readOnly || !!historyPending || !currentBeamSelection();
-    for (const control of beamDraft?.element.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button,select') ?? []) control.disabled = busy || readOnly;
+    if (selectionForm?.refresh) selectionForm.refresh(busy || readOnly);
+    else for (const control of selectionForm?.element.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button,select') ?? []) control.disabled = busy || readOnly;
     editTuplet.hidden = !selectedTuplets().length; editTuplet.disabled = busy || readOnly || !!historyPending;
     createTuplet.disabled = busy || readOnly || !!historyPending || !inputPosition();
     for (const control of tupletDraft?.element.querySelectorAll('input,select,button') ?? []) (control as HTMLInputElement).disabled = busy || readOnly;
@@ -1737,9 +1742,9 @@ export function createScoreWorkspace(options: {
   function closeParts() { partIntent++; partForm?.dispose(); partForm = undefined; partStale = false; }
   function closeAddPart() { addPartSubmission = undefined; addPartForm?.dispose(); addPartForm = undefined; addPartStale = false; }
   function closeDeletePart() { deletePartForm?.dispose(); deletePartForm = undefined; deletePartStale = false; }
-  function closeBeams() { beamDraft?.element.remove(); beamDraft = undefined; }
+  function closeSelectionForm() { selectionForm?.element.remove(); selectionForm = undefined; }
   function closeTuplet() { tupletDraft?.element.remove(); tupletDraft = undefined; }
-  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuning(); closeBeams(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
+  function closeContextDrafts() { cancelNoteNavigation(); closeDocumentInfo(); closeLayout(); pendingSymbol = undefined; pendingSymbolPreview = undefined; sidebar.setPending(undefined); closeClef(); closeTuning(); closeSelectionForm(); closeTuplet(); arrangement.hidden = true; contextIntent++; cancelInteractions(); closeClipboard(); closeTransform(); closeSymbol(); closeParts(); closeAddPart(); closeDeletePart(); closeInsert(); }
   function tuningPosition(): ScoreStaffTuningPosition | undefined {
     const anchor = selectedAnchor(), note = anchor ? indexed.notes.get(anchor)?.view : selectedNotes()[0];
     const current = cursor ?? (note && notePosition(indexed, note));
@@ -2364,7 +2369,7 @@ export function createScoreWorkspace(options: {
       }
     }
     if (reindex) { indexed = indexScoreView(next.document, true); index = indexed.view; ties = indexScoreTies(indexed.notes.values()); tuplets = markedTuplets(indexed.notes.values()); entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values()); }
-    if (advanced || replaced) { closeDocumentInfo(); closeLayout(); arrangement.hidden = true; closeBeams(); closeTuplet(); closeClef(); }
+    if (advanced || replaced) { closeDocumentInfo(); closeLayout(); arrangement.hidden = true; closeSelectionForm(); closeTuplet(); closeClef(); }
     state = next;
     if (cursor && !index.parts.some(part => part.id === cursor!.partId)) { cursor = undefined; positionDirty = false; }
     if (!activeOperation || viewChanged) historyRevision = state.document.revision;
@@ -3153,8 +3158,8 @@ export function createScoreWorkspace(options: {
     else { event.preventDefault(); void copyOrCut(type === 'cut'); }
   });
   insertMeasuresButton.addEventListener('click', openInsert);
-  async function submitRhythmForm(form: NonNullable<typeof tupletDraft | typeof beamDraft>, edit: ScoreEdit, focusedControl: HTMLElement | undefined) {
-    const current = () => form === tupletDraft || form === beamDraft;
+  async function submitSelectionForm(form: NonNullable<typeof tupletDraft | typeof selectionForm>, edits: ScoreEdit | ScoreEdit[], focusedControl: HTMLElement | undefined) {
+    const current = () => form === tupletDraft || form === selectionForm;
     if (!current() || busy || readOnly || historyPending || disposed) return;
     const revision = state.document.revision, view = viewGeneration, intent = contextIntent;
     const ownsFocus = form.element.contains(document.activeElement);
@@ -3164,7 +3169,7 @@ export function createScoreWorkspace(options: {
     try {
       const accepted = await run(() => {
         operation = activeOperation;
-        return submitEdits([edit], revision);
+        return submitEdits(Array.isArray(edits) ? edits : [edits], revision);
       });
       if (disposed || readOnly || view !== viewGeneration || intent !== contextIntent ||
           operation?.invalidated || !canvas.element.isConnected || !focus?.isHeld()) return;
@@ -3178,6 +3183,27 @@ export function createScoreWorkspace(options: {
       focus?.dispose();
     }
   }
+  function velocitySelection() {
+    const ids = selection.kind === 'notes' ? selection.writtenIds ?? (selection.anchor ? [selection.anchor] : [...selection.ids]) : [];
+    return ids.map(id => {
+      const note = indexed.notes.get(id);
+      const authored = !note || note.alternate || note.view.cue || note.view.kind === 'rest'
+        ? 'unavailable' as const : state.document.noteVelocities && Object.hasOwn(state.document.noteVelocities,id) ? state.document.noteVelocities[id]! : null;
+      return {id, state: authored};
+    });
+  }
+  velocityButton.addEventListener('click', () => {
+    if (velocityButton.disabled || velocityButton.hidden) return;
+    const selected = velocitySelection(), first = selected[0]?.state;
+    if (first === undefined || first === 'unavailable' || selected.some(note => note.state === 'unavailable')) return;
+    closeContextDrafts(); stopEntry();
+    const value = selected.every(note => note.state === first) ? first : 'mixed';
+    const form = createVelocityProperties(value, velocity => {
+      const focus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+      void submitSelectionForm(form, selected.map(({id}) => ({type:'set-note-velocity',noteId:id,velocity})), focus);
+    }, () => { closeSelectionForm(); render(); canvas.element.focus({preventScroll:true}); });
+    selectionForm = form; propertyRow.append(form.element); render(); form.focus();
+  });
   beaming.addEventListener('click', () => {
     const events = currentBeamSelection();
     if (beaming.disabled || !events || selection.kind !== 'notes') return;
@@ -3189,9 +3215,9 @@ export function createScoreWorkspace(options: {
     });
     const form = createBeamProperties(choices, change => {
       const focus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-      void submitRhythmForm(form,{type:'set-beaming',noteIds,change},focus);
-    }, () => { closeBeams(); render(); canvas.element.focus({preventScroll:true}); });
-    beamDraft = form; propertyRow.append(form.element); render(); form.focus();
+      void submitSelectionForm(form,{type:'set-beaming',noteIds,change},focus);
+    }, () => { closeSelectionForm(); render(); canvas.element.focus({preventScroll:true}); });
+    selectionForm = form; propertyRow.append(form.element); render(); form.focus();
   });
   function openTuplet(group?: ScoreTupletGroup, choices:ScoreTupletGroup[]=group?[group]:[]) {
     const target=inputPosition(); if ((!target && !group) || busy || readOnly) return;
@@ -3201,7 +3227,7 @@ export function createScoreWorkspace(options: {
     const initial={actual:group?.actual??3,normal:group?.normal??2,unit};
     let focusedControl: HTMLElement | undefined;
     const changeTuplet = (change:ScoreTupletEdit['change']) => {
-      if (group) void submitRhythmForm(form, {type:'edit-tuplet',tupletId:group.id,change}, focusedControl);
+      if (group) void submitSelectionForm(form, {type:'edit-tuplet',tupletId:group.id,change}, focusedControl);
     };
     const form=createTupletProperties(initial,{t,field,button}, async value => {
       if (group) { changeTuplet({kind:'ratio',actual:value.actual,normal:value.normal}); return; }
@@ -3392,11 +3418,11 @@ export function createScoreWorkspace(options: {
     }
     if (pendingSymbol && event.key === 'Escape' && !isImeKeyboardEvent(event)) { event.preventDefault(); event.stopPropagation(); closeContextDrafts(); render(); canvas.element.focus({ preventScroll: true }); return; }
     if (event.key === 'Escape' && !isImeKeyboardEvent(event)
-      && (beamDraft || clefDraft || tupletDraft || partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) {
+      && (selectionForm || clefDraft || tupletDraft || partForm || addPartForm || deletePartForm || insertForm || dragTicket || transformDraft || clipboardForm)) {
       event.preventDefault();
       event.stopPropagation();
-      if (beamDraft || clefDraft || tupletDraft) {
-        if (beamDraft) closeBeams();
+      if (selectionForm || clefDraft || tupletDraft) {
+        if (selectionForm) closeSelectionForm();
         else if (clefDraft) closeClef();
         else closeTuplet();
         canvas.element.focus({ preventScroll: true });

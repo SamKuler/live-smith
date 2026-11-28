@@ -64,6 +64,25 @@ test('publishing two parts retains original notation and repeats, then linked ed
   await h.call('history',{direction:'undo'});await waitForScore(()=>h.window.snapshot().live?.status==='synced');assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch),[60,60]);
 });
 
+test('new and linked published Clip attacks follow each repeat and retain the original through external drift',async t=>{
+  const h=await fixture(t);
+  const original=(await readScoreOriginal(h.dir,h.session.id,h.params().draftId))!.bytes;
+  const set=(velocity:number|null)=>h.call('edit',{edits:[{type:'set-note-velocity',noteId:'note-P1',velocity}]});
+  await set(109);await h.prepare();await h.confirm();
+  const clip=h.created[0]!, all=structuredClone(clip.notes), other=structuredClone(h.created[1]!.notes);
+  assert.deepEqual(all.map(n=>n.velocity),[109,109]);
+  await h.call('live_enable');await set(null);await waitForScore(()=>h.window.snapshot().live?.status==='synced');
+  assert.deepEqual(clip.notes,all.map(n=>({...n,velocity:80})));assert.deepEqual(h.created[1]!.notes,other);
+  await h.call('history',{direction:'undo'});await waitForScore(()=>h.window.snapshot().live?.status==='synced');assert.deepEqual(clip.notes,all);
+  const targetId=(await h.ledger())!.targets[0]!.targetId;
+  clip.notes[0]!.velocity=47;await set(113);
+  await waitForScore(()=>h.window.snapshot().live?.status==='conflict');
+  assert.equal(clip.notes[0]!.velocity,47);
+  assert.equal(createHash('sha256').update((await readScoreOriginal(h.dir,h.session.id,h.params().draftId))!.bytes).digest('hex'),createHash('sha256').update(original).digest('hex'));
+  await assert.rejects(h.call('live_reload',{targetId}));
+  await h.call('live_capture_new',{targetId});assert.equal(h.window.snapshot().live?.canReadSource,true);
+});
+
 test('Arrangement publication and linked edits resolve only selected visible or native parts', async t => {
   const second = unrelatedTechnique.replace('<step>C</step><octave>4', '<step>G</step><octave>4');
   const h = await fixture(t, unrelatedTechnique);

@@ -1,3 +1,4 @@
+import { noteVelocityValue } from './playback-note.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
 import { ScoreError, type ScoreDocumentV2 } from './types.js';
@@ -11,6 +12,12 @@ export interface PlaybackBinding {
   notes: IndexedScoreNote[];
   cue: boolean;
   alternate: boolean;
+}
+/** Only a uniform, positive attack on a playing binding supersedes the capture. */
+export function linkedAttackVelocity(binding: PlaybackBinding): number | undefined {
+  if (binding.alternate || binding.cue) return undefined;
+  const value = noteVelocityValue(binding.notes);
+  return typeof value === 'number' && value > 0 ? value : undefined;
 }
 export type PlaybackBindings = ReadonlyMap<string, PlaybackBinding>;
 

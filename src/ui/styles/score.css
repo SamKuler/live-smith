@@ -218,6 +218,8 @@
   min-width: 0;
 }
 
+.score-note-properties input[name='note-velocity'] { width: 18ch; }
+
 .score-note-properties select[name='note-value'],
 .score-note-properties select[name='cursor-part'] {
   width: 9em;

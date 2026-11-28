@@ -141,6 +141,7 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
         : ['spelling:' + note.transpose, [command.pitch.step, command.pitch.alter ?? 0, command.pitch.octave]]];
     }
     case 'set-unpitched': return Object.entries(command.input).filter(([name]) => name !== 'kind').map(([name,value]) => ['percussion:'+name,value]);
+    case 'set-note-velocity': return [['velocity', command.velocity]];
     case 'set-cue': return [['cue', command.enabled]];
     case 'update-direction': return Object.entries(command).filter(([key]) => key !== 'type' && key !== 'directionId');
     case 'move-harmony': return [['position', command.position]];
@@ -281,7 +282,7 @@ function editBatch(projection: ProjectNotation, sourceId: string, source?: Proje
   return {
     operations, source, flush,
     before(edit: ScoreEdit, refs: ProjectNode[], visit: string) {
-      if (edit.type === 'set-staff-tuning' || pendingRhythm || refs.some(ref => touched.has(ref.sustainId ?? ref.localId)) ||
+      if (edit.type === 'set-staff-tuning' || edit.type === 'set-note-velocity' || pendingRhythm || refs.some(ref => touched.has(ref.sustainId ?? ref.localId)) ||
           edit.type === 'set-tab' && written.has(visit)) flush();
       if (edit.type === 'set-tab' || edit.type === 'set-pitch') written.add(visit);
     },
@@ -526,7 +527,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     const sustained = ['set-cue', 'set-unpitched', 'set-pitch', 'set-tab', 'add-chord-note', 'delete-note', 'split-event', 'set-duration'].includes(command.type);
     const declarationKey = isDeclarationEdit(nativeCommand) ? claimDeclaration(nativeCommand,primary) : undefined;
     const operands = command.type === 'set-unpitched' || command.type === 'add-chord-note' || command.type === 'insert-event' ? [primary] : refs;
-    const targets = command.type==='set-time-signature' ? [declarationKey!] : operands.map(ref => sustained ? ref.sustainId ?? ref.localId : memberId(ref));
+    const targets = command.type === 'set-note-velocity' && source ? [source.velocityMembers(command.noteId)[0]!.view.id] : command.type==='set-time-signature' ? [declarationKey!] : operands.map(ref => sustained ? ref.sustainId ?? ref.localId : memberId(ref));
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields, visit);
@@ -553,7 +554,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       claims.push({visit,start,end,sustains,placement,staff:pos.staff,value});
       entries.set(lane,claims);
     }
-    if (sustained && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
+    if ((sustained || nativeCommand.type === 'set-note-velocity') && 'noteId' in nativeCommand) value = { ...nativeCommand, noteId: targets[0]! };
     if (nativeCommand.type === 'set-tab') value = fields;
     let chordSpelling: readonly (string | number)[] | undefined;
     if (nativeCommand.type === 'add-chord-note' && nativeNote) {

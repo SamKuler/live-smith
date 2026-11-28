@@ -54,6 +54,49 @@ async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 't
     settled: () => waitForScore(() => ['conflict', 'unconfirmed'].includes(state.snapshot().live!.status), JSON.stringify(state.snapshot().live)),
   };
 }
+test('Live reload preserves conflicting written percentages that round to the same attack',async t=>{
+  const values=new Map<string,string>();
+  const h=await fixture(t,'arrangement',undefined,undefined,document=>{
+    const xml=parseMusicXml(document.xml), bindings=scorePerformanceView(document).bindings;
+    for(const [i,{noteId}] of bindings.entries()) {
+      const value=i===0?'100.1':'100.2';
+      values.set(noteId,value);xml.getElementById(noteId)!.setAttribute('dynamics',value);
+    }
+    return {...document,xml:serializeMusicXml(xml)};
+  });
+  assert.ok(values.size>=2);
+  await h.enable();await h.synced();assert.equal(h.writes(),0);
+  const before={...h.clipData.notes[0]!};h.clipData.notes[0]!.velocity=67;
+  await h.state.trustedOperate('live_reload',h.input());
+  const saved=await readScoreDraft(h.directory,h.session.id,h.input().draftId), xml=parseMusicXml(saved.document.xml);
+  const [adopted]=await projectLinkedClip(saved.document,'legacy-clip','P1');
+  assert.equal(adopted!.velocity,67);assert.equal(adopted!.releaseVelocity,before.releaseVelocity);
+  for(const [id,raw] of values) {
+    assert.equal(xml.getElementById(id)!.getAttribute('dynamics'),raw);
+    assert.equal(h.state.snapshot().workspace.document.noteVelocities?.[id],'mixed');
+  }
+});
+
+test('captured attack edits and history retain expression, then reload adopts the observed velocity',async t=>{
+  const h=await fixture(t);await h.enable();await h.synced();
+  const selected=inspectScoreDocument(h.state.snapshot().workspace.document).notes.findLast(n=>n.kind==='pitched')!.id;
+  const before={...h.clipData.notes[0]!}, ids=(await h.liveRecord())!.baseline.sources.map(n=>n.id);
+  const set=(velocity:number)=>h.state.trustedOperate('edit',{...h.input(),edits:[{type:'set-note-velocity',noteId:selected,velocity}]});
+  await set(112);await h.synced();
+  assert.deepEqual(h.clipData.notes,[{...before,velocity:112}]);assert.deepEqual((await h.liveRecord())!.baseline.sources.map(n=>n.id),ids);
+  await h.state.trustedOperate('history',{...h.input(),direction:'undo'});await h.synced();assert.deepEqual(h.clipData.notes,[before]);
+  await h.state.trustedOperate('history',{...h.input(),direction:'redo'});await h.synced();
+  h.clipData.notes[0]!.velocity=42;
+  await h.state.trustedOperate('live_reload',h.input());
+  assert.equal(h.state.snapshot().workspace.document.noteVelocities?.[selected],undefined);
+  const saved=await readScoreDraft(h.directory,h.session.id,h.input().draftId);
+  assert.deepEqual((await projectLinkedClip(saved.document,'legacy-clip','P1')).map(n=>n.velocity),[42]);
+  await set(94);h.clipData.notes[0]!.velocity=68;
+  await assert.rejects(h.state.trustedOperate('live_reload',h.input()));
+  assert.equal(h.state.snapshot().workspace.document.noteVelocities?.[selected],94);
+  assert.equal(h.clipData.notes[0]!.velocity,68);
+});
+
 test('trusted comment and history revisions persist on a linked Clip with zero Live note writes',async t=>{
   const h=await fixture(t);await h.enable();await h.synced();
   const note=inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n=>n.kind==='pitched')!;

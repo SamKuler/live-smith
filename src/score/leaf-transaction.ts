@@ -34,6 +34,7 @@ import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
+import { ScoreError } from './types.js';
 import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Keep the notation and all performance backends in one unpublished transaction. */
@@ -60,9 +61,32 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   function readNotation() {
     return { document: next, index: indexed ??= indexMusicXml(next) };
   }
+  let velocityTargets: ReturnType<typeof sourceTransaction.velocityTargets> | undefined;
+  const attacks = new Map<import('@xmldom/xmldom').Element, number | null>();
+  function velocityMembers(id: string) {
+    velocityTargets ??= sourceTransaction.velocityTargets(readNotation().index);
+    const members = velocityTargets.members(id);
+    if (!members.length) throw new ScoreError('invalid-edit', 'Choose a playing note with an unambiguous sounding duration.');
+    return members;
+  }
   function applyOne(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
     const beforeEdit = indexed;
-    const edit = nativePitchEdit(next, visible, pitchView, beforeEdit);
+    const edit = visible.type === 'set-note-velocity' ? visible : nativePitchEdit(next, visible, pitchView, beforeEdit);
+    if (edit.type === 'set-note-velocity') {
+      const members = velocityMembers(edit.noteId);
+      for (const {element} of members) {
+        if (attacks.has(element) && attacks.get(element) !== edit.velocity)
+          throw new ScoreError('invalid-edit', 'Choose one velocity for each sounding note.');
+        attacks.set(element, edit.velocity);
+      }
+      velocityTargets!.write(members, edit.velocity);
+      retainedSelection.add(edit.noteId);
+      hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
+      effect = { removedNoteIds: [], sustains: [], selection: [...retainedSelection], retainsNoteTarget: true };
+      feedback?.({ selection: [edit.noteId], retainsNoteTarget: true });
+      return;
+    }
+    velocityTargets = undefined;
     indexed = undefined;
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
@@ -206,7 +230,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     indexed=indexMusicXml(next);
     review.reconcile(indexed);
   } : applyOne;
-  return { readNotation, applyOne:apply, finish };
+  return { readNotation, velocityMembers, applyOne:apply, finish };
 }
 
 export function applyLeafScoreEdits(document: ScoreDocument, edits: readonly Exclude<ScoreEdit, ScoreStructureEdit>[]): ScoreEditResultWithFeedback;

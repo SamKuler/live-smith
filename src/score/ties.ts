@@ -121,7 +121,7 @@ export interface PlaybackTieIndex {
   groups: ReadonlyMap<string, readonly IndexedScoreNote[]>;
   uncertain: ReadonlySet<string>;
 }
-type PlaybackTieNote = PlaybackNoteContext & { start: Fraction; end: Fraction };
+export type PlaybackTieNote = PlaybackNoteContext & { start: Fraction; end: Fraction };
 /** Complete source relations retain sounding candidates and uncertainty before navigation. */
 export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (note: IndexedScoreNote, value: string | null) => boolean): PlaybackTieIndex {
   const sounding = new Map([...notes].filter(note => hasPlaybackPitch(note.source) && note.velocity !== 0 && applies(note.source, note.source.element.getAttribute('time-only'))).map(note => [note.source, note]));
@@ -175,7 +175,7 @@ function* tieBoundaries(notes: Iterable<IndexedScoreNote>, boundaryFor: TieBound
   for (const boundary of boundaries.values()) yield* separateCopies(boundary);
 }
 
-function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
+export function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
   const entries=[...notes], adjacent=new Map(entries.map(note=>[note,new Set<IndexedScoreNote>()]));
   const ambiguous=new Set<string>(), incomplete=new Set<string>();
   for (const { starts, stops } of tieBoundaries(entries,boundaryFor,distinguishAlternate)) {
