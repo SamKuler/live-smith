@@ -1,3 +1,4 @@
+import { playbackMapConflicts } from './playback-map-conflicts.js';
 import { ScoreError } from './types.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -10,14 +11,13 @@ type PlaybackMap = Pick<TimedEvent, 'at' | 'event' | 'phase' | 'traversal' | 'so
 /** Validate maps after their structural conditions have selected actual occurrences. */
 export function* playbackMapChecks(maps: readonly PlaybackMap[], signal?: AbortSignal, clock?: MeasureTimeline): Generator<void> {
   throwIfAborted(signal);
-  const positions = new Map<string, { map: PlaybackMap; identity: string }>();
+  const conflict=playbackMapConflicts<PlaybackMap>();
   let work = 0;
   for (const map of maps) {
-    const key = JSON.stringify([map.event.type, map.at.toFraction(), map.phase ?? 0, map.traversal ?? 0]), identity = JSON.stringify(map.event);
-    const prior = positions.get(key);
-    if (prior !== undefined && prior.identity !== identity) {
-      if (clock && prior.map.sourceControl && map.sourceControl) {
-        const controls = [prior.map.sourceControl, map.sourceControl].sort((a, b) => a.part.localeCompare(b.part) || a.measure - b.measure || a.at.compare(b.at));
+    const prior=conflict(map.event.type,map.at,map.phase??0,map.traversal??0,JSON.stringify(map.event),map);
+    if (prior) {
+      if (clock && prior.sourceControl && map.sourceControl) {
+        const controls = [prior.sourceControl, map.sourceControl].sort((a, b) => a.part.localeCompare(b.part) || a.measure - b.measure || a.at.compare(b.at));
         const describe = (control: typeof controls[number]) => {
           const measure = clock.measureMap.get(JSON.stringify([control.part, control.measure]))!;
           return uiMessage('Part {part}, measure {measure}, beat offset {beat}', { ...playbackLocation(measure), beat: control.at.sub(clock.start(measure)).toFraction() });
@@ -26,7 +26,6 @@ export function* playbackMapChecks(maps: readonly PlaybackMap[], signal?: AbortS
       }
       throw new ScoreError('unsupported-musicxml', 'Parts contain conflicting simultaneous tempo or meter changes.');
     }
-    positions.set(key, { map, identity });
     if (++work > 400000) throw new ScoreError('unsupported-musicxml', 'Playback map validation exceeds the 400000-step MIDI processing budget.');
     if (work % 256 === 0) yield;
   }

@@ -36,6 +36,7 @@ import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
 import { importMidiScore } from '../../score/midi.js';
+import { isMeasureExcerpt, measureExcerptXml, type MeasureExcerpt } from '../../score/measure-excerpt.js';
 import { exportScoreMidi } from '../../score/midi-export.js';
 import { compressMusicXml } from '../../score/mxl-export.js';
 import { originalScoreFile, type ScoreFile } from '../../score/export-contracts.js';
@@ -111,10 +112,12 @@ function publicationAddress(owner: ScoreOwnerDocument, { sourceId, layoutId }: S
 }
 
 function scoreExportInput(value: unknown, format: 'midi' | 'musicxml' | 'mxl' | 'view') {
-  const input = record(value, ['draftId', 'expectedRevision'], format === 'midi' ? ['layoutId'] : ['layoutId', 'pitchView']);
+  const input = record(value, ['draftId', 'expectedRevision'], format === 'view' ? ['layoutId','pitchView','sourceId','excerpt'] : format === 'midi' ? ['layoutId'] : ['layoutId', 'pitchView']);
   if (Object.hasOwn(input, 'layoutId') && !isSafeStorageId(input.layoutId) ||
       Object.hasOwn(input, 'pitchView') && !isScorePitchView(input.pitchView)) throw invalid();
-  return input as { draftId: unknown; expectedRevision: unknown; layoutId?: string; pitchView?: ScorePitchView };
+  if (Object.hasOwn(input,'excerpt') && (!isMeasureExcerpt(input.excerpt) || Object.hasOwn(input,'layoutId')===Object.hasOwn(input,'sourceId')) ||
+      Object.hasOwn(input,'sourceId') && (!input.excerpt || !isSafeStorageId(input.sourceId))) throw invalid();
+  return input as { draftId: unknown; expectedRevision: unknown; layoutId?: string; pitchView?: ScorePitchView; sourceId?:string; excerpt?:MeasureExcerpt };
 }
 function pasteScope(input: Record<string, unknown>) {
   if (input.layoutId !== undefined && !isSafeStorageId(input.layoutId) || input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
@@ -961,6 +964,13 @@ export async function createScoreWindowState(options: {
       const input = scoreExportInput(cloneJsonValue(value), 'view');
       return readExport(input, () => {
         const state = snapshot();
+        if (input.excerpt) {
+          if (portable) throw invalid();
+          const view=editor.documentView(input.sourceId,input.pitchView,input.layoutId);
+          state.workspace.document={format:view.format,version:view.version,revision:view.revision,
+            ...(view.pitchView?{pitchView:view.pitchView}:{}),xml:measureExcerptXml(view.xml,input.excerpt)};
+          return state;
+        }
         if (!portable && input.layoutId === undefined && input.pitchView === undefined && !state.workspace.layouts?.length) return state;
         const owner = editor.snapshot();
         const { xml, pitchView } = portable ? {

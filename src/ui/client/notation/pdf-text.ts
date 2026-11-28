@@ -1,6 +1,6 @@
 import type { jsPDF } from 'jspdf';
 import { StaffScoreError } from '../../../score/projection/score.js';
-import { throwIfAborted } from '../../../runtime/cancellation.js';
+import { throwIfAborted, waitForPromiseWithSignal } from '../../../runtime/cancellation.js';
 
 const svgNamespace = 'http://www.w3.org/2000/svg';
 const textStyles = ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant',
@@ -26,7 +26,7 @@ export function standardPdfTextSupported(text: string, pdf: jsPDF): boolean {
 
 /** Preserve browser font fallback and shaping for runs outside the PDF standard fonts. */
 export async function preparePdfText(page: SVGSVGElement, pdf: jsPDF, signal?: AbortSignal): Promise<void> {
-  await document.fonts.ready;
+  await waitForPromiseWithSignal(document.fonts.ready, signal);
   for (const text of page.querySelectorAll<SVGTextElement>('text')) {
     throwIfAborted(signal);
     if (standardPdfTextSupported(text.textContent ?? '', pdf)) continue;
@@ -60,7 +60,11 @@ export async function preparePdfText(page: SVGSVGElement, pdf: jsPDF, signal?: A
     imageSvg.setAttribute('preserveAspectRatio', 'none'); imageSvg.append(copy);
     const image = new Image();
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(new XMLSerializer().serializeToString(imageSvg))}`;
-    try { await image.decode(); } catch { throw new StaffScoreError('The score text could not be rendered for PDF. Try again.'); }
+    try { await waitForPromiseWithSignal(image.decode(), signal); }
+    catch (error) {
+      if (signal?.aborted) { image.removeAttribute('src'); throw error; }
+      throw new StaffScoreError('The score text could not be rendered for PDF. Try again.');
+    }
     throwIfAborted(signal);
     const canvas = document.createElement('canvas'); canvas.width = pixelWidth; canvas.height = pixelHeight;
     try {

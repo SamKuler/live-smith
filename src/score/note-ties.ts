@@ -16,6 +16,14 @@ export function structuralTies(note: Element): Element[] {
   return ties.filter(tie => TIE_EDGES.some(edge => tie.getAttribute('type') === edge));
 }
 
+export function stripTie(note: Element, type: string) {
+  for (const tie of childElements(note,'tie')) if (tie.getAttribute('type') === type) note.removeChild(tie);
+  for (const notation of childElements(note,'notations')) {
+    for (const tie of childElements(notation,'tied')) if (tie.getAttribute('type') === type) notation.removeChild(tie);
+    if (!childElements(notation).length) note.removeChild(notation);
+  }
+}
+
 export function appendVisualTie(note: Element, edge: TieEdge): Element {
   const tied = appendElement(child(note, 'notations') ?? appendOrderedNoteChild(note, 'notations'), 'tied');
   tied.setAttribute('type', edge);

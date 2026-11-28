@@ -15,11 +15,12 @@ import { layoutXml } from '../../../src/score/layout-xml.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import type { ScoreLayout } from '../../../src/score/types.js';
 import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
+import type { createSavedScorePreview } from '../../../src/ui/client/score/preview.js';
 import type { createScoreCanvas } from '../../../src/ui/client/score/canvas.js';
 import type { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-const bundle=(await build({stdin:{contents:"export { createScoreCanvas } from './src/ui/client/score/canvas.ts'; export { createMusicXmlScoreFile } from './src/ui/client/notation/export.ts';",resolveDir:process.cwd()},bundle:true,platform:'browser',format:'iife',globalName:'ScorePages',write:false})).outputFiles[0]!.text;
+const bundle=(await build({stdin:{contents:"export { createSavedScorePreview } from './src/ui/client/score/preview.ts'; export { createScoreCanvas } from './src/ui/client/score/canvas.ts'; export { createMusicXmlScoreFile } from './src/ui/client/notation/export.ts';",resolveDir:process.cwd()},bundle:true,platform:'browser',format:'iife',globalName:'ScorePages',write:false})).outputFiles[0]!.text;
 
 const violin:ScoreLayout={
   id:'violin',name:'Violin',partIds:['V'],
@@ -44,8 +45,35 @@ function harness(t:test.TestContext) {
   });
   window.eval(bundle);
   t.after(()=>{dom.window.close();assert.deepEqual(errors,[]);});
-  return {window,api:(window as unknown as {ScorePages:{createScoreCanvas:typeof createScoreCanvas;createMusicXmlScoreFile:typeof createMusicXmlScoreFile}}).ScorePages};
+  return {window,api:(window as unknown as {ScorePages:{createSavedScorePreview:typeof createSavedScorePreview;createScoreCanvas:typeof createScoreCanvas;createMusicXmlScoreFile:typeof createMusicXmlScoreFile}}).ScorePages};
 }
+
+test('a saved version exports its chosen silent measures without requesting the portable original and closes obsolete selections',async t=>{
+  const {window,api}=harness(t),doc=window.document;
+  const score=createScoreDocument({title:'Quartet',parts:[{id:'V',name:'Violin',clef:'treble'}],measures:4,meter:{beats:4,beatType:4}});
+  const view={format:'musicxml' as const,version:1 as const,revision:3,xml:score.xml};
+  const saved=Promise.withResolvers<{id:string;name:string;base64:string}>();
+  const browser=window as unknown as {webkit:unknown;LiveSmithScoreFiles:{receive(value:unknown):void}};
+  browser.webkit={messageHandlers:{scoreFile:{postMessage:saved.resolve}}};
+  const preview=api.createSavedScorePreview(view,'Quartet',undefined,undefined,async()=>assert.fail('excerpt requested full owner')); doc.body.append(preview.element);
+
+  const open=()=>{preview.element.querySelector<HTMLButtonElement>('.score-export > button')!.click();
+    [...preview.element.querySelectorAll<HTMLButtonElement>('[role=menuitem]')].find(n=>n.textContent==='Export measure range…')!.click();};
+  open();
+  let form=preview.element.querySelector<HTMLFormElement>('.score-excerpt-form')!;
+  form.querySelector<HTMLSelectElement>('[name=excerpt-first]')!.value='1';
+  form.querySelector<HTMLSelectElement>('[name=excerpt-last]')!.value='2';
+  form.querySelector<HTMLSelectElement>('[name=excerpt-format]')!.value='mxl';
+  form.querySelector<HTMLButtonElement>('[type=submit]')!.click();
+  const file=await saved.promise, zip=unzipSync(Buffer.from(file.base64,'base64'));
+  const xml=new TextDecoder().decode(zip['score.musicxml']);
+  const music=inspectScoreDocument({xml});
+  assert.deepEqual(music.parts[0]!.measures.map(m=>m.number),['2','3']);
+  assert.ok(music.notes.every(n=>n.kind==='rest')); assert.match(file.name,/2–3.*mxl/u);
+  browser.LiveSmithScoreFiles.receive({id:file.id,status:'saved'}); await new Promise(resolve=>setTimeout(resolve,0));
+  open(); form=preview.element.querySelector<HTMLFormElement>('.score-excerpt-form')!;
+  preview.update({...view,revision:4},'Quartet'); assert.equal(form.isConnected,false); preview.dispose();
+});
 
 test('the formatter leaves room for a long lyric up to its own stop on the canvas and exported SVG', async t => {
   const {window, api} = harness(t);
@@ -252,6 +280,71 @@ test('lower part preview and export inherit missing first-print fields and keep 
   const authored=resolveScorePageGeometry(layoutXml(lower,{...solo,page:violin.page!}));
   assert.ok(Math.abs(authored.width-279.4)<.001 && Math.abs(authored.height-215.9)<.001);
   assert.equal(owner.xml,saved);
+});
+
+for (const stage of ['fonts', 'decode', 'conversion'] as const) test(`cancelling a PDF waiting for ${stage} releases its encoder and print host`, { timeout: 10000 }, async t => {
+  const { window, api } = harness(t), doc = window.document;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const nextEntered = Promise.withResolvers<void>(), nextRelease = Promise.withResolvers<void>();
+  let next = false, decoding: HTMLImageElement | undefined;
+  Object.defineProperty(doc, 'fonts', { value: { get ready() {
+    if (next) { nextEntered.resolve(); return nextRelease.promise; }
+    if (stage === 'fonts') { entered.resolve(); return release.promise; }
+    return Promise.resolve();
+  } } });
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    return { x: 0, y: 0, width: (this.textContent ?? '').length * 8, height: 12 };
+  } });
+  Object.defineProperty(window.SVGElement.prototype, 'getCTM', { value: () => ({ a: 1, b: 0, c: 0, d: 1 }) });
+  Object.defineProperty(window.SVGSVGElement.prototype, 'viewBox', { get(this: SVGSVGElement) {
+    return { baseVal: { width: Number(this.getAttribute('viewBox')!.split(' ')[2]) } };
+  } });
+  const style = doc.createElement('style'); style.textContent = 'svg text { stroke-width: 0px; font-size: 14px; }'; doc.head.append(style);
+  window.HTMLImageElement.prototype.decode = function () {
+    if (stage !== 'decode') return Promise.resolve();
+    decoding = this; entered.resolve(); return release.promise;
+  };
+  const getContext = window.HTMLCanvasElement.prototype.getContext;
+  Object.defineProperty(window.HTMLCanvasElement.prototype, 'getContext', { value(this: HTMLCanvasElement) {
+    return Object.assign(getContext.call(this, '2d')!, { drawImage() {} });
+  } });
+  window.HTMLCanvasElement.prototype.toDataURL = () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQUDAAAACkAGE0Zn1yAAAAAElFTkSuQmCC';
+  const src = Object.getOwnPropertyDescriptor(window.HTMLImageElement.prototype, 'src')!;
+  Object.defineProperty(window.HTMLImageElement.prototype, 'src', { ...src, set(this: HTMLImageElement, url: string) {
+    src.set!.call(this, url);
+    if (url.startsWith('data:image/png;')) {
+      this.width = this.height = 1; entered.resolve();
+      void release.promise.then(() => this.dispatchEvent(new window.Event('load')));
+    }
+  } });
+  const xml = score().xml, controller = new window.AbortController();
+  const oldPdf = api.createMusicXmlScoreFile(xml.replaceAll('Festival suite', '乐谱'), 'pdf', 'Old', controller.signal);
+  let newPdf: typeof oldPdf | undefined;
+  try {
+    await Promise.race([entered.promise, oldPdf.then(() => assert.fail('PDF finished before reaching ' + stage))]);
+    const oldHost = doc.body.querySelector('div[aria-hidden=true]')!;
+    assert.ok(oldHost.querySelector('svg'));
+    await assert.rejects(api.createMusicXmlScoreFile(xml, 'mxl', 'Concurrent'), /already in progress/);
+    controller.abort();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(oldHost.isConnected, false);
+    await assert.rejects(oldPdf, { name: 'AbortError' });
+    if (stage === 'decode') assert.equal(decoding!.hasAttribute('src'), false);
+    const replacement = await api.createMusicXmlScoreFile(xml, 'mxl', 'Replacement');
+    assert.equal(new TextDecoder().decode(unzipSync(replacement.bytes)['score.musicxml']), xml);
+    next = true;
+    newPdf = api.createMusicXmlScoreFile(xml, 'pdf', 'Current');
+    await Promise.race([nextEntered.promise, newPdf.then(() => assert.fail('Second PDF skipped its font wait'))]);
+    const currentHost = doc.body.querySelector('div[aria-hidden=true]')!;
+    if (stage === 'decode') release.reject(new Error('Superseded image decode failed'));
+    else release.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(currentHost.isConnected && currentHost.querySelector('svg'));
+    await assert.rejects(api.createMusicXmlScoreFile(xml, 'mxl', 'Concurrent'), /already in progress/);
+    nextRelease.resolve();
+    assert.equal(new TextDecoder().decode((await newPdf).bytes.slice(0, 5)), '%PDF-');
+    assert.equal(doc.body.childElementCount, 0, 'Both conversions release their print and measurement elements');
+  } finally { release.resolve(); nextRelease.resolve(); await Promise.allSettled([oldPdf, newPdf]); }
 });
 
 test('the published full score produces two landscape Letter pages in SVG and PDF',async t=>{

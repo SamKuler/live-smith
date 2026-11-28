@@ -67,13 +67,40 @@ function silentBar(measure:IndexedScoreMeasure) {
   return [...voices.values()].every(end=>end.equals(span));
 }
 
+const otherPrintedLines=new Set(['bracket','dashes','tie','principal-voice','grouping','slash','measure-repeat','beat-repeat']);
+export function* printedLineRanges(bars:readonly IndexedScoreMeasure[]) {
+  const spans=new Map<string,{kind:string; opens:{bar:IndexedScoreMeasure;explicit:boolean}[]}>();
+  for(const bar of bars) for(const entry of bar.entries) {
+    if(entry.node.nodeType!==1) continue;
+    const el=entry.node as Element;
+    for(const node of [el,...Array.from(el.getElementsByTagName('*'))]) {
+      const kind=node.localName!;
+      const supplementary=otherPrintedLines.has(kind) && kind!=='tie' && node.namespaceURI===bar.element.namespaceURI;
+      if (!spanKind(node) && !isNoteSpanMark(node) && !isTupletMark(node) && !otherPrintedLines.has(kind)) continue;
+      const type=node.getAttribute('type');
+      if (!type || !['start','stop','continue','discontinue','resume','up','down','crescendo','diminuendo','sostenuto','change'].includes(type)) continue;
+      const key=JSON.stringify([node.namespaceURI,kind,node.getAttribute('number')??'1']);
+      const stack=spans.get(key)??{kind,opens:[]};
+      if (type==='stop' || type==='discontinue') {
+        const opening=stack.opens.pop();
+        yield {kind, first:opening?.bar??bars[0]!, last:bar, paired:opening?.explicit===true, supplementary};
+      } else {
+        if (type!=='change'&&type!=='continue') stack.opens.push({bar,explicit:true});
+        else if (!stack.opens.length) stack.opens.push({bar:bars[0]!,explicit:false});
+        spans.set(key,stack);
+      }
+    }
+  }
+  for(const {kind,opens} of spans.values()) for(const start of opens)
+    yield {kind,first:start.bar,last:bars.at(-1)!,paired:false,supplementary:false};
+}
+
 /** Keep the full lifetime of a printed line visible, including direction types outside the editable annotation catalog. */
 function protectedBars(index:Index,clock:ReturnType<typeof measureTimeline>) {
   const blocked=new Set<IndexedScoreMeasure>();
   const byPart=new Map<string,IndexedScoreMeasure[]>();
   for (const bar of index.measures) {const bars=byPart.get(bar.partId)??[];bars.push(bar);byPart.set(bar.partId,bars);}
   for (const bars of byPart.values()) {
-    const spans = new Map<string,number[]>();
     const changes=new Int32Array(bars.length+1);
     const cover=(a:number,b:number)=>{
       const first=Math.min(a,b), after=Math.max(a,b)+1;
@@ -97,24 +124,10 @@ function protectedBars(index:Index,clock:ReturnType<typeof measureTimeline>) {
             if (target) cover(i,target.measureIndex);
           }
         }
-        for (const node of [el,...Array.from(el.getElementsByTagName('*'))]) {
-          if (!spanKind(node) && !isNoteSpanMark(node) && !isTupletMark(node) && !['bracket','dashes','tie','principal-voice','grouping','slash','measure-repeat','beat-repeat'].includes(node.localName!)) continue;
-          const type=node.getAttribute('type');
-          if (!type || !['start','stop','continue','discontinue','resume','up','down','crescendo','diminuendo','sostenuto','change'].includes(type)) continue;
-          const id=JSON.stringify([node.namespaceURI,node.localName,node.getAttribute('number')??'1']);
-          if (type==='stop' || type==='discontinue') {
-            const open=spans.get(id); cover(open?.pop()??0,i);
-          } else {
-            const open=spans.get(id)??[];
-            if (type!=='change' && type!=='continue') open.push(i);
-            else if (!open.length) open.push(0);
-            spans.set(id,open);
-          }
-        }
       }
       if (localStaffTime) blocked.add(bar);
     }
-    for (const open of spans.values()) for (const start of open) cover(start,bars.length-1);
+    for (const span of printedLineRanges(bars)) cover(span.first.measureIndex,span.last.measureIndex);
     let active=0;
     for (const bar of bars) {active+=changes[bar.measureIndex]!; if (active) blocked.add(bar);}
   }

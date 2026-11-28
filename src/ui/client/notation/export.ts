@@ -4,7 +4,7 @@ import { completeScore } from '../../../score/projection/complete.js';
 export { completeScore } from '../../../score/projection/complete.js';
 import { scoreMusicXml, type ScoreView } from '../../../score/projection/musicxml.js';
 import { prepareGuitarNotation } from '../../../score/projection/guitar.js';
-import { throwIfAborted } from '../../../runtime/cancellation.js';
+import { throwIfAborted, waitForPromiseWithSignal } from '../../../runtime/cancellation.js';
 import { prepareScoreEngraving } from '../score/binding.js';
 import { selectionEngraver } from '../score/engraving-ownership.js';
 import { layoutXml } from '../../../score/layout-xml.js';
@@ -37,10 +37,12 @@ export function createMusicXmlScoreFile(xml: string, format: ScoreExportOptions[
 async function exportDocument(source: () => Promise<string>, format: ScoreExportOptions['format'], title: string, fullDocument: boolean, signal?: AbortSignal): Promise<ScoreFile> {
   if (exporting) throw new StaffScoreError('A score export is already in progress.');
   exporting = true;
+  const wait = <T>(operation: Promise<T>) => waitForPromiseWithSignal(operation, signal);
   let engine: import('opensheetmusicdisplay').OpenSheetMusicDisplay | undefined, host: HTMLDivElement | undefined;
   try {
     throwIfAborted(signal);
-    const xml = await source();
+    const xml = await wait(source());
+    throwIfAborted(signal);
     let bytes: Uint8Array;
     if (format === 'musicxml' || format === 'mxl') {
       const sourceBytes = new TextEncoder().encode(xml);
@@ -48,7 +50,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
       else { assertScoreXmlExportSize(sourceBytes.byteLength); bytes = sourceBytes; }
     }
     else {
-      const library = await import('opensheetmusicdisplay');
+      const library = await wait(import('opensheetmusicdisplay'));
       const { OpenSheetMusicDisplay } = library;
       throwIfAborted(signal);
       host = document.createElement('div');
@@ -78,7 +80,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         engine.EngravingRules.MinSkyBottomDistBetweenSystems = 3;
         engine.EngravingRules.RenderXMeasuresPerLineAkaSystem = 4;
       }
-      await engine.load(engraving?.xml ?? xml); throwIfAborted(signal);
+      await wait(engine.load(engraving?.xml ?? xml)); throwIfAborted(signal);
       if (geometry) configureScorePage(engine,host,geometry,engraving!.documentInfo);
       engine.render();
       const documentTitle = engraving?.documentInfo.title || title;
@@ -107,7 +109,7 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
         }
         bytes = new TextEncoder().encode(new XMLSerializer().serializeToString(documentSvg));
       } else {
-        const [{ jsPDF }, { svg2pdf }] = await Promise.all([import('jspdf'), import('svg2pdf.js')]);
+        const [{ jsPDF }, { svg2pdf }] = await wait(Promise.all([import('jspdf'), import('svg2pdf.js')]));
         throwIfAborted(signal);
         const orientation = paper.width > paper.height ? 'landscape' : 'portrait';
         const dimensions: [number, number] = [paper.width, paper.height];
@@ -117,8 +119,10 @@ async function exportDocument(source: () => Promise<string>, format: ScoreExport
           throwIfAborted(signal); if (index) pdf.addPage(dimensions, orientation);
           preparePdfPaint(page);
           await preparePdfText(page, pdf, signal);
-          await svg2pdf(page, pdf, { x: 0, y: 0, width: paper.width, height: paper.height, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ });
-          await nextTask();
+          throwIfAborted(signal);
+          // An in-flight conversion can finish on its own page and PDF after the print host is detached.
+          await wait(svg2pdf(page, pdf, { x: 0, y: 0, width: paper.width, height: paper.height, loadExternalStyleSheets: false, loadImages: /^data:image\/png;base64,/ }));
+          await wait(nextTask());
         }
         bytes = new Uint8Array(pdf.output('arraybuffer'));
       }

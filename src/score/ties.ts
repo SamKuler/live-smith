@@ -91,13 +91,19 @@ export function numberGeneratedTies(notes: ReadonlyMap<string, IndexedScoreNote>
   }
 }
 
+function writtenTieKey(note:IndexedScoreNote, edge:TieEdge) {
+  const number=tieNumber(note,edge);
+  if (number!==undefined && note.view.kind!=='rest') return JSON.stringify([...writtenBoundary(note,edge),number]);
+}
+
+export function writtenTieBoundaries(notes:Iterable<IndexedScoreNote>) {
+  return tieBoundaries(notes,writtenTieKey,true);
+}
+
 /** Index exact tie boundaries once for a document revision. Staff changes are valid within a tie. */
 export function indexScoreTies(notes: Iterable<IndexedScoreNote>, distinguishAlternate = true): ScoreTieIndex {
   const entries = [...notes];
-  const connections = indexTieConnections(entries, (note, type) => {
-    const number = tieNumber(note, type); if (number === undefined || note.view.kind === 'rest') return undefined;
-    return JSON.stringify([...writtenBoundary(note, type), number]);
-  }, distinguishAlternate);
+  const connections = indexTieConnections(entries, writtenTieKey, distinguishAlternate);
   const groups = new Map(connections.groups);
   for (const note of entries) if (connections.ambiguous.has(note.view.id)) groups.set(note.view.id, [note]);
   return { groups, ambiguous: connections.ambiguous };
@@ -143,11 +149,11 @@ export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (no
   return { groups: connections.groups, uncertain };
 }
 
-function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
-  const entries = [...notes], boundaries = new Map<string, { starts: IndexedScoreNote[]; stops: IndexedScoreNote[] }>();
-  const adjacent = new Map(entries.map(note => [note, new Set<IndexedScoreNote>()]));
-  const ambiguous = new Set<string>(), incomplete = new Set<string>();
-  for (const note of entries) {
+type TieBoundaryKey = (note: IndexedScoreNote, edge: TieEdge) => string | undefined;
+
+function* tieBoundaries(notes: Iterable<IndexedScoreNote>, boundaryFor: TieBoundaryKey, distinguishAlternate=false) {
+  const boundaries = new Map<string, { starts: IndexedScoreNote[]; stops: IndexedScoreNote[] }>();
+  for (const note of notes) {
     for (const type of ['start', 'stop'] as const) {
       const key = boundaryFor(note, type);
       if (key === undefined) continue;
@@ -166,7 +172,13 @@ function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (no
     }
     return [boundary];
   }
-  for (const boundary of boundaries.values()) for (const { starts, stops } of separateCopies(boundary)) {
+  for (const boundary of boundaries.values()) yield* separateCopies(boundary);
+}
+
+function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
+  const entries=[...notes], adjacent=new Map(entries.map(note=>[note,new Set<IndexedScoreNote>()]));
+  const ambiguous=new Set<string>(), incomplete=new Set<string>();
+  for (const { starts, stops } of tieBoundaries(entries,boundaryFor,distinguishAlternate)) {
     if (!starts.length || !stops.length) { for (const note of [...starts, ...stops]) incomplete.add(note.view.id); continue; }
     const members = [...starts, ...stops], first = members[0]!;
     for (const note of members) {

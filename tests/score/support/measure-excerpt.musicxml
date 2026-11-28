@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <work><work-title>Excerpt study</work-title></work>
+  <identification><creator type="composer">A. Player</creator><miscellaneous><miscellaneous-field name="Live Smith score project v3">private backing</miscellaneous-field></miscellaneous></identification>
+  <part-list>
+    <score-part id="A"><part-name>Cello</part-name></score-part>
+    <score-part id="B"><part-name>Viola</part-name></score-part>
+  </part-list>
+  <part id="A">
+    <measure number="0">
+      <attributes><divisions>2</divisions><key><fifths>2</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes>
+      <note id="n0"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><tie type="start"/><voice>1</voice><type>quarter</type><stem>up</stem><notations><tied type="start"/></notations></note>
+    </measure>
+    <measure number="2">
+      <direction placement="above"><direction-type><words font-style="italic">poco sostenuto</words></direction-type></direction>
+      <note id="n1"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><tie type="stop"/><tie type="start"/><voice>1</voice><type>quarter</type><stem>up</stem><notations><tied type="stop"/><tied type="start"/></notations></note>
+      <backup><duration>2</duration></backup>
+      <note id="other"><pitch><step>G</step><octave>2</octave></pitch><duration>2</duration><voice>2</voice><type>quarter</type><stem>down</stem></note>
+    </measure>
+    <measure number="2">
+      <note id="n2"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><tie type="stop"/><tie type="start"/><voice>1</voice><type>quarter</type><stem>up</stem><notations><tied type="stop"/><tied type="start"/></notations></note>
+      <vendor xmlns="urn:study">kept</vendor>
+    </measure>
+    <measure number="4">
+      <note id="n3"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><tie type="stop"/><voice>1</voice><type>quarter</type><stem>up</stem><notations><tied type="stop"/></notations></note>
+    </measure>
+  </part>
+  <part id="B">
+    <measure number="0">
+      <attributes><divisions>2</divisions><key><fifths>2</fifths></key><time><beats>1</beats><beat-type>4</beat-type></time><clef><sign>F</sign><line>4</line></clef></attributes><sound tempo="87"/><note id="b0"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>up</stem></note>
+    </measure>
+    <measure number="2">
+      <note id="b1"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>up</stem></note>
+    </measure>
+    <measure number="2">
+      <direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>109</per-minute></metronome></direction-type><sound tempo="109"/></direction><note id="b2"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>up</stem></note>
+    </measure>
+    <measure number="4">
+      <note id="b3"><pitch><step>D</step><octave>3</octave></pitch><duration>2</duration><voice>1</voice><type>quarter</type><stem>up</stem></note>
+    </measure>
+  </part>
+</score-partwise>

@@ -14,6 +14,7 @@ import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import type { ScorePitchView } from '../../../src/score/types.js';
 import type { ScoreWindowCommandResult, ScoreWindowSnapshot } from '../../../src/ui/score-state.js';
 import type { renderScoreDocument } from '../../../src/ui/score-document.js';
+import { measureExcerptXml, type MeasureExcerpt } from '../../../src/score/measure-excerpt.js';
 import { createMusicXmlScoreFile } from '../../../src/ui/client/notation/export.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
@@ -61,10 +62,11 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
         fetchCall = { url, options };
         const path = new URL(url, window.location.href).pathname;
         if (path === '/export/view' || path === '/export/musicxml' || path === '/export/mxl') {
-          const { layoutId, pitchView } = JSON.parse(String(options.body)) as { layoutId?: string; pitchView?: ScorePitchView };
+          const { layoutId, pitchView, sourceId, excerpt } = JSON.parse(String(options.body)) as { layoutId?: string; pitchView?: ScorePitchView; sourceId?:string;excerpt?:MeasureExcerpt };
           await notationWait; options.signal?.throwIfAborted();
           const owner = exportOwner();
-          const xml = path === '/export/view' ? scoreLayoutView(owner, layoutId, pitchView).xml : exportScoreOwnerXml(owner, layoutId, pitchView);
+          const view=sourceId?scoreOwnerView(owner,sourceId,pitchView):scoreLayoutView(owner,layoutId,pitchView);
+          const xml = excerpt ? measureExcerptXml(view.xml,excerpt) : path === '/export/view' ? view.xml : exportScoreOwnerXml(owner, layoutId, pitchView);
           const bytes = new TextEncoder().encode(xml);
           return { ok: true, arrayBuffer: async () => path === '/export/mxl' ? compressMusicXml(bytes).buffer : bytes.buffer };
         }
@@ -675,6 +677,239 @@ test('standalone export cancels its wait without changing the pending edit', asy
   h.reply(edit);
   await wait(() => !h.button('Undo').disabled);
   assert.equal(h.editor.snapshot().revision, 1);
+});
+
+test('an open export menu follows edit and history completion, and a reopened menu uses the saved revision', async t => {
+  const h = await harness(t), { window } = h.dom;
+  const open = () => {
+    h.button('File').click(); h.button('Export score').click();
+    const menu = h.exportMenu();
+    assert.equal(menu.hidden, false);
+    return [...menu.querySelectorAll('button')].find(item => item.textContent === 'Export measure range…')!;
+  };
+  function useRange(button: HTMLButtonElement) {
+    assert.equal(button.disabled, false);
+    button.click();
+    const first = h.field<HTMLSelectElement>('excerpt-first');
+    assert.equal(window.document.activeElement, first);
+    first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(window.document.activeElement, h.button('File'));
+  }
+  await h.clickNote('melody');
+  const pitch = h.field<HTMLSelectElement>('pitch');
+  pitch.value = 'F'; pitch.dispatchEvent(new window.Event('input', { bubbles: true }));
+  pitch.form!.requestSubmit();
+  const edit = await h.next('edit'), range = open();
+  assert.equal(range.disabled, true);
+  await h.editor.apply(edit.params.edits as Parameters<typeof h.editor.apply>[0], 0); h.reply(edit);
+  await wait(() => !h.button('Undo').disabled);
+  assert.equal(h.exportMenu().hidden, false);
+  useRange(range);
+  for (const [action, direction, ready] of [['Undo', 'undo', 'Redo'], ['Redo', 'redo', 'Undo']] as const) {
+    h.button(action).click();
+    const request = await h.next('history');
+    assert.equal(request.params.direction, direction);
+    await h.editor[direction](h.editor.snapshot().revision); h.reply(request);
+    await wait(() => !h.button(ready).disabled);
+    useRange(open());
+  }
+});
+
+test('switching file actions retires the prior form and its pending template read', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  const panel = doc.querySelector<HTMLElement>('#scoreFilePanel')!;
+  const file = h.button('File');
+  function gesture(button: HTMLButtonElement) {
+    assert.ok(!button.disabled && !button.closest('[hidden]'));
+    button.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+    button.focus(); button.click();
+  }
+  gesture(file); gesture(h.button('Save as score template…'));
+  const request = await h.next('score_templates');
+  h.field<HTMLInputElement>('score-template-name').value = 'Arrangement';
+  gesture(file);
+  assert.equal(file.getAttribute('aria-expanded'), 'true');
+  assert.equal(panel.hidden, true);
+  gesture(h.button('Export score'));
+  gesture([...h.exportMenu().querySelectorAll('button')].find(item => item.textContent === 'Export measure range…')!);
+  const first = h.field<HTMLSelectElement>('excerpt-first');
+  h.reply(request, { ...h.state(), templateParts: ['Piano'] });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(panel.hidden, true);
+  assert.equal(h.button('Save template').disabled, true);
+  assert.equal(doc.activeElement, first);
+  first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(doc.activeElement, file);
+  assert.equal(first.isConnected, false);
+  gesture(file); gesture(h.button('New score'));
+  assert.equal(doc.activeElement, h.field('title'));
+  h.chooseExport('Export measure range…');
+  const next = h.field('excerpt-first');
+  assert.equal(doc.activeElement, next);
+  assert.equal(panel.hidden, true);
+  file.focus();
+  file.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  assert.equal(next.isConnected, false);
+  assert.equal(doc.activeElement, h.button('New score'));
+  h.button('New score').click();
+  assert.equal(doc.activeElement, h.field('title'));
+});
+
+test('opening File or Live retires the current form and Escape returns to the active surface trigger', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  const panel = doc.querySelector<HTMLElement>('#scoreFilePanel')!;
+  const file = h.button('File'), live = h.button('Live'), tempoAction = h.button('Set Live tempo…');
+  const key = (element: Element, value: string) => element.dispatchEvent(new window.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }));
+  h.socket.receive({ state: h.state({ live: { status: 'offline', linked: false, canChoose: false, canSetTempo: true, setTempo: 96 } }) });
+  file.click(); h.button('New score').click();
+  assert.equal(doc.activeElement, h.field('title'));
+
+  live.focus(); key(live, 'ArrowDown');
+  assert.equal(panel.hidden, true);
+  assert.equal(doc.activeElement, tempoAction);
+  tempoAction.click();
+  assert.equal(panel.hidden, false);
+  assert.equal(doc.activeElement, h.field('live-tempo'));
+
+  live.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+  live.focus(); live.click();
+  assert.equal(panel.hidden, true);
+  assert.equal(doc.activeElement, tempoAction);
+  key(tempoAction, 'Escape');
+  assert.equal(live.getAttribute('aria-expanded'), 'false');
+  assert.equal(doc.activeElement, live);
+
+  key(live, 'ArrowDown'); tempoAction.click();
+  key(h.field('live-tempo'), 'Escape');
+  assert.equal(panel.hidden, true);
+  assert.equal(doc.activeElement, live);
+
+  key(live, 'ArrowDown'); tempoAction.click();
+  file.focus(); key(file, 'ArrowDown');
+  assert.equal(panel.hidden, true);
+  assert.equal(doc.activeElement, h.button('New score'));
+});
+
+test('stale excerpt reads release the standalone export before save and each accepted save owns its receipt', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  const reads: { signal: AbortSignal; finish(response: Response): void }[] = [];
+  const fetch = window.fetch;
+  window.fetch = (input, init) => {
+    if (String(input).startsWith('/export/view?') && reads.length < 2) {
+      const held = Promise.withResolvers<Response>();
+      reads.push({ signal: init!.signal!, finish: held.resolve });
+      return held.promise;
+    }
+    return fetch(input, init);
+  };
+  const start = () => {
+    h.chooseExport('Export measure range…');
+    h.field<HTMLSelectElement>('excerpt-first').form!.requestSubmit();
+  };
+  const exportButton = h.button('Export score');
+  for (const revision of [0, 1]) {
+    start(); await wait(() => reads.length === revision + 1);
+    h.socket.receive({ state: h.state() });
+    assert.equal(reads[revision]!.signal.aborted, false);
+    assert.equal(exportButton.disabled, true);
+    await h.editor.apply([{ type: 'add-review-comment', text: 'Revision ' + revision, target: [{ kind: 'note', noteId: 'melody' }] }], revision);
+    h.socket.receive({ state: h.state() });
+    assert.equal(reads[revision]!.signal.aborted, true);
+    await wait(() => !exportButton.disabled);
+  }
+  start(); await wait(() => h.files.length === 1);
+  const saved = h.files[0]!;
+  assert.equal(JSON.parse(String(h.uploadCall()!.options.body)).expectedRevision, 2);
+  const stale = h.state(); stale.draft = { ...stale.draft, id: 'obsolete', title: 'Superseded' };
+  reads[0]!.finish(new Response(annotatedScore));
+  reads[1]!.finish(Response.json({ state: stale, error: 'Old excerpt failed' }, { status: 409 }));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(doc.title, 'Theme & variation 🎵 — Live Smith');
+  assert.equal(doc.querySelector('.score-error:not([hidden])'), null);
+  const replacement = h.state(); replacement.draft = { ...replacement.draft, id: 'second', title: 'Second' };
+  h.socket.receive({ state: replacement });
+  assert.equal(h.files.length, 1);
+  assert.equal(exportButton.disabled, true);
+  const bridge = (window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles;
+  bridge.receive({ id: 'another-save', status: 'saved' });
+  assert.equal(exportButton.disabled, true);
+  bridge.receive({ id: saved.id, status: 'saved' });
+  await wait(() => !exportButton.disabled);
+});
+
+test('excerpt save receipts belong to the open draft across later edits', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  const exportButton = h.button('Export score');
+  const errors = () => doc.querySelector('.score-error:not([hidden])')?.textContent;
+  for (const [receipt, switchDraft] of [['error', false], ['saved', false], ['cancelled', false], ['error', true]] as const) {
+    const count = h.files.length, revision = h.editor.snapshot().revision;
+    h.chooseExport('Export measure range…');
+    h.field<HTMLSelectElement>('excerpt-first').form!.requestSubmit();
+    await wait(() => h.files.length === count + 1);
+    const { id } = h.files[count]!;
+    await h.editor.apply([{ type: 'add-review-comment', text: 'Edit during save ' + revision, target: [{ kind: 'note', noteId: 'melody' }] }], revision);
+    const next = h.state();
+    if (switchDraft) next.draft = { ...next.draft, id: 'second', title: 'Second' };
+    h.socket.receive({ state: next });
+    const bridge = (window as unknown as { LiveSmithScoreFiles: { receive(value: unknown): void } }).LiveSmithScoreFiles;
+    bridge.receive({ id: 'another-file', status: 'error' });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(exportButton.disabled, true);
+    assert.equal(errors(), undefined);
+    bridge.receive({ id, status: receipt });
+    await wait(() => !exportButton.disabled);
+    if (receipt === 'error' && !switchDraft) assert.match(errors() ?? '', /could not be saved/i);
+    else assert.equal(errors(), undefined);
+    if (switchDraft) assert.equal(doc.title, 'Second — Live Smith');
+    assert.equal(h.files.length, count + 1);
+  }
+});
+
+test('standalone source and layout excerpts expire as soon as a new projection is requested', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  const clarinet = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));
+  const project = appendScoreSource(clarinet, clarinet), source = project.sources[0]!.id;
+  const solo = { id: 'solo', name: 'Solo', partIds: [inspectScoreDocument(scoreOwnerView(project)).parts[0]!.id] };
+  const editor = await createScoreOwnerEditor({ ...project, layouts: [solo] });
+  const state = (id?: string, layout?: string) => h.state({ workspace: scoreWorkspaceState(editor, id, undefined, layout) });
+  h.socket.receive({ state: state() });
+  const gate = Promise.withResolvers<void>();
+  h.notationResult(() => editor.snapshot(), gate.promise);
+  async function start() {
+    const previous = h.uploadCall();
+    h.chooseExport('Export measure range…');
+    h.field<HTMLSelectElement>('excerpt-first').form!.requestSubmit();
+    await wait(() => h.uploadCall() !== previous);
+    return h.uploadCall()!.options.signal!;
+  }
+  async function checkTransition(signal: AbortSignal, id?: string, layout?: string) {
+    const read = await h.next('source_view');
+    assert.equal(signal.aborted, true);
+    await wait(() => !h.button('Export score').disabled);
+    h.button('File').click(); h.button('Export score').click();
+    const range = [...h.exportMenu().querySelectorAll('button')].find(item => item.textContent === 'Export measure range…')!;
+    assert.equal(range.disabled, true);
+    h.reply(read, state(id, layout));
+    await wait(() => !range.disabled);
+    assert.equal(h.exportMenu().hidden, false);
+    h.exportMenu().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  }
+  try {
+    const first = await start(), picker = h.field<HTMLSelectElement>('score-source');
+    picker.value = source; picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+    await checkTransition(first, source);
+    const second = await start();
+    doc.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+    await checkTransition(second, undefined, solo.id);
+    const third = await start();
+    await editor.apply([{ type: 'set-layout', layout: { ...solo, name: 'Principal' } }], editor.snapshot().revision);
+    h.socket.receive({ state: state() });
+    await checkTransition(third, undefined, solo.id);
+  } finally {
+    gate.resolve();
+    await new Promise<void>(resolve => setImmediate(resolve));
+  }
+  assert.equal(h.files.length, 0);
 });
 
 test('full SVG engraving includes authored title, composer and lyrics while canonical XML remains unchanged', async t => {
@@ -1438,6 +1673,47 @@ test('the normal annotation editor creates a timed project section from a select
   const id=editor.sections![0]!.id;
   h.button('Delete annotation').click();const removal=await h.next('edit');
   assert.deepEqual(removal.params.edits,[{type:'remove-section',sectionId:id}]);h.reply(removal);
+});
+
+test('the standalone measure range form edits its labeled parts and format, cancels, and downloads the selected bars',async t=>{
+  const h=await harness(t), doc=h.dom.window.document;
+  const score=createScoreDocument({title:'Range',parts:[{id:'piano',name:'Piano',clef:'treble'},{id:'cello',name:'Cello',clef:'bass'}],measures:3,meter:{beats:4,beatType:4}});
+  const editor=await createScoreOwnerEditor(score), view=inspectScoreDocument(score), part=view.parts[0]!.id;
+  h.socket.receive({state:h.state({workspace:scoreWorkspaceState(editor),uiLanguage:'zh-CN'})}); h.notationResult(()=>score);
+  const n=view.notes.find(n=>n.measureIndex===1)!; await h.clickNote(n.id);
+  const open = () => {
+    h.chooseExport('导出小节选区…');
+    return doc.querySelector<HTMLFormElement>('.score-excerpt-form')!;
+  };
+  const partLabel = (form: HTMLFormElement, name: string) => [...form.querySelectorAll('label')].find(label => label.textContent === name)!;
+  const dismissed = open();
+  partLabel(dismissed, 'Piano').click();
+  assert.equal(dismissed.querySelector<HTMLButtonElement>('[type=submit]')!.disabled, true);
+  const cello = partLabel(dismissed, 'Cello');
+  cello.click();
+  assert.equal(dismissed.querySelector<HTMLButtonElement>('[type=submit]')!.disabled, false);
+  cello.control!.focus();
+  cello.control!.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', {key:'Escape',bubbles:true}));
+  assert.equal(dismissed.isConnected, false);
+  assert.equal(h.files.length, 0);
+  const form = open();
+  const first=h.field<HTMLSelectElement>('excerpt-first'),last=h.field<HTMLSelectElement>('excerpt-last');
+  assert.deepEqual([first.value,last.value],['1','1']);
+  assert.deepEqual([...doc.querySelectorAll<HTMLInputElement>('[name=excerpt-part]:checked')].map(n=>n.value),[part]);
+  partLabel(form, 'Piano').click(); partLabel(form, 'Cello').click();
+  const formatLabel = [...form.querySelectorAll('label')].find(label => label.textContent?.startsWith('格式'));
+  assert.ok(formatLabel?.control instanceof h.dom.window.HTMLSelectElement);
+  formatLabel.control.value = 'mxl'; formatLabel.control.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  last.value='2'; last.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  doc.querySelector<HTMLButtonElement>('.score-excerpt-form [type=submit]')!.click();
+  await wait(()=>h.files.length>0);
+  const saved=h.files[0]!, music=inspectScoreDocument(importScoreFile(Buffer.from(saved.base64,'base64'),saved.name));
+  assert.deepEqual(music.parts.map(p=>p.id),[view.parts[1]!.id]);
+  assert.deepEqual(music.parts[0]!.measures.map(m=>m.number),['2','3']);
+  assert.match(saved.name,/2–3.*\.mxl$/);
+  assert.equal(JSON.parse(String(h.uploadCall()!.options.body)).expectedRevision,score.revision);
+  assert.equal((await h.note(n.id)).getAttribute('aria-pressed'),'true');
+  (h.dom.window as unknown as {LiveSmithScoreFiles:{receive(input:unknown):void}}).LiveSmithScoreFiles.receive({id:saved.id,status:'saved'});
 });
 
 test('the standalone export menu sends the selected layout or the full score to the revision-bound MusicXML exporter', async t => {

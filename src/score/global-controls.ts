@@ -35,6 +35,24 @@ export function playbackPasses(value: string | null, strict = true): number[] | 
   if (result.some(pass => !Number.isFinite(pass))) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('repeat pass') }));
   return fail('MIDI export requires positive numeric playback passes.');
 }
+export interface WrittenTempoDeclaration {
+  element: Element;
+  at: Fraction;
+  condition: string | null;
+}
+
+/** An explicit sound supplies its own visit condition. A printed metronome supplies an unconditional tempo. */
+export function writtenTemposAt(owner:Element, anchor:Fraction, divisions:Fraction):WrittenTempoDeclaration[] {
+  if (owner.localName!=='direction'&&owner.localName!=='sound') return [];
+  const direction=owner.localName==='direction'?owner:undefined;
+  const sound=direction?child(direction,'sound'):owner;
+  const explicit=sound?.hasAttribute('tempo');
+  const elements=explicit?[sound!]:direction?childElements(direction,'direction-type').flatMap(type=>childElements(type,'metronome')):[];
+  if (!elements.length) return [];
+  const at=performancePosition(sound??owner,anchor,divisions,direction);
+  return elements.map(element=>({element,at,condition:explicit?sound!.getAttribute('time-only'):null}));
+}
+
 /** Read global controls at an indexed XML entry without assigning instruments. */
 export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor, includeMeter = true, includeTempo = true): GlobalControl[] {
   if (entry.node.nodeType !== 1) return [];
@@ -48,28 +66,22 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
     if (event) add(time, anchor, 'meter', event);
   }
   if (!includeTempo) return result;
-  if (owner.localName !== 'direction' && owner.localName !== 'sound') return result;
-  const direction = owner.localName === 'direction' ? owner : undefined, sound = direction ? child(direction, 'sound') : owner;
-  if (!sound?.hasAttribute('tempo') && !direction?.getElementsByTagName('metronome').length) return result;
-  const at = performancePosition(sound ?? owner, anchor, entry.divisions, direction);
-  const pass = playbackPasses(sound?.getAttribute('time-only') ?? null);
-  if (sound?.hasAttribute('tempo')) {
-    const tempo = Number(sound.getAttribute('tempo'));
-    if (!Number.isFinite(tempo)) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('tempo') }));
-    if (tempo <= 0) fail('MIDI export requires a positive explicit tempo.');
-    const microsecondsPerBeat = midiTempoPeriod(tempo) ?? fail('MIDI export cannot represent this MIDI tempo.');
-    add(sound, at, 'tempo', { type: 'setTempo', deltaTime: 0, microsecondsPerBeat }, pass);
-  } else if (direction) for (const type of childElements(direction, 'direction-type')) for (const metronome of childElements(type, 'metronome')) {
-    const unit = childText(metronome, 'beat-unit'), perMinute = childText(metronome, 'per-minute');
-    if (!unit || !perMinute) fail('MIDI export requires a numeric metronome beat and rate.');
-    let bpm: number;
-    try {
-      bpm = new Fraction(perMinute!).mul(durationBeats({ value: unit as NoteValue, dots: childElements(metronome,'beat-unit-dot').length })).valueOf();
-    } catch {
-      return fail('MIDI export requires a numeric metronome beat and rate.');
+  for (const {element,at,condition} of writtenTemposAt(owner,anchor,entry.divisions)) {
+    const explicit=element.localName==='sound';
+    let bpm:number;
+    if (explicit) {
+      bpm=Number(element.getAttribute('tempo'));
+      if (!Number.isFinite(bpm)) fail(uiMessage('MIDI export requires a finite {label}.',{label:uiMessage('tempo')}));
+      if (bpm<=0) fail('MIDI export requires a positive explicit tempo.');
+    } else {
+      const unit=childText(element,'beat-unit'), rate=childText(element,'per-minute');
+      if (!unit||!rate) fail('MIDI export requires a numeric metronome beat and rate.');
+      try {
+        bpm=new Fraction(rate!).mul(durationBeats({value:unit as NoteValue,dots:childElements(element,'beat-unit-dot').length})).valueOf();
+      } catch { return fail('MIDI export requires a numeric metronome beat and rate.'); }
     }
-    const microsecondsPerBeat = midiTempoPeriod(bpm) ?? fail('MIDI export cannot represent this metronome tempo.');
-    add(metronome, at, 'tempo', { type: 'setTempo', deltaTime: 0, microsecondsPerBeat });
+    const microsecondsPerBeat=midiTempoPeriod(bpm)??fail(explicit?'MIDI export cannot represent this MIDI tempo.':'MIDI export cannot represent this metronome tempo.');
+    add(element,at,'tempo',{type:'setTempo',deltaTime:0,microsecondsPerBeat},playbackPasses(condition));
   }
   return result;
 }

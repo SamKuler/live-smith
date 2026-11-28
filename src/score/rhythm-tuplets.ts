@@ -49,7 +49,7 @@ export function tupletAt(notes: IndexedScoreNote[], partId: string, voice: strin
     new Fraction(n.view.at).compare(at)<=0 && endOf(n).compare(at)>0);
   if (note && child(note.element,'time-modification')) return (resolve??memberTuplets(notes))(note);
 }
-function inferredTupletRuns(notes: Iterable<IndexedScoreNote>) {
+export function inferredTupletRuns(notes: Iterable<IndexedScoreNote>) {
   const lanes = new Map<string, IndexedScoreNote[]>();
   for (const note of notes) {
     if (note.view.chord || note.view.grace) continue;

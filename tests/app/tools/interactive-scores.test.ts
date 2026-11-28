@@ -100,6 +100,28 @@ test('component tuning reads stay bound to the admitted frame and draft after sw
   assert.equal(h.changes.length, 0);
 });
 
+test('the bound editor reads an excerpt only from its visible layout and current revision',async t=>{
+  const h=await setup(t),document=clarinetLayoutProject();
+  const draft=await createScoreDraft(h.directory,h.session.id,{id:'excerpt-draft',document});
+  const opened=await h.call('scoreOpen',{source:{kind:'score-draft',draftId:draft.id}}) as ToolScoreState;
+  const layout=document.layouts![0]!,target={...selected(opened),layoutId:layout.id};
+  const included=layout.partIds![0]!,hidden=scoreOwnerStructure(document).parts.find(p=>p.id!==included)!.id;
+  const excerpt={first:0,last:0,partIds:[included]};
+  const read=(params:unknown,scope=h.scope)=>h.state.operate('scoreExportState',{scope,params}) as Promise<ToolScoreState>;
+  const result=await read({...target,excerpt});
+  assert.deepEqual(inspectScoreDocument(result.workspace.document).parts.map(p=>p.id),[included]);
+  await assert.rejects(read({...target,excerpt:{...excerpt,partIds:[hidden]}}));
+  await assert.rejects(read({...target,excerpt,expectedRevision:999}));
+  await assert.rejects(read({...target,excerpt,portable:true}));
+  await assert.rejects(read({...target,excerpt},{...h.scope,generation:h.scope.generation+1}));
+  const source=document.sources[0]!,nativePart=inspectScoreDocument(source.document).parts[0]!.id;
+  const native=await read({...selected(opened),sourceId:source.id,excerpt:{...excerpt,partIds:[nativePart]}});
+  assert.deepEqual(inspectScoreDocument(native.workspace.document).parts.map(p=>p.id),[nativePart]);
+  await h.call('scoreDetach',{editorId:opened.editorId});
+  await assert.rejects(read({...target,excerpt}));
+  assert.equal(h.changes.length,0);
+});
+
 test('SDK operations read, edit and export exact pitch views without publishing a selected view', async t => {
   const h = await setup(t);
   const written = importScoreDocument(clarinetScore), concert = importScoreDocument(projectPitchXml(written.xml, 'concert'));

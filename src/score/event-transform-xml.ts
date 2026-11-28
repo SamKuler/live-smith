@@ -5,59 +5,12 @@ import type { Attr, Document, Element } from '@xmldom/xmldom';
 import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
 import { childElements, definesStandardXmlId, directText, localReferenceId, xmlAddressOwners, XML_NAMESPACE } from './xml.js';
-import { isNoteSpanMark } from './symbol-span-index.js';
+import { spansIn, spanKey, type Span, type Endpoint } from './note-span-relations.js';
 import { assignSpanNumber } from './annotation-spans.js';
 import { transformError } from './event-transform.js';
-import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
 
-interface Endpoint { element: Element; note: IndexedScoreNote; type: string; order: number }
-interface Span { kind: string; endpoints: Endpoint[]; fixed?: { element: Element; at: Fraction; partId: string; measureIndex: number; rightBoundary: boolean }[] }
 const walk = (element: Element): Element[] => [element, ...childElements(element).flatMap(walk)];
 const uid = () => `ls-copy-${randomUUID()}`;
-function spanKey(endpoint: Endpoint) {
-  const e = endpoint.element, n = endpoint.note.view;
-  const scope = ['tremolo', 'hammer-on', 'pull-off'].includes(e.localName!) ? [n.voice, e.getAttribute('number') ?? '1'] : [e.getAttribute('number') ?? '1'];
-  return JSON.stringify([n.partId, e.localName, ...scope]);
-}
-function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unresolved: Endpoint[] } {
-  const endpoints: Endpoint[] = [];
-  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && element.localName !== 'extend' && isNoteSpanMark(element)) {
-    const type = element.getAttribute('type') ?? '';
-    if (['start', 'stop', 'continue'].includes(type)) endpoints.push({ element, note, type, order: endpoints.length });
-  }
-  const groups = new Map<string, Endpoint[]>();
-  for (const endpoint of endpoints) { const key = spanKey(endpoint), group = groups.get(key) ?? []; group.push(endpoint); groups.set(key, group); }
-  const slurs = index.annotations.endpoints.filter(e => (e.view as AnnotationEndpoint).spanKind === 'slur');
-  const indexedEndpoint = (id: string): Endpoint => { const entry = slurs.find(e => e.view.id === id)!; return { element: entry.element, note: entry.note!, type: (entry.view as AnnotationEndpoint).type, order: entry.order }; };
-  const spans: Span[] = index.annotations.annotations.filter(e => e.view.kind === 'slur').map(e => { const view = e.view as SpanAnnotation; return { kind: 'slur', endpoints: [view.startEndpointId, ...view.continueEndpointIds, view.endEndpointId].map(indexedEndpoint) }; });
-  const unresolved: Endpoint[] = slurs.filter(e => !(e.view as AnnotationEndpoint).spanId).map(e => indexedEndpoint(e.view.id));
-  const lyrics = lyricExtensions(index);
-  spans.push(...lyrics.spans.map(endpoints => ({kind:'extend',endpoints}))); unresolved.push(...lyrics.unresolved);
-  for (const group of groups.values()) {
-    group.sort((a, b) => new Fraction(a.note.view.at).compare(b.note.view.at) || a.order - b.order);
-    let open: Endpoint[] = [];
-    for (const endpoint of group) {
-      if (endpoint.type === 'start') {
-        if (open.length) unresolved.push(...open);
-        open = [endpoint];
-      } else if (open.length) {
-        open.push(endpoint);
-        if (endpoint.type === 'stop') { spans.push({ kind: endpoint.element.localName!, endpoints: open }); open = []; }
-      } else unresolved.push(endpoint);
-    }
-    unresolved.push(...open);
-  }
-  for (const span of spans.filter(s => s.kind === 'wavy-line')) {
-    const first = span.endpoints[0]!, last = span.endpoints.at(-1)!;
-    span.fixed = index.measures.filter(m => m.partId === first.note.view.partId).flatMap(measure => measure.entries.flatMap(entry => {
-      if (entry.node.nodeType !== 1 || (entry.node as Element).localName !== 'barline') return [];
-      const barline = entry.node as Element, at = measure.start.add(barline.getAttribute('location') === 'left' ? 0 : barline.getAttribute('location') === 'middle' ? entry.before : measure.span);
-      return childElements(barline, 'wavy-line').filter(e => (e.getAttribute('number') ?? '1') === (first.element.getAttribute('number') ?? '1') && at.compare(first.note.view.at) >= 0 && at.compare(last.note.view.at) <= 0).map(element => ({ element, at, partId: measure.partId, measureIndex: measure.measureIndex, rightBoundary: !['left','middle'].includes(barline.getAttribute('location')??'right') }));
-    }));
-  }
-  return { spans, unresolved };
-}
-
 export function assertRemovableGraceRelations(index:ReturnType<typeof indexMusicXml>,note:IndexedScoreNote):void {
   const relations=spansIn(index);
   if (relations.unresolved.some(e=>e.note===note) || relations.spans.some(s=>s.endpoints.some(e=>e.note===note) && !['slur','slide','hammer-on','pull-off','tremolo'].includes(s.kind))) {

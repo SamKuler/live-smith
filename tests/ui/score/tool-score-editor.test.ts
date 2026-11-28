@@ -11,9 +11,11 @@ import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-c
 import type { ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import type { ScoreEdit, ScoreOwnerEdit, ScorePitchView } from '../../../src/score/types.js';
+import type { exportToolEditor } from '../../../src/ui/client/tool-editor-export.js';
+import {measureExcerptXml} from '../../../src/score/measure-excerpt.js';
 import type { createToolScoreEditor } from '../../../src/ui/client/tool-score-editor.js';
 
-const bundle = (await build({ entryPoints: ['src/ui/client/tool-score-editor.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'Carrier', write: false,
+const bundle = (await build({ stdin:{contents:"export {createToolScoreEditor} from './src/ui/client/tool-score-editor.ts'; export {exportToolEditor} from './src/ui/client/tool-editor-export.ts';",resolveDir:process.cwd()}, bundle: true, platform: 'browser', format: 'iife', globalName: 'Carrier', write: false,
   plugins: [{ name: 'dom-canvas', setup(build) { build.onLoad({ filter: /\/score\/canvas\.ts$/ }, () => ({ loader: 'ts', contents: `
     export function createScoreCanvas(select, options) {
       globalThis.testTransform = options.transform; globalThis.testEntry = options.entry;
@@ -60,6 +62,48 @@ test('embedded editor submits the supplied layout when editing a comment', async
   assert.deepEqual(editor.snapshot(), before);
   const full = await carrier.handle.edit(edits, before.revision);
   assert.equal(full.workspace.document.reviewCommentViews?.[0]?.markers[0]?.noteId, original);
+});
+
+for (const scenario of ['source before save','layout before save','source after handoff']) test('an embedded excerpt tracks its '+scenario,async t=>{
+  const handedOff=scenario==='source after handoff';
+  const dom=new JSDOM('<body></body>',{runScripts:'outside-only'}), w=dom.window, doc=w.document;
+  Object.assign(w,{TextEncoder,TextDecoder}); w.eval(bundle+'\n;globalThis.api=Carrier;');
+  const api=(w as unknown as {api:{createToolScoreEditor:typeof createToolScoreEditor;exportToolEditor:typeof exportToolEditor}}).api;
+  const project=appendScoreSource(screenScore(),screenScore());
+  project.layouts=[{id:'desk',name:'Desk',partIds:[scoreOwnerStructure(project).parts[0]!.id]}];
+  const owner=await createScoreOwnerEditor(project);let seq=0;
+  const state=(source?:string,layout?:string,pitch?:ScorePitchView):ToolScoreState=>({editorId:'editor',draftId:'draft',sequence:++seq,saveState:'saved',workspace:scoreWorkspaceState(owner,source,pitch,layout)});
+  const waiting=Promise.withResolvers<void>(),resume=Promise.withResolvers<void>(),done=Promise.withResolvers<string>();
+  let reads=0,saveId:string|undefined;
+  const browser=w as unknown as {webkit:unknown;LiveSmithScoreFiles:{receive(value:unknown):void}};
+  browser.webkit={messageHandlers:{scoreFile:{postMessage(file:{id:string}){saveId=file.id; if(handedOff)waiting.resolve();}}}};
+  const carrier=api.createToolScoreEditor({source:{source:{kind:'score-draft',draftId:'draft'}},
+    async call(method,raw,signal) {
+      const params=raw as Parameters<typeof api.exportToolEditor>[0];
+      if(method==='scoreOpen'||method==='scoreSourceView')return state(params.sourceId,params.layoutId,params.pitchView);
+      assert.equal(method,'scoreExport');
+      const result=await api.exportToolEditor(params,{signal:signal!,handoff(){},async midi(){throw Error('unexpected MIDI');},
+        async state(target){if(++reads===2&&!handedOff){waiting.resolve();await resume.promise;}
+          const snapshot=state(target.sourceId,target.layoutId,target.pitchView), music=snapshot.workspace.document;
+          snapshot.workspace.document={...music,xml:measureExcerptXml(music.xml,target.excerpt!)};
+          return snapshot;
+        }});
+      done.resolve(result);return result;
+    },subscribe(){return ()=>{};},opened(){},release(){}});
+  doc.body.append(carrier.handle.element);
+  t.after(()=>{carrier.handle.dispose();dom.window.close();});
+  await carrier.handle.ready();
+  await until(()=>!!doc.querySelector('[data-note-id]'));
+  const click=(label:string)=>[...doc.querySelectorAll('button')].find(b=>b.textContent===label)!.click();
+  (doc.querySelector('[role=menu][aria-label=File]')!.previousElementSibling as HTMLButtonElement).click();
+  click('Export score');click('Export measure range…');
+  doc.querySelector<HTMLButtonElement>('.score-excerpt-form [type=submit]')!.click();await waiting.promise;
+  const picker=doc.querySelector<HTMLSelectElement>('[name=score-source]')!;
+  if(scenario==='layout before save')doc.querySelector<HTMLButtonElement>('[data-layout-id=desk]')!.click();
+  else {picker.value=project.sources[0]!.id;picker.dispatchEvent(new w.Event('change',{bubbles:true}));}
+  if(handedOff)browser.LiveSmithScoreFiles.receive({id:saveId,status:'saved'});else resume.resolve();
+  assert.equal(await done.promise,handedOff?'saved':'cancelled');
+  assert.equal(!!saveId,handedOff);
 });
 
 for (const mode of ['annotation', 'transform'] as const) test(`tool editor cancelled ${mode} keeps its selection and accepts the write and undo`, async t => {
@@ -114,6 +158,41 @@ test('the embedded export menu cancels its local wait while the accepted edit ca
   } finally { gate.resolve(); }
   await until(() => h.carrier.handle.getState().workspace.document.revision === 2);
   assert.ok(inspectScoreDocument(h.editor.snapshot()).annotations.some(mark => mark.kind === 'words' && mark.text === 'Export cancellation'));
+});
+
+test('embedded excerpts follow a pending edit in the open menu and the subsequent undo and redo', async t => {
+  const h = await harness(t), { window } = h.dom, doc = window.document;
+  Object.assign(window, { TextEncoder, TextDecoder });
+  const file = doc.querySelector<HTMLElement>('[role=menu][aria-label=File]')!.previousElementSibling as HTMLButtonElement;
+  function open() {
+    file.click(); h.button('Export score').click();
+    const menu = doc.querySelector<HTMLElement>('[role=menu][aria-label="Export score"]')!;
+    assert.equal(menu.hidden, false);
+    return [...menu.querySelectorAll('button')].find(button => button.textContent === 'Export measure range…')!;
+  }
+  function useRange(button: HTMLButtonElement) {
+    assert.equal(button.disabled, false);
+    button.click();
+    const first = doc.querySelector<HTMLSelectElement>('[name=excerpt-first]')!;
+    assert.equal(doc.activeElement, first);
+    first.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(doc.activeElement, file);
+  }
+  doc.querySelector<HTMLButtonElement>('[data-note-id="' + h.original + '"]')!.click();
+  h.button('Add annotation…').click(); h.change('annotation-text', 'Breathe');
+  const gate = h.hold();
+  doc.querySelector<HTMLButtonElement>('[data-score-action=apply-annotation]')!.click();
+  await until(() => h.calls.includes('scoreEdit'));
+  const range = open();
+  try { assert.equal(range.disabled, true); } finally { gate.resolve(); }
+  await until(() => h.editor.snapshot().revision === 2 && !h.button('Undo').disabled);
+  assert.ok(!range.closest('[hidden]'));
+  useRange(range);
+  for (const [action, revision, ready] of [['Undo', 3, 'Redo'], ['Redo', 4, 'Undo']] as const) {
+    h.button(action).click();
+    await until(() => h.editor.snapshot().revision === revision && !h.button(ready).disabled);
+    useRange(open());
+  }
 });
 
 test('embedded same-draft rollback keeps the chosen pitch, while a new draft uses its opening pitch', async t => {

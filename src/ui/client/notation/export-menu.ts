@@ -2,6 +2,7 @@ import { FULL_SCORE_LAYOUT_ID } from '../../../score/layouts.js';
 import type { ScoreFileFormat } from '../../../score/export-contracts.js';
 import type { ScorePitchView } from '../../../score/types.js';
 export { notationExportFormats } from '../../../score/export-contracts.js';
+import { openExcerptForm, type ExcerptFormTarget } from './excerpt-form.js';
 import { createScoreActionMenu } from '../score/action-menu.js';
 
 export type OriginalChoice = 'original' | `original:${string}`;
@@ -44,22 +45,39 @@ export function editorExportLabel(choice: EditorExportChoice, view?: EditorExpor
 }
 
 /** A local action menu using the shared score controls. */
-export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice | EditorExportChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined, anchor?: HTMLButtonElement) {
+export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalChoice | EditorExportChoice>(initialFormats: readonly Format[], run: (format: Format) => void, label?: (format: Format) => string | undefined, anchor?: HTMLButtonElement, excerpt?: () => ExcerptFormTarget | undefined) {
   let formats = [...initialFormats], items: HTMLButtonElement[] = [];
   const menu = createScoreActionMenu('Export score', [], anchor); menu.element.hidden = !anchor;
   menu.button.hidden = !!anchor;
+  let form:ReturnType<typeof openExcerptForm>|undefined;
+  const range=document.createElement('button');
+  range.type='button';
+  range.addEventListener('click',()=>{
+    const target=excerpt?.(); if (!target) return;
+    form?.close(false);
+    form=openExcerptForm(anchor??menu.button,target,()=>{form=undefined;});
+  });
+  function refreshExcerpt() {
+    const busy = menu.button.getAttribute('aria-busy') === 'true';
+    range.disabled = busy || !excerpt?.();
+    if (form && (busy || !form.current())) form.close(false);
+  }
   function renderItems() {
     items = formats.map(format => { const item = document.createElement('button'); item.type = 'button'; item.addEventListener('click', () => run(format)); return item; });
-    menu.setItems(items);
+    menu.setItems(excerpt ? [...items,'separator',range] : items);
   }
   renderItems();
-  return { element: menu.element, button: menu.button, open: menu.open, close: menu.close, dispose: menu.dispose,
+  return { element: menu.element, button: menu.button,
+    open() { form?.close(false); refreshExcerpt(); menu.open(); },
+    refreshOpenExcerpt() { if (!menu.menu.hidden || form) refreshExcerpt(); },
+    close() {form?.close(false);menu.close();}, dispose() {form?.close(false);menu.dispose();},
     update(busy: boolean, available?: readonly Format[]) {
       const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
+      range.textContent=t('Export measure range…');
       if (available && (available.length !== formats.length || available.some((value, index) => value !== formats[index]))) { formats = [...available]; renderItems(); }
       items.forEach((item, index) => { const format = formats[index]!; if(['musicxml','mxl','full:musicxml','full:mxl'].includes(format)) item.title=t('Full-score MusicXML and MXL include review comments.'); item.textContent = label?.(format) ?? (isOriginalChoice(format) ? t('Original file') : format === 'musicxml' ? 'MusicXML' : format.toUpperCase()); });
       menu.translate(busy ? 'Exporting score…' : 'Export score');
-      menu.button.disabled = false; menu.setBusy(busy);
+      menu.button.disabled = false; menu.setBusy(busy); refreshExcerpt();
     },
   };
 }

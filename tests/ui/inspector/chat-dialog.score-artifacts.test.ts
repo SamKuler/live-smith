@@ -1032,6 +1032,30 @@ test('historical comment lists navigate between cropped sources on the selected 
       side, target: { kind: 'review-comment', commentId: target } });
     return location;
   }
+  const baseline = [...h.document.querySelectorAll('.artifact-score-info-side')]
+    .find(row => row.querySelector('p')?.textContent === 'Alto baseline')!.querySelector('button')!;
+  const locationStatus = h.document.querySelector<HTMLElement>('.artifact-score-note-page [role=status]')!;
+  let excerpt: HTMLFormElement | undefined;
+  for (const reply of ['location', 'invalid'] as const) {
+    baseline.focus();
+    const earlier = await pending(ids[0]!, 'before', () => baseline.click());
+    assert.equal(locationStatus.hidden, false);
+    if (excerpt) assert.equal(excerpt.isConnected, false);
+    h.click('.artifact-score-preview .score-export > button');
+    assert.equal(earlier.signal?.aborted, false);
+    s.click('Export measure range…');
+    excerpt = h.document.querySelector<HTMLFormElement>('.artifact-score-preview .score-excerpt-form')!;
+    const format = excerpt.elements.namedItem('excerpt-format') as HTMLSelectElement;
+    format.value = 'svg'; format.focus();
+    assert.equal(earlier.signal?.aborted, true);
+    earlier.finish(reply === 'location' ? undefined : () => ({}));
+    await h.settle();
+    assert.equal(hasHead(cardHead), true);
+    assert.equal(excerpt.isConnected, true);
+    assert.equal(format.value, 'svg');
+    assert.equal(h.document.activeElement, format);
+    assert.equal(locationStatus.hidden, true);
+  }
   for (const [side, exit] of [['before', 'return'], ['after', 'scope'], ['before', 'baseline']] as const) {
     if (exit === 'baseline') {
       h.select(notationScope, 'review-comments');
@@ -1041,7 +1065,9 @@ test('historical comment lists navigate between cropped sources on the selected 
     const row = [...h.document.querySelectorAll('.artifact-score-info-side')].find(n => n.querySelector('p')?.textContent === 'Alto ' + version)!;
     const trigger = row.querySelector('button')!;
     trigger.focus();
-    (await pending(ids[0]!, side, () => trigger.click())).finish();
+    const location = await pending(ids[0]!, side, () => trigger.click());
+    assert.equal(excerpt!.isConnected, false);
+    location.finish();
     await waitForCondition(() => hasHead('AltoEnd') && !panel.hidden, 'Expected the Alto source');
     const choose = (id: string) => h.select('.score-review-comments [name=review-comment]', id);
     const bass = await pending(ids[1]!, side, () => choose(ids[1]!));

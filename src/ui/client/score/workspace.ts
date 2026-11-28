@@ -175,7 +175,7 @@ export function createScoreWorkspace(options: {
   canvas(onSelect: (selection: ScoreCanvasSelection) => void, options?: ScoreCanvasInteractions): ScoreCanvas;
   onLayoutChange?(): void;
   toolbar?: HTMLElement;
-  fileMenu?: { element: HTMLElement; actions: ScoreActionMenu };
+  fileMenu?: { element: HTMLElement; actions: ScoreActionMenu; refresh(): void };
   liveMenu?: ScoreActionMenu;
   projectContext?: HTMLElement;
 }) {
@@ -1274,6 +1274,7 @@ export function createScoreWorkspace(options: {
     }
     canvas.refreshEntry?.();
     element.setAttribute('aria-busy', String(busy));
+    options.fileMenu?.refresh();
     if (focused && (!focused.isConnected || focused.matches(':disabled') || focused.closest('[hidden]'))
       && document.hasFocus() && (document.activeElement === focused || document.activeElement === document.body)) canvas.element.focus({preventScroll:true});
   }
@@ -2189,7 +2190,10 @@ export function createScoreWorkspace(options: {
     pendingView?.finish();
     pendingView = undefined;
   }
+  let excerptLifetime: AbortController | undefined;
+  function invalidateExcerpt() { excerptLifetime?.abort(); excerptLifetime=undefined; }
   function retireViewIntent() {
+    invalidateExcerpt();
     viewGeneration++;
     finishViewRequest();
     closeFind();
@@ -2255,6 +2259,7 @@ export function createScoreWorkspace(options: {
     const task = new Promise<void>(resolve => { finish = resolve; });
     const request: ViewRequest = {sourceId: selectedSource, layoutId: namedLayout, revision, mode, task, finish, ...(edit ? {edit} : {})};
     pendingView = request;
+    invalidateExcerpt();
     syncSourcePicker();
     refreshControls();
     void options.actions.sourceView(selectedSource, revision, mode, namedLayout).then(result => {
@@ -2312,6 +2317,7 @@ export function createScoreWorkspace(options: {
   function display(next: ScoreWorkspaceUpdate) {
     const focused = operationFocus();
     const advanced = next.document.revision !== state.document.revision;
+    if (advanced || next.document.xml!==state.document.xml) invalidateExcerpt();
     const viewChanged = editingView(next) !== editingView(state);
     const xmlChanged = next.document.xml !== state.document.xml;
     const reindex = viewChanged || xmlChanged || next.document.rangeStatusOverrides !== state.document.rangeStatusOverrides;
@@ -3430,6 +3436,13 @@ export function createScoreWorkspace(options: {
     get pitchPreferences(): ScoreWorkspacePitchPreferences {
       return {layouts: new Map(layoutPitches), sources: new Map(sourcePitches)};
     },
+    excerptTarget() {
+      if (disposed || pendingView || busy || historyPending) return;
+      const xml=state.document.xml, revision=state.document.revision, generation=viewGeneration;
+      return {xml,revision,downloadSignal:()=>(excerptLifetime??=new window.AbortController()).signal,scope:{...(selectedSource ? {sourceId:selectedSource} : {layoutId:displayedLayout}),pitchView:activeMode()},
+        writtenIds:selection.kind==='notes' ? selection.writtenIds??[...selection.ids] : [],
+        current:()=>!disposed && !pendingView && generation===viewGeneration && revision===state.document.revision && xml===state.document.xml};
+    },
     get pitchView() { return activeMode(); },
     pitchViewForLayout,
     get layoutId() { return layoutId; },
@@ -3475,6 +3488,6 @@ export function createScoreWorkspace(options: {
       render();
       inlineHelp.refresh();
     },
-    dispose() { disposed = true; finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeFind(); closeContextDrafts(); commandSearch.dispose(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); retireInputGestures(); canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; invalidateExcerpt(); finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeFind(); closeContextDrafts(); commandSearch.dispose(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); retireInputGestures(); canvas.dispose(); element.remove(); },
   };
 }

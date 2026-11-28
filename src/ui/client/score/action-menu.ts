@@ -22,7 +22,7 @@ export function positionScoreMenu(anchor: HTMLElement, panel: HTMLElement, onErr
   return () => { active = false; stop(); };
 }
 
-export function createScoreActionMenu(label: string, initialItems: readonly ScoreActionMenuItem[], anchor?: HTMLButtonElement) {
+export function createScoreActionMenu(label: string, initialItems: readonly ScoreActionMenuItem[], anchor?: HTMLButtonElement, beforeOpen?: () => void) {
   const element = document.createElement('div'); element.className = 'score-export';
   const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary score-menu-trigger';
   button.setAttribute('aria-haspopup', 'menu'); button.setAttribute('aria-expanded', 'false');
@@ -86,6 +86,7 @@ export function createScoreActionMenu(label: string, initialItems: readonly Scor
   function open(last = false) {
     const choices = available();
     if (!menuEnabled() || !choices.length) return;
+    beforeOpen?.();
     updateSeparators();
     menu.hidden = false; button.setAttribute('aria-expanded', 'true');
     stopPositioning?.();

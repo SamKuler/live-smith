@@ -1,3 +1,6 @@
+import type { MeasureExcerpt } from '../../score/measure-excerpt.js';
+import type { ScoreFileFormat } from '../../score/export-contracts.js';
+import type { ScorePitchView } from '../../score/types.js';
 import type { ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createScoreWorkspace, type ScoreWorkspaceActions } from './score/workspace.js';
@@ -36,7 +39,10 @@ export function createToolScoreEditor(options: {
     if (!workspace || !state) return;
     const { format, ...notation } = editorExportTarget(choice, workspace);
     void exportFile(format, state.workspace.document.revision, notation).catch(showError);
-  }, choice => editorExportLabel(choice, workspace), fileMenu.button);
+  }, choice => editorExportLabel(choice, workspace), fileMenu.button, ()=>{
+    const target=workspace?.excerptTarget(); if (!target || disconnected || !state) return;
+    return {...target,save:(format,excerpt)=>{void exportFile(format,target.revision,{...target.scope,excerpt,signal:target.downloadSignal()},target.current).catch(showError);}};
+  });
   exportButton.addEventListener('click', () => menu.open());
   const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
   fileControl.append(fileMenu.element, menu.element); controls.append(cancel, status); element.append(error);
@@ -68,7 +74,7 @@ export function createToolScoreEditor(options: {
       const pitchPreferences = sameDraft ? workspace?.pitchPreferences : undefined;
       workspace?.dispose();
       const { draftId, editorId } = state;
-      workspace = createScoreWorkspace({ initial: state.workspace, ...(shortcutPreferences ? { shortcutPreferences } : {}), ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu },
+      workspace = createScoreWorkspace({ initial: state.workspace, ...(shortcutPreferences ? { shortcutPreferences } : {}), ...(pitchPreferences ? { pitchPreferences } : {}), onLayoutChange: refresh, canvas: createScoreCanvas, toolbar: controls, fileMenu: { element: fileControl, actions: fileMenu, refresh: menu.refreshOpenExcerpt },
         actions: {
           async sourceView(sourceId, expectedRevision, pitchView, layoutId) {
             const result = await options.call('scoreSourceView', {
@@ -120,7 +126,7 @@ export function createToolScoreEditor(options: {
       return clone(next);
     } catch (reason) { if (method !== 'scoreSourceView') { refresh(); showError(reason); } throw reason; }
   }
-  const exportFile: ToolScoreEditor['export'] = async (format, expectedRevision, extra) => {
+  async function exportFile(format: ScoreFileFormat, expectedRevision:number, extra?:{signal?:AbortSignal;layoutId?:string;pitchView?:ScorePitchView;sourceId?:string;excerpt?:MeasureExcerpt}, current?:()=>boolean):Promise<ToolScoreSaveResult> {
     const clicked = state, clickedWorkspace = workspace, { signal, layoutId, pitchView } = extra ?? {};
     await ready;
     if (disposed) throw new Error('The score editor has been disposed.');
@@ -136,11 +142,12 @@ export function createToolScoreEditor(options: {
         catch (reason) { if (!controller.signal.aborted) throw reason; }
         if (controller.signal.aborted) return 'cancelled';
       }
+      if (current && !current()) return 'cancelled';
       return await options.call('scoreExport', {
-        editorId, draftId, expectedRevision, format, ...(layoutId !== undefined ? { layoutId } : {}), ...(pitchView !== undefined ? { pitchView } : {}),
+        editorId, draftId, expectedRevision, format, ...(extra?.excerpt ? {excerpt:extra.excerpt,...(extra.sourceId?{sourceId:extra.sourceId}:{})} : {}), ...(layoutId !== undefined ? { layoutId } : {}), ...(pitchView !== undefined ? { pitchView } : {}),
       }, controller.signal) as ToolScoreSaveResult;
     } finally { signal?.removeEventListener('abort', abort); exporting = undefined; if (!disposed) refresh(); }
-  };
+  }
   const ready = options.call('scoreOpen', options.source).then(value => {
     const next = value as ToolScoreState;
     if (disposed) { options.release(next.editorId); throw new Error('The score editor has been disposed.'); }

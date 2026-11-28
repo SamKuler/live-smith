@@ -50,7 +50,11 @@ export function firstPrintPageFields(parts:readonly Element[]):Map<string,string
 function inheritFirstPrintPage(parts:Element[],visible:Set<string>) {
   const retained=parts.filter(part=>visible.has(part.getAttribute('id')!));
   if (!retained.length || retained.length===parts.length) return;
-  const source=firstPrintPageFields(parts), existing=firstPrintPageFields(retained);
+  inheritPrintPageFields(firstPrintPageFields(parts),retained);
+}
+
+export function inheritPrintPageFields(source:ReadonlyMap<string,string>,retained:Element[]) {
+  const existing=firstPrintPageFields(retained);
   const missing=[...source].filter(([name])=>!existing.has(name));
   const measure=child(retained[0]!,'measure');
   if (!missing.length || !measure) return;

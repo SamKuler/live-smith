@@ -226,7 +226,7 @@ export function createInteractiveScores(options: {
     },
     async exportState(scope: ToolScoreScope, value: unknown, signal?: AbortSignal) {
       const incarnation = frame;
-      const p = record(value, ['editorId', 'draftId', 'expectedRevision'], ['portable', 'layoutId', 'pitchView']);
+      const p = record(value, ['editorId', 'draftId', 'expectedRevision'], ['portable', 'layoutId', 'pitchView','excerpt','sourceId']);
       if (Object.hasOwn(p, 'portable') && p.portable !== true) throw invalid();
       const owner = bound(scope, p.editorId, incarnation);
       const assertBound = () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); };

@@ -14,7 +14,7 @@ export const barlineLocation = (bar: Element) => bar.getAttribute('location') ??
 const barOrder = ['bar-style', 'footnote', 'level', 'wavy-line', 'segno', 'coda', 'fermata', 'ending', 'repeat'];
 
 export function navigationMarks(bar: Element) {
-  return childElements(bar).filter(mark => ['segno', 'coda', 'repeat', 'ending'].includes(mark.localName!));
+  return childElements(bar).filter(mark => mark.namespaceURI===bar.namespaceURI && ['segno', 'coda', 'repeat', 'ending'].includes(mark.localName!));
 }
 
 function sameMark(left: Element, right: Element) {

@@ -8,7 +8,7 @@ import type { WrittenPedalEdges } from './midi-export-mixed.js';
 import { clipNumberFraction, clipRational } from './clip-time.js';
 import { playbackPasses } from './global-controls.js';
 import { indexMusicXml, type IndexedScoreMeasure, type IndexedScoreNote, type StaffSetup } from './index.js';
-import { applyStaffSetup, bindInheritedSetup, declarationCopy, localProjectAddress, measureDeclarations, projectXmlReferences, restoreStaffEntry, writtenStaffDetails, writeMeasureSetup } from './measure-declarations.js';
+import { applyStaffSetup, bindInheritedSetup, localProjectAddress, prependMeasureSetup, projectXmlReferences, restoreStaffEntry, writtenStaffDetails } from './measure-declarations.js';
 import { fingeringFields } from './project-tab.js';
 import { alignScoreBoundaries } from './measure-structure.js';
 import { measureKey, measureTimeline } from './measure-timeline.js';
@@ -19,7 +19,7 @@ import { comparePlaybackPoints, playbackContains, playbackItinerary } from './pl
 import { decimalText } from './rhythm-time.js';
 import { measureDivisions, movement, normalizeMeasureDivisions, restoreInheritedDivisions, setInitialDivisions } from './rhythm-xml.js';
 import { appendOrderedNoteChild, continuation } from './score-xml-structure.js';
-import { structuralTies } from './note-ties.js';
+import { stripTie, structuralTies } from './note-ties.js';
 import { scoreSustainKeys, tieNumber } from './ties.js';
 import { ScoreError, type ScoreDocumentV2, type ScoreProjectionVersion } from './types.js';
 import { appendElement, child, childElements, parseMusicXml } from './xml.js';
@@ -231,14 +231,6 @@ function cutLayouts(clock: Clock, edges: Fraction[]) {
   });
 }
 
-function stripTie(note: Element, type: string) {
-  for (const tie of childElements(note,'tie')) if (tie.getAttribute('type') === type) note.removeChild(tie);
-  for (const notation of childElements(note,'notations')) {
-    for (const tie of childElements(notation,'tied')) if (tie.getAttribute('type') === type) notation.removeChild(tie);
-    if (!childElements(notation).length) note.removeChild(notation);
-  }
-}
-
 function retainChordMembers(notes: IndexedScoreNote[], removed: ReadonlySet<string>, divisions?:Fraction) {
   const clusters = new Map<string,IndexedScoreNote[]>();
   for (const note of notes) {
@@ -418,15 +410,7 @@ function cutWrittenSlice(xml: string, source: WrittenIndex, sourceClock: Clock, 
       }
       let inherited: Element[] = [];
       if (opening) {
-        const declarations = measureDeclarations(measures,measure.measureIndex,false,version);
-        const attrs = doc.createElementNS(measure.element.namespaceURI,'attributes');
-        appendElement(attrs,'divisions',decimalText(uniform ?? measure.divisions));
-        const after = childElements(measure.element).find(node => !['print','bookmark','link'].includes(node.localName!));
-        measure.element.insertBefore(attrs,after??null);
-        inherited=[...declarations.values.values()].map(value => version === 0 ? declarationCopy(value) : value.cloneNode(true) as Element);
-        if (historicAttributes) {
-          for (const field of inherited) if (field.localName!=='for-part') attrs.appendChild(field);
-        } else writeMeasureSetup(attrs,inherited);
+        inherited=prependMeasureSetup(measures,measure,decimalText(uniform??measure.divisions),version,historicAttributes);
         measure.element.removeAttribute('non-controlling');
       }
       if (graceOnly && !zero) {

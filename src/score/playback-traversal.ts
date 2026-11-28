@@ -1,3 +1,4 @@
+import { bindRepeatEndings, repeatStructure, type RepeatMark } from './repeat-structure.js';
 import { finishPlayback } from './finish-playback.js';
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
@@ -22,11 +23,23 @@ interface Node { point: PlaybackPoint; instructions: Instruction[] }
 interface Scope { id: string; start: number; end: number; extent: number; times: number; afterJump: boolean; origin: Origin }
 interface Ending { start: number; end: number; passes: number[]; owner: string; origin: Origin }
 interface Region { id: string; start: number; end: number; maximumPass: number; origin: Origin; instruction: Instruction; target: Instruction | undefined }
+type HistoricalTarget = (measure: IndexedScoreMeasure) => 'on-visit' | 'disconnected' | undefined;
+/** The destination of a historical jump is needed by a performed action or its pass condition. */
+export class UnresolvedPlaybackTarget extends ScoreError {}
+type PlaybackCondition = boolean | UnresolvedPlaybackTarget;
+function requireCondition(condition: PlaybackCondition): boolean {
+  if (condition instanceof UnresolvedPlaybackTarget) throw condition;
+  return condition;
+}
+export interface WrittenPassOwner { element: Element; kind: 'repeat' | 'dc' | 'ds' }
 export interface PlaybackItinerary {
+  writtenOwner(point: PlaybackPoint): WrittenPassOwner | undefined;
+  counterFor(owner: WrittenPassOwner): string | undefined;
   visits: PlaybackVisit[];
   terminal: { reason: 'fine' | 'end'; point: PlaybackPoint; cursor: Fraction; fine?: PlaybackFine[] };
   point(measure: IndexedScoreMeasure, at: Fraction, element?: Element): PlaybackPoint;
   pass(point: PlaybackPoint, context: PlaybackContext): number;
+  condition(passes: readonly number[] | undefined, point: PlaybackPoint, context: PlaybackContext): PlaybackCondition;
   applies(passes: readonly number[] | undefined, point: PlaybackPoint, context: PlaybackContext): boolean;
 }
 export function comparePlaybackPoints(a: PlaybackPoint, b: PlaybackPoint): number {
@@ -36,6 +49,14 @@ export function playbackContains(visit: Pick<PlaybackVisit, 'from' | 'to'>, poin
   return comparePlaybackPoints(point, visit.from) >= 0 && comparePlaybackPoints(point, visit.to) < 0;
 }
 const token = (value: string) => value.replace(/[\t\n\r ]+/gu, ' ').replace(/^ | $/gu, '');
+export function soundNavigation(sound:Element) {
+  const entries: {kind:Instruction['kind'];value:string}[]=[];
+  for(const [attribute,kind] of [['forward-repeat','forward'],['segno','segno'],['coda','coda'],['dacapo','dc'],['dalsegno','ds'],['tocoda','tocoda'],['fine','fine']] as const) {
+    const raw=sound.getAttribute(attribute);
+    if(raw!==null && (!['forward-repeat','dacapo'].includes(attribute) || raw==='yes')) entries.push({kind,value:token(raw)});
+  }
+  return entries;
+}
 function navigationName(kind: Instruction['kind']): UiMessageDescriptor {
   const names = { forward: 'Forward repeat', backward: 'Backward repeat', ending: 'Alternate ending', 'ending-end': 'End of alternate ending', segno: 'Segno', coda: 'Coda', dc: 'Da capo (D.C.)', ds: 'Dal segno (D.S.)', tocoda: 'To Coda', fine: 'Fine' };
   return uiMessage(names[kind]);
@@ -50,8 +71,8 @@ function diagnostic(origin: Origin, point: PlaybackPoint, reason: string | UiMes
     other: other ? uiMessage(' Other declaration: part {part}, measure {measure}, beat offset {beat}.', { ...playbackLocation(other.origin.measure), beat: other.point.at.sub(other.origin.start).toFraction() }) : '',
   }));
 }
-/** One state machine drives synchronous score edits and yielding MIDI derivation. */
-export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: AbortSignal): Generator<void, PlaybackItinerary> {
+/** Resolve authored navigation order and ownership before unfolding a performance. */
+function* navigationGraph(timeline: MeasureTimeline, signal?: AbortSignal, historicalTarget?: HistoricalTarget) {
   const nodesByKey = new Map<string, Node>();
   type NavigationPosition = { point: PlaybackPoint; before: boolean; origins: Origin[]; instruction: Instruction; firstInterval: number; lastInterval: number };
   type SourceOrderGraph = { edges: ReadonlyMap<NavigationPosition, ReadonlySet<NavigationPosition>>; previous: ReadonlyMap<NavigationPosition, ReadonlySet<NavigationPosition>>; members: ReadonlyMap<NavigationPosition, NavigationPosition[]>; levels: ReadonlyMap<NavigationPosition, number> };
@@ -148,12 +169,10 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
       const direction = element.localName === 'direction' ? element : undefined, sound = direction ? child(direction, 'sound') : element;
       if (!sound) continue;
       const at = point(measure, timeline.at(measure, performancePosition(sound, measure.start.add(entry.before), entry.divisions, direction)), element);
-      for (const [attribute, kind] of [['forward-repeat', 'forward'], ['segno', 'segno'], ['coda', 'coda'], ['dacapo', 'dc'], ['dalsegno', 'ds'], ['tocoda', 'tocoda'], ['fine', 'fine']] as const) {
-        if (!sound.hasAttribute(attribute) || ['forward-repeat', 'dacapo'].includes(attribute) && sound.getAttribute(attribute) !== 'yes') continue;
-        const passes = playbackPasses(sound.getAttribute('time-only'));
+      for (const {kind,value} of soundNavigation(sound)) {
+        const passes = playbackPasses(sound.getAttribute('time-only'), historicalTarget?.(measure) !== 'disconnected');
         // Labels and forward-repeat include controls on the same sound at their entry.
         const position = { ...at, order: at.order + (['segno', 'coda', 'forward'].includes(kind) ? -1 : 1) };
-        const value = token(sound.getAttribute(attribute)!);
         const voice = direction && childText(direction,'voice'), staff = direction && childText(direction,'staff');
         const fine = kind === 'fine' && value !== 'yes' ? {
           measure, divisions: entry.divisions, value, ...(voice ? { voice } : {}), ...(staff ? { staff:Number(staff) } : {}),
@@ -236,7 +255,6 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
   }
   resolvedPositions = true;
   const nodes = [...nodesByKey.values()].sort((a, b) => comparePlaybackPoints(a.point, b.point));
-  if (!nodes.length) return { visits: [], terminal: { reason: 'end', point: { at: timeline.scoreEnd, intervalIndex: 0, phase: 0, order: 0 }, cursor: new Fraction(0) }, point, pass: () => 1, applies: only => !only || only.includes(1) };
   const instructionIndices = new Map<Instruction, number>();
   /** Queue levels prune impossible graph searches; only source edges establish reachability. */
   function* reachable(graph: SourceOrderGraph, from: NavigationPosition, to: NavigationPosition): Generator<void, boolean> {
@@ -272,54 +290,63 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
     // Barline operations already have an explicit structural side and common boundary.
     return Math.sign(comparePlaybackPoints(leftPoint, rightPoint));
   }
-  const scopes: Scope[] = [], forward: { index: number; origin: Origin }[] = [], endings: Ending[] = [], openEndings: { index: number; instruction: Instruction }[] = [];
+  const repeatMarks:RepeatMark<Instruction>[]=[];
   const labels = new Map<string, { index: number; origin: Origin; instruction: Instruction }>();
   for (const [index, current] of nodes.entries()) for (const instruction of current.instructions) {
     instructionIndices.set(instruction, index);
     if (++work % 256 === 0) { throwIfAborted(signal); yield; }
-    if (instruction.kind === 'forward') forward.push({ index, origin: instruction.origin });
-    if (instruction.kind === 'backward') {
-      const start = forward.pop() ?? { index: 0, origin: instruction.origin }, times = Number(instruction.value);
-      if (!Number.isSafeInteger(times) || times < 1 || times > 100000) diagnostic(instruction.origin, current.point, 'Repeat count exceeds the MIDI playback duration budget.');
-      scopes.push({ id: `repeat:${scopes.length}`, start: start.index, end: index, extent: index, times, afterJump: instruction.afterJump ?? false, origin: instruction.origin });
-    }
-    if (instruction.kind === 'ending') openEndings.push({ index, instruction });
-    if (instruction.kind === 'ending-end') {
-      const opened = openEndings.pop();
-      if (opened) endings.push({ start: opened.index, end: index, passes: playbackPasses(opened.instruction.value)!, owner: '', origin: opened.instruction.origin });
-    }
+    const {kind}=instruction;
+    if (kind==='forward'||kind==='backward'||kind==='ending'||kind==='ending-end') repeatMarks.push({kind,at:index,origin:instruction});
     if (instruction.kind === 'segno' || instruction.kind === 'coda') {
       const name = `${instruction.kind}:${instruction.value}`, prior = labels.get(name);
       if (prior && prior.index !== index) diagnostic(instruction.origin, current.point, uiMessage('Playback target {target} occurs at different positions.', { target: instruction.value }), { origin: prior.origin, point: nodes[prior.index]!.point });
       labels.set(name, { index, origin: instruction.origin, instruction });
     }
   }
-  if (forward.length) diagnostic(forward[0]!.origin, nodes[forward[0]!.index]!.point, 'A forward repeat has no closing backward repeat.');
-  for (const opened of openEndings) {
-    const closing = scopes.filter(scope => scope.end >= opened.index).sort((a, b) => a.end - b.end)[0];
-    endings.push({ start: opened.index, end: closing?.end ?? nodes.length - 1, passes: playbackPasses(opened.instruction.value)!, owner: '', origin: opened.instruction.origin });
+  const written=repeatStructure(repeatMarks,nodes.length-1);
+  const unclosed=written.forward[0];
+  if (unclosed) diagnostic(unclosed.origin.origin,nodes[unclosed.at]!.point,'A forward repeat has no closing backward repeat.');
+  const scopes:Scope[]=written.scopes.map(({id,start,end,extent,closing})=>{
+    const instruction=closing.origin,times=Number(instruction.value);
+    if (!Number.isSafeInteger(times)||times<1||times>100000) diagnostic(instruction.origin,nodes[end]!.point,'Repeat count exceeds the MIDI playback duration budget.');
+    return {id,start,end,extent,times,afterJump:instruction.afterJump??false,origin:instruction.origin};
+  });
+  const endings:Ending[]=written.endings.map(({start,end,opening,owner})=>({start,end,passes:playbackPasses(opening.origin.value)!,owner,origin:opening.origin.origin}));
+  const regions: Region[] = [], targets = new Map<Instruction, number | UnresolvedPlaybackTarget | null>(), targetAnchors = new Map<Instruction, Instruction>();
+  const unboundReturns: { instruction: Instruction; point: PlaybackPoint; error: UnresolvedPlaybackTarget }[] = [];
+  function* resolveTarget(instruction: Instruction, point: PlaybackPoint) {
+    if (instruction.kind === 'dc') return 0;
+    const label = labels.get(`${instruction.kind === 'ds' ? 'segno' : 'coda'}:${instruction.value}`);
+    if (!label) diagnostic(instruction.origin, point, uiMessage('Playback jump {instruction} has no matching named target {target}.', { instruction: navigationName(instruction.kind), target: instruction.value }));
+    const relation = yield* sourceOrder(instruction, label.instruction);
+    if (relation === undefined) diagnostic(instruction.origin, point, uiMessage('The order of {instruction} and target {target} is ambiguous.', { instruction: navigationName(instruction.kind), target: instruction.value }), { origin: label.origin, point: nodes[label.index]!.point });
+    if (instruction.kind === 'ds' ? relation !== 1 : relation !== -1) diagnostic(instruction.origin, point, uiMessage('Playback jump {instruction} target {target} has the wrong direction.', { instruction: navigationName(instruction.kind), target: instruction.value }));
+    targetAnchors.set(instruction, label.instruction);
+    return label.index;
   }
-  const regions: Region[] = [], targets = new Map<Instruction, number>(), targetAnchors = new Map<Instruction, Instruction>();
   for (const [index, current] of nodes.entries()) for (const instruction of current.instructions) {
     if (++work % 256 === 0) { throwIfAborted(signal); yield; }
     if (!['dc', 'ds', 'tocoda'].includes(instruction.kind)) continue;
-    const target = instruction.kind === 'dc' ? 0 : labels.get(`${instruction.kind === 'ds' ? 'segno' : 'coda'}:${instruction.value}`)?.index;
-    if (target === undefined) diagnostic(instruction.origin, current.point, uiMessage('Playback jump {instruction} has no matching named target {target}.', { instruction: navigationName(instruction.kind), target: instruction.value }));
-    if (instruction.kind !== 'dc') {
-      const label = labels.get(`${instruction.kind === 'ds' ? 'segno' : 'coda'}:${instruction.value}`)!;
-      const relation = yield* sourceOrder(instruction, label.instruction);
-      if (relation === undefined) diagnostic(instruction.origin, current.point, uiMessage('The order of {instruction} and target {target} is ambiguous.', { instruction: navigationName(instruction.kind), target: instruction.value }), { origin: label.origin, point: nodes[label.index]!.point });
-      if (instruction.kind === 'ds' ? relation !== 1 : relation !== -1) diagnostic(instruction.origin, current.point, uiMessage('Playback jump {instruction} target {target} has the wrong direction.', { instruction: navigationName(instruction.kind), target: instruction.value }));
-      targetAnchors.set(instruction, label.instruction);
+    let target: number;
+    try { target = yield* resolveTarget(instruction, current.point); }
+    catch (error) {
+      const history = historicalTarget?.(instruction.origin.measure);
+      if (!(error instanceof ScoreError) || !history) throw error;
+      const missing = new UnresolvedPlaybackTarget(error.code, error.displayMessage);
+      // A disconnected transfer can be omitted from the historical route. Its
+      // written boundary still participates in the ownership of earlier events.
+      targets.set(instruction, history === 'disconnected' ? null : missing);
+      if (instruction.kind !== 'tocoda') unboundReturns.push({ instruction, point: current.point, error: missing });
+      continue;
     }
-    targets.set(instruction, target!);
-    if (instruction.kind !== 'tocoda') regions.push({ id: `return:${regions.length}`, start: target!, end: index, maximumPass: instruction.passes?.reduce((maximum, pass) => Math.max(maximum, pass), 2) ?? 2, origin: instruction.origin, instruction, target: targetAnchors.get(instruction) });
+    targets.set(instruction, target);
+    if (instruction.kind !== 'tocoda') regions.push({ id: `return:${regions.length}`, start: target, end: index, maximumPass: instruction.passes?.reduce((maximum, pass) => Math.max(maximum, pass), 2) ?? 2, origin: instruction.origin, instruction, target: targetAnchors.get(instruction) });
   }
   type BoundaryCut = { before: Map<string, { measure: IndexedScoreMeasure; order: number }>; after: Map<string, { measure: IndexedScoreMeasure; order: number }> };
   const boundaryCuts = new Map<Instruction, BoundaryCut>();
   const authoredOrder = (a: { measure: IndexedScoreMeasure; order: number }, b: { measure: IndexedScoreMeasure; order: number }) => a.measure.measureIndex - b.measure.measureIndex || a.order - b.order;
   // Retain proven source cuts once; synchronous event consumers use the same return boundaries.
-  for (const region of regions) for (const boundary of [region.target, region.instruction]) {
+  for (const boundary of [...regions.flatMap(region => [region.target, region.instruction]), ...unboundReturns.map(jump => jump.instruction)]) {
     if (!boundary || boundaryCuts.has(boundary)) continue;
     const source = sourceOrders.get(boundary)!, cut: BoundaryCut = { before: new Map(), after: new Map() };
     for (const [side, edges] of [[cut.before, source.graph.previous], [cut.after, source.graph.edges]] as const) {
@@ -359,6 +386,14 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
     }
     return undefined;
   };
+  // An unbound return could enclose an earlier event. Its own pass stays at one
+  // until it takes a jump; only a different condition result depends on its target.
+  function returnCondition(position: PlaybackPoint, active: boolean, onFirstPass: boolean, instruction?: Instruction): PlaybackCondition {
+    if (active !== onFirstPass) for (const jump of unboundReturns) {
+      if ((boundaryOrder(position, jump.point, jump.instruction, instruction) ?? 0) <= 0) return jump.error;
+    }
+    return active;
+  }
   const containsRegion = (outer: Region, inner: Region) => {
     const start = boundaryOrder(nodes[inner.start]!.point, nodes[outer.start]!.point, outer.target, inner.target);
     const end = boundaryOrder(nodes[inner.end]!.point, nodes[outer.end]!.point, outer.instruction, inner.instruction);
@@ -373,37 +408,54 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
     if (first && incompatible) diagnostic(first.origin, nodes[first.end]!.point, 'Playback navigation has incompatible conditional owners.', { origin: incompatible.origin, point: nodes[incompatible.end]!.point });
     return first;
   };
-  endings.sort((a, b) => a.start - b.start);
-  for (const [index, ending] of endings.entries()) {
-    const owner = scopes.filter(scope => ending.start <= scope.end && scope.end <= ending.end).sort((a, b) => b.start - a.start)[0];
-    const prior = endings[index - 1];
-    const inherited = prior && nodes[ending.start]!.point.intervalIndex <= nodes[prior.end]!.point.intervalIndex + 1 ? prior.owner : undefined;
-    ending.owner = owner?.id ?? inherited ?? regionAt(nodes[ending.start]!.point)?.id ?? '';
-    if (!ending.owner) diagnostic(ending.origin, nodes[ending.start]!.point, 'An alternate ending has no unique playback owner.');
-    const scope = scopes.find(scope => scope.id === ending.owner); if (scope) scope.extent = Math.max(scope.extent, ending.end);
-  }
+  bindRepeatEndings(scopes,endings,index=>nodes[index]!.point.intervalIndex,ending=>regionAt(nodes[ending.start]!.point)?.id);
+  for (const ending of endings) if (!ending.owner) diagnostic(ending.origin,nodes[ending.start]!.point,'An alternate ending has no unique playback owner.');
   const indexAt = (position: PlaybackPoint) => {
     let low = 0, high = nodes.length;
     while (low < high) { const middle = (low + high) >>> 1; if (comparePlaybackPoints(nodes[middle]!.point, position) <= 0) low = middle + 1; else high = middle; }
     return Math.max(0, low - 1);
   };
-  const pass = (position: PlaybackPoint, context: PlaybackContext, instruction?: Instruction) => {
-    const index = indexAt(position);
-    const scope = scopes.filter(scope => scope.start <= index && index <= scope.extent).sort((a, b) => b.start - a.start || a.extent - b.extent)[0];
-    const owner = scope ?? regionAt(position, instruction);
-    return owner ? context.passes.get(owner.id) ?? 1 : context.movementPass;
+  const ownerAt = (position: PlaybackPoint, instruction?:Instruction) => {
+    const index=indexAt(position);
+    return scopes.filter(scope=>scope.start<=index&&index<=scope.extent).sort((a,b)=>b.start-a.start||a.extent-b.extent)[0] ?? regionAt(position,instruction);
   };
+  const ownerPass = (owner: Scope | Region | undefined, context: PlaybackContext) =>
+    owner ? context.passes.get(owner.id) ?? 1 : context.movementPass;
+  const pass = (position: PlaybackPoint, context: PlaybackContext, instruction?: Instruction) => ownerPass(ownerAt(position, instruction), context);
+  const condition: PlaybackItinerary['condition'] = (only, position, context) => {
+    if (!only) return true;
+    const owner = ownerAt(position), active = only.includes(ownerPass(owner, context));
+    return !unboundReturns.length || owner && !('instruction' in owner) ? active : returnCondition(position, active, only.includes(1));
+  };
+  const applies: PlaybackItinerary['applies'] = (only, position, context) => requireCondition(condition(only, position, context));
+  const elementOf=(owner:Scope|Region)=>owner.origin.measure.entries[owner.origin.order]!.node as Element;
+  const writtenOwner=(position:PlaybackPoint):WrittenPassOwner|undefined=>{
+    const owner=ownerAt(position);
+    if(owner)return {element:elementOf(owner),kind:'instruction' in owner ? owner.instruction.kind==='dc'?'dc':'ds' : 'repeat'};
+  };
+  const counterFor=(owner:WrittenPassOwner)=>owner.kind==='repeat' ? scopes.find(s=>elementOf(s)===owner.element)?.id
+    : regions.find(r=>r.instruction.kind===owner.kind&&elementOf(r)===owner.element)?.id;
   const phaseActions = new Map<string, Instruction[]>();
   for (const [instruction, index] of instructionIndices) if (['fine', 'dc', 'ds', 'tocoda'].includes(instruction.kind)) {
     const key = coordinate(nodes[index]!.point), actions = phaseActions.get(key) ?? [];
     actions.push(instruction); phaseActions.set(key, actions);
   }
   const navigationState = (instruction: Instruction, index: number, context: PlaybackContext) => {
-    const region = instruction.kind === 'dc' || instruction.kind === 'ds' ? regions.find(region => region.instruction === instruction) : regionAt(nodes[index]!.point, instruction);
-    const currentPass = region ? context.passes.get(region.id) ?? 1 : pass(nodes[index]!.point, context, instruction);
-    const active = instruction.kind === 'fine' ? instruction.passes ? instruction.passes.includes(currentPass) : !region || currentPass > 1
-      : ['dc', 'ds', 'tocoda'].includes(instruction.kind) && (instruction.passes ?? [instruction.kind === 'tocoda' ? 2 : 1]).includes(currentPass);
+    if (targets.get(instruction) === null) return { region: undefined, active: false };
+    const isReturn = instruction.kind === 'dc' || instruction.kind === 'ds';
+    const region = isReturn ? regions.find(region => region.instruction === instruction) : regionAt(nodes[index]!.point, instruction);
+    // A return increments its own counter only after it transfers to its target.
+    const currentPass = region ? context.passes.get(region.id) ?? 1 : isReturn ? 1 : pass(nodes[index]!.point, context, instruction);
+    const activeOn = (visit: number, inReturn: boolean) => instruction.passes ? instruction.passes.includes(visit)
+      : instruction.kind === 'fine' ? !inReturn || visit > 1 : visit === (instruction.kind === 'tocoda' ? 2 : 1);
+    const active = activeOn(currentPass, !!region);
+    if (unboundReturns.length && !isReturn) requireCondition(returnCondition(nodes[index]!.point, active, activeOn(1, true), instruction));
     return { region, active };
+  };
+  const endingApplies = (ending: Ending, context: PlaybackContext) => {
+    const active = ending.passes.includes(context.passes.get(ending.owner) ?? 1);
+    return unboundReturns.length && regions.some(region => region.id === ending.owner)
+      ? requireCondition(returnCondition(nodes[ending.start]!.point, active, ending.passes.includes(1))) : active;
   };
   function* assertSourceOrder(anchor: Instruction, context: PlaybackContext): Generator<void, void> {
     const anchorPoint = nodes[instructionIndices.get(anchor)!]!.point;
@@ -416,11 +468,40 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
       }
     }
   }
+  return {nodes,point,pass,condition,applies,writtenOwner,counterFor,scopes,endings,endingApplies,regions,targets,targetAnchors,navigationState,assertSourceOrder};
+}
+
+/** Written ending dependencies use the same return regions and authored boundary order as playback. */
+export function writtenReturnEndings(timeline:MeasureTimeline) {
+  const {regions,endings,nodes}=finishPlayback(navigationGraph(timeline));
+  const owners=new Map(regions.map(region=>[region.id,{
+    id:region.id,first:region.target?timeline.groupIndex(region.target.origin.measure):0,last:timeline.groupIndex(region.origin.measure)
+  }]));
+  const result=new Map<Element,{id:string;first:number;last:number}>();
+  for(const ending of endings) {
+    const owner=owners.get(ending.owner); if (!owner) continue;
+    const {measure,order}=ending.origin;
+    const end=nodes[ending.end]!.point.intervalIndex;
+    owner.first=Math.min(owner.first,timeline.groupIndex(measure));
+    owner.last=Math.max(owner.last,timeline.intervals[end]!.groupIndex);
+    result.set(measure.entries[order]!.node as Element,owner);
+  }
+  return result;
+}
+
+/** One state machine drives synchronous score edits and yielding MIDI derivation. */
+export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: AbortSignal, historicalTarget?: HistoricalTarget): Generator<void, PlaybackItinerary> {
+  const {nodes,point,pass,condition,applies,writtenOwner,counterFor,scopes,endings,endingApplies,targets,targetAnchors,navigationState,assertSourceOrder}=yield* navigationGraph(timeline,signal,historicalTarget);
+  if (!nodes.length) {
+    const firstPass = (only: readonly number[] | undefined) => !only || only.includes(1);
+    return { visits: [], terminal: { reason: 'end', point: { at: timeline.scoreEnd, intervalIndex: 0, phase: 0, order: 0 }, cursor: new Fraction(0) }, point, writtenOwner,counterFor, pass: () => 1, condition: firstPass, applies: firstPass };
+  }
+  let work=0;
   const visits: PlaybackVisit[] = [], counters = new Map<string, number>(), seen = new Set<string>(), transitions: string[] = [];
   let cursor = new Fraction(0), index = 0, steps = 0, movementPass = 1, skipped: number | undefined;
   const terminal = (reason: 'fine' | 'end', fine?: PlaybackFine[]): PlaybackItinerary => {
     if (visits.length) visits.at(-1)!.exit = reason;
-    return { visits, terminal: { reason, point: nodes[index]!.point, cursor, ...(fine?.length ? { fine } : {}) }, point, pass, applies: (only, position, context) => !only || only.includes(pass(position, context)) };
+    return { visits, terminal: { reason, point: nodes[index]!.point, cursor, ...(fine?.length ? { fine } : {}) }, point,pass,condition,applies,writtenOwner,counterFor };
   };
   while (index < nodes.length) {
     throwIfAborted(signal);
@@ -431,7 +512,7 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
     seen.add(state);
     for (const scope of scopes.filter(scope => scope.start === index)) if (!counters.has(scope.id)) counters.set(scope.id, 1);
     const ending = endings.find(ending => ending.start === index);
-    if (ending && !ending.passes.includes(counters.get(ending.owner) ?? 1)) {
+    if (ending && !endingApplies(ending, context)) {
       if (visits.length) visits.at(-1)!.exit = 'repeat';
       index = ending.end; skipped = index; continue;
     }
@@ -440,10 +521,12 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
       if (!['fine', 'dc', 'ds', 'tocoda'].includes(instruction.kind)) continue;
       const { region, active } = navigationState(instruction, index, context);
       if (!active) continue;
+      const target = targets.get(instruction);
+      if (target instanceof ScoreError) throw target;
       yield* assertSourceOrder(instruction, context);
       if (instruction.kind === 'fine') {
         transfers.push({ target: index, kind: 'fine', instruction });
-      } else transfers.push({ target: targets.get(instruction)!, kind: instruction.kind === 'tocoda' ? 'coda' : instruction.kind as 'dc' | 'ds', instruction, ...(region ? { region } : {}) });
+      } else transfers.push({ target: target!, kind: instruction.kind === 'tocoda' ? 'coda' : instruction.kind as 'dc' | 'ds', instruction, ...(region ? { region } : {}) });
     }
     for (const scope of scopes.filter(scope => scope.end === index)) {
       movementPass = counters.get(scope.id) ?? 1;
@@ -490,6 +573,6 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
   }
   return terminal('end');
 }
-export function playbackItinerary(timeline: MeasureTimeline, signal?: AbortSignal): PlaybackItinerary {
-  return finishPlayback(playbackItinerarySteps(timeline, signal));
+export function playbackItinerary(timeline: MeasureTimeline, signal?: AbortSignal, historicalTarget?: HistoricalTarget): PlaybackItinerary {
+  return finishPlayback(playbackItinerarySteps(timeline, signal, historicalTarget));
 }

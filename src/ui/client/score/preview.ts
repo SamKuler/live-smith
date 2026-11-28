@@ -1,6 +1,9 @@
 import { watchScoreFocus } from './focus-ownership.js';
 import { createReviewCommentPanel,reviewPosition } from './review-comments.js';
 import type { ReviewCommentView } from '../../../score/types.js';
+import { measureExcerptXml, type MeasureExcerpt } from '../../../score/measure-excerpt.js';
+import { excerptFileTitle } from '../notation/excerpt-form.js';
+import { UiMessageError } from '../../../i18n/ui-message.js';
 import type { ScoreArtifactDiffLocation } from '../../../app/score/artifact-diff.js';
 import type { ScoreDocumentView } from '../../../score/types.js';
 import { createScoreCanvas } from './canvas.js';
@@ -56,6 +59,7 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
   }
   function beginNavigation():ScorePreviewNavigation {
     cancelNavigation();
+    menu.close();
     const controller=new window.AbortController(),focus=watchScoreFocus();
     activeNavigation=controller;
     controller.signal.addEventListener('abort', focus.dispose, { once: true });
@@ -105,15 +109,21 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
   let savedScroll: { top: number; left: number } | undefined;
   back.addEventListener('click', () => visit?.onReturn());
   type Choice = typeof notationExportFormats[number] | OriginalChoice;
-  const menu = createScoreExportMenu<Choice>([...notationExportFormats, ...originalChoices(files, !!readOriginal)], format => { void exportFile(format); }, format => originalChoiceLabel(files, format)); menu.element.hidden = false;
+  const menu = createScoreExportMenu<Choice>([...notationExportFormats, ...originalChoices(files, !!readOriginal)], format => { void exportFile(format); }, format => originalChoiceLabel(files, format),undefined,()=>{
+    if (disposed||visit||exporting) return;
+    const captured=current;
+    return {xml:captured.xml,writtenIds:[],onOpen:cancelNavigation,current:()=>!disposed&&!visit&&captured.xml===current.xml&&captured.revision===current.revision,
+      save:(format,range)=>{void exportFile(format,range);}};
+  }); menu.element.hidden = false;
   heading.append(titleBlock, list, menu.element, back); element.append(heading, locationStatus, status,comments.element, canvas.element);
-  function error(reason: unknown) { status.hidden = false; status.textContent = reason instanceof Error ? reason.message : t('The score could not be updated. Try again.'); }
-  async function exportFile(format: Choice) {
+  function error(reason: unknown) { status.hidden = false; status.textContent = reason instanceof UiMessageError ? window.LiveSmithI18n?.format?.(reason.displayMessage)??reason.message : reason instanceof Error ? reason.message : t('The score could not be updated. Try again.'); }
+  async function exportFile(format: Choice, range?:MeasureExcerpt) {
     if (disposed || visit || exporting) return;
     const controller = new window.AbortController(); exporting = controller; menu.update(true); status.hidden = true;
     try {
       let file: ScoreFile;
       if (isOriginalChoice(format)) file = await readOriginal!(controller.signal, originalChoiceId(format));
+      else if (range) file=await createMusicXmlScoreFile(measureExcerptXml(current.xml,range),format,excerptFileTitle(name,range),controller.signal);
       else if ((format === 'musicxml' || format === 'mxl') && portable) {
         file = await portable(controller.signal);
         if (format === 'mxl') file = { name: scoreFileName(name, format), format, bytes: compressMusicXml(file.bytes) };
@@ -159,7 +169,7 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
   }
   function update(value: ScoreDocumentView, title: string) {
     const changed = current.xml !== value.xml || current.revision !== value.revision;
-    if (changed) { cancelNavigation();reviewDocument=undefined;comments.close();exporting?.abort(); status.hidden = true; visit = undefined; savedScroll = undefined; }
+    if (changed) { cancelNavigation();menu.close();reviewDocument=undefined;comments.close();exporting?.abort(); status.hidden = true; visit = undefined; savedScroll = undefined; }
     current = value; name = title; refreshLabels();
     if (visit) canvas.refreshAccessibleNames(); else paintCurrent();
   }

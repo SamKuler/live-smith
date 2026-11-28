@@ -31,6 +31,20 @@ export function writeMeasureSetup(attributes:Element,elements:Iterable<Element>)
   }
 }
 
+/** Establish a self-contained opening attributes block before any authored music. */
+export function prependMeasureSetup(measures:readonly IndexedScoreMeasure[], measure:IndexedScoreMeasure, divisions:string, version:ScoreProjectionVersion=2, historical=false):Element[] {
+  const declarations=measureDeclarations(measures,measure.measureIndex,false,version);
+  const attrs=measure.element.ownerDocument!.createElementNS(measure.element.namespaceURI,'attributes');
+  appendElement(attrs,'divisions',divisions);
+  const first=childElements(measure.element).find(node=>!['print','bookmark','link'].includes(node.localName!));
+  measure.element.insertBefore(attrs,first??null);
+  const inherited=[...declarations.values.values()].map(value=>version===0 ? declarationCopy(value) : value.cloneNode(true) as Element);
+  if (historical) {
+    for(const field of inherited) if(field.localName!=='for-part') attrs.appendChild(field);
+  } else writeMeasureSetup(attrs,inherited);
+  return inherited;
+}
+
 /** The first staff owns the part-wide meter consumed by the common playback clock. */
 export function primaryTime(attributes:Element):Element|undefined {
   return childElements(attributes,'time').filter(time=>!time.hasAttribute('number')||Number(time.getAttribute('number'))===1).at(-1);
