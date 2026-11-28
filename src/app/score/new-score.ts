@@ -4,9 +4,13 @@ import { UiMessageError, uiMessage } from '../../i18n/ui-message.js';
 import { createScoreDocument } from '../../score/document.js';
 import { instrumentReferenceSchema, type InstrumentDefinitions } from '../../score/instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESETS, SCORE_INSTRUMENT_PRESET_IDS } from '../../score/instrument-presets.js';
-import type { ScoreDocument } from '../../score/types.js';
+import { ScoreError, type ScoreDocument } from '../../score/types.js';
+import { createScoreFromEnsemble } from '../../score/ensemble-template.js';
+import { scoreMeterSchema, scoreTemplateReferenceSchema } from '../../score/ensemble-template-contract.js';
+import { resolveScoreTemplate } from '../../storage/score-templates.js';
+import { resolveInstrumentReferences } from '../../storage/score-instruments.js';
 import { uiCatalogs } from '../../ui/i18n/messages.js';
-import type { NewScoreOptions } from '../../ui/score-state.js';
+import type { InstrumentNewScoreOptions, NewScoreOptions } from '../../ui/score-state.js';
 
 const legacyParts = {
   piano: { name: 'Piano', clef: 'grand' },
@@ -17,10 +21,7 @@ const legacyParts = {
 const basics = {
   title: { type: 'string', maxLength: 256 },
   measures: { type: 'integer', minimum: 1, maximum: 1024 },
-  meter: { type: 'object', additionalProperties: false, required: ['beats', 'beatType'], properties: {
-    beats: { type: 'integer', minimum: 1, maximum: 32 },
-    beatType: { enum: [1, 2, 4, 8, 16, 32] },
-  } },
+  meter: scoreMeterSchema,
 } satisfies Record<string, Schema>;
 
 export const newScoreSchema:Schema = { oneOf: [
@@ -33,6 +34,8 @@ export const newScoreSchema:Schema = { oneOf: [
     parts: { type: 'array', minItems: 1, items: { anyOf:[{enum:[...SCORE_INSTRUMENT_PRESET_IDS]},instrumentReferenceSchema] } },
     locale: { enum: UI_LANGUAGES.map(language => language.id) },
   } },
+  { type:'object',additionalProperties:false,required:['title','measures','template'],
+    properties:{...basics,template:scoreTemplateReferenceSchema} },
 ] };
 const newScoreValidator = new Validator(newScoreSchema);
 
@@ -41,7 +44,7 @@ export function parseNewScoreOptions(value: unknown): NewScoreOptions {
   return value as NewScoreOptions;
 }
 
-export function createWindowScoreDocument(input: NewScoreOptions, language: UiLanguage, definitions?: InstrumentDefinitions): ScoreDocument {
+export function createWindowScoreDocument(input: InstrumentNewScoreOptions, language: UiLanguage, definitions?: InstrumentDefinitions): ScoreDocument {
   const { title, measures, meter } = input;
   const locale = language === 'system' ? input.locale ?? DEFAULT_UI_LOCALE : language;
   const messages = uiCatalogs[locale];
@@ -55,4 +58,13 @@ export function createWindowScoreDocument(input: NewScoreOptions, language: UiLa
     return { id: `P${index + 1}`, presetId, name: messages[name] ?? name };
   });
   return createScoreDocument({ title, measures, meter, parts, ...(definitions ? {definitions} : {}) });
+}
+
+export async function resolveNewScoreDocument(directory:string, input:NewScoreOptions, language:UiLanguage, allowPrivate:boolean): Promise<ScoreDocument> {
+  if (input.template) {
+    if (!allowPrivate) throw new ScoreError('invalid-edit','Choose a score template available to this session.');
+    const {ensemble} = await resolveScoreTemplate(directory,input.template);
+    return createScoreFromEnsemble(ensemble,input);
+  }
+  return createWindowScoreDocument(input,language,await resolveInstrumentReferences(directory,input.parts ?? [],allowPrivate));
 }

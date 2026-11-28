@@ -1,10 +1,11 @@
 import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
+import { createScoreTemplateBrowser, showScoreTemplateParts } from './score/score-template-browser.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
@@ -48,6 +49,7 @@ const panelHeader = document.createElement('header'); panelHeader.className = 's
 const panelTitle = document.createElement('h2'), closeFilePanel = button('Close'); panelHeader.append(panelTitle, closeFilePanel); panel.append(panelHeader);
 const newButton = button('New score'), openSaved = button('Open saved score…'), importButton = button('Import score'), appendButton = button('Add to project…');
 let appendTarget: { draftId: string; expectedRevision: number } | undefined;
+const saveTemplateButton = button('Save as score template…'), manageTemplatesButton = button('Score templates…');
 const publishButton = button('Save version'), favoriteButton = button('Save to Library');
 const drafts = document.createElement('select'); drafts.name = 'score-draft';
 const draftField = field('Saved scores', drafts);
@@ -60,9 +62,26 @@ const notationPresets:import('./score/notation-preset-browser.js').NotationPrese
   async remove(choice) { await request('instrument_library',{action:'delete',id:choice.instrumentId,expectedRevision:choice.instrumentRevision}); },
 };
 const newScore = createNewScoreForm({ presets:notationPresets, button, field, numberInput, locale: () => localization.locale,
-  onCancel: () => closePanel(true), onSubmit: value => { void fileOperation(() => request('create', value), true); } });
-const form = newScore.element;
-panel.append(draftField, form); fileControl.append(fileMenu.element, panel, upload);
+  onChooseTemplate: () => openPanel('choose-template'),
+  onCancel: () => closePanel(true), onSubmit: createScore });
+const templateBrowser = createScoreTemplateBrowser({
+  button, field,
+  async list(query,offset) { return (await request('score_templates',{action:'list',query,offset})).templatePage!; },
+  async read(reference) { return (await request('score_templates',{action:'read',reference})).templateDetails!; },
+  async rename(reference,name) { await request('score_templates',{action:'rename',reference,name}); },
+  async remove(reference) { await request('score_templates',{action:'delete',reference}); },
+  use(entry) { openPanel('new'); newScore.useTemplate(entry); },
+  back() { returnFromTemplates(); },
+});
+const saveTemplateForm = document.createElement('form'); saveTemplateForm.className = 'score-new-form'; saveTemplateForm.hidden = true;
+const templateName = document.createElement('input'); templateName.name = 'score-template-name'; templateName.maxLength = 120; templateName.required = true;
+const templateScope = document.createElement('p'); templateScope.dataset.text = 'Full score ensemble and page layouts'; templateScope.textContent = t(templateScope.dataset.text);
+const templateParts = document.createElement('ol');
+const templateSave = button('Save template'); templateSave.type = 'submit'; templateSave.className = 'primary';
+const templateSaveActions = document.createElement('div'); templateSaveActions.className = 'score-form-actions'; templateSaveActions.append(templateSave);
+saveTemplateForm.append(field('Template name',templateName),templateScope,templateParts,templateSaveActions);
+let templateTarget: {id:string; draftId:string; expectedRevision:number; parts?:string[]} | undefined;
+panel.append(draftField, newScore.element, templateBrowser.element, saveTemplateForm); fileControl.append(fileMenu.element, panel, upload);
 const chooseLive = button('Read Live Clip'), rereadLive = button('Read Clip again'); const importLocators = button('Import Live locators');
 const captureNew = button('Capture as new score'), setTempo = button('Set Live tempo…'), syncLocators = button('Sync sections to Live');
 const sendLive = button('Send to Live…');
@@ -133,12 +152,16 @@ exportButton.setAttribute('aria-haspopup', 'menu');
 exportButton.addEventListener('click', () => exportMenu.open());
 const cancelExport = button('Cancel export'); cancelExport.hidden = true;
 const published = document.createElement('span'); published.className = 'score-publication-state'; published.setAttribute('role', 'status'); published.hidden = true;
-fileMenu.setItems([newButton, openSaved, importButton, appendButton, 'separator', publishButton, favoriteButton, exportButton, 'separator', reload, retry]);
+fileMenu.setItems([newButton, openSaved, importButton, appendButton, 'separator', saveTemplateButton, manageTemplatesButton, 'separator', publishButton, favoriteButton, exportButton, 'separator', reload, retry]);
 fileControl.append(exportMenu.element);
 const liveMenu = createScoreActionMenu('Live', [sendLive, chooseLive, rereadLive, captureNew, 'separator', importLocators, syncLocators, setTempo, 'separator', linkLive, reviewLive, checkLive]);
 liveMenu.button.dataset.text = 'Live';
 controls.append(cancelExport, saveState, published, liveState);
-let panelMode: 'new' | 'saved' | 'clips' | 'review' | 'tempo' | 'source' | 'publish' | undefined;
+type FilePanelMode = 'new' | 'saved' | 'templates' | 'choose-template' | 'save-template' | 'clips' | 'review' | 'tempo' | 'source' | 'publish';
+let panelMode: FilePanelMode | undefined;
+function usesFileMenu(mode:FilePanelMode | undefined) {
+  return mode === 'new' || mode === 'saved' || mode === 'templates' || mode === 'choose-template' || mode === 'save-template';
+}
 
 function button(label: string): HTMLButtonElement {
   const element = document.createElement('button'); element.type = 'button'; element.className = 'secondary'; element.dataset.text = label; element.textContent = t(label); return element;
@@ -161,7 +184,9 @@ function updateControls() {
   fileButton.disabled = !snapshot || fileBusy || closing;
   newScore.setBusy(fileBusy || closing || !connected);
   fileMenu.setBusy(fileBusy || closing); liveMenu.setBusy(fileBusy || closing); liveMenu.button.disabled = fileButton.disabled || !connected;
-  for (const action of [newButton, openSaved, importButton, appendButton, publishButton, favoriteButton, reload]) action.disabled = fileButton.disabled || !connected;
+  templateName.disabled = fileBusy || closing || !connected;
+  templateSave.disabled = templateName.disabled || !templateTarget?.parts?.length;
+  for (const action of [newButton, openSaved, importButton, appendButton, saveTemplateButton, manageTemplatesButton, publishButton, favoriteButton, reload]) action.disabled = fileButton.disabled || !connected;
   retry.hidden = snapshot?.saveState !== 'unsaved'; retry.disabled = !connected || fileBusy || closing;
   // Preserve the toolbar row while save state changes.
   saveState.hidden = retry.hidden; saveState.textContent = t('Unsaved changes');
@@ -262,7 +287,8 @@ function renderSetPreview() {
 }
 function translate() {
   for (const parent of [controls, fileControl, liveMenu.element]) for (const node of parent.querySelectorAll<HTMLElement>('[data-text]')) node.textContent = t(node.dataset.text!);
-  fileMenu.translate(); liveMenu.translate(); newScore.translate();
+  fileMenu.translate(); liveMenu.translate(); newScore.translate(); templateBrowser.translate();
+  showScoreTemplateParts(templateParts,templateTarget?.parts ?? []);
   if (panelMode) panel.setAttribute('aria-label', panelTitle.textContent ?? '');
   actionPreview.refreshLocale(previewContent); renderSetPreview(); liveContext.translate(); workspace?.translate(); exportMenu.update(Boolean(exportController));
 }
@@ -362,28 +388,47 @@ async function mutate(method: string, params: unknown) {
   }
   finally { --mutations; }
 }
+function returnFromTemplates() {
+  if (panelMode === 'choose-template') { openPanel('new'); newScore.focusTemplate(); }
+  else closePanel(true);
+}
 function closePanel(focus = false) {
-  newScore.close(); ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
-  const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
-  panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
+  newScore.setVisible(false); templateBrowser.close(); templateTarget = undefined;
+  ++panelGeneration; stopPanelPositioning?.(); stopPanelPositioning = undefined;
+  const anchor = usesFileMenu(panelMode) ? fileButton : liveMenu.button;
+  panelMode = undefined; panel.hidden = draftField.hidden = saveTemplateForm.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
   tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
   publishTarget = publishSlots = undefined; trackPicker.reset(); updateReviewControls();
   if (focus) anchor.focus();
 }
-function openPanel(mode: NonNullable<typeof panelMode>) {
+function openPanel(mode: FilePanelMode, conflict?:{templateId:string; message:string}) {
   if (!connected || !snapshot || fileBusy || closing) return;
   stopPanelPositioning?.();
   const generation = ++panelGeneration;
-  const enteringNew = mode === 'new' && panelMode !== 'new';
+  const enteringNew = mode === 'new' && panelMode !== 'new' && panelMode !== 'choose-template';
+  saveTemplateForm.hidden = mode !== 'save-template';
+  templateTarget = undefined;
   if (mode !== 'publish') { publishTarget = publishSlots = undefined; trackPicker.reset(); }
-  panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
+  panelMode = mode; panel.hidden = false; draftField.hidden = mode !== 'saved';
+  newScore.setVisible(mode === 'new');
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips';
   updateReviewControls();
   tempoForm.hidden = mode !== 'tempo'; sourceForm.hidden = mode !== 'source'; publishForm.hidden = mode !== 'publish';
-  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : mode === 'publish' ? 'Send to Live…' : 'Review changes';
+  panelTitle.dataset.text = mode === 'new' ? 'New score' : mode === 'saved' ? 'Saved scores' : mode === 'templates' || mode === 'choose-template' ? 'Score templates' : mode === 'save-template' ? 'Save as score template…' : mode === 'clips' ? 'Read Live Clip' : mode === 'tempo' ? 'Set Live tempo…' : mode === 'source' ? readSource.dataset.text! : mode === 'publish' ? 'Send to Live…' : 'Review changes';
   panelTitle.textContent = t(panelTitle.dataset.text); panel.setAttribute('aria-label', panelTitle.textContent);
+  if (mode === 'templates' || mode === 'choose-template') templateBrowser.open(mode === 'templates',conflict);
+  else templateBrowser.close();
   if (enteringNew) newScore.open();
-  const anchor = mode === 'new' || mode === 'saved' ? fileButton : liveMenu.button;
+  if (mode === 'save-template') {
+    templateName.value = '';
+    showScoreTemplateParts(templateParts,[]);
+    const target = {id:'score-template_'+window.crypto.randomUUID(),draftId:snapshot.draft.id,expectedRevision:snapshot.workspace.document.revision};
+    templateTarget = target;
+    updateControls();
+    templateName.focus();
+    void loadTemplateParts(target);
+  }
+  const anchor = usesFileMenu(mode) ? fileButton : liveMenu.button;
   stopPanelPositioning = autoUpdate(anchor, panel, () => {
     void computePosition(anchor, panel, {
       strategy: 'fixed', placement: 'bottom-end',
@@ -397,6 +442,30 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
     }).then(({ x, y }) => {
       if (generation === panelGeneration) Object.assign(panel.style, { left: `${x}px`, top: `${y}px` });
     }).catch(reason => { if (generation === panelGeneration) showError(reason); });
+  });
+}
+async function loadTemplateParts(target: NonNullable<typeof templateTarget>) {
+  try {
+    const {templateParts:parts} = await request('score_templates',{action:'capture-parts',draftId:target.draftId,expectedRevision:target.expectedRevision});
+    if (templateTarget !== target) return;
+    if (!parts?.length) throw new Error(t('Choose a score with parts.'));
+    target.parts = parts;
+    showScoreTemplateParts(templateParts,parts);
+    updateControls();
+  } catch (reason) {
+    if (templateTarget === target) showError(reason);
+  }
+}
+function createScore(value:NewScoreOptions) {
+  const generation = panelGeneration, template = value.template;
+  let conflict: Error | undefined;
+  void fileOperation(() => request('create',value).catch(reason => {
+    if (template && reason instanceof ScoreError && reason.code === 'revision-conflict') conflict = reason;
+    throw reason;
+  }),true).then(() => {
+    if (!template || !conflict || panelGeneration !== generation) return;
+    newScore.expireTemplate();
+    openPanel('choose-template',{templateId:template.templateId,message:conflict.message});
   });
 }
 function fileOperation(operation: () => Promise<unknown>, writesDocument = false): Promise<void> {
@@ -672,7 +741,18 @@ checkLive.addEventListener('click', () => { if (snapshot) void request('live_rec
 
 newButton.addEventListener('click', () => openPanel('new'));
 openSaved.addEventListener('click', () => { openPanel('saved'); drafts.focus(); });
-closeFilePanel.addEventListener('click', () => closePanel(true));
+closeFilePanel.addEventListener('click', () => returnFromTemplates());
+manageTemplatesButton.addEventListener('click',() => openPanel('templates'));
+saveTemplateButton.addEventListener('click',() => openPanel('save-template'));
+saveTemplateForm.addEventListener('submit',event => {
+  event.preventDefault();
+  const target = templateTarget, name = templateName.value.trim();
+  if (!target || templateSave.disabled || !name || !saveTemplateForm.reportValidity()) return;
+  const {id,draftId,expectedRevision} = target;
+  void fileOperation(() => request('score_templates',{action:'save',id,draftId,expectedRevision,name})).then(() => {
+    if (!panelMode) fileButton.focus();
+  });
+});
 for (const [element, method] of [[publishButton, 'publish'], [favoriteButton, 'favorite']] as const) element.addEventListener('click', () => {
   void fileOperation(async () => {
     const current = snapshot!;

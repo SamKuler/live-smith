@@ -28,6 +28,7 @@
 .score-file-panel > button { width: 100%; margin-block-start: var(--spacing-2); }
 .score-file-panel .score-form-actions button { width: auto; }
 .score-form-actions { justify-content: flex-end; margin-top: var(--spacing-3); }
+.score-template-actions { flex-wrap: wrap; }
 .score-new-form { display: grid; gap: var(--spacing-3); }
 .score-instrument-picker { display: flex; align-items: end; gap: var(--spacing-2); }
 .score-instrument-picker label { flex: 1; min-width: 0; }

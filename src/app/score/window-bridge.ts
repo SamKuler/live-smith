@@ -139,8 +139,9 @@ export async function startScoreWindowBridge(options: {
         const { id } = request; inFlight.add(id);
         track((async () => {
           try {
-            if (request.method === 'instrument_library') {
-              const result = await options.state.notationPresets(request.params,assertConnection);
+            if (request.method === 'instrument_library' || request.method === 'score_templates') {
+              const result = request.method === 'score_templates' ? await options.state.scoreTemplates(request.params,assertConnection)
+                : await options.state.notationPresets(request.params,assertConnection);
               if (client.readyState === 1) client.send(JSON.stringify({id,result}));
               return;
             }
@@ -155,11 +156,11 @@ export async function startScoreWindowBridge(options: {
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
             const form = request.method === 'live_publish_tracks' || request.method === 'live_publish_binding';
-            const local = request.method === 'staff_tuning' || request.method === 'instrument_library' ||
+            const local = request.method === 'staff_tuning' || request.method === 'instrument_library' || request.method === 'score_templates' ||
               form && !(error instanceof ScoreError && error.code === 'revision-conflict');
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
               ...(error instanceof ScoreTrackRetryError ? { trackRetry:error.retry } : {}),
-              ...(request.method === 'instrument_library' && error instanceof ScoreError && error.code === 'revision-conflict' ? {errorCode:error.code} : {}),
+              ...((request.method === 'instrument_library' || request.method === 'score_templates' || request.method === 'create') && error instanceof ScoreError && error.code === 'revision-conflict' ? {errorCode:error.code} : {}),
               ...(local ? {} : { state: options.state.snapshot() }) }));
           } finally { inFlight.delete(id); }
         })());

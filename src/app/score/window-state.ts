@@ -30,7 +30,7 @@ import { combineHostAbortSignals, createHostAbortController, throwIfAborted, wai
 import { inspectScoreDocument } from '../../score/document.js';
 import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
-import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
+import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
 import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
@@ -53,8 +53,10 @@ import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import type { NewScoreOptions, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
-import { resolveInstrumentReferences } from '../../storage/score-instruments.js';
-import { createWindowScoreDocument, parseNewScoreOptions } from './new-score.js';
+import { captureScoreEnsemble } from '../../score/ensemble-template.js';
+import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
+import { parseScoreTemplateOperation, readScoreTemplateLibrary } from './template-library.js';
+import { createWindowScoreDocument, parseNewScoreOptions, resolveNewScoreDocument } from './new-score.js';
 
 const invalid = () => new UiMessageError(uiMessage('Choose a valid score operation.'));
 const staffTuningPositionValidator = new Validator(SCORE_STAFF_TUNING_POSITION_SCHEMA);
@@ -320,13 +322,14 @@ export async function createScoreWindowState(options: {
     return enqueue(operation,true).then(() => snapshot());
   }
   async function createNewDraft(input: NewScoreOptions, work: ScoreEditorWork, privateLibrary: boolean) {
+    if (!privateLibrary && input.template) throw new ScoreError('invalid-edit','Choose a score template available to this session.');
     if (!privateLibrary && input.parts?.some(choice => typeof choice === 'object'))
       throw new ScoreError('invalid-edit','Choose an instrument available to this session.');
     await save();
     const retry = unconfirmedNewScore?.previousDraftId === summary.id && isDeepStrictEqual(unconfirmedNewScore.input, input) ? unconfirmedNewScore : undefined;
     const candidate = retry ?? {
       id: createStorageId('score'), previousDraftId: summary.id, input,
-      ready: await createScoreOwnerEditor(createWindowScoreDocument(input, language, await resolveInstrumentReferences(storageDirectory,input.parts ?? [],privateLibrary)), work),
+      ready: await createScoreOwnerEditor(await resolveNewScoreDocument(storageDirectory,input,language,privateLibrary), work),
     };
     const document = candidate.ready.snapshot();
     let receipt: ScoreDraftSummary;
@@ -633,7 +636,9 @@ export async function createScoreWindowState(options: {
             await loadDraft(loaded, work); await attachDraft(); return;
           }
           case 'create': {
-            await createNewDraft(parseNewScoreOptions(params), work, !!authority); return;
+            const input = parseNewScoreOptions(params);
+            if (input.template && authority) work.assertCurrent = authority;
+            await createNewDraft(input, work, !!authority); return;
           }
           case 'live_enable': { const input = record(params, ['draftId', 'expectedRevision']); selected(input); if (!authority || !live) throw invalid(); authority(); await save(input); await live.enable(authority); return; }
           case 'live_confirm': { const input = record(params, ['draftId', 'expectedRevision', 'token']); selected(input); if (!authority || !live || typeof input.token !== 'string') throw invalid(); authority(); live.confirm(input.token, authority); return; }
@@ -894,6 +899,31 @@ export async function createScoreWindowState(options: {
         if (live.reusable(clip)?.draftId === summary.id) return;
         await openCapture(await captureWindowScoreClip(options.live.context, clip), false);
       });
+    },
+    async scoreTemplates(input:unknown, assertConnection?:()=>void):
+      Promise<Pick<ScoreWindowCommandResult,'templatePage'|'templateDetails'|'templateReference'|'templateParts'>> {
+      const authority = trustedAuthority(assertConnection);
+      const operation = parseScoreTemplateOperation(cloneJsonValue(input));
+      if (operation.action === 'list' || operation.action === 'read') {
+        await ensureOwner(); authority();
+        const result = await readScoreTemplateLibrary(storageDirectory,operation);
+        await ensureOwner(); authority();
+        return result;
+      }
+      if (operation.action === 'capture-parts') return enqueue(async () => {
+        await ensureOwner(); authority(); selected(operation);
+        return {templateParts:scoreOwnerStructure(editor.snapshot()).parts.map(part => part.name)};
+      },false);
+      return enqueue(() => withStorageTransaction(storageDirectory,async transaction => {
+        await ensureOwner(); authority();
+        if (operation.action === 'save') {
+          selected(operation);
+          const current = () => { authority(); selected(operation); };
+          const ensemble = captureScoreEnsemble(editor.snapshot());
+          return {templateReference:await changeScoreTemplateInTransaction(transaction,storageDirectory,{action:'save',id:operation.id,name:operation.name,ensemble},current)};
+        }
+        return {templateReference:await changeScoreTemplateInTransaction(transaction,storageDirectory,operation,authority)};
+      }),false);
     },
     async notationPresets(input:unknown,assertConnection?:()=>void) {
       const authority = trustedAuthority(assertConnection), value = cloneJsonValue(input);

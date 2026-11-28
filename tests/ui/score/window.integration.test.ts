@@ -901,3 +901,244 @@ test('standalone score screen keys follow RPC state broadcasts and advance by th
   assert.ok(pitches().some(note => note.at === '0' && note.midiPitch === 62));
   assert.ok(pitches().some(note => note.at === '1' && note.midiPitch === 64));
 });
+
+test('File templates save, choose, rename and remove through the score window', async t => {
+  const {h,doc,dom,button,field} = await renderedScoreWindow(t,['zh-CN']);
+  h.state.updateLanguage('zh-CN');
+  await waitForScore(()=>doc.documentElement.lang==='zh-CN');
+  const file = button('File');
+  const openFile = (label:string) => { file.click(); button(label).click(); };
+  openFile('New score');
+  const title = field<HTMLInputElement>('title');
+  title.value = '旧谱';
+  field<HTMLInputElement>('beats').value = '3';
+  button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.title==='旧谱' && !file.disabled);
+  const original = h.state.snapshot().draft.id;
+
+  openFile('Save as score template…');
+  const name = field<HTMLInputElement>('score-template-name');
+  assert.equal(doc.activeElement,name);
+  name.value = '钢琴编制';
+  await waitForScore(()=>!button('Save template').disabled);
+  button('Save template').click();
+  await waitForScore(()=>doc.getElementById('scoreFilePanel')!.hidden && !file.disabled);
+  assert.equal(doc.activeElement,file);
+  assert.equal(h.state.snapshot().draft.id,original);
+
+  openFile('New score');
+  title.value = '新稿';
+  button('Choose template…').click();
+  assert.equal(doc.activeElement,field('score-template-search'));
+  field('score-template-search').dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(doc.activeElement,button('Choose template…'));
+  assert.equal(title.value,'新稿');
+  button('Choose template…').click();
+  await waitForScore(()=>!button('Use template').disabled);
+  button('Use template').click();
+  assert.equal(doc.activeElement,title);
+  assert.equal(title.value,'新稿');
+  assert.equal(field<HTMLInputElement>('beats').value,'3');
+  assert.match(title.form!.textContent ?? '',/钢琴编制 · 修订 1/);
+  field<HTMLInputElement>('measures').value = '2';
+  button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.title==='新稿' && !file.disabled);
+  assert.notEqual(h.state.snapshot().draft.id,original);
+  const draft = h.state.snapshot().draft.id;
+  assert.ok(inspectScoreDocument(h.state.snapshot().workspace.document).notes.every(n=>n.kind==='rest' && n.duration==='3'));
+
+  openFile('Score templates…');
+  await waitForScore(()=>!button('Rename template').disabled);
+  button('Rename template').click();
+  const rename = field<HTMLInputElement>('score-template-rename');
+  assert.equal(doc.activeElement,rename);
+  rename.value = '新编制'; button('Save name').click();
+  const choices = field<HTMLSelectElement>('score-template-results');
+  await waitForScore(()=>choices.options[0]?.textContent==='新编制' && !button('Remove template').disabled);
+  button('Remove template').click();
+  assert.equal(doc.activeElement,button('Confirm removal'));
+  const browser = choices.closest('section')!;
+  const cancel = browser.querySelector<HTMLButtonElement>('button[data-text="Cancel"]')!;
+  cancel.click();
+  assert.equal(choices.options.length,1);
+  assert.equal(doc.activeElement,button('Remove template'));
+  button('Remove template').click(); button('Confirm removal').click();
+  await waitForScore(()=>!choices.options.length);
+  assert.equal(h.state.snapshot().draft.id,draft);
+});
+
+test('a template with an additive opening meter requires choosing the new blank score meter',async t => {
+  const {h,doc,dom,button,field} = await renderedScoreWindow(t);
+  const score = createScoreDocument({title:'Additive',measures:1,meter:{beats:5,beatType:8},parts:[{id:'P1',presetId:'piano'}]});
+  await h.state.importFile('additive.musicxml',Buffer.from(score.xml.replace('<beats>5</beats>','<beats>2+3</beats>')));
+  const file = button('File');
+  await waitForScore(()=>doc.title.startsWith('Additive') && !file.disabled);
+  file.click(); button('Save as score template…').click();
+  field<HTMLInputElement>('score-template-name').value = 'Additive ensemble';
+  await waitForScore(()=>!button('Save template').disabled);
+  button('Save template').click();
+  await waitForScore(()=>doc.getElementById('scoreFilePanel')!.hidden && !file.disabled);
+  file.click(); button('New score').click(); button('Choose template…').click();
+  await waitForScore(()=>!button('Use template').disabled);
+  button('Use template').click();
+  const beats = field<HTMLInputElement>('beats'), unit = field<HTMLSelectElement>('beatType');
+  assert.equal(beats.value,'');
+  assert.equal(unit.value,'');
+  const create = button('Create score');
+  assert.equal(create.disabled,true);
+  field<HTMLInputElement>('title').value = 'Blank in five';
+  beats.value = '5'; beats.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  assert.equal(create.disabled,true);
+  unit.value = '8'; unit.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  assert.equal(create.disabled,false);
+  create.click();
+  await waitForScore(()=>h.state.snapshot().draft.title==='Blank in five' && !file.disabled);
+  assert.ok(inspectScoreDocument(h.state.snapshot().workspace.document).notes.every(n=>n.kind==='rest' && n.duration==='5/2'));
+});
+
+test('creating with a stale template refreshes the actual revision without submitting it or discarding inputs',async t => {
+  const {h,dom,button,field} = await renderedScoreWindow(t);
+  const original = h.state.snapshot().draft;
+  const {templateReference} = await h.state.scoreTemplates({action:'save',id:'score-template_stale',name:'Original ensemble',draftId:original.id,expectedRevision:original.revision});
+  button('File').click(); button('New score').click();
+  const title = field<HTMLInputElement>('title'), measures = field<HTMLInputElement>('measures');
+  title.value = 'Fresh draft'; measures.value = '5';
+  button('Choose template…').click();
+  await waitForScore(()=>!button('Use template').disabled);
+  button('Use template').click();
+  field<HTMLInputElement>('beats').value = '5'; field<HTMLSelectElement>('beatType').value = '8';
+  await h.state.scoreTemplates({action:'rename',reference:templateReference!,name:'Updated ensemble'});
+  button('Create score').click();
+  const search = field<HTMLInputElement>('score-template-search'), chooser = search.closest('section')!;
+  await waitForScore(()=>!chooser.hidden && !button('Use template').disabled && chooser.textContent!.includes('Updated ensemble · revision 2'));
+  assert.equal(h.state.snapshot().draft.id,original.id);
+  assert.equal(title.value,'Fresh draft'); assert.equal(measures.value,'5');
+  search.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  assert.equal(chooser.hidden,true);
+  assert.equal(button('Create score').disabled,true);
+  assert.equal(title.form!.querySelector('section')!.hidden,true);
+  button('Choose template…').click();
+  await waitForScore(()=>!button('Use template').disabled && chooser.textContent!.includes('Updated ensemble · revision 2'));
+  button('Use template').click();
+  assert.equal(field<HTMLInputElement>('beats').value,'5');
+  assert.equal(field<HTMLSelectElement>('beatType').value,'8');
+  button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.id!==original.id && !button('File').disabled);
+  const made = inspectScoreDocument(h.state.snapshot().workspace.document);
+  assert.equal(made.title,'Fresh draft');
+  assert.equal(made.parts[0]?.measures.length,5);
+  assert.ok(made.notes.every(n=>n.kind==='rest' && n.duration==='5/2'));
+});
+
+test('the template save preview reads the full owner while one source is selected',async t => {
+  const {h,doc,dom,button,field} = await renderedScoreWindow(t);
+  const basics = {measures:2,meter:{beats:4,beatType:4}};
+  const first = createScoreDocument({...basics,title:'Full arrangement',parts:[{id:'P1',presetId:'piano',name:'Keyboard'}]});
+  const second = createScoreDocument({...basics,title:'Second stem',parts:[{id:'P1',presetId:'flute',name:'Flute'}]});
+  const start = await h.state.importFile('full.musicxml',Buffer.from(first.xml));
+  const project = await h.state.importFile('source.musicxml',Buffer.from(second.xml.replace('id="ls-note-1"','id="flute-rest"')),{draftId:start.draft.id,expectedRevision:start.draft.revision});
+  const source = project.workspace.sources![1]!.id;
+  const sourcePicker = field<HTMLSelectElement>('score-source');
+  await waitForScore(()=>sourcePicker.options.length===3 && !sourcePicker.disabled);
+  sourcePicker.value = source;
+  sourcePicker.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  await waitForScore(()=>!!doc.querySelector('[data-note-id="flute-rest"]') && !button('File').disabled);
+  button('File').click(); button('Save as score template…').click();
+  const name = field<HTMLInputElement>('score-template-name');
+  await waitForScore(()=>!button('Save template').disabled);
+  assert.deepEqual(Array.from(name.form!.querySelectorAll('ol li'),item=>item.textContent),['Keyboard','Flute']);
+  name.value = 'Both lanes'; button('Save template').click();
+  await waitForScore(()=>doc.getElementById('scoreFilePanel')!.hidden && !button('File').disabled);
+  const {templatePage} = await h.state.scoreTemplates({action:'list',query:'Both lanes'});
+  assert.equal(templatePage?.entries[0]?.partCount,2);
+  assert.equal(h.state.snapshot().draft.id,project.draft.id);
+});
+
+test('new score template and instrument modes only submit their own ensemble, even with a preset lookup in flight',async t => {
+  const {h,doc,dom,button,field} = await renderedScoreWindow(t);
+  const meter = {beats:4,beatType:4};
+  const source = await h.state.trustedOperate('create',{title:'Strings source',measures:2,meter,parts:['violin','cello']});
+  const {templateReference} = await h.state.scoreTemplates({action:'save',id:'score-template_strings',name:'Strings',
+    draftId:source.draft.id,expectedRevision:source.draft.revision});
+  const requests: {method:string;params:unknown}[] = [];
+  const socket = dom.window.WebSocket.prototype, send = socket.send;
+  socket.send = function(data) {
+    if (typeof data === 'string') requests.push(JSON.parse(data));
+    send.call(this,data);
+  };
+  await waitForScore(()=>doc.title.startsWith('Strings source') && !button('File').disabled);
+  const openNew = () => { button('File').click(); button('New score').click(); };
+  openNew();
+  const title = field<HTMLInputElement>('title'), form = title.form!;
+  const picker = field<HTMLSelectElement>('new-score-instrument');
+  const manage = form.querySelector<HTMLButtonElement>('button[data-label="Notation presets…"]')!;
+  const add = form.querySelector<HTMLButtonElement>('button[aria-label="Add instrument"]')!;
+  const chooseTemplate = async () => {
+    button('Choose template…').click();
+    await waitForScore(()=>!button('Use template').disabled);
+    button('Use template').click();
+    assert.equal(doc.activeElement,title);
+    assert.equal(button('Create score').disabled,false);
+  };
+
+  picker.value = 'viola'; add.click();
+  manage.click();
+  assert.equal(button('Create score').disabled,true);
+  assert.ok(form.querySelector('[name=notation-preset-search]'));
+  await chooseTemplate();
+  for (const control of [manage,picker,add]) {
+    assert.ok(control.closest('[hidden]'));
+    assert.equal(control.disabled,true);
+  }
+  const presetRequests = () => requests.filter(r=>r.method==='instrument_library').length;
+  const pending = presetRequests();
+  manage.click();
+  assert.equal(presetRequests(),pending);
+  assert.equal(form.querySelector('[name=notation-preset-search]'),null);
+
+  button('Use instrument choices').click();
+  assert.equal(doc.activeElement,picker);
+  assert.deepEqual(Array.from(form.querySelectorAll('li'),row=>row.textContent),['Piano','Viola']);
+  manage.click();
+  const search = field<HTMLInputElement>('notation-preset-search');
+  search.value = 'Flute'; search.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
+  const results = field<HTMLSelectElement>('notation-preset-results');
+  await waitForScore(()=>!results.disabled && results.options.length===1 && results.options[0]?.textContent==='Flute');
+  form.querySelector<HTMLButtonElement>('button[data-label="Use preset"]')!.click();
+  assert.equal(doc.activeElement,picker);
+  add.click();
+  title.value = 'Manually chosen';
+  button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.title==='Manually chosen' && !button('File').disabled);
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(p=>p.name),['Piano','Viola','Flute']);
+
+  openNew();
+  await chooseTemplate();
+  title.value = 'From strings template';
+  button('Create score').click();
+  await waitForScore(()=>h.state.snapshot().draft.title==='From strings template' && !button('File').disabled);
+  assert.deepEqual(inspectScoreDocument(h.state.snapshot().workspace.document).parts.map(p=>p.name),['Violin','Cello']);
+  assert.deepEqual(requests.filter(r=>r.method==='create').map(r=>r.params),[
+    {title:'Manually chosen',measures:8,meter,parts:['piano','viola','flute'],locale:'en'},
+    {title:'From strings template',measures:8,meter,template:templateReference},
+  ]);
+});
+
+test('leaving the new score panel disposes its preset browser and reopening starts a usable manual form',async t => {
+  const {doc,button,field} = await renderedScoreWindow(t);
+  const open = (label:string) => { button('File').click(); button(label).click(); };
+  open('New score');
+  const title = field<HTMLInputElement>('title'), form = title.form!;
+  const manage = form.querySelector<HTMLButtonElement>('button[data-label="Notation presets…"]')!;
+  manage.click();
+  assert.equal(button('Create score').disabled,true);
+  open('Open saved score…');
+  assert.equal(form.querySelector('[name=notation-preset-search]'),null);
+  open('New score');
+  assert.equal(doc.activeElement,title);
+  assert.equal(button('Create score').disabled,false);
+  manage.click();
+  form.querySelector<HTMLButtonElement>('button[data-text="Cancel"]')!.click();
+  assert.equal(form.querySelector('[name=notation-preset-search]'),null);
+  assert.equal(doc.activeElement,button('File'));
+});

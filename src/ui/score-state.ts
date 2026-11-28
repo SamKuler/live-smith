@@ -6,6 +6,7 @@ import type { ScoreWorkspaceState } from '../score/workspace-state.js';
 import type { ScoreDraftSummary } from '../storage/score-drafts.js';
 import type { ScoreEditFeedback } from '../score/types.js';
 import type { ScoreStaffTuningInspection } from '../score/staff-tuning-types.js';
+import type { ScoreTemplateDetails, ScoreTemplatePage, ScoreTemplateReference } from '../score/ensemble-template-contract.js';
 import type { ArtifactVersion } from '../agent/artifact-contracts.js';
 
 export type ScoreWindowDraft = Pick<ScoreDraftSummary, 'id' | 'sessionId' | 'title' | 'revision' | 'updatedAt' | 'original'> & {
@@ -34,6 +35,10 @@ export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   instrumentPage?: InstrumentPage;
   instrumentDefinition?: InstrumentDefinition;
   instrumentReference?: InstrumentReference;
+  templatePage?: ScoreTemplatePage;
+  templateDetails?: ScoreTemplateDetails;
+  templateReference?: ScoreTemplateReference;
+  templateParts?: string[];
   passagePage?: Awaited<ReturnType<typeof import('../app/score/passage-library.js').listPassages>>;
   passageSources?: { sourceId: string; noteIds: string[]; anchorNoteId: string }[];
   favoriteId?: string;
@@ -47,10 +52,12 @@ interface NewScoreBasics {
   meter: { beats: number; beatType: number };
 }
 
-export type NewScoreOptions = NewScoreBasics & (
-  | { kind: 'piano' | 'guitar' | 'bass'; parts?: never; locale?: never }
-  | { parts: InstrumentChoice[]; locale?: UiLocale; kind?: never }
+export type InstrumentNewScoreOptions = NewScoreBasics & (
+  | { kind: 'piano' | 'guitar' | 'bass'; parts?: never; locale?: never; template?: never }
+  | { parts: InstrumentChoice[]; locale?: UiLocale; kind?: never; template?: never }
 );
+export type NewScoreOptions = InstrumentNewScoreOptions
+  | (Omit<NewScoreBasics,'meter'> & { meter?: NewScoreBasics['meter']; template: ScoreTemplateReference; parts?: never; kind?: never; locale?: never });
 
 export interface ScoreDocumentConfiguration { token: string; instanceId: string; sessionId: string; native: boolean }
 
