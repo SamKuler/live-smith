@@ -3,6 +3,7 @@ import { projectFromLeaf } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {readFileSync} from 'node:fs';
 import { importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 import { changeScoreShortcut, DEFAULT_SCORE_SHORTCUTS, scoreShortcutCommand, validateScoreShortcutConfig } from '../../../src/score/shortcuts.js';
@@ -164,3 +165,62 @@ for(const span of [false,true])test(`a ${span?'silent pedal span':'dynamic'} wit
   assert.equal(h.calls.length,1);const xml=new h.dom.window.DOMParser().parseFromString(h.snapshot().document.xml,'application/xml');assert.equal(xml.querySelector('direction[id="start"] voice')!.textContent,'2');if(span)assert.equal(xml.querySelector('direction[id="stop"] voice')!.textContent,'2');
   h.control('Undo').click();await h.view.whenIdle();assert.equal(h.snapshot().document.xml,initial.xml);
 });
+
+test('the exchange form requires both staves of a sounding drum tie before submitting',async t=>{
+  const xml=readFileSync(new URL('../../score/support/shared-drum-tie.musicxml',import.meta.url),'utf8');
+  const h=await scoreWorkspaceHarness(t,importScoreDocument(xml));await h.view.whenIdle();
+  await h.clickNote('A0');open(h);
+  const form=h.view.element.querySelector<HTMLElement>('.score-voice-exchange')!,apply=h.control('Swap voices');
+  const end=form.querySelector<HTMLSelectElement>('[name=swap-voices-end-measure]')!;
+  end.value='1';end.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+  assert.equal(apply.disabled,true);assert.match(form.querySelector('output')!.textContent!,/complete tie.*staff 1, 2/);
+  apply.click();await h.view.whenIdle();assert.equal(h.calls.length,0);
+  form.querySelector<HTMLInputElement>('[name=swap-voices-staff-P-2]')!.click();
+  assert.equal(apply.disabled,false);apply.click();await h.view.whenIdle();
+  assert.equal(h.calls.length,1);assert.deepEqual(inspectScoreDocument(h.snapshot().document).notes.map(n=>n.voice),['2','2']);
+});
+
+for (const [file,admitted] of [['mixed-inherited-drum-tie',false],['mixed-captured-drum-tie',true]] as const)
+  test('the exchange form reads native ownership for '+file,async t=>{
+    const {importScoreFile}=await import('../../../src/score/files.js');
+    const {importPortableScore}=await import('../../../src/score/project.js');
+    const filename=file+'.musicxml',score=importPortableScore(importScoreFile(readFileSync(new URL('../../score/support/'+filename,import.meta.url)),filename));
+    assert.ok(score.version===2);
+    const h=await scoreWorkspaceHarness(t,score);await h.view.whenIdle();await h.clickNote('A0');open(h);
+    const form=h.view.element.querySelector<HTMLElement>('.score-voice-exchange')!,end=form.querySelector<HTMLSelectElement>('[name=swap-voices-end-measure]')!;
+    end.value='1';end.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+    const apply=h.control('Swap voices');assert.equal(apply.disabled,!admitted);
+    apply.click();await h.view.whenIdle();assert.equal(h.calls.length,Number(admitted));assert.equal(h.snapshot().document.revision,Number(admitted));
+  });
+
+for(const scope of ['full-score','kit','source'] as const)
+  test('the voice form accepts a complete native tie beside a meter-split recording in '+scope,async t=>{
+    const {importScoreFile}=await import('../../../src/score/files.js'),{importPortableScore}=await import('../../../src/score/project.js');
+    const file='meter-cut-captured-drum.musicxml';
+    const project=importPortableScore(importScoreFile(readFileSync(new URL('../../score/support/'+file,import.meta.url)),file));assert.ok(project.version===3);
+    const source=project.sources[0]!,editor=await createScoreOwnerEditor(project);
+    let sourceId:string|undefined, requests=0;
+    const h=await scoreWorkspaceHarness(t,source.document,undefined,{workspace:scoreWorkspaceState(editor),actions:{
+      async sourceView(id,_revision,pitch,layout){sourceId=id;return h.dom.window.JSON.parse(JSON.stringify(scoreWorkspaceState(editor,id,pitch,layout)));},
+      async edit(edits,revision,pitch){
+        requests++;
+        const result=await editor.apply(JSON.parse(JSON.stringify(edits)),revision,{...(sourceId?{sourceId}:{}),...(pitch?{pitchView:pitch}:{})});
+        return h.dom.window.JSON.parse(JSON.stringify({...scoreWorkspaceState(editor,sourceId),edit:{selection:result.selection??[]}}));
+      },
+      async history(direction,revision){await editor[direction](revision);return scoreWorkspaceState(editor,sourceId);}
+    }});await h.view.whenIdle();
+    if(scope==='kit'){h.view.element.querySelector<HTMLButtonElement>('[data-layout-id="kit"]')!.click();await h.view.whenIdle();assert.equal(h.view.layoutId,'kit');}
+    if(scope==='source'){
+      const picker=h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!;
+      picker.value=source.id;picker.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));await h.view.whenIdle();assert.equal(h.view.sourceId,source.id);
+    }
+    const view=scope==='kit'?editor.documentView(undefined,'written',scope):editor.documentView(sourceId);
+    const head=inspectScoreDocument(view).notes.find(n=>n.id.endsWith('A0'))!;
+    await h.clickNote(head.id);
+    open(h);
+    const form=h.view.element.querySelector<HTMLElement>('.score-voice-exchange')!,end=form.querySelector<HTMLSelectElement>('[name=swap-voices-end-measure]')!,off=form.querySelector<HTMLInputElement>('[name=swap-voices-end-offset]')!;
+    end.value=scope==='source'?'0':'1';end.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));
+    off.value=scope==='source'?'2':'1';off.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+    const submit=h.control('Swap voices');assert.equal(submit.disabled,false);
+    const revision=editor.snapshot().revision;submit.click();await h.view.whenIdle();assert.equal(requests,1);assert.equal(editor.snapshot().revision,revision+1);
+  });

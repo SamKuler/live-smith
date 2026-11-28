@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise version="4.0">
+  <identification><miscellaneous><miscellaneous-field name="Live Smith score performance v2">gzip-base64:H4sIAAAAAAAAE81WUW/TMBD+K9E9JyRpy2CRF7SCkCYkVNDghezBS27DLHGC7XSrpv53dHaWpG3YAIHEU3y27/vuvjvHvoerWlXcQAJVq0V+V5XgwxqVFrWEZOaDwrVwRuQDLSfAXt1VpddtOskgfhZl4KHM60LI65MMPp2/DV5m8CrNJNN5rTBouDK3QuPIa0FeaSY9j9FqUAptrOl5IydPFCcZrOJuq1212yWvMH0nDAsHs9/h/IXURrUVyg7ldATieWxYdt6nLNyf6gHDfcSnuJaPcy3/jKsShXgirRGp3d3KRpj8Kxbp/JiFe1MD5x7yE5TLf0f5kD5V1XVHuNsebLItWIVctwo92VaXqKgrxy3DjVHisjWox1UphOttncYsHIzRDiMqdFylDgrMS664EbUM4h0FPI9dIjcWxw0O1gKzaTBduHVnjHhCIhpPaMPXqNMZC7vRoNtELkzWpovzlM5isZG8ErkmGaJotxUPS9FpoZuSbwJtsElfkxwje3JnnVNklNLezDivKTZWtE5FK/vDeEd19Eihkwy04cpkEE4fpv4A7Kyva5EjYbvBGJhk/95yZVCxcL8I2vCrK/Jzg0FxUrdvz67Rftp3s3HfDXVZxn+hLm/+o7rUzRNlWf7Vssx+oyyHRZlnkI6KsYoDMgKqFbNCpMwKekos2KSMlwYVBesGbBC1G7Gw85sUbbpH9yWYSny/C7s0hwTd/5Cu1nD3bk3Bh2tVt42G5Ms9iAISKPGa55uAfrXgw42QNNlZDSp7+cscIbkfLv3Y7x8FkQ9G5Dd6heqDi/J9bRCSxcvIB4l3hsyzwvoYxfObEbW1gwh8wDVKc7gS2Hm7g0ggOT6K+hjzr1xKpMeINty0GpL4+dyHghsOyZcXkX90dLH1JwHjHjBeLB5FnL8YI86Pf4Y4m0as0HDw7ed805AsHd6SazxaQAKwvdhebH2gEjkBaESCwcqGSTRnu2o9xJnE0fbCB5RFUwtpPqIWRctLB6PrVuV4Nq2m/WeeC1sNsAWQxWBSSD5cCkmPNYcmuyoO54JQLAV1hm2qs8N2eiSILXEUeMXbcjLxaUhyqtCgWqn6G+Z0kn7d2Sl3jc7DPmkpd9lWqLipFSQLCknWlZCd7aSw5/izwFtI4FYJY1DS6ehD+Ny/hrc/AKao26UvCwAA</miscellaneous-field></miscellaneous></identification><part-list>
+    <score-part id="P1">
+      <part-name>Kit</part-name>
+      <score-instrument id="A">
+        <instrument-name>A</instrument-name>
+      </score-instrument>
+      <score-instrument id="B">
+        <instrument-name>B</instrument-name>
+      </score-instrument>
+      <midi-instrument id="A">
+
+        <midi-unpitched>39</midi-unpitched>
+      </midi-instrument>
+      <midi-instrument id="B">
+
+        <midi-unpitched>39</midi-unpitched>
+      </midi-instrument>
+    </score-part>
+  </part-list>
+  <part id="P1">
+    <measure number="1">
+      <attributes>
+        <divisions>1</divisions>
+        <time id="ls-declaration-1">
+          <beats>1</beats>
+          <beat-type>4</beat-type>
+        </time>
+        <staves>2</staves>
+      </attributes>
+      <note id="A0" dynamics="100">
+        <unpitched>
+          <display-step>C</display-step>
+          <display-octave>4</display-octave>
+        </unpitched>
+        <duration>1</duration>
+        <tie type="start"/>
+        <instrument id="A"/>
+        <voice>1</voice>
+        <type>quarter</type>
+        <staff>1</staff>
+      </note>
+    </measure>
+    <measure number="2">
+      <note id="B1" dynamics="100">
+        <unpitched>
+          <display-step>D</display-step>
+          <display-octave>4</display-octave>
+        </unpitched>
+        <duration>1</duration>
+        <tie type="stop"/>
+        <instrument id="B"/>
+        <voice>1</voice>
+        <type>quarter</type>
+        <staff>2</staff>
+      </note>
+    </measure>
+  <measure number="3"><note id="P1-note-2"><pitch><step>A</step><alter>1</alter><octave>4</octave></pitch><duration>1</duration><instrument id="A"/><voice>1</voice><type>quarter</type><staff>1</staff></note></measure></part>
+</score-partwise>

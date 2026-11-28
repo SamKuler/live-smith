@@ -3,7 +3,7 @@ import {ScoreError,type ScorePerformanceGroup} from './types.js';
 import { finishPlayback } from './finish-playback.js';
 import { instrument, routedInstrument,declaredInstrumentChannels,boundPartChannels,partInstruments } from './playback-instruments.js';
 import { sourceTimelineSteps,type SourceNoteState } from './midi-export-state.js';
-import { notePositionInRun, playbackContext, type PlaybackRun, type playbackNoteOccurrences } from './playback-clock.js';
+import { notePositionInRun, playbackContext, playbackRuns, type PlaybackRun, type playbackNoteOccurrences } from './playback-clock.js';
 import type { PlaybackItinerary } from './playback-traversal.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure, IndexedScoreNote,indexMusicXml } from './index.js';
@@ -96,4 +96,29 @@ export function noteStatesInRun(clock: MeasureTimeline, path: PlaybackItinerary,
     const at = point(event);
     return path.applies(event.pass,at,playbackContext(run,at));
   },readInstrument,() => [],note => notePositionInRun(clock,note,run),point)).notes;
+}
+
+export function sourceTieContexts(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, path: PlaybackItinerary,
+  notes: readonly IndexedScoreNote[], inheritedChannel: number | undefined) {
+  const { partDeclaration, view: { partId } } = notes[0]!;
+  const fallback = inheritedChannel === undefined ? undefined : new Map([[partId, inheritedChannel]]);
+  const {channels} = declaredInstrumentChannels(partDeclaration.parentNode as Element, fallback, false, new Set([partId]));
+  const instruments = partInstruments(partDeclaration, channels, routedInstrument);
+  const changes = notePlaybackControls(index.measures, clock, { part: partId, dynamics: true, staves: new Set(notes.map(note => note.view.staff)) });
+  const points = notes.map(note => {
+    const measure = clock.measureMap.get(measureKey(partId, note.view.measureIndex))!;
+    const start = clock.at(measure, new Fraction(note.view.at));
+    return {note, start, end: start.add(note.view.duration), point: path.point(measure, start, note.element)};
+  });
+  const pointByNote = new Map(points.map(point => [point.note, point]));
+  const runs = playbackRuns(path);
+  if (notes.length * runs.length > 400000) throw new ScoreError('invalid-edit', 'Playback state resolution exceeds the 400000-step MIDI processing budget.');
+  const visits = runs.map(run => ({
+    states: noteStatesInRun(clock, path, run, [...notes], changes, instruments, routedInstrument),
+    applies(note: IndexedScoreNote, value: string | null) {
+      const {point} = pointByNote.get(note)!;
+      return path.applies(playbackPasses(value), point, playbackContext(run, point));
+    },
+  }));
+  return {pointByNote, visits};
 }

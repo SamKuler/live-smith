@@ -7,8 +7,8 @@ import { measureKey, measureTimeline } from './measure-timeline.js';
 import { decimalText, rational, spellDuration } from './rhythm-time.js';
 import { appendOrderedNoteChild } from './score-xml-structure.js';
 import { voiceDirectionContext } from './voice-exchange-directions.js';
-import { captureVoiceRelations, voiceBoundaryError } from './voice-exchange-relations.js';
-import { ScoreError, type ScoreEditFeedback, type ScoreVoiceExchange, type NoteValue } from './types.js';
+import { captureVoiceRelations, verifyVoiceSoundTies, voiceBoundaryError } from './voice-exchange-relations.js';
+import { ScoreError, type ScoreEditFeedback, type ScoreVoiceExchange, type SoundTieSource, type NoteValue } from './types.js';
 import { child, childElements, childText, replaceText, xmlAddressOwners, xmlReferenceTokens } from './xml.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
@@ -60,24 +60,25 @@ function splittable(element:Element, refs:ReadonlySet<string>):boolean {
   });
 }
 
-function exchangeContext(document:Document) {
+function exchangeContext(document:Document, soundTieSource: (note: IndexedScoreNote) => SoundTieSource | undefined) {
   const index=indexMusicXml(document),clock=measureTimeline(index),directions=voiceDirectionContext(index);
   let relations:ReturnType<typeof captureVoiceRelations>|undefined,scope:string;
-  return {document,index,clock,directions,capture(parts:ReadonlySet<string>){
+  return {document,index,clock,directions,soundTieSource,capture(parts:ReadonlySet<string>){
     const key=JSON.stringify([...parts].sort());
     if(!relations || scope!==key){relations=captureVoiceRelations(index,directions,parts);scope=key;}
     return relations;
   }};
 }
 
-export function exchangeVoices(document:Document, edit:ScoreVoiceExchange):ScoreEditFeedback {
-  return applyExchange(exchangeContext(document),edit);
+export function exchangeVoices(document:Document, edit:ScoreVoiceExchange, soundTieSource: (note:IndexedScoreNote)=>SoundTieSource|undefined):ScoreEditFeedback {
+  return applyExchange(exchangeContext(document,soundTieSource),edit);
 }
 
 /** A form ticket owns one private original. Each preview validates its candidate and restores that original. */
-export function createVoiceExchangePreview(index:Index) {
+export function createVoiceExchangePreview(index:Index, sources?: Readonly<Record<string,SoundTieSource>>) {
   const original=index.measures[0]!.element.ownerDocument!;
-  const context=exchangeContext(original.cloneNode(true) as Document);
+  const byId = new Map(Object.entries(sources ?? {}));
+  const context=exchangeContext(original.cloneNode(true) as Document, note => byId.get(note.view.id));
   return {
     range:(range:ScoreVoiceExchange['range'])=>voiceExchangeRange(context.index,range,context.clock),
     inspect(edit:ScoreVoiceExchange) {
@@ -143,6 +144,7 @@ function applyExchange(context:ReturnType<typeof exchangeContext>,edit:ScoreVoic
   if(!changes.length && !splits.length)return {selection:[]};
   const parts=new Set([...changes.map(change=>change.partId),...splits.map(split=>split.measure.partId)]);
   const changedNotes=new Set([...selection,...splits.flatMap(split=>split.note?[split.note.view.id]:[])]);
+  verifyVoiceSoundTies(index,clock,changedNotes,edit.voices,context.soundTieSource);
   const verify=context.capture(parts);
   const referenced=new Set<string>(), ids=new Set<string>();
   if(splits.length) {

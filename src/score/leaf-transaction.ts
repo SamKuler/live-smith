@@ -69,23 +69,8 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     if (!members.length) throw new ScoreError('invalid-edit', 'Choose a playing note with an unambiguous sounding duration.');
     return members;
   }
-  function applyOne(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
+  function applyNotation(visible: ScoreEdit, edit: Exclude<ScoreEdit, {type:'set-note-velocity'}>, feedback?: (value: LeafEditFeedback) => void) {
     const beforeEdit = indexed;
-    const edit = visible.type === 'set-note-velocity' ? visible : nativePitchEdit(next, visible, pitchView, beforeEdit);
-    if (edit.type === 'set-note-velocity') {
-      const members = velocityMembers(edit.noteId);
-      for (const {element} of members) {
-        if (attacks.has(element) && attacks.get(element) !== edit.velocity)
-          throw new ScoreError('invalid-edit', 'Choose one velocity for each sounding note.');
-        attacks.set(element, edit.velocity);
-      }
-      velocityTargets!.write(members, edit.velocity);
-      retainedSelection.add(edit.noteId);
-      hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
-      effect = { removedNoteIds: [], sustains: [], selection: [...retainedSelection], retainsNoteTarget: true };
-      feedback?.({ selection: [edit.noteId], retainsNoteTarget: true });
-      return;
-    }
     velocityTargets = undefined;
     indexed = undefined;
     if (isStructureEdit(edit)) {
@@ -166,7 +151,7 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     annotationSelection = undefined; declarationSelection = undefined;
     if (edit.type === 'swap-voices') {
       retainedSelection.clear();
-      const result = exchangeVoices(next, edit);
+      const result = exchangeVoices(next, edit, sourceTransaction.soundTieSource);
       effect = { removedNoteIds: [], sustains: [], ...result };
       feedback?.(result); return;
     }
@@ -224,12 +209,29 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     const candidate = snapshotScoreDocument({ ...working, xml: serializeMusicXml(next), groups, bindings });
     return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
   }
-  const apply = review ? (edit:ScoreEdit, feedback?: (value:LeafEditFeedback)=>void) => {
-    applyOne(edit,feedback);
-    // A later command can turn a vacated rest back into a note with the same XML ID.
-    indexed=indexMusicXml(next);
-    review.reconcile(indexed);
-  } : applyOne;
+  function apply(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
+    const edit = visible.type === 'set-note-velocity' ? visible : nativePitchEdit(next, visible, pitchView, indexed);
+    if (edit.type === 'set-note-velocity') {
+      const members = velocityMembers(edit.noteId);
+      for (const {element} of members) {
+        if (attacks.has(element) && attacks.get(element) !== edit.velocity)
+          throw new ScoreError('invalid-edit', 'Choose one velocity for each sounding note.');
+        attacks.set(element, edit.velocity);
+      }
+      velocityTargets!.write(members, edit.velocity);
+      retainedSelection.add(edit.noteId);
+      hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
+      effect = { removedNoteIds: [], sustains: [], selection: [...retainedSelection], retainsNoteTarget: true };
+      feedback?.({ selection: [edit.noteId], retainsNoteTarget: true });
+      return;
+    }
+    applyNotation(visible, edit, feedback);
+    if (review) {
+      // A later notation command can reuse a vacated note ID. Reconcile at each notation boundary.
+      indexed = indexMusicXml(next);
+      review.reconcile(indexed);
+    }
+  }
   return { readNotation, velocityMembers, applyOne:apply, finish };
 }
 

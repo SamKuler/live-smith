@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?><score-partwise version="4.0"><work><work-title>Kit</work-title></work><identification><miscellaneous><miscellaneous-field name="Live Smith score performance v2">gzip-base64:H4sIAAAAAAAAE91WTY/bNhD9K8acpdD2Gm0icBls2gYIemhQpHup90BLY+/UFKWSlDfCwv894Ids+WPRAkmAoj5YnOHM4+ObocRnWDemlg4KqDtL5edaQQY7NJYaDcU8A4M7isY0Az9dAH/7uVaTFHS7hNmr6RImqMumIr25XcIfn97nr5fwVnBbNgbzVhr3RBZHOQufI/hTY7bxP3fkFIpfyXE2sqMhuIfIFVk3xpxQdbuEjzOPFAK0rBPE0UzxpK0zXY06Zd0tQSz1JP34cTpm3XF27hqiOTtHFLymiv5piRBTPkqtUYnZlLMTx3lgp1ty5SNW4uZNCj26jlTOFhYDOb9/kWSIsp0LVqO0ncGJ7uoVGl9G75XOGVp1Dq3gFcXSW/HmB86OFt9iH5GUzSsslTTSUaPzgLCmtXu0YspZGnG2xV5wRzVezZr7rBVKZ8WMszgIdu76FsUi+qLBmYcR3Dq5QyvmnKURLxWuT/Zyda0bv5aljRbvOQtPrkiHRcKTM48jOBvroBuHg3K5N+JGQzE8FWzFz54ItoI3pefjiaURZymu6iKHKOZgcEc48Vu7XYJ10rglMMF3DZUBJA542PvfnTQODWdRCevkep0UWK8DywBpA2Z1BnpQw/b1qlF+B0xwNkryYxR8Jctt175Ilw3zR1Hu/Omvei1rKq3Xfjo9bfzLvg3uimyrZJ8H4X7yDTayr0YmSRfH2OQZLcaurfbCbkYB18pw9fVwONon87FOs6FgY+DL0o1mY+1mQxGP5zoWg6VDeuW0hlNz2Znz79SZTfvtG9Njnvfl/Nv15bvZ/60vYxH+S23J0nfm9DsvIIONabrWQvHnM1AFBSjcyLLPS0UtZLAl7Z3Jsk1nShwFe39600IGQTcobl5n8Wx+ohrDdWQQLFxUdqiaklwPxY+LDFrTrOSKVHBMX4WLjEJp8f4QtphlUHcOKyic6XD/MBD5zdCGNBQwPXD7JdCdQwaoq7Yh7X5HS1UnVWQdoz5ccg+E3/lvWsJDXR3N/YNfdUXaX5wiks8MOIdvzYEEFM9R1g+Xgr5AYL/PrkDOvw7yIYMK17JTLlL2ZU/4Q+Ev4HxSjQ7NR9P8hWU42/86OQN/S9qkDgm3VS+l7mo00jUGipmnpJuadLQXUdm4opK9fztAAa2hWpo+NOrQWPeET1DAkyHnUENoncTw/nAP3n8BoJDzmCkLAAA=</miscellaneous-field></miscellaneous></identification><part-list><score-part id="P1"><part-name>Kit</part-name><score-instrument id="A">
+        <instrument-name>A</instrument-name>
+      </score-instrument><midi-instrument id="A">
+        <midi-channel>10</midi-channel>
+        <midi-unpitched>39</midi-unpitched>
+      </midi-instrument></score-part></part-list><part id="P1"><measure number="1"><attributes><divisions>96</divisions><key id="ls-declaration-1"><fifths>0</fifths></key><time id="ls-declaration-2"><beats>1</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1" id="ls-declaration-3"><sign>F</sign><line>4</line></clef></attributes><note id="P1-note-1"><pitch><step>D</step><octave>2</octave></pitch><duration>96</duration><tie type="start"/><voice>2</voice><type>quarter</type><staff>2</staff><notations><tied type="start" id="ls-symbol-1"/></notations></note><backup><duration>96</duration></backup><note id="A0" dynamics="100">
+        <unpitched>
+          <display-step>C</display-step>
+          <display-octave>4</display-octave>
+        </unpitched>
+        <duration>96</duration>
+        <tie type="start"/>
+        <instrument id="A"/>
+        <voice>1</voice>
+        <type>quarter</type>
+        <staff>1</staff>
+      </note></measure><measure number="2"><note id="P1-note-2"><pitch><step>D</step><octave>2</octave></pitch><duration>96</duration><tie type="stop"/><voice>2</voice><type>quarter</type><staff>2</staff><notations><tied type="stop" id="ls-symbol-2"/></notations></note><backup><duration>96</duration></backup><note id="B1" dynamics="100">
+        <unpitched>
+          <display-step>C</display-step>
+          <display-octave>4</display-octave>
+        </unpitched>
+        <duration>96</duration>
+        <tie type="stop"/>
+        <instrument id="A"/>
+        <voice>1</voice>
+        <type>quarter</type>
+        <staff>1</staff>
+      </note></measure></part></score-partwise>

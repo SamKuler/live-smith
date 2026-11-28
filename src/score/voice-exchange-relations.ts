@@ -8,7 +8,10 @@ import { beamGroups } from './rhythm-beams.js';
 import { markedTuplets, inferredTupletRuns } from './rhythm-tuplets.js';
 import { lyricLane, lyricVerse } from './lyric-relations.js';
 import { spansIn } from './note-span-relations.js';
-import { writtenTieBoundaries } from './ties.js';
+import { indexPlaybackTies, possibleSoundTieGroups, writtenTieBoundaries } from './ties.js';
+import { sourceTieContexts } from './note-playback-controls.js';
+import { playbackNoteContext } from './playback-note.js';
+import { writtenNoteBeat } from './section-note-beats.js';
 import { applyGraceTiming } from './midi-export-grace.js';
 import { playbackItinerary } from './playback-traversal.js';
 import { playbackNoteOccurrences, playbackRuns } from './playback-clock.js';
@@ -16,7 +19,7 @@ import { playbackSound } from './playback-control-specs.js';
 import { playbackFine } from './playback-fine.js';
 import { voiceDirectionContext } from './voice-exchange-directions.js';
 import type { ScoreDeclarationPosition } from './declaration-types.js';
-import { ScoreError } from './types.js';
+import { ScoreError, type SoundTieSource } from './types.js';
 import { child, childElements } from './xml.js';
 
 type Index = ReturnType<typeof indexMusicXml>;
@@ -42,6 +45,48 @@ export function voiceBoundaryError(index:Index, kind:string, notes:readonly Inde
     relation:direction?uiMessage('voice direction at {position}',{position:printedBeat(index,direction.view.position)}):uiMessage(kind),part:partLabelMessage(index.view.parts,first.partId),
     staff:staves.length?staves.join(', '):uiMessage('All staves'),start:printedBeat(index,first),end:printedBeat(index,last),
   }));
+}
+
+/** Voice is the only sounding tie key changed by an exchange. Compare both label assignments on the same run. */
+export function verifyVoiceSoundTies(index: Index, clock: ReturnType<typeof measureTimeline>, changed: ReadonlySet<string>, voices: readonly string[], sourceOf: (note:IndexedScoreNote)=>SoundTieSource|undefined) {
+  const tied = (n:IndexedScoreNote) => !n.alternate && !n.view.cue && child(n.element,'tie');
+  const selected = [...changed].map(id => index.notes.get(id)!).filter(n => tied(n) && sourceOf(n) !== 'recorded');
+  if (!selected.length) return;
+  const parts = new Set(selected.map(n => n.view.partId));
+  const lanes = new Map<string, {inheritedChannel:number|undefined; notes:IndexedScoreNote[]}>();
+  for (const note of index.notes.values()) {
+    if (!parts.has(note.view.partId) || !voices.includes(note.view.voice) || !tied(note)) continue;
+    const inheritedChannel = sourceOf(note);
+    if (inheritedChannel === 'recorded') continue;
+    const key = JSON.stringify([note.view.partId, inheritedChannel]);
+    const lane = lanes.get(key) ?? {inheritedChannel, notes:[]};
+    lane.notes.push(note); lanes.set(key, lane);
+  }
+  const swapped = (n: IndexedScoreNote) => changed.has(n.view.id) ? voices[n.view.voice === voices[0] ? 1 : 0]! : n.view.voice;
+  let path: ReturnType<typeof playbackItinerary> | undefined;
+  for (const {notes,inheritedChannel} of lanes.values()) {
+    const families = possibleSoundTieGroups(notes, note => writtenNoteBeat(clock, note));
+    const members:IndexedScoreNote[]=[];
+    for (const family of new Set(families.values())) {
+      if (family.some(n => changed.has(n.view.id)) && family.some(n => !changed.has(n.view.id))) members.push(...family);
+    }
+    if (!members.length) continue;
+    path ??= playbackItinerary(clock);
+    const {pointByNote, visits} = sourceTieContexts(index, clock, path, members, inheritedChannel);
+    for (const {states, applies} of visits) {
+      const events = members.map(note => {
+        const {start,end} = pointByNote.get(note)!;
+        return {...playbackNoteContext(note, states.get(note.view.id)!), start, end};
+      });
+      const before = indexPlaybackTies(events, applies), after = indexPlaybackTies(events, applies, swapped);
+      for (const family of new Set(before.groups.values())) {
+        const first = family[0]!.view.id, next = after.groups.get(first)!;
+        if (family.length !== next.length || next.some(n => before.groups.get(n.view.id) !== family) ||
+            before.uncertain.has(first) !== after.uncertain.has(first))
+          voiceBoundaryError(index, 'tie', [...new Set([...family, ...next])]);
+      }
+    }
+  }
 }
 
 function performedTiming(index:Index, parts:ReadonlySet<string>, failed?: (kind:'Fine timing'|'grace timing')=>never) {

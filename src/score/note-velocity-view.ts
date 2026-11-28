@@ -3,17 +3,18 @@ import type { ProjectNotation } from './project-notation.js';
 import { indexMusicXml } from './index.js';
 import { noteVelocityTargets } from './note-velocity.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { playbackBindingKey } from './playback-bindings.js';
+import { playbackBindingKey, soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityValue } from './playback-note.js';
-import type { ScoreDocument, ScoreDocumentView } from './types.js';
+import type { ScoreDocument, ScoreDocumentView, SoundTieSource } from './types.js';
 import { child, parseMusicXml } from './xml.js';
 
 type Velocity = NonNullable<ScoreDocumentView['noteVelocities']>[string];
-/** Only exceptions to an inherited attack need travel with the editable score view. */
-function nativeNoteVelocities(score: ScoreDocument): Map<string, Velocity> {
+/** Attack overrides use the source notation; tie ownership is queried for the heads in each final view. */
+function nativeNotePlayback(score: ScoreDocument) {
   const index = indexMusicXml(parseMusicXml(score.xml));
   const performance = score.version === 2 ? score : score.midi || score.clipSource ? scorePerformanceView(score) : undefined;
   const bindings = new Map(performance?.bindings.map(({noteId, source}) => [noteId, playbackBindingKey(source.groupId, source.sourceId)]));
+  const tieSource = performance && soundTieSourceReader(bindings, performance.groups);
   const targets = noteVelocityTargets(index, bindings, performance?.groups ?? []);
   const values = new Map<string, Velocity>(), inspected = new Set<string>();
   for (const note of index.notes.values()) {
@@ -28,22 +29,33 @@ function nativeNoteVelocities(score: ScoreDocument): Map<string, Velocity> {
       if (value !== null) values.set(peer.view.id, value);
     }
   }
-  return values;
+  return {velocities:values, tieSource};
 }
-export function scoreNoteVelocities(owner: ScoreOwnerDocument, sourceId: string | undefined, projection: Pick<ProjectNotation, 'sourceNode'> | undefined,
-  visible: () => Iterable<string>, cache = new WeakMap<ScoreDocument, Map<string, Velocity>>()) {
+export function scoreNotePlaybackView(owner: ScoreOwnerDocument, sourceId: string | undefined, projection: Pick<ProjectNotation, 'sourceNode' | 'sourceNativeIndex'> | undefined,
+  visible: () => Iterable<{id:string; partId:string; soundTie?:boolean}>, cache = new WeakMap<ScoreDocument, ReturnType<typeof nativeNotePlayback>>()): Pick<ScoreDocumentView,'noteVelocities'|'soundTieSources'> {
   const sources = owner.version === 3 ? owner.sources.filter(source => sourceId === undefined || source.id === sourceId) : [{ id: '', document: owner }];
   const maps = new Map(sources.map(source => {
     let values = cache.get(source.document);
-    if (!values) { values = nativeNoteVelocities(source.document); cache.set(source.document, values); }
+    if (!values) { values = nativeNotePlayback(source.document); cache.set(source.document, values); }
     return [source.id, values] as const;
   }));
-  if (![...maps.values()].some(map => map.size)) return;
-  const entries: [string, Velocity][] = [];
-  for (const id of visible()) {
-    const node = projection?.sourceNode(id);
-    const value = maps.get(node?.sourceId ?? sourceId ?? '')?.get(node?.localId ?? id);
-    if (value !== undefined) entries.push([id, value]);
+  const hasVelocities = [...maps.values()].some(map => map.velocities.size);
+  if (!hasVelocities && ![...maps.values()].some(map => map.tieSource)) return {};
+  const velocities: [string, Velocity][] = [], ties: [string, SoundTieSource][] = [];
+  for (const {id,partId,soundTie} of visible()) {
+    if (!hasVelocities && !soundTie) continue;
+    const node = projection?.sourceNode(id), localId = node?.localId ?? id;
+    const map = maps.get(node?.sourceId ?? sourceId ?? '');
+    const velocity = map?.velocities.get(localId);
+    if (velocity !== undefined) velocities.push([id, velocity]);
+    if (soundTie && map?.tieSource) {
+      const sourcePart = node ? projection!.sourceNativeIndex(node.sourceId).index.notes.get(localId)?.view.partId : partId;
+      const source = sourcePart === undefined ? undefined : map.tieSource(localId, sourcePart);
+      if (source !== undefined) ties.push([id, source]);
+    }
   }
-  return entries.length ? Object.fromEntries(entries) : undefined;
+  return {
+    ...(velocities.length ? {noteVelocities:Object.fromEntries(velocities)} : {}),
+    ...(ties.length ? {soundTieSources:Object.fromEntries(ties)} : {}),
+  };
 }

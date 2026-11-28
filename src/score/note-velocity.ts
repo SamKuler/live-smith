@@ -1,14 +1,10 @@
-import type { Element } from '@xmldom/xmldom';
-import Fraction from 'fraction.js';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
-import { measureKey, measureTimeline } from './measure-timeline.js';
-import { playbackContext, playbackRuns } from './playback-clock.js';
-import { playbackPasses } from './global-controls.js';
+import { measureTimeline } from './measure-timeline.js';
 import { playbackItinerary } from './playback-itinerary.js';
-import { boundPartChannels, declaredInstrumentChannels, partInstruments, routedInstrument } from './playback-instruments.js';
-import { notePlaybackControls, noteStatesInRun } from './note-playback-controls.js';
+import { boundPartChannels } from './playback-instruments.js';
+import { sourceTieContexts } from './note-playback-controls.js';
 import { noteVelocityValue, playbackDynamicValue, playbackNoteContext, velocityToSoundDynamics } from './playback-note.js';
-import { indexPlaybackTies, indexScoreTies, indexTieConnections, tieNumber, type PlaybackTieIndex, type PlaybackTieNote, type ScoreTieIndex } from './ties.js';
+import { indexPlaybackTies, indexScoreTies, possibleSoundTieGroups, type PlaybackTieIndex, type PlaybackTieNote, type ScoreTieIndex } from './ties.js';
 import { ScoreError, type ScorePerformanceGroup } from './types.js';
 import { child } from './xml.js';
 
@@ -67,34 +63,11 @@ export function noteVelocityTargets<K>(index: NoteIndex, bindings: ReadonlyMap<s
   let clock: ReturnType<typeof measureTimeline> | undefined, path: ReturnType<typeof playbackItinerary> | undefined;
   function resolveLane(lane: readonly IndexedScoreNote[]) {
     clock ??= measureTimeline(index); path ??= playbackItinerary(clock);
-    const { partDeclaration, view: { partId } } = lane[0]!;
-    const {channels} = declaredInstrumentChannels(partDeclaration.parentNode as Element, boundPartChannels(groups), false, new Set([partId]));
-    const instruments = partInstruments(partDeclaration, channels, routedInstrument);
-    const changes = notePlaybackControls(index.measures, clock, { part: partId, dynamics: true, staves: new Set(lane.map(note => note.view.staff)) });
-    const points = lane.map(note => {
-      const measure = clock!.measureMap.get(measureKey(partId, note.view.measureIndex))!;
-      const start = clock!.at(measure, new Fraction(note.view.at));
-      return {note, start, end: start.add(note.view.duration), point: path!.point(measure, start, note.element)};
-    });
-    const pointByNote = new Map(points.map(point => [point.note, point]));
-    const runs = playbackRuns(path);
-    if (lane.length * runs.length > 400000) throw new ScoreError('invalid-edit', 'Playback state resolution exceeds the 400000-step MIDI processing budget.');
-    const visits = runs.map(run => ({
-      states: noteStatesInRun(clock!, path!, run, [...lane], changes, instruments, routedInstrument),
-      applies(note: IndexedScoreNote, value: string | null) {
-        const {point} = pointByNote.get(note)!;
-        return path!.applies(playbackPasses(value), point, playbackContext(run, point));
-      },
-    }));
+    const {pointByNote, visits} = sourceTieContexts(index, clock, path, lane, boundPartChannels(groups).get(lane[0]!.view.partId));
     // Only notes meeting at the same numbered boundary can affect each other's sounding identity.
-    const boundaries = indexTieConnections(lane, (note, edge) => {
-      const number = tieNumber(note, edge);
-      if (number === undefined) return;
-      const point = pointByNote.get(note)!;
-      return JSON.stringify([number, (edge === 'start' ? point.end : point.start).toFraction()]);
-    });
+    const families = possibleSoundTieGroups(lane, note => pointByNote.get(note)!.start);
     let written: ScoreTieIndex | undefined;
-    for (const family of new Set(boundaries.groups.values())) {
+    for (const family of new Set(families.values())) {
       function refresh() {
         const uncertain = new Set<string>(), signatures = new Map<string, string>();
         for (const {view: {id}} of family) { resolved.delete(id); sensitive.delete(id); }

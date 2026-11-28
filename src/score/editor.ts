@@ -16,7 +16,7 @@ import { sectionNoteBeats,writtenNoteBeat } from './section-note-beats.js';
 import { sectionMarkId, type ScoreSection } from './section-mark.js';
 import { scoreSection } from './project-sections.js';
 import { rational } from './rhythm-time.js';
-import { scoreNoteVelocities } from './note-velocity-view.js';
+import { scoreNotePlaybackView } from './note-velocity-view.js';
 import { isDeepStrictEqual } from 'node:util';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { throwIfAborted } from '../runtime/host.js';
@@ -153,24 +153,31 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return {...prepared.view};
     return scoreOwnerView(score,sourceId,pitchView);
   }
-  const velocitySources: NonNullable<Parameters<typeof scoreNoteVelocities>[4]> = new WeakMap();
-  const velocityViews = new Map<string, ScoreDocumentView['noteVelocities']>();
-  function viewVelocities(view: ScoreDocumentView, sourceId?: string, layoutId?: string) {
+  const playbackSources: NonNullable<Parameters<typeof scoreNotePlaybackView>[4]> = new WeakMap();
+  const playbackViews = new Map<string, ReturnType<typeof scoreNotePlaybackView>>();
+  function viewPlayback(view: ScoreDocumentView, sourceId?: string, layoutId?: string) {
     const key = JSON.stringify([sourceId, layoutId, view.pitchView]);
-    if (!velocityViews.has(key)) {
+    if (!playbackViews.has(key)) {
       const project = !sourceId && 'sourceNode' in prepared ? prepared : undefined;
-      const values = scoreNoteVelocities(score, sourceId, project, () => {
+      const values = scoreNotePlaybackView(score, sourceId, project, function* () {
         const root = parseMusicXml(view.xml, true).documentElement!;
-        return Array.from(root.getElementsByTagNameNS(root.namespaceURI, 'note'), note => note.getAttribute('id')!);
-      }, velocitySources);
-      velocityViews.set(key, values);
+        for (const part of childElements(root, 'part')) {
+          const partId = part.getAttribute('id')!;
+          for (const measure of childElements(part, 'measure')) for (const note of childElements(measure, 'note'))
+            yield {id:note.getAttribute('id')!, partId, soundTie:!!child(note, 'tie')};
+        }
+      }, playbackSources);
+      playbackViews.set(key, values);
     }
-    return velocityViews.get(key);
+    const { noteVelocities, soundTieSources } = playbackViews.get(key)!;
+    return {
+      ...(noteVelocities ? { noteVelocities: { ...noteVelocities } } : {}),
+      ...(soundTieSources ? { soundTieSources: { ...soundTieSources } } : {}),
+    };
   }
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string):ScoreDocumentView {
     const notation=notationView(sourceId,pitchView,layoutId);
-    const noteVelocities=viewVelocities(notation,sourceId,layoutId);
-    const view=noteVelocities ? {...notation,noteVelocities} : notation;
+    const view={...notation,...viewPlayback(notation,sourceId,layoutId)};
     if (!score.reviewComments?.length) return view;
     return {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined).list()};
   }
@@ -178,7 +185,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
     const previous = score;
     score = candidate;
     prepared = view;
-    velocityViews.clear();
+    playbackViews.clear();
     if (work.revisionAccepted) {
       const sourceContent=(owner:ScoreOwnerDocument)=>{
         if (owner.version===3) return owner.sources;

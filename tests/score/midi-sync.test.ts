@@ -216,9 +216,29 @@ test('deleting one tied unison preserves every segment and source event of its p
 
 test('documentView exposes the renderer document without sharing performance state', async () => {
   const initial = await held(), editor = await createScoreEditor(initial);
-  assert.deepEqual(editor.documentView(), { format: initial.format, version: initial.version, revision: initial.revision, xml: initial.xml, pitchView: 'written' });
-  const view = editor.documentView(); view.xml = '';
+  const view = editor.documentView();
+  assert.deepEqual(view, {
+    format: initial.format, version: 1, revision: initial.revision, xml: initial.xml, pitchView: 'written',
+    soundTieSources: Object.fromEntries(notes(initial).map(note => [note.id, 'recorded'])),
+  });
+  view.xml = '';
   assert.equal(editor.documentView().xml, initial.xml);
+});
+
+test('changing a returned playback map leaves later views and MIDI history intact', async () => {
+  const initial = await held(), editor = await createScoreEditor(initial);
+  const ids = notes(initial).map(note => note.id), head = ids[0]!;
+  const { document: edited } = await editor.apply([{ type: 'set-note-velocity', noteId: head, velocity: 104 }], 0);
+  const view = editor.documentView();
+  assert.ok(view.noteVelocities && view.soundTieSources);
+  Object.assign(view.noteVelocities, { [head]: 1 });
+  Object.assign(view.soundTieSources, { [head]: 9 });
+
+  const next = editor.documentView();
+  assert.deepEqual(ids.map(id => [next.noteVelocities?.[id], next.soundTieSources?.[id]]), ids.map(() => [104, 'recorded']));
+  assert.deepEqual(editor.snapshot(), edited);
+  assert.deepEqual(await editor.undo(1), { ...initial, revision: 2 });
+  assert.deepEqual(await editor.redo(2), { ...edited, revision: 3 });
 });
 
 test('one gesture restores inserted note IDs, allocation state and original MIDI bytes through undo and redo', async () => {

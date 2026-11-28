@@ -1,3 +1,4 @@
+import { soundTieSourceReader } from './playback-bindings.js';
 import { noteVelocityTargets } from './note-velocity.js';
 import {transactionPerformance} from './performance-groups.js';
 import type { PlaybackRoute } from './mixed-part-route.js';
@@ -6,7 +7,7 @@ import { projectedMeterMaps } from './meter-projection.js';
 import { mapScoreTime, mappedBeat, type TimeChange } from './time-map.js';
 import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
-import { indexMusicXml } from './index.js';
+import { indexMusicXml, type IndexedScoreNote } from './index.js';
 import { captureStructuralDrumTies, finishGeneratedTies } from './tie-playback-routes.js';
 import { applyScoreEdit } from './operations.js';
 import type { RetainedNotesObserver } from './retained-note-segments.js';
@@ -85,6 +86,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
+  const tieSource = soundTieSourceReader(bindings, groups);
   // Keep logical peers stable across a batch of property edits, even at a temporary unison.
   let sustainIdentity: { groups: Map<string, readonly string[]>; ambiguous: ReadonlySet<string> } | undefined;
   const peersFor = (id: string): string[] | undefined => {
@@ -199,6 +201,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
   }
   return {
     rhythm,
+    soundTieSource: (note: IndexedScoreNote) => tieSource(note.view.id, note.view.partId),
     velocityTargets(index: ReturnType<typeof indexMusicXml>) { return noteVelocityTargets(index, bindings, groups); },
     sustainKeys(notes:ReturnType<typeof indexMusicXml>['notes']) {
       const ids = new Map([...active].map((source,i)=>[source,String(i)]));

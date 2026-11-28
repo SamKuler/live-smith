@@ -1398,7 +1398,7 @@ export function createScoreWorkspace(options: {
     const continuous=continuousSelection===selection;
     const prior=transformDraft?.prior??capturePosition();closeContextDrafts();stopEntry();
     try {
-      const form=createVoiceExchangeProperties(indexed,written,continuous,()=>{if(transformDraft?.ticket===ticket)submitTransform();},()=>{if(transformDraft?.ticket===ticket){closeTransform(true);render();}});
+      const form=createVoiceExchangeProperties(indexed,written,continuous,()=>{if(transformDraft?.ticket===ticket)submitTransform();},()=>{if(transformDraft?.ticket===ticket){closeTransform(true);render();}},state.document.soundTieSources);
       transformDraft={ticket,prior,form};properties.append(form.element);render();form.focus();
     } catch(reason) { showError(reason); }
   }

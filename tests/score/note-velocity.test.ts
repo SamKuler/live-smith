@@ -284,3 +284,28 @@ test('new score note entry supports inheriting or overriding the default attack'
   assert.equal((await smf((await editor.apply([set(id,127)],1)).document))[0]![4],127);
   assert.deepEqual(await smf((await editor.apply([set(id,null)],2)).document),raw);
 });
+
+test('bulk attack edits keep anchored review positions with fixed whole-score inspection work',async t=>{
+  const proto=Object.getPrototypeOf(parseMusicXml(tied().xml).documentElement!) as XmlElement;
+  const get=proto.getAttribute; let enabled=false, inspected=0;
+  t.mock.method(proto,'getAttribute',function(this:XmlElement,name:string){
+    const value=get.call(this,name);
+    if(enabled && this.localName==='note' && name==='id' && value==='n0') inspected++;
+    return value;
+  });
+  let reference:number|undefined;
+  for(const size of [8,64])for(const resolution of ['open','resolved'] as const){
+    const ids=Array.from({length:size},(_,i)=>'n'+i);
+    const editor=await createScoreOwnerEditor(importScoreDocument(shell(ids.map((id,i)=>bar(i+1,(i===0?setup:'')+note(id))).join(''))));
+    const added=await editor.apply([{type:'add-review-comment',text:'Attack',target:[{kind:'note',noteId:'n0'}]}],0);
+    const commentId=added.createdCommentIds![0]!;
+    if(resolution==='resolved')await editor.apply([{type:'update-review-comment',commentId,resolution}],1);
+    const before=editor.snapshot(),markers=editor.documentView().reviewCommentViews;
+    inspected=0;enabled=true;
+    try{await editor.apply(ids.map(id=>set(id,110)),before.revision);}finally{enabled=false;}
+    assert.ok(inspected>0);reference??=inspected;assert.equal(inspected,reference);
+    assert.deepEqual(editor.snapshot().reviewComments,before.reviewComments);
+    assert.deepEqual(editor.documentView().reviewCommentViews,markers);
+    const notes=await smf(editor.snapshot());assert.equal(notes.length,size);assert.ok(notes.every(n=>n[4]===110));
+  }
+});

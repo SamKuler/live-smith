@@ -5,12 +5,12 @@ import type { indexMusicXml } from '../../../score/index.js';
 import { measureKey, measureTimeline } from '../../../score/measure-timeline.js';
 import { createVoiceExchangePreview } from '../../../score/voice-exchange.js';
 import { printedBeat } from '../../../score/position-label.js';
-import { ScoreError, type ScoreVoiceExchange } from '../../../score/types.js';
+import { ScoreError, type ScoreVoiceExchange, type ScoreDocumentView } from '../../../score/types.js';
 import { formatScoreMessage as localize, scorePartLabel } from './labels.js';
 import { createScorePropertyFields, scoreMeasureChoices } from './property-fields.js';
 
 /** A written selection proposes a rectangle; the form owns its explicit boundaries and staff list. */
-export function createVoiceExchangeProperties(index:ReturnType<typeof indexMusicXml>, noteIds:readonly string[], continuous:boolean, onSubmit:()=>void,onCancel:()=>void) {
+export function createVoiceExchangeProperties(index:ReturnType<typeof indexMusicXml>, noteIds:readonly string[], continuous:boolean, onSubmit:()=>void,onCancel:()=>void, soundTieSources?: ScoreDocumentView['soundTieSources']) {
   const notes=noteIds.flatMap(id=>index.notes.get(id)??[]), clock=measureTimeline(index);
   if(!notes.length)throw new ScoreError('invalid-edit','Select notes or rests to define a passage.');
   const at=(note:typeof notes[number])=>clock.at(clock.measureMap.get(measureKey(note.view.partId,note.view.measureIndex))!,new Fraction(note.view.at));
@@ -44,7 +44,7 @@ export function createVoiceExchangeProperties(index:ReturnType<typeof indexMusic
   const actions=document.createElement('div');actions.className='score-property-group';element.append(actions);
   const apply=fields.button('Swap voices',onSubmit,actions);fields.button('Cancel',onCancel,actions);
   let busy=false,blocked=false;
-  const validation=createVoiceExchangePreview(index);
+  const validation=createVoiceExchangePreview(index,soundTieSources);
   let inspected:{key:string;count:number}|{key:string;reason:unknown}|undefined;
   function command():ScoreVoiceExchange {
     return {type:'swap-voices',voices:[voiceA.value,voiceB.value],range:{start:start.position(),end:end.position(),staves:staffInputs.filter(s=>s.input.checked).map(({partId,staff})=>({partId,staff}))}};

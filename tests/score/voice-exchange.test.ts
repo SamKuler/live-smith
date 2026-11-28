@@ -449,3 +449,221 @@ test('composite native span carriers propagate explicit staff evidence through t
   for(const id of ['left','middle','right'])assert.equal(childText(xml.getElementById(id)!,'voice'),'2');
   assert.deepEqual(rawSpans(result.document),rawSpans(score));assert.deepEqual(await midi(result.document),await midi(score));
 });
+
+for (const stopInstrument of ['A','B']) test(`a sounding cross-staff percussion tie keeps its native members with stop instrument ${stopInstrument}`, async () => {
+  const source = parseMusicXml(readFileSync(new URL('./support/shared-drum-tie.musicxml', import.meta.url), 'utf8'));
+  source.getElementById('B1')!.getElementsByTagName('instrument')[0]!.setAttribute('id', stopInstrument);
+  const original = importScoreDocument(source.toString()), editor = await createScoreOwnerEditor(original);
+  const command = (staves: number[]) => {
+    const edit = swap('0','1',staves);
+    edit.range.end.measureIndex = 1;
+    return parseScoreEdits([edit])[0]!;
+  };
+  const upper = command([1]), both = command([1,2]);
+  if (upper.type !== 'swap-voices' || both.type !== 'swap-voices') throw Error();
+  const preview = createVoiceExchangePreview(indexMusicXml(parseMusicXml(original.xml)));
+  assert.throws(() => preview.inspect(upper), /complete tie/);
+  await assert.rejects(editor.apply([upper],0), /complete tie/);
+  assert.deepEqual(editor.snapshot(), original); assert.equal(editor.canUndo,false);
+  assert.deepEqual(preview.inspect(both).selection, ['A0','B1']);
+  const full = await editor.apply([both],0);
+  assert.deepEqual(await exportScoreMidi(full.document), await exportScoreMidi(original));
+  const velocity = {type:'set-note-velocity' as const,noteId:'B1',velocity:111};
+  await editor.apply([velocity],1);
+  assert.deepEqual(editor.documentView().noteVelocities,{A0:111,B1:111});
+  const {projectScoreNotes} = await import('../../src/score/note-performance.js');
+  const played = (await projectScoreNotes(editor.snapshot())).notes;
+  assert.deepEqual(played.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',111]]);
+});
+
+function parallelDrumTies() {
+  const xml = parseMusicXml(readFileSync(new URL('./support/shared-drum-tie.musicxml',import.meta.url),'utf8'));
+  const appendPeer = (id:string, otherId:string, step:string) => {
+    const original = xml.getElementById(id)!, measure = original.parentNode!;
+    const backup = xml.createElement('backup'), duration = xml.createElement('duration');
+    duration.textContent = '1'; backup.appendChild(duration); measure.appendChild(backup);
+    const peer = original.cloneNode(true) as typeof original;
+    peer.setAttribute('id',otherId); peer.getElementsByTagName('voice')[0]!.textContent = '2';
+    peer.getElementsByTagName('display-step')[0]!.textContent = step; measure.appendChild(peer);
+  };
+  appendPeer('A0','second-head','E'); appendPeer('B1','second-tail','F');
+  return xml;
+}
+test('a voice exchange cannot reassign two simultaneous sounding ties to each other’s release', async () => {
+  const xml=parallelDrumTies();
+  const original=importScoreDocument(xml.toString()),editor=await createScoreOwnerEditor(original);
+  const releases=swap('0','1',[1,2]);releases.range.start.measureIndex=1;releases.range.end.measureIndex=1;
+  await assert.rejects(editor.apply(parseScoreEdits([releases]),0),/complete tie/);
+  assert.deepEqual(editor.snapshot(),original);
+});
+
+test('same-key drum ties on separate repeat passes retain the actual owners on each pass',async()=>{
+  const xml=parallelDrumTies();
+  for(const [id,staff,pass] of [['A0','1','2'],['B1','1','2'],['second-head','2','1'],['second-tail','2','1']] as const) {
+    const n=xml.getElementById(id)!;
+    n.setAttribute('time-only',pass);
+    n.getElementsByTagName('staff')[0]!.textContent=staff;
+    n.getElementsByTagName('voice')[0]!.textContent='1';
+  }
+  const barline=xml.createElement('barline'),repeat=xml.createElement('repeat');
+  barline.setAttribute('location','right');repeat.setAttribute('direction','backward');
+  barline.appendChild(repeat);xml.getElementsByTagName('measure')[1]!.appendChild(barline);
+  const upper=swap('0','1',[1]);upper.range.end.measureIndex=1;
+  const original=importScoreDocument(xml.toString()),editor=await createScoreOwnerEditor(original);
+  const {projectScoreNotes}=await import('../../src/score/note-performance.js');
+  assert.deepEqual((await projectScoreNotes(original)).notes.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction()]),[[38,'0','2'],[38,'2','4']]);
+  const result=await editor.apply(parseScoreEdits([upper]),0);
+  assert.deepEqual(await exportScoreMidi(result.document),await exportScoreMidi(original));
+  xml.getElementById('B1')!.getElementsByTagName('staff')[0]!.textContent='2';
+  const crossing=importScoreDocument(xml.toString()),other=await createScoreOwnerEditor(crossing);
+  await assert.rejects(other.apply(parseScoreEdits([upper]),0),/complete tie/);
+  assert.deepEqual(other.snapshot(),crossing);
+});
+
+function portableDrumScore(kind: 'inherited' | 'captured') {
+  const file = 'mixed-'+kind+'-drum-tie.musicxml';
+  return importPortableScore(importScoreFile(readFileSync(new URL('./support/'+file,import.meta.url)),file));
+}
+function drumExchange(partId:string, staves:number[], lastMeasure=1) {
+  const command=swap('0','1',staves);
+  command.range.start.partId=partId;command.range.end.partId=partId;command.range.end.measureIndex=lastMeasure;
+  command.range.staves=staves.map(staff=>({partId,staff}));
+  const parsed=parseScoreEdits([command])[0]!;
+  if(parsed.type!=='swap-voices')throw Error();
+  return parsed;
+}
+test('inherited MIDI channels protect native sounding ties in leaf, source and projected part views',async()=>{
+  const score=portableDrumScore('inherited');assert.ok(score.version===2);
+  const project=projectFromLeaf(score),sourceId=project.sources[0]!.id;
+  for(const scope of ['leaf','source','project'] as const) {
+    const e=await createScoreOwnerEditor(scope==='leaf'?score:project);
+    const source=scope==='source'?sourceId:undefined,view=e.documentView(source),idx=indexMusicXml(parseMusicXml(view.xml));
+    const head=[...idx.notes.values()].find(n=>n.view.id.endsWith('A0'))!.view;
+    const tail=[...idx.notes.values()].find(n=>n.view.id.endsWith('B1'))!.view;
+    const partial=drumExchange(head.partId,[1]),whole=drumExchange(head.partId,[1,2]);
+    assert.deepEqual([view.soundTieSources?.[head.id],view.soundTieSources?.[tail.id]],[9,9]);
+    const preview=createVoiceExchangePreview(idx,view.soundTieSources);assert.throws(()=>preview.inspect(partial),/complete tie/);
+    const original=e.snapshot(),bytes=await exportScoreMidi(original),work=source?{sourceId:source}:{};
+    await assert.rejects(e.apply([partial],0,work),/complete tie/);assert.deepEqual(e.snapshot(),original);
+    assert.ok(preview.inspect(whole).selection?.includes(tail.id));
+    const result=await e.apply([whole],0,work);assert.deepEqual(await exportScoreMidi(result.document),bytes);
+    await e.apply([{type:'set-note-velocity',noteId:tail.id,velocity:111}],1,work);
+    assert.equal(e.documentView(source).noteVelocities?.[head.id],111);
+    const {projectScoreNotes}=await import('../../src/score/note-performance.js');
+    const played=(await projectScoreNotes(e.snapshot())).notes;
+    assert.deepEqual(played.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',111],[70,'2','3',66]]);
+  }
+});
+for(const muted of [true,false])test('bound Clip fragments keep their own performance during a native tie exchange, muted='+muted,async()=>{
+  const score=portableDrumScore('captured');assert.ok(score.version===2);
+  for(const group of score.groups)if(group.kind==='clip')for(const source of group.sources) {
+    source.muted=muted;
+    if(!muted)source.pitch=40;
+  }
+  if(!muted) {
+    const xml=parseMusicXml(score.xml);
+    for(const {noteId} of score.bindings)xml.getElementById(noteId)!.getElementsByTagName('step')[0]!.textContent='E';
+    score.xml=xml.toString();
+  }
+  const recordedIds=new Set(score.bindings.map(b=>b.source.sourceId));
+  const e=await createScoreOwnerEditor(score),view=e.documentView(),idx=indexMusicXml(parseMusicXml(view.xml));
+  const part=idx.view.parts[0]!.id,cmd=drumExchange(part,[1]),preview=createVoiceExchangePreview(idx,view.soundTieSources);
+  assert.deepEqual(Object.keys(view.soundTieSources!).sort(),score.bindings.map(b=>b.noteId).sort());
+  assert.ok(Object.values(view.soundTieSources!).every(s=>s==='recorded'));
+  assert.throws(()=>preview.inspect(drumExchange(part,[2],0)),/complete tie/);
+  assert.deepEqual(preview.inspect(cmd).selection,['A0','B1']);
+  const {projectScoreNotes}=await import('../../src/score/note-performance.js');
+  const bytes=await exportScoreMidi(score),sound=await projectScoreNotes(score),bound=await projectLinkedClip(score,'legacy-clip',part);
+  const result=await e.apply([cmd],0);assert.ok(result.document.version===2);
+  assert.deepEqual(result.document.bindings,score.bindings);assert.deepEqual(result.document.groups,score.groups);
+  assert.deepEqual(await exportScoreMidi(result.document),bytes);assert.deepEqual(await projectScoreNotes(result.document),sound);
+  assert.deepEqual(await projectLinkedClip(result.document,'legacy-clip',part),bound);
+  assert.deepEqual(bound.filter(n=>recordedIds.has(n.id)).map(n=>[n.pitch,n.velocity,n.probability,n.releaseVelocity,n.muted]),[[muted?38:40,74,.2,41,muted]]);
+  const velocity=await e.apply([{type:'set-note-velocity',noteId:'B1',velocity:111}],1);
+  assert.deepEqual(e.documentView().noteVelocities,{A0:111,B1:111});
+  assert.ok(velocity.document.version===2);
+  const after=await projectLinkedClip(velocity.document,'legacy-clip',part);
+  assert.deepEqual(after.filter(n=>recordedIds.has(n.id)),bound.filter(n=>recordedIds.has(n.id)));assert.equal(after.find(n=>!recordedIds.has(n.id))!.velocity,111);
+});
+
+test('named parts expose only their own visible tie ownership when two sources reuse local note IDs',async()=>{
+  const drums=portableDrumScore('inherited'),captured=portableDrumScore('captured');assert.ok(drums.version===2 && captured.version===2);
+  const editor=await createScoreOwnerEditor(appendScoreSource(drums,captured)),full=editor.documentView(),idx=indexMusicXml(parseMusicXml(full.xml));
+  const parts=idx.view.parts.map(p=>p.id);assert.equal(parts.length,2);
+  const layouts=parts.map((id,i)=>({id:'part-'+i,name:'Study '+i,partIds:[id]}));
+  await editor.apply(layouts.map(layout=>({type:'set-layout' as const,layout})),0);
+  const {projectScoreLayout}=await import('../../src/score/layout-xml.js');
+  for(const [i,layout] of layouts.entries()){
+    const host=editor.documentView(undefined,'written',layout.id),local=projectScoreLayout(editor.documentView(),layouts,layout.id);
+    const displayed=indexMusicXml(parseMusicXml(host.xml)),visible=new Set(displayed.notes.keys());
+    assert.deepEqual(local.soundTieSources,host.soundTieSources);
+    assert.ok(Object.keys(host.soundTieSources!).every(id=>visible.has(id)));
+    assert.deepEqual(Object.values(host.soundTieSources!),i===0?[9,9]:['recorded','recorded']);
+    const preview=createVoiceExchangePreview(displayed,host.soundTieSources),partial=drumExchange(layout.partIds[0]!,[1]);
+    if(i===0)assert.throws(()=>preview.inspect(partial),/complete tie/);
+    else assert.equal(preview.inspect(partial).selection?.length,2);
+  }
+});
+
+test('project meter cuts recover the recording for each visible tie head and preserve the performed sources',async()=>{
+  const name='meter-cut-captured-drum.musicxml';
+  const project=importPortableScore(importScoreFile(readFileSync(new URL('./support/'+name,import.meta.url)),name));
+  assert.ok(project.version===3);
+  const editor=await createScoreOwnerEditor(project),src=project.sources[0]!;
+  assert.ok(src.document.version===2);
+  const sourceId=src.document.bindings[0]!.noteId, native=indexMusicXml(parseMusicXml(editor.documentView(src.id).xml));
+  assert.equal(child(native.notes.get(sourceId)!.element,'tie'),undefined);
+  assert.equal(editor.documentView(src.id).soundTieSources,undefined);
+  const view=editor.documentView(),index=indexMusicXml(parseMusicXml(view.xml)),part=index.view.parts[0]!.id;
+  const recorded=[...index.notes.values()].filter(n=>n.view.staff===2 && !!child(n.element,'tie')).map(n=>n.view.id);
+  assert.equal(recorded.length,2);assert.notEqual(recorded[0],recorded[1]);
+  assert.deepEqual(view.soundTieSources,Object.fromEntries(recorded.map(id=>[id,'recorded'])));
+  const named=editor.documentView(undefined,'written','kit');assert.deepEqual(named.soundTieSources,view.soundTieSources);
+  const cmd=drumExchange(part,[1]);
+  for(const shown of [view,named]){
+    const picked=createVoiceExchangePreview(indexMusicXml(parseMusicXml(shown.xml)),shown.soundTieSources).inspect(cmd);
+    assert.deepEqual(picked.selection,[...index.notes.values()].filter(n=>n.view.staff===1).map(n=>n.view.id));
+  }
+  const {projectScoreNotes}=await import('../../src/score/note-performance.js');
+  const midi=await exportScoreMidi(project),linked=await projectLinkedClip(src.document,'legacy-clip',native.view.parts[0]!.id);
+  const saved=await editor.apply([cmd],project.revision);assert.ok(saved.document.version===3);
+  assert.deepEqual(await exportScoreMidi(saved.document),midi);
+  assert.deepEqual((await projectScoreNotes(saved.document)).notes.map(n=>[n.pitch,n.start.toFraction(),n.end.toFraction(),n.velocity]),[[38,'0','2',90]]);
+  const leaf=saved.document.sources[0]!.document;
+  assert.deepEqual(await projectLinkedClip(leaf,'legacy-clip',native.view.parts[0]!.id),linked);
+  assert.deepEqual(linked.filter(n=>n.muted).map(n=>[n.id,n.velocity,n.releaseVelocity,n.probability]),[['clip-note-1',74,41,0.2]]);
+});
+
+test('a visible tie created from an untied native note uses its own source part channel on every visit',async()=>{
+  const leaf=portableDrumScore('inherited');assert.ok(leaf.version===2);
+  const xml=parseMusicXml(leaf.xml),head=xml.getElementById('A0')!,tail=xml.getElementById('B1')!;
+  const tie=child(head,'tie')!;head.removeChild(tie);
+  child(head,'duration')!.textContent='2';child(head,'type')!.textContent='half';
+  xml.getElementsByTagName('beats')[0]!.textContent='2';
+  tail.parentNode!.parentNode!.removeChild(tail.parentNode!);
+  const project=projectFromLeaf({...leaf,xml:xml.toString()}),visit=project.occurrences[0]!;
+  project.occurrences.push({...visit,id:'second-visit',at:'3'});
+  const editor=await createScoreOwnerEditor(project);
+  await editor.apply([{type:'set-project-meter',at:'0',groups:[{beats:1,beatType:4}]}],0);
+  assert.equal(editor.documentView(visit.sourceId).soundTieSources,undefined);
+  const view=editor.documentView(),index=indexMusicXml(parseMusicXml(view.xml));
+  const visible=[...index.notes.values()].filter(n=>n.view.kind==='unpitched' && child(n.element,'tie'));
+  assert.equal(visible.length,4);assert.equal(new Set(visible.map(n=>n.view.partId)).size,2);
+  assert.deepEqual(view.soundTieSources,Object.fromEntries(visible.map(n=>[n.view.id,9])));
+});
+for (const kind of ['inherited','captured'] as const)
+  test('cropping out the other half of a tie omits its view routing for '+kind,async()=>{
+    const origin=portableDrumScore(kind);assert.ok(origin.version===2);
+    for(const [start,end] of [['0','1'],['1','2']] as const){
+      const project=projectFromLeaf(origin);
+      Object.assign(project.occurrences[0]!,{sourceStart:start,sourceEnd:end});
+      const editor=await createScoreOwnerEditor(project),full=editor.documentView(),idx=indexMusicXml(parseMusicXml(full.xml));
+      assert.ok(idx.view.notes.some(n=>n.kind!=='rest'));assert.ok([...idx.notes.values()].every(n=>!child(n.element,'tie')));
+      assert.equal(full.soundTieSources,undefined);
+      const drums=idx.view.notes.filter(n=>n.kind==='unpitched');assert.ok(drums.length);
+      assert.ok(drums.every(n=>full.noteVelocities?.[n.id]===90));
+      assert.ok(editor.documentView(project.sources[0]!.id).soundTieSources);
+      await editor.apply([{type:'set-layout',layout:{id:'part',name:'Kit',partIds:[idx.view.parts[0]!.id]}}],0);
+      assert.equal(editor.documentView(undefined,'written','part').soundTieSources,undefined);
+    }
+  });

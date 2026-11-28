@@ -332,3 +332,20 @@ for(const version of [1,2,3] as const)test('review resolution is canonical, undo
   assert.equal(Object.hasOwn(byId(normalized,id),'resolution'),false);
   assert.throws(()=>serializeScoreDocument({...resolved.document,reviewComments:resolved.document.reviewComments!.map(c=>({...c,resolution:'done'}))} as unknown as ScoreOwnerDocument));
 });
+
+test('mixed attack edits, voice exchange and a move reconcile an anchored review with its actual note',async()=>{
+  const editor=await createScoreOwnerEditor(leaf());
+  const marked=await editor.apply([add('Entry',note('c'))],0),comment=marked.createdCommentIds![0]!;
+  await editor.apply([{type:'update-review-comment',commentId:comment,resolution:'resolved'}],1);
+  const result=await editor.apply([
+    {type:'set-note-velocity',noteId:'a',velocity:88},
+    {type:'swap-voices',voices:['1','2'],range:{start:{partId:'P',measureIndex:0,offset:'0'},end:{partId:'P',measureIndex:0,offset:'4'},staves:[{partId:'P',staff:1}]}},
+    {type:'transform-events',mode:'move',noteIds:['c'],anchorNoteId:'c',target:{partId:'P',measureIndex:1,offset:'0'}},
+    {type:'set-note-velocity',noteId:'c',velocity:107}
+  ],2);
+  const current=marker(editor,comment),written=inspectScoreDocument(editor.documentView()).notes.find(n=>n.id==='c')!;
+  assert.deepEqual([current.resolution,current.markers[0]?.position.measureIndex,written.measureIndex,written.voice,editor.documentView().noteVelocities?.c],['resolved',1,1,'2',107]);
+  assert.equal(result.document.revision,3);
+  await editor.undo(3);assert.equal(marker(editor,comment).markers[0]?.position.measureIndex,0);
+  assert.equal(editor.documentView().noteVelocities?.c,undefined);
+});

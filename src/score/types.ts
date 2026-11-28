@@ -116,6 +116,7 @@ export interface ScoreSourceFingering {
   staff: number;
 }
 
+export type SoundTieSource = 'recorded' | number;
 export interface ScoreDocumentView {
   reviewCommentViews?: ReviewCommentView[];
   pitchView?: ScorePitchView;
@@ -130,6 +131,8 @@ export interface ScoreDocumentView {
   soundingPitchOverrides?: Readonly<Record<string, string>>;
   /** Native attack overrides and editing availability, keyed by visible note ID. */
   noteVelocities?: Readonly<Record<string, number | 'mixed' | 'unavailable'>>;
+  /** Tied heads backed by recordings, or their source part's inherited zero-based MIDI channel. */
+  soundTieSources?: Readonly<Record<string, SoundTieSource>>;
   /** Native classifications when an engraved spelling rounds across a range boundary. */
   rangeStatusOverrides?: Readonly<Record<string, InstrumentRangeStatus>>;
   /** Visible continuations whose parenthesized fingering belongs to the source attack. */

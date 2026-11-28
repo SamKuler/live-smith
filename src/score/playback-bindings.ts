@@ -1,7 +1,8 @@
+import { boundPartChannels } from './playback-instruments.js';
 import { noteVelocityValue } from './playback-note.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
-import { ScoreError, type ScoreDocumentV2 } from './types.js';
+import { ScoreError, type ScoreDocumentV2, type ScorePerformanceGroup, type SoundTieSource } from './types.js';
 
 /** Written fragments of a captured note can disagree about its playback role. */
 export class PlaybackBindingError extends ScoreError {
@@ -55,4 +56,11 @@ export function playbackBinding(notes: IndexedScoreNote[], sourceId: string): Pl
     }));
   }
   return {notes, alternate, cue:view.cue};
+}
+
+/** A recording owns its bound heads; other heads use the native part's channel fallback. */
+export function soundTieSourceReader(bindings: {has(id:string):boolean}, groups:readonly ScorePerformanceGroup[]) {
+  const channels = boundPartChannels(groups);
+  return (id: string, partId: string): SoundTieSource | undefined =>
+    bindings.has(id) ? 'recorded' : channels.get(partId);
 }

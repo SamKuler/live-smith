@@ -10,7 +10,7 @@ import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
 import { reviewProjection } from '../../score/review-comments.js';
 import { scoreLayoutContext, exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
-import { scoreNoteVelocities } from '../../score/note-velocity-view.js';
+import { scoreNotePlaybackView } from '../../score/note-velocity-view.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { inspectScoreStaffTuning } from '../../score/staff-tuning-inspect.js';
@@ -359,7 +359,7 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
     measureCount:part.measures.length, firstMeasure:part.measures[0], lastMeasure:part.measures.at(-1),
   })), offset, limit, artifact.id, scope) : undefined;
   const page = partPage ? [] : index.notes.slice(offset, offset + limit);
-  const velocities = partPage ? undefined : scoreNoteVelocities(owner, sourceId, projection, () => page.map(n => n.id));
+  const velocities = partPage ? undefined : scoreNotePlaybackView(owner, sourceId, projection, () => page).noteVelocities;
   const entries = partPage?.entries ?? page.map(note => ({ ...note,
     attackVelocity: note.kind === 'rest' ? 'unavailable' : velocities && Object.hasOwn(velocities,note.id) ? velocities[note.id] : null,
     offset: new Fraction(note.at).sub(index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).toFraction() }));

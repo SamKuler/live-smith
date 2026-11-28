@@ -123,12 +123,13 @@ export interface PlaybackTieIndex {
 }
 export type PlaybackTieNote = PlaybackNoteContext & { start: Fraction; end: Fraction };
 /** Complete source relations retain sounding candidates and uncertainty before navigation. */
-export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (note: IndexedScoreNote, value: string | null) => boolean): PlaybackTieIndex {
+export function indexPlaybackTies(notes: Iterable<PlaybackTieNote>, applies: (note: IndexedScoreNote, value: string | null) => boolean,
+  voiceOf = (note: IndexedScoreNote) => note.view.voice): PlaybackTieIndex {
   const sounding = new Map([...notes].filter(note => hasPlaybackPitch(note.source) && note.velocity !== 0 && applies(note.source, note.source.element.getAttribute('time-only'))).map(note => [note.source, note]));
   const boundary = (note: PlaybackTieNote, type: 'start' | 'stop') => {
     const source = note.source;
     if (!childElements(source.element, 'tie').some(tie => tie.getAttribute('type') === type && applies(source, tie.getAttribute('time-only')))) return undefined;
-    return JSON.stringify([source.view.partId, source.view.voice, note.port, note.channel, (type === 'start' ? note.end : note.start).toFraction(), tieNumber(source, type)]);
+    return JSON.stringify([source.view.partId, voiceOf(source), note.port, note.channel, (type === 'start' ? note.end : note.start).toFraction(), tieNumber(source, type)]);
   };
   const connections = indexTieConnections(sounding.keys(), (source, type) => {
     const note = sounding.get(source)!, key = boundary(note, type);
@@ -173,6 +174,16 @@ function* tieBoundaries(notes: Iterable<IndexedScoreNote>, boundaryFor: TieBound
     return [boundary];
   }
   for (const boundary of boundaries.values()) yield* separateCopies(boundary);
+}
+
+/** Notes at a common numbered boundary can share a sounding connection once their MIDI route is resolved. */
+export function possibleSoundTieGroups(notes: readonly IndexedScoreNote[], onset: (note: IndexedScoreNote) => Fraction) {
+  return indexTieConnections(notes, (note, edge) => {
+    const number = tieNumber(note, edge);
+    if (number === undefined) return;
+    const start = onset(note);
+    return JSON.stringify([note.view.partId, number, (edge === 'start' ? start.add(note.view.duration) : start).toFraction()]);
+  }).groups;
 }
 
 export function indexTieConnections(notes: Iterable<IndexedScoreNote>, boundaryFor: (note: IndexedScoreNote, type: 'start' | 'stop') => string | undefined, distinguishAlternate = false) {
