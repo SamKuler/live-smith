@@ -1,4 +1,3 @@
-import { Decimal } from 'decimal.js';
 import { randomUUID } from 'node:crypto';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
@@ -9,9 +8,7 @@ import { decimalText, rational } from './rhythm-time.js';
 import { performancePosition, sameDirectionPosition } from './annotation-time.js';
 import { ScoreError } from './types.js';
 import type { DirectionPosition, Placement } from './annotation-types.js';
-export function numberText(value:number):string {
-  return decimalText(new Fraction(new Decimal(value.toString()).toFixed()));
-}
+export { numberText } from './rhythm-time.js';
 export function failAnnotation(message = 'Choose a valid annotation edit.'): never { throw new ScoreError('invalid-edit', message); }
 export function annotationIds(document: Document): Set<string> {
   const ids = new Set<string>(), pending = [document.documentElement!];

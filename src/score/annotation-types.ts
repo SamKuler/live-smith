@@ -43,6 +43,7 @@ export interface HarmonyChordView {
   bass: PitchClass | null;
   degrees: HarmonyDegree[];
   symbol: string;
+  stackedDegrees?: { lead: string; degrees: string[]; end: string };
 }
 export interface AnnotationDiagnostic {
   code: string;

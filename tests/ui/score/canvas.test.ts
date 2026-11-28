@@ -587,6 +587,35 @@ test('stacked harmony arrangements own native text rows, dividers and selection 
   }
 });
 
+test('functional inversions, degree symbols and stacked degrees use the original selectable OSMD labels', async t => {
+  const h = harness(t);
+  const functional = '<harmony id="functional"><numeral><numeral-root text="V">5</numeral-root></numeral><kind text="">major</kind><inversion text="6">1</inversion></harmony>';
+  const minorMajor = '<harmony id="minor-major"><root><root-step>C</root-step></root><kind use-symbols="yes" parentheses-degrees="no">major-minor</kind><degree><degree-value symbol="major" text="7">7</degree-value><degree-alter>0</degree-alter><degree-type text="">alter</degree-type></degree><offset>4</offset></harmony>';
+  const stacked = '<root><root-step>D</root-step></root><kind text="7" stack-degrees="yes">dominant</kind><degree><degree-value>9</degree-value><degree-alter>-1</degree-alter><degree-type text="">add</degree-type></degree><degree><degree-value>11</degree-value><degree-alter>1</degree-alter><degree-type text="">add</degree-type></degree>';
+  for (const arrangement of ['horizontal', 'vertical', 'diagonal'] as const) {
+    const group = `<harmony id="stack" arrangement="${arrangement}">${stacked}<root><root-step>F</root-step></root><kind>minor</kind><offset>8</offset></harmony>`;
+    await h.canvas.update(score(functional + minorMajor + group + note('n', 'C', { duration: 16, type: 'whole' })), []);
+    const glyph = (id: string) => h.canvas.annotationBindings().glyphs.find(item => item.ids.includes(id))!.element;
+    assert.equal(glyph('functional').querySelector('text')!.textContent, 'V6');
+    assert.equal(glyph('minor-major').querySelector('text')!.textContent, 'C−△7');
+    const stack = glyph('stack'), rows = [...stack.querySelectorAll('text')];
+    const top = rows.find(row => row.textContent?.includes('b9'))!, second = rows.find(row => row.textContent === '#11)')!;
+    assert.ok(Number(second.getAttribute('y')) > Number(top.getAttribute('y')));
+    assert.ok(Number(second.getAttribute('x')) > Number(top.getAttribute('x')));
+    const other = rows.find(row => row.textContent?.includes('Fm'))!;
+    if (arrangement === 'horizontal') {
+      assert.equal(other, top);
+      assert.ok(Number(other.querySelector('tspan:last-child')!.getAttribute('x')) > Number(second.getAttribute('x')));
+      assert.equal(stack.querySelectorAll('path').length, 0);
+    } else {
+      assert.ok(Number(other.getAttribute('y')) > Number(second.getAttribute('y')));
+      assert.equal(stack.querySelectorAll('path').length, 1);
+    }
+    second.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['stack']);
+  }
+});
+
 test('offbeat harmony uses an exact formatter tick while retaining whole notes and private anchor identity', async t => {
   const h = harness(t);
   for (const offset of ['15/4', '1/3']) for (const rest of [false, true]) for (const staff of [1, 2]) {

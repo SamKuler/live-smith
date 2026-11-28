@@ -13,24 +13,38 @@ export function harmonyAccidental(alter: number, plusMinus = false): string {
 }
 export const harmonyPitchText = (pitch: PitchClass) => pitch.step + harmonyAccidental(pitch.alter);
 type Chord = Pick<HarmonyChordView, 'root' | 'kind' | 'text' | 'bass' | 'degrees' | 'numeral' | 'function'>;
+const qualitySymbols: Record<string, string> = { major: '△', minor: '−', augmented: '+', diminished: '°', 'half-diminished': 'ø' };
+export const harmonyQualitySymbol = (quality: string) => qualitySymbols[quality] ?? '';
 export interface HarmonyDisplay {
   root?: string;
   bass?: string;
   bassSeparator?: string;
   kindSymbol?: boolean;
   degrees?: string[];
+  inversion?: string;
+  stackDegrees?: boolean;
   degreeBrackets?: 'parentheses' | 'square' | 'none';
 }
 /** Standard text attributes control spelling; the independent kind/degrees retain musical meaning. */
-export function harmonySymbolText(chord: Chord, display: HarmonyDisplay = {}): string {
+export function harmonyDisplay(chord: Chord, display: HarmonyDisplay = {}): Pick<HarmonyChordView, 'symbol' | 'stackedDegrees'> {
   const root = chord.kind === 'none' ? '' : display.root ?? (chord.root ? harmonyPitchText(chord.root) : chord.numeral ?? chord.function ?? '');
-  const symbol = display.kindSymbol ? ({ major: '△', 'major-seventh': '△', minor: '−', 'minor-seventh': '−', 'major-minor': '−', augmented: '+', 'augmented-seventh': '+', diminished: '°', 'diminished-seventh': '°', 'half-diminished': 'ø' } as Record<string, string>)[chord.kind] : undefined;
-  const suffix = symbol !== undefined ? symbol + (chord.text ?? (chord.kind.includes('seventh') ? '7' : '')) : chord.text ?? suffixes[chord.kind] ?? chord.kind;
+  const quality = chord.kind === 'major-minor' ? 'minor' : chord.kind.replace(/-seventh$/, '');
+  const symbol = display.kindSymbol ? harmonyQualitySymbol(quality) : '';
+  const suffix = symbol ? symbol + (chord.text ?? (chord.kind.includes('seventh') ? '7' : '')) : chord.text ?? suffixes[chord.kind] ?? chord.kind;
   const degrees = display.degrees ?? chord.degrees.filter(value => value.printObject !== false).map(value => {
     if (value.type === 'subtract') return `no${value.value}`;
     return (value.type === 'add' ? 'add' : '') + harmonyAccidental(harmonyDegreeAlteration(chord.kind, value)) + value.value;
   });
   const bass = chord.kind === 'none' ? '' : display.bass ?? (chord.bass ? harmonyPitchText(chord.bass) : '');
   const brackets = display.degreeBrackets === 'square' ? ['[', ']'] : display.degreeBrackets === 'none' ? ['', ''] : ['(', ')'];
-  return root + suffix + (degrees.length ? brackets[0] + degrees.join(',') + brackets[1] : '') + (bass ? (display.bassSeparator ?? '/') + bass : '');
+  const prefix = root + suffix + (display.inversion ?? '');
+  const tail = bass ? (display.bassSeparator ?? '/') + bass : '';
+  const lead = prefix + brackets[0], end = brackets[1] + tail;
+  const symbolText = degrees.length ? lead + degrees.join(',') + end : prefix + tail;
+  return display.stackDegrees && degrees.length > 1
+    ? { symbol: symbolText, stackedDegrees: { lead, degrees, end } }
+    : { symbol: symbolText };
+}
+export function harmonySymbolText(chord: Chord, display: HarmonyDisplay = {}): string {
+  return harmonyDisplay(chord, display).symbol;
 }

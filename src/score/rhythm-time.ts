@@ -1,3 +1,4 @@
+import { Decimal } from 'decimal.js';
 import Fraction from 'fraction.js';
 import { NOTE_VALUES, ScoreError, type NoteValue, type ScoreMeter, type WrittenDuration } from './types.js';
 
@@ -19,6 +20,9 @@ export function decimalText(value: Fraction): string {
   for (const factor of [2n, 5n]) { let count = 0; while (denominator % factor === 0n) { denominator /= factor; count++; } places = Math.max(places, count); }
   if (denominator !== 1n) throw new ScoreError('invalid-edit', 'The rhythm requires a common divisions value.');
   return value.toString(places);
+}
+export function numberText(value:number):string {
+  return decimalText(new Fraction(new Decimal(value.toString()).toFixed()));
 }
 export function roundTick(value: Fraction): number {
   const rounded = value.add(new Fraction(1, 2)).floor();

@@ -71,19 +71,44 @@ test('retyping the printed chord commits a different parsed meaning and recogniz
   type(); assert.equal(h.control('Apply annotation').disabled, true); h.control('Apply annotation').click(); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
 });
 
-test('text preview and readback replace imported left accidentals and repeated input stays local', async t => {
-  const source = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="h"><root><root-step>F</root-step><root-alter location="left">1</root-alter></root><kind text="7" use-symbols="no">dominant</kind><bass><bass-step>A</bass-step><bass-alter location="left">1</bass-alter></bass></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
+test('text replaces imported accidental placement once while preserving the native inversion', async t => {
+  const source = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="h"><root><root-step>F</root-step><root-alter location="left">1</root-alter></root><kind text="7" use-symbols="no">dominant</kind><inversion text="⁶">1</inversion><bass><bass-step>A</bass-step><bass-alter location="left">1</bass-alter></bass></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
   const h = await scoreWorkspaceHarness(t, source); await h.view.whenIdle(); h.control('Select annotation…').click(); await h.view.whenIdle();
   const view = inspectScoreDocument(h.editor.snapshot()), picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
   picker.value = String([...view.declarations, ...view.annotations, ...view.directions].findIndex(value => value.id === 'h')); picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=annotation-symbol]')!.value, '#F7⁶/#A');
   let written = '';
   for (let pass = 0; pass < 3; pass++) {
-    const field = h.view.element.querySelector<HTMLInputElement>('[name=annotation-symbol]')!; field.value = 'D#7/A#'; field.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
-    assert.equal(h.view.element.querySelector('.score-harmony-status')!.textContent, 'D#7/A#');
+    const field = h.view.element.querySelector<HTMLInputElement>('[name=annotation-symbol]')!; field.value = 'F#7/A#'; field.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+    assert.equal(h.view.element.querySelector('.score-harmony-status')!.textContent, 'F#7⁶/A#');
     assert.equal(h.control('Apply annotation').disabled, pass > 0);
     field.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle();
     assert.equal(h.calls.length, 1); assert.equal(h.editor.snapshot().revision, 1);
     if (pass === 0) written = h.editor.snapshot().xml; else assert.equal(h.editor.snapshot().xml, written);
-    const mark = inspectScoreDocument(h.editor.snapshot()).annotations.find(a => a.id === 'h')!; assert.ok(mark.kind === 'harmony'); assert.equal(mark.chords[0]!.symbol, 'D#7/A#');
+    const mark = inspectScoreDocument(h.editor.snapshot()).annotations.find(a => a.id === 'h')!; assert.ok(mark.kind === 'harmony'); assert.equal(mark.chords[0]!.symbol, 'F#7⁶/A#');
   }
+});
+
+test('native harmony drafts preserve untouched spelling and read-only functional roots through save', async t => {
+  const doc = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="native"><root><root-step text="Do">C</root-step></root><kind text="">major</kind><bass><bass-separator> over </bass-separator><bass-step text="Mi">E</bass-step></bass></harmony><harmony id="functional"><numeral><numeral-root text="V">5</numeral-root></numeral><kind text="">major</kind><inversion text="6">1</inversion></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>');
+  const h = await scoreWorkspaceHarness(t, doc); await h.view.whenIdle();
+  async function selectMark(id: string) {
+    h.control('Select annotation…').click(); await h.view.whenIdle();
+    const view = inspectScoreDocument(h.editor.snapshot()), picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+    picker.value = String([...view.declarations, ...view.annotations, ...view.directions].findIndex(mark => mark.id === id));
+    picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+  }
+  const symbol = () => h.view.element.querySelector<HTMLInputElement>('[name=annotation-symbol]')!;
+  const status = () => h.view.element.querySelector('.score-harmony-status')!.textContent;
+  await selectMark('functional');
+  assert.deepEqual([symbol().value, status(), symbol().disabled], ['V6', 'V6', true]);
+  await selectMark('native');
+  assert.deepEqual([symbol().value, status()], ['Do over Mi', 'Do over Mi']);
+  const root = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-root]')!;
+  root.value = 'D'; root.dispatchEvent(new h.dom.window.Event('input', { bubbles: true }));
+  assert.equal(symbol().value, 'D over Mi'); assert.equal(status(), symbol().value);
+  const draft = symbol().value; h.control('Apply annotation').click(); await h.view.whenIdle();
+  const saved = inspectScoreDocument(h.editor.snapshot()).annotations.find(mark => mark.id === 'native')!;
+  assert.ok(saved.kind === 'harmony'); assert.equal(saved.chords[0]!.symbol, draft);
+  assert.equal(h.calls.length, 1);
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { indexMusicXml } from '../../../src/score/index.js';
@@ -22,6 +23,26 @@ test('engraving anchors leave canonical measure elements and indexed notes consi
   assert.equal(engraving.notes.size, canonical.notes.size + 2);
   assert.deepEqual(engraving.view.notes.filter(note => canonical.notes.has(note.id)), canonical.view.notes);
   assert.deepEqual(await exportScoreMidi({ ...document, xml: prepared.xml }), await exportScoreMidi(original));
+});
+
+test('canonical voices and silent bars survive normalization and materialization on the engraving copy', () => {
+  const doc = score('<note id="held"><pitch><step>C</step><octave>4</octave></pitch><duration>16</duration><voice>melody</voice><type>whole</type></note></measure><measure number="2"><forward><duration>16</duration></forward>');
+  const prepared = prepareScoreEngraving(doc.xml), native = prepared.canonical.measures[0]!.element.ownerDocument!;
+  assert.equal(native.toString(), parseMusicXml(doc.xml, true).toString());
+  assert.deepEqual(indexMusicXml(native).view.notes, prepared.index.notes);
+  assert.deepEqual(prepared.index.notes.map(n => [n.id, n.voice]), [['held', 'melody']]);
+  const render = indexMusicXml(parseMusicXml(prepared.xml));
+  assert.equal(render.notes.get('held')!.view.voice, '1');
+  assert.equal(render.measures[1]!.element.getElementsByTagName('rest')[0]!.getAttribute('measure'), 'yes');
+});
+
+test('sliced graphical continuations keep the unsplit canonical note and measure documents', () => {
+  const doc = importScoreDocument(readFileSync('tests/score/support/async-measures/tied-drag-target.musicxml', 'utf8'));
+  const prepared = prepareScoreEngraving(doc.xml);
+  const fragments = [...prepared.fragments.values()].filter(fragment => fragment.note.id === 'P1n1');
+  assert.equal(fragments.length, 2);
+  assert.deepEqual(fragments.map(fragment => fragment.note), [prepared.canonical.notes.get('P1n1')!.view, prepared.canonical.notes.get('P1n1')!.view]);
+  assert.equal(prepared.canonical.measures[0]!.element.ownerDocument!.toString(), parseMusicXml(doc.xml, true).toString());
 });
 
 test('a clef authored inside an imported chord keeps its leader and members in engraving XML', async () => {

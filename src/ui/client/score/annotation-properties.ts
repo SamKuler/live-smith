@@ -10,6 +10,7 @@ import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { isNotationSymbolKind, noteMarkLabel, NOTATION_SYMBOL_LABELS, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
 import { spanStart, spanStop } from '../../../score/symbol-span-index.js';
 import { HARMONY_SYMBOL_ERROR, parseHarmonySymbol } from '../../../score/harmony-symbol.js';
+import { previewHarmonyChange } from '../../../score/harmony-write.js';
 import { harmonySymbolText } from '../../../score/harmony-display.js';
 
 export type AnnotationTarget = ScoreAnnotation | ScoreDirection;
@@ -83,6 +84,9 @@ export function createAnnotationProperties(options: {
   const translations: (() => void)[] = [];
   const locked = new Set<Element>();
   const target = options.target, kind = options.section ? 'section' : target ? 'kind' in target ? target.kind : 'direction' : options.category;
+  const nativeHarmony = kind === 'harmony' && target
+    ? options.index.annotations.annotations.find(entry => entry.view.kind === 'harmony' && entry.view.id === target.id)?.element
+    : undefined;
   const fields = target && 'editableFields' in target ? new Set(target.editableFields) : undefined;
   const duplicate = target?.diagnostics.some(value => value.code === 'duplicate-id') ?? false;
   let read: () => ScoreOwnerEdit[] = () => [], picking: 'start' | 'end' | undefined, endpointPreview = !target, generation = 0;
@@ -201,7 +205,18 @@ export function createAnnotationProperties(options: {
       return { root: { step: root.value as WrittenPitch['step'], alter: Number(alter.value) }, kindValue: kindValue.value as typeof HARMONY_KINDS[number], bass: bass.value ? { step: bass.value as WrittenPitch['step'], alter: Number(bassAlter.value) } : null,
         degrees: degrees.map(row => ({ value: Number(row.value.value), alter: Number(row.alter.value), type: row.type.value as HarmonyDegree['type'], ...(row.printObject !== undefined ? { printObject: row.printObject } : {}) })), kindText };
     }
+    const draftValue = () => textEdited ? { symbol: symbol.value.trim() } : values();
+    function chordEdits() {
+      const chosen = harmony?.chords[Number(chord.value)];
+      return chosen?.root ? patch({ kind: 'harmony', chordIndex: chosen.index, ...draftValue() }) : [];
+    }
     function summary() {
+      if (harmony && nativeHarmony) {
+        const edits = chordEdits(), edit = (textEdited ? edits : changedEdits(edits))[0];
+        return edit?.type === 'update-annotation' && edit.change.kind === 'harmony'
+          ? previewHarmonyChange(nativeHarmony, edit.change)
+          : harmony.chords[Number(chord.value)]?.symbol ?? '';
+      }
       const value = values();
       return harmonySymbolText({ ...value, kind: value.kindValue, text: kindText, numeral: null, function: null });
     }
@@ -214,7 +229,7 @@ export function createAnnotationProperties(options: {
     function structureChanged(suffix: boolean) {
       textEdited = false; invalidSymbol = false;
       if (suffix) { kindText = null; for (const row of degrees) delete row.printObject; }
-      symbol.value = summary(); status();
+      status(); symbol.value = symbolStatus.textContent ?? '';
     }
     body.addEventListener('input', event => structureChanged(event.target === kindValue || degreeRows.contains(event.target as Node)));
     symbol.addEventListener('input', () => {
@@ -241,13 +256,11 @@ export function createAnnotationProperties(options: {
     }
     chord.addEventListener('change', () => { loadChord(); refreshDisabled(); }); loadChord();
     read = () => {
-      const chosen = harmony?.chords.find(value => value.index === Number(chord.value));
       const changes: ScoreEdit[] = [];
       if (invalidSymbol) throw new Error(HARMONY_SYMBOL_ERROR);
-      const value = textEdited ? { symbol: symbol.value.trim() } : values();
-      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...value } }]; }
+      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...draftValue() } }]; }
       if (position!.changed()) { const { voice: _, ...where } = position!.value(); changes.push({ type: 'move-harmony', harmonyId: target.id, position: where }); }
-      if (chosen?.root) changes.push(...patch({ kind: 'harmony', chordIndex: Number(chord.value), ...value }));
+      changes.push(...chordEdits());
       return changes;
     };
   } else if (kind === 'lyric') {
@@ -396,13 +409,13 @@ export function createAnnotationProperties(options: {
         const parsed = parseHarmonySymbol(change.symbol!);
         const actual = { root: chord.root, kindValue: chord.kind, bass: chord.bass, degrees: chord.degrees, kindText: chord.text };
         const equal = Object.entries(parsed).every(([field, value]) => field === 'root' && parsed.kindValue === 'none' || JSON.stringify(value) === JSON.stringify(actual[field as keyof typeof actual]));
-        return equal && !position?.changed() && chord.symbol === harmonySymbolText({ ...chord, ...parsed, kind: parsed.kindValue, text: parsed.kindText ?? null }) ? [] : [edit];
+        return equal && !position?.changed() && nativeHarmony && chord.symbol === previewHarmonyChange(nativeHarmony, change) ? [] : [edit];
       }
       let original: Record<string, unknown> = {};
       if (target.kind === 'words' || target.kind === 'rehearsal') original = { text: target.text };
       else if (target.kind === 'dynamics') original = { marks: target.marks };
       else if (target.kind === 'tempo') original = { ...target.value };
-      else if (target.kind === 'harmony' && edit.change.kind === 'harmony') { const chordIndex = edit.change.chordIndex; const chord = target.chords.find(chord => chord.index === chordIndex)!; original = { root: chord.root, kindValue: chord.kind, kindText: chord.text, symbol: position?.changed() ? undefined : chord.symbol, bass: chord.bass, degrees: chord.degrees }; }
+      else if (target.kind === 'harmony' && edit.change.kind === 'harmony') { const chordIndex = edit.change.chordIndex; const chord = target.chords.find(chord => chord.index === chordIndex)!; original = { root: chord.root, kindValue: chord.kind, kindText: chord.text, bass: chord.bass, degrees: chord.degrees }; }
       else if (target.kind === 'lyric') original = { verse: target.verse, runs: target.runs.map(run => ({ index: run.index, text: run.text })), syllabics: target.syllabics, extend: target.extend };
       else if (target.kind === 'slur') original = { startNoteId: 'noteId' in target.start ? target.start.noteId : undefined, endNoteId: 'noteId' in target.end ? target.end.noteId : undefined, placement: target.placement };
       else if (target.kind === 'wedge') original = { start: target.start, end: target.end, shape: target.shape, placement: target.placement ?? '', niente: target.niente ?? false };
