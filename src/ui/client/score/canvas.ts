@@ -4,7 +4,8 @@ import { uiMessage, formatUiMessage } from '../../../i18n/ui-message.js';
 import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { displayedScorePitch } from './octave-context.js';
-import { scorePartLabel, notePitchLabel, sourceFingeringLabel, writtenPitchLabel } from './labels.js';
+import { noteViewPosition } from '../../../score/position-label.js';
+import { scorePositionLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
 import { declarationLabel } from './declaration-properties.js';
@@ -81,12 +82,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     }
     const annotations = new Map(source.index.annotations.map(value => [value.id, value]));
     for (const glyph of annotationBindings.glyphs) {
-      const labels = glyph.ids.map(id => annotations.get(id)).filter(value => value !== undefined).map(value => annotationLabel(value, source!.index));
+      const labels = glyph.ids.map(id => annotations.get(id)).filter(value => value !== undefined).map(value => annotationLabel(value, source!.canonical));
       glyph.element.setAttribute('aria-label', labels.join(' / '));
     }
     const declarations = new Map(source.index.declarations.map(value => [value.id, value]));
     for (const glyph of declarationBindings.glyphs) {
-      const labels = glyph.ids.map(id => declarationLabel(declarations.get(id)!, source!.index));
+      const labels = glyph.ids.map(id => declarationLabel(declarations.get(id)!, source!.canonical));
       glyph.element.setAttribute('aria-label', labels.join(' / '));
     }
     for (const target of focusTargets) {
@@ -144,8 +145,8 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   function describe(note: ScoreNote) {
     const pitch = notePitchLabel(source!.index, note);
     const part = source!.index.parts.find(part => part.id === note.partId)!;
-    const measure = part.measures[note.measureIndex]!, beat = new Fraction(note.at).sub(measure.at).add(1).toFraction();
-    return `${scorePartLabel(source!.index.parts, part.id)} · ${t('Measure')} ${measure.number} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${t('Beat')} ${beat} · ${pitch} · ${t('Length')} ${note.duration}${note.cue ? ' · '+t('Cue note') : ''}`;
+    const position = scorePositionLabel(source!.canonical, noteViewPosition(source!.index, note));
+    return `${scorePartLabel(source!.index.parts, part.id)} · ${position} · ${t('Staff')} ${note.staff} · ${t('Voice')} ${note.voice} · ${pitch} · ${t('Length')} ${note.duration}${note.cue ? ' · '+t('Cue note') : ''}`;
   }
   function setRoving(id?: string) {
     if (!onSelect && !options.clef && !options.entry) return;
@@ -365,7 +366,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     const target = preview.target, part = source!.index.parts.find(value => value.id === target.partId)!;
     const anchor = preview.notes.find(note => note.sourceNoteId === current.ticket.anchorNoteId);
     const shownPitch = anchor?.pitch && ('measureIndex' in target ? displayedScorePitch(source!.index, target, anchor.pitch) : anchor.pitch);
-    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? `${t('Measure')} ${target.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}` : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : shownPitch ? writtenPitchLabel(shownPitch) : ''}`;
+    dragStatus.textContent = `${t(current.ticket.mode === 'copy' ? 'Copy to…' : 'Move…')} · ${scorePartLabel(source!.index.parts, part.id)} · ${'measureIndex' in target ? scorePositionLabel(source!.canonical, target) : `${t('Quarter beat')} ${new Fraction(target.sharedAt).add(1).toFraction()}`} · ${t('Staff')} ${target.staff} · ${t('Voice')} ${target.voice} · ${preview.preserve ? t('Keep sounding pitch') : shownPitch ? writtenPitchLabel(shownPitch) : ''}`;
   }
   const pointermove = (event: PointerEvent) => {
     if (options.entry?.active()) {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, indexScoreView, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import type { ScoreDeclaration } from '../../../src/score/declaration-types.js';
 import type { createDeclarationProperties } from '../../../src/ui/client/score/declaration-properties.js';
@@ -12,12 +12,14 @@ async function harness(t: test.TestContext) {
   const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
   dom.window.eval(script + '\nglobalThis.createProperties = Properties.createDeclarationProperties;');
   const factory = (dom.window as unknown as { createProperties: typeof createDeclarationProperties }).createProperties;
-  const editor = await createScoreEditor(createScoreDocument({ title: 'Score', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 3, meter: { beats: 4, beatType: 4 } }));
+  const score = createScoreDocument({ title: 'Score', parts: [{ id: 'P1', name: 'Piano', clef: 'grand' }], measures: 3, meter: { beats: 4, beatType: 4 } });
+  score.xml = score.xml.replaceAll('<measure number="1">', '<measure number="10">');
+  const editor = await createScoreEditor(score);
   let form: ReturnType<typeof createDeclarationProperties>;
   let submitted = Promise.resolve(), failure: unknown;
   function open(category: ScoreDeclaration['kind'], target?: ScoreDeclaration, moving = false) {
     form?.dispose();
-    form = factory({ index: inspectScoreDocument(editor.snapshot()), target, category, moving, position: { partId: 'P1', measureIndex: 1, offset: '0', staff: 2, voice: '2' },
+    form = factory({ index: indexScoreView(editor.snapshot(), true), target, category, moving, position: { partId: 'P1', measureIndex: 1, offset: '0', staff: 2, voice: '2' },
       onMove: () => open(category, target, true), onCancel: () => form.dispose(), onReload: () => {},
       onSubmit() { const edits = JSON.parse(JSON.stringify(form.edits())); submitted = editor.apply(edits, editor.snapshot().revision).then(() => {}, error => { failure = error; }); },
     });
@@ -38,9 +40,14 @@ test('declaration controls create, update and move the selected staff clef throu
   h.open('clef', selected); h.set('clef', 'tenor'); await h.apply();
   selected = inspectScoreDocument(h.editor.snapshot()).declarations.find(value => value.id === selected.id)!;
   assert.deepEqual(selected.value, { clef: 'tenor', octaveChange: -1 });
-  h.open('clef', selected); h.click('Move…'); h.set('measure', '3'); h.set('beat', '2'); await h.apply();
+  h.open('clef', selected); h.click('Move…');
+  const measure = h.set('measure', '1') as HTMLSelectElement;
+  assert.equal(measure.selectedOptions[0]!.textContent, '10');
+  measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).declarations.find(value => value.id === selected.id)!.measureIndex, 1);
+  h.set('beat', '2'); await h.apply();
   const moved = inspectScoreDocument(h.editor.snapshot()).declarations.find(value => value.id === selected.id)!;
-  assert.equal(moved.measureIndex, 2); assert.equal(moved.offset, '1'); assert.equal(moved.staff, 2);
+  assert.equal(moved.measureIndex, 0); assert.equal(moved.offset, '1'); assert.equal(moved.staff, 2);
   await h.editor.undo(h.editor.snapshot().revision);
   assert.equal(inspectScoreDocument(h.editor.snapshot()).declarations.find(value => value.id === selected.id)!.measureIndex, 1);
 });

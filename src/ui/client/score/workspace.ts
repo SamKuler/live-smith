@@ -1,3 +1,4 @@
+import { scoreMeasureChoices } from './property-fields.js';
 import { createDocumentInfoProperties } from './document-info-properties.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
 import { percussionAt, percussionAtNote } from '../../../score/percussion-position.js';
@@ -25,7 +26,7 @@ import { createRhythmScaleProperties } from './rhythm-scale-properties.js';
 import type { ScoreRhythmScale } from '../../../score/types.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
-import { disambiguateScoreLabels, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel } from './labels.js';
+import { disambiguateScoreLabels, formatScoreMessage, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel } from './labels.js';
 import { createSymbolProperties, isDeclaration, isNoteOwnedSymbol, symbolLabel, symbolPosition, type ScoreSymbolCategory, type ScoreSymbolTarget, type ScoreSymbolProperties, type ScoreSymbolPreset } from './symbol-properties.js';
 import { isStaffSpecificTimeSignature } from './declaration-properties.js';
 import { createNoteInputTools } from './note-input-tools.js';
@@ -219,7 +220,8 @@ export function createScoreWorkspace(options: {
   const dots = document.createElement('select'); dots.name = 'dots';
   for (let value = 0; value <= 3; value++) { const option = document.createElement('option'); option.value = String(value); option.textContent = String(value); dots.append(option); }
   const part = document.createElement('select'); part.name = 'cursor-part';
-  const measure = document.createElement('input'); measure.type = 'number'; measure.name = 'cursor-measure'; measure.min = '1'; measure.step = '1'; measure.required = true;
+  const measure = document.createElement('select'); measure.name = 'cursor-measure';
+  const cursorMeasures = scoreMeasureChoices(measure, { allowEnd: true });
   const beat = document.createElement('input'); beat.name = 'cursor-beat'; beat.required = true;
   const voice = document.createElement('input'); voice.name = 'cursor-voice'; voice.required = true;
   const staff = document.createElement('input'); staff.type = 'number'; staff.name = 'cursor-staff'; staff.min = '1'; staff.step = '1'; staff.required = true;
@@ -837,7 +839,7 @@ export function createScoreWorkspace(options: {
     const mark = note && state.document.sourceFingerings![note.id]!;
     const sources = owner.sources ?? [], ordinal = sources.findIndex(item => item.id === mark?.sourceId);
     const source = sources[ordinal];
-    const location = mark ? t('Source {number} · measure {measure} · staff {staff} · {source}', {
+    const location = mark ? t('Source {number} · bar in source order {measure} · staff {staff} · {source}', {
       number: ordinal >= 0 ? String(ordinal + 1) : mark.sourceId, measure: String(mark.measureIndex + 1),
       staff: String(mark.staff), source: source?.title || t('Untitled score'),
     }) : '';
@@ -1047,7 +1049,10 @@ export function createScoreWorkspace(options: {
     else { selectedLabel.hidden = !selectedLabel.textContent; pitchGroup.hidden = entering && enteringRest; durationGroup.hidden = entering; apply.hidden = !entering; }
     snap.select.value = snapValue;
     transformDraft?.form.setBusy(busy || readOnly || !!historyPending);
-    symbolForm?.setBusy(busy || readOnly || !!historyPending);
+    if (symbolForm) {
+      const summaryOnly = 'summaryOnly' in symbolForm && symbolForm.summaryOnly;
+      symbolForm.setBusy(busy || !!historyPending || !!pendingView || hostReadOnly && !summaryOnly);
+    }
     partForm?.setBusy(busy || readOnly || !!historyPending);
     addPartForm?.setBusy(busy || readOnly || !!historyPending);
     deletePartForm?.setBusy(busy || readOnly || !!historyPending);
@@ -1102,13 +1107,11 @@ export function createScoreWorkspace(options: {
       item.setAttribute('aria-checked', String(item.dataset.voice === activeVoice));
       item.disabled = !entering || !inputEnabled;
     }
-    const beatType = where && positionBeatType(indexed, where);
     currentPosition.textContent = where ? [
       scorePartLabel(index.parts, where.partId),
       t('Staff {staff}', { staff: String(where.staff) }),
       t('Voice {voice}', { voice: where.voice }),
-      t('Measure {measure}', { measure: String(where.measureIndex + 1) }),
-      `${beatType ? t('Beat (1/{unit})', { unit: String(beatType) }) : t('Quarter beat')} ${new Fraction(where.offset).mul(beatType ?? 4).div(4).add(1).toFraction()}`,
+      scorePositionLabel(indexed, where),
     ].join(' · ') : '';
     noteTools.update({
       duration: noteValue.value ? { value: noteValue.value as WrittenDuration['value'], dots: Number(dots.value) } : undefined,
@@ -1139,10 +1142,11 @@ export function createScoreWorkspace(options: {
       part.replaceChildren(...index.parts.map(value => { const option = document.createElement('option'); option.value = value.id; option.textContent = value.name; return option; }));
     }
     for (const option of part.options) option.textContent = scorePartLabel(index.parts, option.value);
-    if (!syncValues) { part.value = previous; return; }
-    part.value = cursor.partId; measure.value = String(cursor.measureIndex + 1); voice.value = cursor.voice; staff.value = String(cursor.staff);
+    part.value = syncValues ? cursor.partId : previous;
+    cursorMeasures(index.parts.find(item => item.id === part.value), syncValues ? String(cursor.measureIndex + 1) : undefined);
+    if (!syncValues) return;
+    voice.value = cursor.voice; staff.value = String(cursor.staff);
     staff.max = String(positionContext(indexed, cursor)?.staffCount ?? 0);
-    measure.max = String(index.parts.find(value => value.id === cursor!.partId)!.measures.length + 1);
     beat.value = new Fraction(cursor.offset).mul(positionBeatType(indexed, cursor) ?? 4).div(4).add(1).toFraction();
     beat.setCustomValidity('');
   }
@@ -1196,7 +1200,7 @@ export function createScoreWorkspace(options: {
           const option = document.createElement('option'); option.value = note.id;
           const part = index.parts.find(part => part.id === note.partId)!;
           const pitch = notePitchLabel(index, note);
-          option.textContent = [`${position + 1}. ${part.name} · ${t('Measure')} ${part.measures[note.measureIndex]!.number} · ${pitch}`,
+          option.textContent = [`${position + 1}. ${scorePartLabel(index.parts, part.id)} · ${scorePositionLabel(indexed, notePosition(indexed, note))} · ${pitch}`,
             note.cue && t('Cue note'), sourceFingeringLabel(state.document, note)].filter(Boolean).join(' · ');
           noteList.append(option);
         }
@@ -1346,7 +1350,7 @@ export function createScoreWorkspace(options: {
   }
   function pickerLabel(target:ScoreSymbolTarget) {
     const section = projectSection(target.id);
-    return section ? [t('Project section'),section.text,t('Project beat')+' '+section.at].join(' · ') : symbolLabel(target,index);
+    return section ? [t('Project section'),section.text,t('Project beat')+' '+section.at].join(' · ') : symbolLabel(target,indexed);
   }
   function uniqueTarget(id: string) { const matches = symbolTargets().filter(value => value.id === id); return matches.length === 1 ? matches[0] : undefined; }
   function selectedTarget() { return selection.kind === 'symbol' ? uniqueTarget(selection.id) : undefined; }
@@ -1399,7 +1403,7 @@ export function createScoreWorkspace(options: {
       : undefined;
     const ref = wordTarget(target);
     const toggle = ref && wordVisibilityAction(ref, false);
-    symbolForm = createSymbolProperties({ index, target, onHideWord:toggle, category, initialVerse, preset, moving, fullProject: fullProject(), onMove: () => openSymbol(category, target, true, undefined, undefined, true), projectBeat, section: target && projectSection(target.id), position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
+    symbolForm = createSymbolProperties({ index: indexed, target, onHideWord:toggle, category, initialVerse, preset, moving, fullProject: fullProject(), onMove: () => openSymbol(category, target, true, undefined, undefined, true), projectBeat, section: target && projectSection(target.id), position: { ...where, staff: where.staff ?? 1, voice: where.voice ?? '1' }, note,
       projectBeatAt: fullProject() ? position => { const measure = clock.measureMap.get(JSON.stringify([position.partId, position.measureIndex])); if (!measure) throw new Error('Choose an existing score measure.'); return clock.start(measure).add(position.offset).toFraction(); } : undefined,
       onCategory: next => { openSymbol(next, undefined, true); symbolForm?.focus(); },
       onSubmit: submitSymbol, onCancel: dismissSymbol,
@@ -1467,8 +1471,10 @@ export function createScoreWorkspace(options: {
   }
   function hiddenWordLabel(word: HiddenLayoutWord) {
     const source = owner.sources?.find(source => source.id === word.ref.sourceId);
-    return [t('Hidden in this layout'),word.text,source?.title,word.partName,t('Measure')+' '+(word.measureIndex+1),
-      t('Quarter beat')+' '+new Fraction(word.offset).add(1).toFraction()].filter(Boolean).join(' · ');
+    const position = word.positionLabel ? formatScoreMessage(word.positionLabel) : [
+      t('Bar in score order {number}', { number: String(word.measureIndex + 1) }), t('Quarter beat') + ' ' + new Fraction(word.offset).add(1).toFraction(),
+    ].join(' · ');
+    return [t('Hidden in this layout'), word.text, source?.title, word.partName, position].filter(Boolean).join(' · ');
   }
   function openHiddenWord(word: HiddenLayoutWord) {
     const label = document.createElement('span');
@@ -1602,7 +1608,7 @@ export function createScoreWorkspace(options: {
     const revision = state.document.revision, sourceId = selectedSource, pitchView = activeMode();
     const sourceScope: ScoreStaffTuningScope = sourceId ? { sourceId, pitchView }
       : { ...(layoutId !== FULL_SCORE_LAYOUT_ID ? { layoutId } : {}), pitchView };
-    const form = createTuningProperties({ parts: index.parts, position, t, onSubmit: submitTuning, onCancel: cancelTuning,
+    const form = createTuningProperties({ index: indexed, position, t, onSubmit: submitTuning, onCancel: cancelTuning,
       onReload: () => openTuning(position), onOpenSource: openTuningSource });
     const draft: NonNullable<typeof tuningDraft> = { form, revision, stale: false };
     tuningDraft = draft; properties.append(form.element); render();
@@ -2508,10 +2514,11 @@ export function createScoreWorkspace(options: {
   };
   let readingPaste: { done: Promise<void>; retire(): void } | undefined;
   let clipboardIntent = 0, clipboardForm: HTMLElement | undefined, clipboardFeedback = '', clipboardFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let translateClipboard: (() => void) | undefined;
   function closeClipboard() {
     clipboardIntent++;
     readingPaste?.retire();
-    clipboardForm?.remove(); clipboardForm = undefined;
+    clipboardForm?.remove(); clipboardForm = undefined; translateClipboard = undefined;
   }
   function dismissClipboard() {
     closeClipboard(); render();
@@ -2714,8 +2721,9 @@ export function createScoreWorkspace(options: {
     const title = document.createElement('output'), open = button('Open source'), cancel = button('Cancel');
     const ordinal = owner.sources?.findIndex(item => item.id === source.sourceId) ?? -1;
     if (ordinal < 0) throw new Error('Choose a score source to edit.');
-    title.textContent = t('Source {number} · measure {measure} · staff {staff} · {source}', { number: String(ordinal + 1),
-      measure: String(source.position.measureIndex + 1), staff: String(source.position.staff), source: owner.sources![ordinal]!.title || t('Untitled score') });
+    translateClipboard = () => { title.textContent = t('Source {number} · bar in source order {measure} · staff {staff} · {source}', { number: String(ordinal + 1),
+      measure: String(source.position.measureIndex + 1), staff: String(source.position.staff), source: owner.sources![ordinal]!.title || t('Untitled score') }); };
+    translateClipboard();
     form.append(title, open, cancel); properties.append(form); render(); if (takeFocus) open.focus();
     cancel.addEventListener('click', dismissClipboard);
     open.addEventListener('click', () => {
@@ -2787,7 +2795,13 @@ export function createScoreWorkspace(options: {
     for (const value of index.parts) { const option = document.createElement('option'); option.value = value.id; option.textContent = scorePartLabel(index.parts, value.id); targetPart.append(option); }
     targetPart.value = initial?.partId ?? ''; fieldInput('Part', targetPart);
     const number = (name: string, value: string, label: string, type = 'text') => { const node = document.createElement('input'); node.name = name; node.type = type; node.required = true; node.value = value; return fieldInput(label, node); };
-    const measureInput = number('paste-measure', initial ? String(initial.measureIndex + 1) : '', 'Measure', 'number'); measureInput.min = '1'; measureInput.step = '1';
+    const measureInput = fieldInput('Measure', document.createElement('select')); measureInput.name = 'paste-measure';
+    const choices = scoreMeasureChoices(measureInput, { allowEnd: true });
+    const syncMeasure = (value?: string) => choices(index.parts.find(item => item.id === targetPart.value), value);
+    syncMeasure(initial ? String(initial.measureIndex + 1) : '');
+    targetPart.addEventListener('change', () => syncMeasure());
+    targetPart.addEventListener('input', () => syncMeasure());
+    translateClipboard = () => syncMeasure();
     const beatInput = number('paste-beat', initial ? new Fraction(initial.offset).mul(positionBeatType(indexed, initial) ?? 4).div(4).add(1).toFraction() : '', 'Beat');
     const voiceInput = number('paste-voice', initial?.voice ?? '', 'Voice');
     const staffInput = number('paste-staff', initial ? String(initial.staff) : '', 'Staff', 'number'); staffInput.min = '1'; staffInput.step = '1';
@@ -3023,7 +3037,7 @@ export function createScoreWorkspace(options: {
     if (event.target === noteValue || event.target === dots) { durationDirty = true; durationDraftGeneration++; refreshControls(); }
     if ([part, measure, beat, voice, staff].includes(event.target as HTMLInputElement)) {
       positionDirty = true;
-      if (event.target === part) { measure.value = '1'; beat.value = '1'; measure.max = String(index.parts.find(value => value.id === part.value)!.measures.length + 1); }
+      if (event.target === part) { cursorMeasures(index.parts.find(item => item.id === part.value), '1'); beat.value = '1'; }
       const position = readPosition(); if (position) {cursor = position; if (name==='change') canvas.revealPosition?.(position);} refreshControls();
     }
   });
@@ -3248,8 +3262,8 @@ export function createScoreWorkspace(options: {
       sidebar.translate();
       noteFind?.translate(); symbolFind?.translate();
       shortcutSettings.translate();
-      documentInfoForm?.translate();
-      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); tuningDraft?.form.translate(); translatePicker?.();
+      documentInfoForm?.translate(); layoutForm?.translate();
+      clefDraft?.translate(); transformDraft?.form.translate(); symbolForm?.translate(); partForm?.translate(); addPartForm?.translate(); deletePartForm?.translate(); insertForm?.translate(); tuningDraft?.form.translate(); translatePicker?.(); translateClipboard?.();
       for (const node of element.querySelectorAll<HTMLElement>('[data-icon-label]')) { node.setAttribute('aria-label', t(node.dataset.iconLabel!)); node.dataset.tooltip = t(node.dataset.iconLabel!); }
       for (const node of element.querySelectorAll<HTMLElement>('[data-title]')) node.title = t(node.dataset.title!);
       render();

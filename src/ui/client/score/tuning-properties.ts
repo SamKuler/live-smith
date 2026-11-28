@@ -1,9 +1,9 @@
-import Fraction from 'fraction.js';
+import type { indexMusicXml } from '../../../score/index.js';
 import type { ScoreStaffTuningEdit, ScoreStaffTuningInspection, ScoreStaffTuningPosition } from '../../../score/staff-tuning-types.js';
-import type { ScorePart, WrittenPitch } from '../../../score/types.js';
+import type { WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { createScoreIconButton } from './icon-button.js';
-import { scorePartLabel, writtenPitchLabel } from './labels.js';
+import { scorePartLabel, scorePositionLabel, writtenPitchLabel } from './labels.js';
 import { createScorePropertyFields } from './property-fields.js';
 
 const ALTERATIONS: Record<string, number> = { '': 0, '♮': 0, '♯': 1, '#': 1, '𝄪': 2, '##': 2, '♯♯': 2, '♭': -1, b: -1, '𝄫': -2, bb: -2, '♭♭': -2 };
@@ -17,7 +17,7 @@ export function parseOpenString(label: string): WrittenPitch | undefined {
 }
 
 export function createTuningProperties(options: {
-  parts: readonly ScorePart[];
+  index: ReturnType<typeof indexMusicXml>;
   position: ScoreStaffTuningPosition;
   t(text: string, values?: Record<string, string>): string;
   onSubmit(): void;
@@ -81,10 +81,8 @@ export function createTuningProperties(options: {
   }
 
   function translate() {
-    const part = options.parts.find(part => part.id === position.partId);
-    location.textContent = [part ? scorePartLabel(options.parts, part.id) : position.partId,
-      t('Measure {measure}', { measure: part?.measures[position.measureIndex]?.number || String(position.measureIndex + 1) }),
-      t('Staff {staff}', { staff: String(position.staff) }), `${t('Quarter beat')} ${new Fraction(position.offset).add(1).toFraction()}`].join(' · ');
+    location.textContent = [scorePartLabel(options.index.view.parts, position.partId), scorePositionLabel(options.index, position),
+      t('Staff {staff}', { staff: String(position.staff) })].join(' · ');
     status.textContent = stale ? t('The score changed. Reload these fields.') : !read ? t('Reading tuning and capo…') : '';
     for (const field of fields) field.translate();
   }

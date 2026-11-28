@@ -1,3 +1,4 @@
+import { keyAlterationNotation } from './key-notation.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import type { Element } from '@xmldom/xmldom';
 import { pitchDecimalText } from './pitch-arithmetic.js';
@@ -60,17 +61,15 @@ export function transformKey(element: Element, value: PitchViewInterval, prior: 
   const steps = childElements(result, 'key-step'), alters = childElements(result, 'key-alter');
   const decimal = value.historical ? String : pitchDecimalText;
   const known = new Set<string>();
-  const members = childElements(result).filter(el => el.namespaceURI === result.namespaceURI);
   for (const [i, step] of steps.entries()) {
     const original = directText(step).trim() as WrittenPitch['step'], alter = alters[i];
     if (!alter) throw new ScoreError('unsupported-musicxml', 'This key signature needs a key alteration for every step.');
     known.add(original);
     const originalAlter = Number(directText(alter)), pitch = mapViewPitch({ step: original, alter: originalAlter, octave: 4 }, value);
     replaceText(step, pitch.step); replaceText(alter, decimal(pitch.alter ?? 0));
-    const explicit = members[members.indexOf(alter) + 1];
-    if (explicit?.localName === 'key-accidental' && (pitch.alter ?? 0) !== originalAlter)
+    const { accidental: explicit, octaves } = keyAlterationNotation(result, alter, i + 1);
+    if (explicit && (pitch.alter ?? 0) !== originalAlter)
       writeAccidental(explicit, pitch.alter ?? 0, element.getAttribute('id') ?? 'key signature');
-    const octaves = childElements(result, 'key-octave').filter(node => Number(node.getAttribute('number')) === i + 1);
     for (const o of octaves) replaceText(o, String(keyOctave(element, o, Number(directText(o)) + pitch.octave - 4)));
   }
   for (const step of WRITTEN_PITCH_STEPS) if (!known.has(step)) {

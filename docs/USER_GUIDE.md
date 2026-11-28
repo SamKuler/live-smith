@@ -295,6 +295,14 @@ and **Open artifact** actions. Each card refers to its saved version. Older
 text-only results remain available through Artifacts. Saving a MIDI file uses
 local artifact storage; importing it into Live is a separate edit.
 
+### Choosing a score position
+
+The Measure field shows the printed bar number in the current part and view. Repeated
+numbers include their score order. An unnumbered bar shows its order, and **After the
+last measure** selects the append position where available. Position summaries follow
+the time signature at the indicated staff and beat. Fields labeled **Quarter beat**
+use quarter-note units.
+
 ### Comparing score versions
 
 在乐谱产物中展开 **版本对比**，查看当前版本与来源版本的差异，或选择同一作品中的其他保存版本作为比较基准。标题按“基准 → 当前”标明方向；被删除的基准保留不可用状态，可以手动选择其他版本继续查看。
@@ -668,7 +676,7 @@ Escape 可取消拖动。**编辑 → 移动… / 复制到…**提供小节与�
 谱面获得焦点后，A–G 输入音符，Enter 输入当前配置，左右方向键移动输入位置，上下方向键调整待输入音高，Shift 配合上下键调整八度。展开 **位置** 可填写精确拍点。
 普通输入后光标前进，正常拍号的乐谱在末尾续接小节。N 切换输入模式，Escape 返回选择模式；撤销可恢复此前的输入位置。
 
-点击已有谱号、调号或拍号可查看其属性。可编辑的谱号、调号和分部级拍号可在属性区修改。谱表专属拍号为只读，可选中查看实际拍号并定位。从符号侧栏可在指定谱表与拍点加入变化。
+点击已有谱号、调号或拍号可查看其属性。可编辑的谱号、调号和分部级拍号可在属性区修改。谱表专属拍号可选中查看。通过 **乐谱 → 选择标注…** 也能查看导入的等价拍号、自由节拍、TAB 谱号、附加谱号或微分音调号。属性区显示原谱的写法和位置，点 **关闭** 返回谱面。从符号侧栏可在指定谱表与拍点加入变化。
 谱号支持高音、低音、中音、次中音及八度标记，改变谱号保持实际音高。调号按所选谱表或分部生效，独立的移调操作负责改变演奏音高。
 修改分部级拍号会保留音符的绝对拍位和时长，重新划分小节与延音。下方可设置分组拍号、通用拍号符号、弱起和作用范围。
 可编辑的谱号、调号和分部级拍号可通过 **移动…** 改变位置。总谱中的来源声明会显示在该来源的各次出现中。

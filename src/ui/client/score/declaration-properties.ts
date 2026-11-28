@@ -1,9 +1,12 @@
+import type { indexMusicXml } from '../../../score/index.js';
+import { scorePartLabel, scorePositionLabel } from './labels.js';
+import { nativeDeclarationSummary } from './native-declaration-summary.js';
 import Fraction from 'fraction.js';
 import { SCORE_CLEFS, type ScoreClef } from '../../../score/clefs.js';
 import type { ScoreDeclaration, ScoreDeclarationPosition } from '../../../score/declaration-types.js';
-import type { ScoreIndex, ScoreMeter, ScoreOwnerEdit, ScorePosition } from '../../../score/types.js';
+import type { ScoreMeter, ScoreOwnerEdit, ScorePosition } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
-import { createScorePropertyFields } from './property-fields.js';
+import { createScorePropertyFields, scoreMeasureChoices } from './property-fields.js';
 import { createMeterFields } from './meter-fields.js';
 
 export type DeclarationCategory = ScoreDeclaration['kind'];
@@ -21,12 +24,13 @@ export function isStaffSpecificTimeSignature(target: ScoreDeclaration): boolean 
   return target.kind === 'time-signature' && target.staff !== null;
 }
 
-export function declarationLabel(target: ScoreDeclaration, index?: ScoreIndex): string {
+export function declarationLabel(target: ScoreDeclaration, index: ReturnType<typeof indexMusicXml>): string {
   const value = target.kind === 'clef' ? target.value && t(CLEF_LABELS[target.value.clef])
     : target.kind === 'key-signature' ? target.value && `${(target.value.mode === 'minor' ? minorKeys : majorKeys)[target.value.fifths + 7]} ${t(target.value.mode === 'minor' ? 'Minor key' : 'Major key')}`
     : target.value?.groups.map(group => `${group.beats}/${group.beatType}`).join(' + ');
-  return [value || t(DECLARATION_LABELS[target.kind]), index?.parts.find(part => part.id === target.partId)?.name || target.partId,
-    `${t('Measure')} ${target.measureIndex + 1}`, `${t('Quarter beat')} ${new Fraction(target.offset).add(1).toFraction()}`].join(' · ');
+  const native = target.value === null && index.declarations.find(entry => entry.view === target);
+  return [native ? nativeDeclarationSummary(native) : value || t(DECLARATION_LABELS[target.kind]), scorePartLabel(index.view.parts, target.partId),
+    ...(target.staff === null ? [] : [t('Staff') + ' ' + target.staff]), scorePositionLabel(index, target)].join(' · ');
 }
 
 export type DeclarationPreset =
@@ -36,7 +40,7 @@ export type DeclarationPreset =
 
 /** One declaration edit or move is one submitted transaction. */
 export function createDeclarationProperties(options: {
-  index: ScoreIndex; category: DeclarationCategory; position: ScorePosition; target?: ScoreDeclaration | undefined;
+  index: ReturnType<typeof indexMusicXml>; category: DeclarationCategory; position: ScorePosition; target?: ScoreDeclaration | undefined;
   preset?: DeclarationPreset | undefined; fullProject?: boolean; moving?: boolean;
   projectBeatAt?: ((position: ScoreDeclarationPosition) => string) | undefined;
   onSubmit(): void; onCancel(): void; onReload(): void; onMove(): void;
@@ -49,27 +53,33 @@ export function createDeclarationProperties(options: {
   const target = options.target, kind = target?.kind ?? options.category;
   const readonly = !!target && (target.generated === true || target.value === null
     || isStaffSpecificTimeSignature(target) || target.kind === 'clef' && target.additional === true);
+  const summaryOnly = target?.value === null;
   const draftPreset = readonly ? undefined : options.preset;
   let busy = false, stale = false, generation = 0;
   const where: ScoreDeclarationPosition = target ?? { ...options.position, staff: kind === 'clef' ? options.position.staff : null };
   const title = document.createElement('output'); group.append(title);
   translations.push(() => { title.textContent = target ? declarationLabel(target, options.index) : t(DECLARATION_LABELS[kind]); });
+  if (summaryOnly) return finish(() => []);
   const location = document.createElement('div'); location.className = 'score-property-group';
-  const part = select('part', options.index.parts.map(part => [part.id, part.name || part.id]), where.partId, 'Part', location);
+  const part = select('part', options.index.view.parts.map(part => [part.id, part.name || part.id]), where.partId, 'Part', location);
   // Part names are user content, so their option labels never pass through the UI catalog.
   for (const option of part.options) delete option.dataset.label;
-  const measure = input('measure', String(where.measureIndex + 1), 'Measure', 'number', location); measure.min = '1'; measure.step = '1';
+  const measure = select('measure', [], '', 'Measure', location);
+  const choices = scoreMeasureChoices(measure);
+  const editingLocation = !target || options.moving;
+  const syncMeasure = (value?: string) => choices(options.index.view.parts.find(item => item.id === part.value), value);
+  if (editingLocation) { syncMeasure(String(where.measureIndex + 1)); translations.push(() => syncMeasure()); }
   const beat = input('beat', new Fraction(where.offset).add(1).toFraction(), 'Quarter beat', 'text', location);
   const staff = input('staff', String(where.staff ?? options.position.staff), 'Staff', 'number', location); staff.min = '1'; staff.step = '1';
   const scope = select('staff-scope', [['part', 'Part'], ['staff', 'Staff']], where.staff === null ? 'part' : 'staff', 'Scope', location);
   const updateLocation = () => {
-    measure.max = String(options.index.parts.find(value => value.id === part.value)!.measures.length);
     staff.closest('label')!.hidden = kind === 'time-signature' || kind === 'key-signature' && scope.value === 'part';
     scope.closest('label')!.hidden = kind !== 'key-signature';
   };
-  part.addEventListener('change', updateLocation); scope.addEventListener('change', updateLocation); updateLocation();
-  if (!target || options.moving) group.append(location);
+  part.addEventListener('change', () => { syncMeasure(); updateLocation(); }); scope.addEventListener('change', updateLocation); updateLocation();
+  if (editingLocation) group.append(location);
   function position(): ScoreDeclarationPosition {
+    if (!editingLocation) return { partId: where.partId, measureIndex: where.measureIndex, offset: where.offset, staff: where.staff };
     return { partId: part.value, measureIndex: Number(measure.value) - 1, offset: new Fraction(beat.value).sub(1).toFraction(),
       staff: kind === 'time-signature' || kind === 'key-signature' && scope.value === 'part' ? null : Number(staff.value) };
   }
@@ -100,8 +110,8 @@ export function createDeclarationProperties(options: {
     const meter = createMeterFields({ parent: group, fields, value: { groups: preset?.groups ?? value?.groups ?? [{ beats: 4, beatType: 4 }],
       ...(preset?.symbol || value?.symbol ? { symbol: preset?.symbol ?? value!.symbol! } : {}), ...(value?.pickup ? { pickup: value.pickup } : {}) }, onChange: () => { generation++; } });
     const applyScope = select('apply-scope', options.fullProject ? [['part', 'Part'], ...(options.projectBeatAt ? [['project', 'Entire project'] as const] : [])] : [['part', 'Part'], ['score', 'Entire score']], 'part', 'Apply to');
-    const pickupVisibility = () => { let first = false; try { first = Number(measure.value) === 1 && new Fraction(beat.value).equals(1); } catch { /* An unfinished location has no pickup. */ } meter.showPickup(first); };
-    measure.addEventListener('input', pickupVisibility); beat.addEventListener('input', pickupVisibility); pickupVisibility();
+    const pickupVisibility = () => { let first = false; try { first = (editingLocation ? Number(measure.value) === 1 : where.measureIndex === 0) && new Fraction(beat.value).equals(1); } catch { /* An unfinished location has no pickup. */ } meter.showPickup(first); };
+    part.addEventListener('change', pickupVisibility); measure.addEventListener('change', pickupVisibility); beat.addEventListener('input', pickupVisibility); pickupVisibility();
     read = () => {
       const next = meter.read();
       if (applyScope.value === 'project') return [{ type: 'set-project-meter', at: options.projectBeatAt!(position()), ...next }];
@@ -110,31 +120,37 @@ export function createDeclarationProperties(options: {
       return [{ type: 'set-time-signature', ...where, ...next, scope: applyScope.value as 'part' | 'score', ...(target ? { declarationId: target.id } : {}) }];
     };
   }
-  const actions = document.createElement('div'); actions.className = 'score-property-group'; element.append(actions);
-  const apply = button('Apply', options.onSubmit), cancel = button('Cancel', options.onCancel), reload = button('Reload fields', options.onReload);
-  apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
-  const move = button('Move…', options.onMove); move.hidden = !target || options.moving === true || readonly;
-  reload.hidden = true; actions.append(move, apply, cancel, reload);
-  const status = document.createElement('output'); status.hidden = true; status.dataset.label = 'The score changed. Reload these fields.'; status.textContent = t(status.dataset.label); element.append(status);
-  function refresh() {
-    for (const control of controls) control.disabled = busy || stale || readonly;
-    cancel.disabled = busy; reload.disabled = busy; apply.disabled = busy || stale || readonly;
+  return finish(read);
+
+  function finish(read: () => ScoreOwnerEdit[]) {
+    const actions = document.createElement('div'); actions.className = 'score-property-group'; element.append(actions);
+    const apply = button('Apply', options.onSubmit), cancel = button(summaryOnly ? 'Close' : 'Cancel', options.onCancel), reload = button('Reload fields', options.onReload);
+    apply.dataset.scoreAction = 'apply-annotation'; cancel.dataset.scoreAction = 'cancel-annotation';
+    const move = button('Move…', options.onMove); move.hidden = !target || options.moving === true || readonly;
+    reload.hidden = true;
+    if (!summaryOnly) actions.append(move, apply);
+    actions.append(cancel, reload);
+    const status = document.createElement('output'); status.hidden = true; status.dataset.label = 'The score changed. Reload these fields.'; status.textContent = t(status.dataset.label); element.append(status);
+    function refresh() {
+      for (const control of controls) control.disabled = busy || stale || readonly;
+      cancel.disabled = busy; reload.disabled = busy; apply.disabled = busy || stale || readonly;
+    }
+    element.addEventListener('input', () => { generation++; }); element.addEventListener('change', () => { generation++; });
+    element.addEventListener('keydown', event => {
+      if (isImeKeyboardEvent(event)) return;
+      if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
+      else if (event.key === 'Enter' && !apply.disabled && event.target instanceof HTMLInputElement) { event.preventDefault(); event.stopPropagation(); options.onSubmit(); }
+    });
+    function translate() { for (const fn of translations) fn(); }
+    translate(); refresh();
+    return {
+      element, category: kind, targetId: target?.id, summaryOnly,
+      edits(): ScoreOwnerEdit[] { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) && !control.reportValidity()) return []; return read(); },
+      generation: () => generation, translate,
+      setBusy(value: boolean) { busy = value; refresh(); },
+      invalidate() { stale = true; reload.hidden = status.hidden = false; refresh(); },
+      focus() { element.querySelector<HTMLElement>('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus(); },
+      dispose() { element.remove(); },
+    };
   }
-  element.addEventListener('input', () => { generation++; }); element.addEventListener('change', () => { generation++; });
-  element.addEventListener('keydown', event => {
-    if (isImeKeyboardEvent(event)) return;
-    if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
-    else if (event.key === 'Enter' && !apply.disabled && !(event.target instanceof HTMLButtonElement)) { event.preventDefault(); event.stopPropagation(); options.onSubmit(); }
-  });
-  function translate() { for (const fn of translations) fn(); }
-  translate(); refresh();
-  return {
-    element, category: kind, targetId: target?.id,
-    edits(): ScoreOwnerEdit[] { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && control instanceof HTMLInputElement && !control.reportValidity()) return []; return read(); },
-    generation: () => generation, translate,
-    setBusy(value: boolean) { busy = value; refresh(); },
-    invalidate() { stale = true; reload.hidden = status.hidden = false; refresh(); },
-    focus() { element.querySelector<HTMLElement>('input:not(:disabled),select:not(:disabled),button:not(:disabled)')?.focus(); },
-    dispose() { element.remove(); },
-  };
 }

@@ -16,7 +16,7 @@ async function navigation(t: test.TestContext, localNoteId = 'other') {
   await h.clickNote('tail');
   Object.defineProperty(h.dom.window.document,'hasFocus',{value:()=>true});
   const go = h.control('Go to source note');
-  assert.match(go.getAttribute('aria-label')!, /Go to source note.*Source 2.*measure 1.*staff 1.*Guitar/u);
+  assert.match(go.getAttribute('aria-label')!, /Go to source note.*Source 2.*bar in source order 1.*staff 1.*Guitar/u);
   go.focus(); go.click();
   return {...h, gate, requests};
 }

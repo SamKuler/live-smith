@@ -5,7 +5,7 @@ import { exportScoreOwnerXml, importPortableScore } from '../../../src/score/pro
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 test('hide and restore a specific duplicate word in a part layout and return keyboard focus to the score menu', async t => {
-  const score = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Violin</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><direction><direction-type><words id="a">Solo</words><words id="b">Solo</words></direction-type></direction><note><rest/><duration>4</duration></note></measure></part></score-partwise>');
+  const score = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Violin</part-name></score-part></part-list><part id="P"><measure number="0012"><attributes><divisions>1</divisions></attributes><direction><direction-type><words id="a">Solo</words><words id="b">Solo</words></direction-type></direction><note><rest/><duration>4</duration></note></measure></part></score-partwise>');
   score.layouts = [{id:'desk',name:'Desk'},{id:'other',name:'Other'}];
   const h = await scoreWorkspaceHarness(t,score,undefined,{locale:'zh-CN'});
   const box=h.view.element, win=h.dom.window, doc=win.document;
@@ -36,6 +36,7 @@ test('hide and restore a specific duplicate word in a part layout and return key
   form.dispatchEvent(new win.Event('submit',{bubbles:true,cancelable:true}));await h.view.whenIdle();
   assert.equal(h.editor.snapshot().layouts![0]!.name,'First desk');
   select=picker(); assert.equal(words(select).length,1);assert.equal(hidden(select).length,1);
+  assert.match(hidden(select)[0]!.textContent!, /第 0012 小节/);
   pick(select,hidden(select)[0]!);
   const restore=action('restore-layout-word')!;
   assert.equal(doc.activeElement,restore);escape(restore);

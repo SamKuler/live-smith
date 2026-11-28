@@ -202,6 +202,11 @@
   max-width: 100%;
 }
 
+.score-note-properties select[name='cursor-measure'] {
+  width: auto;
+  max-width: min(26em, 100%);
+}
+
 .score-arrangement label { max-width: 100%; min-width: 0; }
 .score-arrangement select[name='score-occurrence'] {
   width: auto;

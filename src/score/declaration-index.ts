@@ -87,7 +87,7 @@ export function indexDeclarations(measures: readonly IndexedScoreMeasure[]): Ind
 export function effectiveScoreDeclaration<K extends ScoreDeclaration['kind']>(
   declarations: readonly ScoreDeclaration[],
   kind: K,
-  position: ScoreDeclarationPosition & { staff: number },
+  position: ScoreDeclarationPosition,
 ): Extract<ScoreDeclaration, { kind: K }> | undefined {
   const offset = new Fraction(position.offset);
   return declarations.findLast((d): d is Extract<ScoreDeclaration, { kind: K }> =>

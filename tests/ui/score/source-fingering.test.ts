@@ -104,7 +104,7 @@ test('unavailable source strings report their source location and leave a usable
   const before = h.editor.snapshot();
   h.set('string','2'); h.set('fret','0','change'); await h.view.whenIdle();
   assert.deepEqual(h.editor.snapshot(),before);
-  assert.match(h.view.element.querySelector('[role=alert]')!.textContent!, /source 1, measure 1, staff 1 \(Guitar\)/);
+  assert.match(h.view.element.querySelector('[role=alert]')!.textContent!, /source 1, Measure 1 · [^,]+, staff 1 \(Guitar\)/);
   h.set('dots','1','change'); await h.view.whenIdle();
   assert.equal(h.editor.documentView().revision,1, [h.field('note-value').value, h.field('dots').value, h.view.element.querySelector('[role=alert]')!.textContent].join(' / '));
   assert.equal(h.sourceNote().duration,'3/2');

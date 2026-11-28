@@ -299,14 +299,14 @@ test('Input menu shares chord mode and staff voice with the toolbar and persiste
   trigger.click(); menu.querySelector<HTMLButtonElement>('[data-voice="2"]')!.click();
   assert.equal(toolbarVoice.value, '2');
   assert.equal(h.dom.window.document.activeElement, h.view.element.querySelector('[data-canvas]'));
-  assert.match(footer.value, /Staff 1 · Voice 2.*Beat \(1\/4\) 1/);
+  assert.match(footer.value, /Staff 1 · Voice 2.*Beat 1 \(1\/4\)/);
   toolbarVoice.value = '3'; toolbarVoice.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
   trigger.click();
   assert.equal(menu.querySelector('[data-voice][aria-checked=true]')?.textContent, 'Voice 3');
   menuChord.click(); assert.equal(toolbarChord.getAttribute('aria-pressed'), 'false');
   await h.key('c');
   assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(note => note.kind === 'pitched')?.voice, '3');
-  assert.match(footer.value, /Staff 1 · Voice 3.*Beat \(1\/4\) 2/);
+  assert.match(footer.value, /Staff 1 · Voice 3.*Beat 2 \(1\/4\)/);
 });
 
 test('graphical duration and accidental controls edit the selected event directly with undo', async t => {
@@ -1610,7 +1610,9 @@ test('transform fields preserve native editing and IME, enter submits once and r
   const measure = change(h, 'transform-measure', '2');
   for (const flags of [{ key: 'Enter', isComposing: true }, { key: 'z', ctrlKey: true }, { key: 'a', ctrlKey: true }]) measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...flags }));
   assert.equal(h.calls.length, 0);
-  measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
+  measure.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle(); assert.equal(h.calls.length, 0);
+  const beat = h.view.element.querySelector<HTMLInputElement>('[name=transform-beat]')!;
+  beat.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await h.view.whenIdle(); assert.equal(h.calls.length, 1);
   h.control('Copy to…').click(); h.view.setReadOnly(true); await h.view.whenIdle();
   assert.equal(h.view.element.querySelector('.score-transform-properties'), null); assert.equal(h.control('Copy to…').disabled, true); assert.equal(h.calls.length, 1);
 });

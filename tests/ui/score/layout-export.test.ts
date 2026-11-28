@@ -2,6 +2,8 @@ import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
 import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { inflateSync } from 'node:zlib';
+import { unzipSync } from 'fflate';
 import test from 'node:test';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
@@ -10,6 +12,7 @@ import { exportScoreOwnerXml, scoreLayoutView } from '../../../src/score/project
 import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
 import { layoutXml } from '../../../src/score/layout-xml.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 import type { ScoreLayout } from '../../../src/score/types.js';
 import { resolveScorePageGeometry } from '../../../src/ui/client/notation/layout-rendering.js';
 import type { createScoreCanvas } from '../../../src/ui/client/score/canvas.js';
@@ -273,6 +276,76 @@ test('the published full score produces two landscape Letter pages in SVG and PD
     assert.ok(Math.abs(Number(width)-792)<.01);
     assert.ok(Math.abs(Number(height)-612)<.01);
   }
+});
+
+
+test('printed word runs match plain text and MusicXML exports keep the source character markup', async t => {
+  const {window,api} = harness(t);
+  const base = createScoreDocument({title:'Study',parts:[{id:'V',name:'Violin',clef:'treble'}],measures:3,meter:{beats:4,beatType:4}});
+  function scoreWords(mixed:boolean) {
+    const main = '<words id="first" xml:lang="fr" font-style="italic" color="#aa4433">'+(mixed?'<![CDATA[Al]]>':'Al')+'</words>'+
+      '<words id="middle" xml:lang="de" font-weight="bold">'+(mixed?'p<!--keep--><?layout keep?><![CDATA[ha]]>':'pha')+'</words>'+
+      '<words id="vendor">Private<ext:label xmlns:ext="urn:editor">VendorOnly</ext:label>Word</words><words id="last">Desk</words>';
+    const directions = [
+      main,
+      '<words id="tempo" xml:lang="it">'+(mixed?'<![CDATA[Allegro]]>':'Allegro')+'</words>',
+      '<words id="literal">'+(mixed?'<![CDATA[<A]]><!--keep-->&amp;B&gt;':'&lt;A&amp;B&gt;')+'</words>',
+    ];
+    let measure = 0;
+    return importScoreDocument(base.xml.replaceAll(/<note\b/gu, match => {
+      const words = directions[measure++]!;
+      return '<direction placement="above"><direction-type>'+words+'</direction-type>'+
+        (measure===2?'<sound tempo="93"/>':'')+'</direction>'+match;
+    }));
+  }
+  Object.defineProperty(window.SVGElement.prototype,'getBBox',{value(this:SVGElement) {
+    return {x:0,y:0,width:(this.textContent??'').length*8,height:12};
+  }});
+  Object.defineProperty(window.document,'fonts',{value:{ready:Promise.resolve()}});
+  async function svgWords(xml:string, layout?:ScoreLayout) {
+    const file = await api.createMusicXmlScoreFile(xml,'svg','Study',undefined,layout);
+    const svg = new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes),'image/svg+xml');
+    return Array.from(svg.querySelectorAll('text'),text => [text.textContent,
+      ...['font-family','font-style','font-weight','fill','x','y'].map(attr => text.getAttribute(attr))]);
+  }
+  async function pdfWords(xml:string, layout?:ScoreLayout) {
+    const file = await api.createMusicXmlScoreFile(xml,'pdf','Study',undefined,layout);
+    const bytes = Buffer.from(file.bytes);
+    const runs = Array.from(bytes.toString('latin1').matchAll(/\/Length (\d+)\s*\/Filter \/FlateDecode\s*>>\s*stream\r?\n/gu), stream => {
+      const start = stream.index + stream[0].length;
+      const page = inflateSync(bytes.subarray(start,start+Number(stream[1]))).toString('latin1');
+      return Array.from(page.matchAll(/\(([^()]*)\) Tj/gu), word => word[1]!);
+    });
+    return runs.flat();
+  }
+  const source = scoreWords(true), plain = scoreWords(false), before = source.xml;
+  const layout:ScoreLayout = {id:'desk',name:'Desk',hiddenWords:[{annotationId:'first'}]};
+  for (const usedLayout of [undefined,layout]) {
+    const expected = usedLayout ? 'phaDesk' : 'AlphaDesk';
+    const svg = await svgWords(before,usedLayout), pdf = await pdfWords(before,usedLayout);
+    assert.deepEqual(svg,await svgWords(plain.xml,usedLayout));
+    assert.deepEqual(pdf,await pdfWords(plain.xml,usedLayout));
+    for (const label of [expected,'Allegro','<A&B>']) {
+      assert.ok(svg.some(row => row[0]===label),label);
+      assert.ok(pdf.includes(label),label);
+    }
+    for (const label of ['Private','VendorOnly','PrivateWord',usedLayout?'AlphaDesk':'phaDesk']) {
+      assert.ok(svg.every(row => row[0]!==label),label);
+      assert.ok(!pdf.includes(label),label);
+    }
+    const expectedXml = usedLayout ? layoutXml(before,usedLayout) : before;
+    const xml = await api.createMusicXmlScoreFile(before,'musicxml','Study',undefined,usedLayout);
+    const mxl = await api.createMusicXmlScoreFile(before,'mxl','Study',undefined,usedLayout);
+    const member = unzipSync(new Uint8Array(mxl.bytes))['score.musicxml']!;
+    assert.deepEqual(Buffer.from(xml.bytes),Buffer.from(expectedXml));
+    assert.deepEqual(Buffer.from(member),Buffer.from(expectedXml));
+    const document = parseMusicXml(new TextDecoder().decode(member),true);
+    assert.equal(document.getElementById('first')!.textContent,usedLayout?'':'Al');
+    assert.equal(document.getElementById('first')!.getAttribute('xml:lang'),'fr');
+    assert.deepEqual(Array.from(document.getElementById('middle')!.childNodes,node => node.nodeType),[3,8,7,4]);
+    assert.equal(document.getElementsByTagNameNS('urn:editor','label')[0]!.textContent,'VendorOnly');
+  }
+  assert.equal(source.xml,before);
 });
 
 test('saved rest ranges draw native bars on both staves in continuous, paginated, SVG and PDF output',async t=>{

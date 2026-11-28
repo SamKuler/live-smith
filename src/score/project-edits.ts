@@ -1,3 +1,4 @@
+import { noteViewPosition, printedBeat } from './position-label.js';
 import { claimField, conflictingProjectEdits as conflict, type FieldClaims } from './project-field-claims.js';
 import type { ProjectEditSource } from './project-edit-source.js';
 import { croppedPitchContext } from './layout-pitch-interval.js';
@@ -477,9 +478,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       : !source && 'noteId' in edit ? projection.pitchContext.segments.get(edit.noteId) : undefined;
     function invalidFingering(): never {
       const ordinal = projection.sources.findIndex(source => source.id === primary.sourceId);
-      throw new ScoreError('invalid-edit', uiMessage('Choose another string and fret, or edit source {number}, measure {measure}, staff {staff} ({source}).', {
+      throw new ScoreError('invalid-edit', uiMessage('Choose another string and fret, or edit source {number}, {position}, staff {staff} ({source}).', {
         number: ordinal + 1, source: projection.sources[ordinal]!.title || uiMessage('Untitled score'),
-        measure: nativeNote!.view.measureIndex + 1, staff: nativeNote!.view.staff,
+        position: printedBeat(nativeIndex, noteViewPosition(nativeIndex.view, nativeNote!.view)), staff: nativeNote!.view.staff,
       }));
     }
     const tab = command.type === 'set-tab' ? command : command.type === 'add-chord-note' && command.input.kind === 'tab' ? command.input : undefined;

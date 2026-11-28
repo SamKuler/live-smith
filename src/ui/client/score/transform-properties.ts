@@ -1,3 +1,4 @@
+import { scoreMeasureChoices } from './property-fields.js';
 import Fraction from 'fraction.js';
 import { type indexMusicXml } from '../../../score/index.js';
 import { child, childElements, childText } from '../../../score/xml.js';
@@ -47,7 +48,10 @@ export function createTransformProperties(options: {
   const title = document.createElement('output'); title.dataset.label = options.edit.mode === 'move' ? 'Move selected notes' : 'Copy selected notes'; title.textContent = t(title.dataset.label); group.append(title);
   const count = document.createElement('output'); count.className = 'score-selection-count'; group.append(count);
   const translateCount = () => { count.textContent = window.LiveSmithI18n?.t('{count} selected', { count: String(options.count) }) ?? `${options.count} selected`; }; translateCount();
-  const measure = input('measure', String(options.edit.target.measureIndex + 1), 'Measure', 'number'); measure.min = '1'; measure.step = '1';
+  const measure = select('measure', [], '', 'Measure');
+  const choices = scoreMeasureChoices(measure, { allowEnd: true });
+  const syncMeasure = (partId: string, value?: string) => choices(index.view.parts.find(part => part.id === partId), value);
+  syncMeasure(options.edit.target.partId, String(options.edit.target.measureIndex + 1));
   const beat = input('beat', '1', 'Beat');
   const snap = createScoreSnap(options.snap, options.onSnap); controls.push(snap.select); group.append(snap.element);
   const apply = document.createElement('button'), cancel = document.createElement('button');
@@ -75,7 +79,10 @@ export function createTransformProperties(options: {
       const position = { partId: part.value, measureIndex: Number(measure.value) - 1, offset: '0', staff: Number(staff.value), voice: voice.value };
       staff.max = String(positionContext(index, position)?.staffCount ?? 0);
     }
-    part.addEventListener('change', () => { sync(); updateBeatLabel(); }); sync();
+    part.addEventListener('change', () => {
+      if (laneKey(source) === laneKey(anchor)) syncMeasure(part.value);
+      rows.forEach(row => row.sync()); updateBeatLabel();
+    }); sync();
     function translate() {
       translateSource();
       for (const option of part.options) option.textContent = scorePartLabel(index.view.parts, option.value);
@@ -91,7 +98,6 @@ export function createTransformProperties(options: {
   function updateBeatLabel() {
     const where = target(), unit = positionBeatType(index, where), span = beat.closest('label')!.querySelector('span')!;
     span.dataset.label = unit ? 'Beat (1/{unit})' : 'Quarter beat'; span.textContent = window.LiveSmithI18n?.t(span.dataset.label, { unit: String(unit) }) ?? (unit ? `Beat (1/${unit})` : 'Quarter beat');
-    measure.max = String(index.view.parts.find(part => part.id === where.partId)!.measures.length + 1);
   }
   beat.value = new Fraction(options.edit.target.offset).mul(positionBeatType(index, target()) ?? 4).div(4).add(1).toFraction(); updateBeatLabel();
   const pitchDetails = details('Pitch interval'); pitchDetails.node.hidden = !options.edit.noteIds.some(id => index.notes.get(id)!.view.kind === 'pitched');
@@ -100,7 +106,7 @@ export function createTransformProperties(options: {
   const diatonic = input('diatonic', '0', 'Diatonic step change', 'number', pitchDetails.body); diatonic.step = '1';
   function pitchVisibility() { chromatic.closest('label')!.hidden = diatonic.closest('label')!.hidden = basis.value === 'preserve'; }
   basis.addEventListener('change', pitchVisibility); pitchVisibility();
-  measure.addEventListener('input', () => { rows.forEach(row => row.sync()); updateBeatLabel(); });
+  measure.addEventListener('change', () => { rows.forEach(row => row.sync()); updateBeatLabel(); });
   element.addEventListener('keydown', event => { if (event.key === 'Enter' && event.target instanceof HTMLInputElement && !event.ctrlKey && !event.metaKey && !event.altKey && !isImeKeyboardEvent(event)) { event.preventDefault(); event.stopPropagation(); options.onSubmit(); } });
   return {
     element,
@@ -112,9 +118,9 @@ export function createTransformProperties(options: {
       const identity = lanes.every(value => laneKey(value.from) === laneKey(value.to) && !value.to.instrumentId);
       return { ...options.edit, target: { partId: where.partId, measureIndex: where.measureIndex, offset: offset.toFraction() }, ...(identity ? {} : { lanes }), ...(basis.value !== 'preserve' ? { pitch: { basis: basis.value as 'sounding' | 'written', chromatic: Number(chromatic.value), diatonic: Number(diatonic.value) } } : {}) };
     },
-    focus() { measure.focus(); measure.select(); },
+    focus() { measure.focus(); },
     setBusy(value: boolean) { for (const control of controls) control.disabled = value; },
-    translate() { translateCount(); rows.forEach(row => row.translate()); updateBeatLabel(); },
+    translate() { translateCount(); syncMeasure(anchorRow.part.value); rows.forEach(row => row.translate()); updateBeatLabel(); },
     dispose() { element.remove(); },
   };
 }

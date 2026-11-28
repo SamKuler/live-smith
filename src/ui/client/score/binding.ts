@@ -23,6 +23,7 @@ export interface ScoreEngravingSource {
   documentInfo: ReturnType<typeof readScoreDocumentInfo>;
   lyricStops: Map<string, { start: LyricAddress; stop: LyricAddress; verse: string }>;
   restRanges: {start:number;end:number}[];
+  canonical: ReturnType<typeof indexMusicXml>;
   index: ScoreIndex;
   tuplets: ScoreTupletGroup[];
   entryGrid:ReturnType<typeof tupletEntryGrid>;
@@ -221,6 +222,10 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   const rehearsalMarks: ScoreEngravingSource['rehearsalMarks'] = new Map();
   const rehearsalTypes = new Set<XmlElement>();
   for (const { element, view } of rendered.annotations.annotations) {
+    // OSMD reads simple words only when the leaf contains a single text node.
+    const first = element.firstChild;
+    if (element.localName === 'words' && first && (first.nodeType !== 3 || first.nextSibling) && !childElements(element).length)
+      element.textContent = directText(element);
     if (view.kind !== 'rehearsal') continue;
     const type = element.parentNode as XmlElement;
     if (rehearsalTypes.has(type)) continue;
@@ -335,7 +340,7 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   }
   materializeSilentBars(rendered);
   const documentInfo = readScoreDocumentInfo(document.documentElement!);
-  return { documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

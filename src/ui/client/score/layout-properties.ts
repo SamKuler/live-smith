@@ -1,3 +1,4 @@
+import { scoreMeasureChoices } from './property-fields.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
 import type { ScoreLayout, ScoreLayoutBreak, ScoreLayoutMeasureRef, ScorePageSettings, ScorePart } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
@@ -84,6 +85,7 @@ export function createLayoutProperties(options: {
   const autoRests=document.createElement('input'); autoRests.type='checkbox'; autoRests.name='layout-multi-rests'; autoRests.checked=!!layout.multiMeasureRests;
   label(rests.fields,'Combine silent measures',autoRests);
   const splitRows=document.createElement('div'); splitRows.className=rows.className; rests.fields.append(splitRows);
+  const translateBoundary = new WeakMap<Element, () => void>();
   function addBoundary(parent:HTMLElement,mark?:ScoreLayoutMeasureRef|ScoreLayoutBreak) {
     const split=parent===splitRows, prefix=split?'rest-split':'break';
     const row = document.createElement('div'); row.className = 'score-layout-fields';
@@ -91,18 +93,17 @@ export function createLayoutProperties(options: {
     for (const item of visible()) part.append(option(item.id, scorePartLabel(parts, item.id), false));
     if (mark) part.value = mark.partId;
     label(row,'Part',part);
-    if (split) {
-      const measure=document.createElement('select'); measure.name=prefix+'-measure';
-      const loadMeasures=()=>{
-        const bars=parts.find(p=>p.id===part.value)?.measures??[];
-        measure.replaceChildren(...bars.map((bar,i)=>option(String(i),bar.number===String(i+1)?bar.number:bar.number+' ('+(i+1)+')',false)));
-      };
-      loadMeasures(); measure.value=String(mark?.measureIndex??0); part.addEventListener('change',loadMeasures);
-      label(row,'Split before measure',measure);
-    } else {
-      const measure=document.createElement('input'); measure.type='number'; measure.name='break-measure'; measure.min='1'; measure.step='1'; measure.required=true; measure.value=String((mark?.measureIndex??0)+1);
+    const measure = document.createElement('select'); measure.name = prefix + '-measure';
+    const base = split ? 0 : 1;
+    const choices = scoreMeasureChoices(measure, { base });
+    const sync = (value?: string) => choices(parts.find(item => item.id === part.value), value);
+    sync(String((mark?.measureIndex ?? 0) + base));
+    part.addEventListener('change', () => sync());
+    translateBoundary.set(row, () => sync());
+    label(row, split ? 'Split before measure' : 'Measure', measure);
+    if (!split) {
       const kind=document.createElement('select'); kind.name='break-kind'; kind.append(option('system','System break'),option('page','Page break')); kind.value=mark && 'kind' in mark?mark.kind:'system';
-      label(row,'Measure',measure); label(row,'Break',kind);
+      label(row,'Break',kind);
     }
     const removeLabel=split?'Remove rest split':'Remove break';
     const remove=document.createElement('button');
@@ -146,7 +147,7 @@ export function createLayoutProperties(options: {
     };
     if (customBreaks.checked) result.breaks = [...rows.children].map(row => ({
       partId: row.querySelector<HTMLSelectElement>('[name=break-part]')!.value,
-      measureIndex: row.querySelector<HTMLInputElement>('[name=break-measure]')!.valueAsNumber - 1,
+      measureIndex: Number(row.querySelector<HTMLSelectElement>('[name=break-measure]')!.value) - 1,
       kind: row.querySelector<HTMLSelectElement>('[name=break-kind]')!.value as ScoreLayoutBreak['kind'],
     }));
     if (autoRests.checked) result.multiMeasureRests={splitBefore:[...splitRows.children].map(row=>({
@@ -161,8 +162,6 @@ export function createLayoutProperties(options: {
     resetPage.disabled ||= !pageOverride;
     rows.hidden = add.hidden = !customBreaks.checked;
     for (const row of rows.children) {
-      const id = row.querySelector<HTMLSelectElement>('select')!.value;
-      row.querySelector<HTMLInputElement>('input')!.max = String(parts.find(part => part.id === id)?.measures.length ?? 0);
       for (const node of row.querySelectorAll<HTMLInputElement>('input,select,button')) node.disabled ||= !customBreaks.checked;
     }
     splitRows.hidden=addSplit.hidden=!autoRests.checked;
@@ -177,5 +176,5 @@ export function createLayoutProperties(options: {
     if (event.key === 'Escape' && !isImeKeyboardEvent(event) && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
   });
   refresh();
-  return { element, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
+  return { element, translate() { for (const row of [...rows.children, ...splitRows.children]) translateBoundary.get(row)!(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
 }

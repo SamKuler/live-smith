@@ -1,5 +1,7 @@
 import { formatUiMessage, uiMessage, type UiMessage } from '../../../i18n/ui-message.js';
-import { partLabelMessage } from '../../../score/position-label.js';
+import type { indexMusicXml } from '../../../score/index.js';
+import type { ScoreDeclarationPosition } from '../../../score/declaration-types.js';
+import { partLabelMessage, printedBeat } from '../../../score/position-label.js';
 import type { HarmonyKind } from '../../../score/annotation-types.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from './rhythm-context.js';
@@ -15,6 +17,23 @@ export function disambiguateScoreLabels(labels: readonly string[]): readonly str
   return new Set(labels).size === labels.length ? labels : labels.map((label, index) => `${index + 1} · ${label}`);
 }
 
+export function scoreBarChoiceLabels(labels: string[], barOrder: (index: number) => number | undefined): readonly string[] {
+  const seen = new Set<string>(), repeated = new Set<string>();
+  for (const label of labels) {
+    if (seen.has(label)) repeated.add(label);
+    seen.add(label);
+  }
+  if (!repeated.size) return labels;
+  function withOrder(label: string, i: number) {
+    const order = barOrder(i);
+    return order === undefined ? label : formatScoreMessage(uiMessage('{measure} (bar in score order {number})', { measure: label, number: order }));
+  }
+  const qualified = labels.map((label, i) => repeated.has(label) ? withOrder(label, i) : label);
+  if (new Set(qualified).size === qualified.length) return qualified;
+  // Printed text can also match a qualified label. Give every bar its own order in that case.
+  return disambiguateScoreLabels(labels.map(withOrder));
+}
+
 export function scoreNameLabels(kind: 'part' | 'instrument', names: readonly (string | undefined)[]): string[] {
   return names.map((name, index) => name?.trim() ? name : unnamedScoreLabel(kind, index));
 }
@@ -24,6 +43,10 @@ export function formatScoreMessage(label: UiMessage | number | boolean): string 
   const i18n = window.LiveSmithI18n;
   return i18n?.format?.(label) ?? i18n?.t(label.source, Object.fromEntries(
     Object.entries(label.values).map(([key, value]) => [key, formatScoreMessage(value)]))) ?? formatUiMessage(label);
+}
+
+export function scorePositionLabel(index: ReturnType<typeof indexMusicXml>, position: ScoreDeclarationPosition): string {
+  return formatScoreMessage(printedBeat(index, position));
 }
 
 /** Display labels follow document order; identity stays in each option value. */
@@ -47,12 +70,33 @@ const harmonyLabels: Record<HarmonyKind, string> = {
   pedal: 'Pedal', power: 'Power chord', Tristan: 'Tristan chord', other: 'Other', none: 'None',
 };
 export function harmonyKindLabel(value: string): string { return harmonyLabels[value as HarmonyKind] ?? value; }
-const accidentals = new Map<number, string>([[-2, '𝄫'], [-1, '♭'], [0, ''], [1, '♯'], [2, '𝄪']] as const);
+/** MusicXML accidental-value names distinguish written signs with the same pitch change. */
+export const writtenAccidentalLabels: ReadonlyMap<string, string> = new Map([
+  ['sharp', 'Sharp'], ['natural', 'Natural'], ['flat', 'Flat'], ['double-sharp', 'Double sharp'],
+  ['sharp-sharp', 'Two sharp signs'], ['flat-flat', 'Double flat'], ['natural-sharp', 'Natural and sharp'],
+  ['natural-flat', 'Natural and flat'], ['quarter-flat', 'Quarter flat'], ['quarter-sharp', 'Quarter sharp'],
+  ['three-quarters-flat', 'Three-quarter flat'], ['three-quarters-sharp', 'Three-quarter sharp'],
+  ['sharp-down', 'Sharp with down arrow'], ['sharp-up', 'Sharp with up arrow'],
+  ['natural-down', 'Natural with down arrow'], ['natural-up', 'Natural with up arrow'],
+  ['flat-down', 'Flat with down arrow'], ['flat-up', 'Flat with up arrow'],
+  ['double-sharp-down', 'Double sharp with down arrow'], ['double-sharp-up', 'Double sharp with up arrow'],
+  ['flat-flat-down', 'Double flat with down arrow'], ['flat-flat-up', 'Double flat with up arrow'],
+  ['arrow-down', 'Down arrow'], ['arrow-up', 'Up arrow'], ['triple-sharp', 'Triple sharp'],
+  ['triple-flat', 'Triple flat'], ['slash-quarter-sharp', 'Slashed quarter sharp'],
+  ['slash-sharp', 'Slashed sharp'], ['slash-flat', 'Slashed flat'], ['double-slash-flat', 'Double-slashed flat'],
+  ['sharp-1', 'Sharp with superscript 1'], ['sharp-2', 'Sharp with superscript 2'],
+  ['sharp-3', 'Sharp with superscript 3'], ['sharp-5', 'Sharp with superscript 5'],
+  ['flat-1', 'Flat with superscript 1'], ['flat-2', 'Flat with superscript 2'],
+  ['flat-3', 'Flat with superscript 3'], ['flat-4', 'Flat with superscript 4'], ['sori', 'Sori'],
+  ['koron', 'Koron'], ['other', 'Other accidental'],
+]);
+
+const accidentals = new Map([['-2', '𝄫'], ['-1', '♭'], ['0', ''], ['1', '♯'], ['2', '𝄪']]);
+export function writtenAlterationLabel(alter: number | string): string {
+  return accidentals.get(String(alter)) ?? `(${Number(alter) > 0 ? '+' : ''}${alter})`;
+}
 export function writtenPitchLabel(pitch: WrittenPitch): string {
-  const alter = pitch.alter ?? 0;
-  const accidental = accidentals.get(alter)
-    ?? `(${alter > 0 ? '+' : ''}${alter})`;
-  return `${pitch.step}${accidental}${pitch.octave}`;
+  return `${pitch.step}${writtenAlterationLabel(pitch.alter ?? 0)}${pitch.octave}`;
 }
 export function sourceFingeringLabel(view: Pick<ScoreDocumentView, 'sourceFingerings'>, note: ScoreNote): string | undefined {
   if (!note.tab || !view.sourceFingerings?.[note.id]) return;

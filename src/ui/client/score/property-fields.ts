@@ -1,3 +1,7 @@
+import type { ScorePart } from '../../../score/types.js';
+import { uiMessage } from '../../../i18n/ui-message.js';
+import { scoreBarChoiceLabels, formatScoreMessage } from './labels.js';
+
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
 export function scoreFindVoiceChoices(voices: readonly string[]) {
@@ -24,6 +28,29 @@ export function setScoreFieldChoices(control: HTMLSelectElement, choices: readon
   }
   control.replaceChildren(fragment);
   control.value = selected;
+}
+
+export function scoreMeasureChoices(control: HTMLSelectElement, { allowEnd, base = 1 }: { allowEnd?: boolean; base?: 0 | 1 } = {}) {
+  control.required = true;
+  let previous: ScorePart | undefined, language: string | undefined;
+  const selectedEnd = () => allowEnd === true && control.selectedIndex > 0 && control.selectedIndex === control.options.length - 1;
+  return (part: ScorePart | undefined, requested?: string) => {
+    const locale = document.documentElement.lang, value = requested ?? control.value;
+    if (!control.options.length || part !== previous || locale !== language) {
+      const wasEnd = selectedEnd();
+      const measures = part?.measures ?? [];
+      const labels = [t('Choose a measure'), ...measures.map(({ number }, i) =>
+        number || formatScoreMessage(uiMessage('Bar in score order {number}', { number: i + 1 })))];
+      if (part && allowEnd) labels.push(t('After the last measure'));
+      const captions = scoreBarChoiceLabels(labels, i => measures[i - 1]?.number ? i : undefined);
+      control.value = '';
+      setScoreFieldChoices(control, captions.map((label, i) => [i === 0 ? '' : String(i - 1 + base), label]));
+      previous = part; language = locale;
+      control.value = value;
+      if (requested === undefined && wasEnd !== selectedEnd()) control.value = '';
+    } else if (control.value !== value) control.value = value;
+    if (control.selectedIndex < 0) control.value = '';
+  };
 }
 
 /** Field construction is shared; each property form owns validation and draft state. */

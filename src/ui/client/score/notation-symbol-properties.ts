@@ -1,13 +1,14 @@
+import type { indexMusicXml } from '../../../score/index.js';
 import Fraction from 'fraction.js';
 import type { DirectionPosition, ScoreAnnotation } from '../../../score/annotation-types.js';
 import { BAR_STYLES, BREATH_SHAPES, CAESURA_SHAPES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, NOTE_SPANS, ORNAMENT_SYMBOLS, type BarPosition, type NoteMark, type SymbolChange, type SymbolInsert } from '../../../score/symbol-types.js';
-import type { ScoreIndex, ScoreNote, ScoreOwnerEdit, ScorePosition, WrittenPitch } from '../../../score/types.js';
+import type { ScoreNote, ScoreOwnerEdit, ScorePosition, WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { noteViewPosition } from './rhythm-context.js';
 import { octaveLineOffset } from './octave-context.js';
-import { notePitchLabel } from './labels.js';
+import { scoreBarChoiceLabels, notePitchLabel, scorePartLabel, scorePositionLabel } from './labels.js';
 import { NOTE_MARK_LABELS, NOTATION_SYMBOL_LABELS, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
-import { createScorePropertyFields } from './property-fields.js';
+import { createScorePropertyFields, scoreMeasureChoices } from './property-fields.js';
 
 export type NotationSymbolPreset =
   | { kind: 'note-mark'; mark: NoteMark }
@@ -40,7 +41,7 @@ function symbolInput(target: ScoreAnnotation): SymbolInsert | undefined {
 }
 
 export function createNotationSymbolProperties(options: {
-  index: ScoreIndex; category: SymbolInsert['kind']; target?: ScoreAnnotation | undefined; position: ScorePosition; note?: ScoreNote | undefined; preset?: NotationSymbolPreset | undefined;
+  index: ReturnType<typeof indexMusicXml>; category: SymbolInsert['kind']; target?: ScoreAnnotation | undefined; position: ScorePosition; note?: ScoreNote | undefined; preset?: NotationSymbolPreset | undefined;
   onSubmit(): void; onCancel(): void; onReload(): void; onPick(active: boolean): void;
 }) {
   const element = document.createElement('div'); element.className = 'score-annotation-properties';
@@ -61,41 +62,48 @@ export function createNotationSymbolProperties(options: {
   const optionsFor = (values: readonly string[]) => values.map(value => [value, SYMBOL_VALUE_LABELS[value] ?? value] as const);
   const notePicks: HTMLSelectElement[] = [];
   function noteChoice(name: string, value: string, caption: string, parent = body) {
-    const control = select(name, [['', 'Select a note'], ...options.index.notes.map(note => [note.id, note.id] as const)], value, caption, parent, false);
+    const control = select(name, [['', 'Select a note'], ...options.index.view.notes.map(note => [note.id, note.id] as const)], value, caption, parent, false);
     const translate = () => {
+      const notes = options.index.view.notes;
+      const labels = notes.map(note => [
+        scorePartLabel(options.index.view.parts, note.partId), scorePositionLabel(options.index, noteViewPosition(options.index.view, note)),
+        t('Staff') + ' ' + note.staff, notePitchLabel(options.index.view, note),
+      ].join(' · '));
+      const choices = scoreBarChoiceLabels(labels, i => notes[i]!.measureIndex + 1);
       control.options[0]!.textContent = t('Select a note');
-      for (const [index, option] of [...control.options].slice(1).entries()) {
-        const note = options.index.notes[index]!;
-        option.textContent = `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Staff')} ${note.staff} · ${notePitchLabel(options.index, note)}`;
-      }
+      choices.forEach((label, i) => { control.options[i + 1]!.textContent = label; });
     }; translate(); translateCallbacks.push(translate); notePicks.push(control);
     button('Pick on score', () => { picking = note => { control.value = note.id; }; options.onPick(true); }, parent);
     return control;
   }
+  function measureField(name: string, value: BarPosition | DirectionPosition, parent: HTMLElement) {
+    const part = select(name + '-part', options.index.view.parts.map(item => [item.id, item.name || item.id]), value.partId, 'Part', parent, false);
+    const measure = select(name + '-measure', [], '', 'Measure', parent);
+    const choices = scoreMeasureChoices(measure);
+    const sync = (value?: string) => choices(options.index.view.parts.find(item => item.id === part.value), value);
+    sync(String(value.measureIndex + 1));
+    part.addEventListener('change', () => sync()); translateCallbacks.push(() => sync());
+    return { part, measure, sync };
+  }
   function location(name: string, value: DirectionPosition, parent: HTMLElement) {
-    const part = select(name + '-part', options.index.parts.map(part => [part.id, part.name || part.id]), value.partId, 'Part', parent, false);
-    const measure = numeric(name + '-measure', value.measureIndex + 1, 'Measure', 1, options.index.parts.find(part => part.id === value.partId)!.measures.length, parent);
+    const { part, measure, sync } = measureField(name, value, parent);
     const beat = input(name + '-beat', new Fraction(value.offset).add(1).toFraction(), 'Quarter beat', 'text', parent);
     const staff = input(name + '-staff', value.staff?.toString() ?? '', 'Staff', 'number', parent); staff.min = '1'; staff.step = '1';
     const voice = input(name + '-voice', value.voice ?? '', 'Voice', 'text', parent);
-    part.addEventListener('change', () => { measure.max = String(options.index.parts.find(value => value.id === part.value)!.measures.length); });
     button('Pick on score', () => { picking = note => {
-      part.value = note.partId; measure.value = String(note.measureIndex + 1); staff.value = String(note.staff); voice.value = note.voice;
-      beat.value = new Fraction(note.at).sub(options.index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).add(1).toFraction();
-      measure.max = String(options.index.parts.find(part => part.id === note.partId)!.measures.length);
+      part.value = note.partId; sync(String(note.measureIndex + 1)); staff.value = String(note.staff); voice.value = note.voice;
+      beat.value = new Fraction(note.at).sub(options.index.view.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).add(1).toFraction();
     }; options.onPick(true); }, parent);
     return (): DirectionPosition => ({ partId: part.value, measureIndex: Number(measure.value) - 1, offset: new Fraction(beat.value).sub(1).toFraction(), staff: staff.value ? Number(staff.value) : null, voice: voice.value || null });
   }
   function bar(name: string, value: BarPosition, parent: HTMLElement) {
-    const part = select(name + '-part', options.index.parts.map(part => [part.id, part.name || part.id]), value.partId, 'Part', parent, false);
-    const measure = numeric(name + '-measure', value.measureIndex + 1, 'Measure', 1, options.index.parts.find(part => part.id === value.partId)!.measures.length, parent);
+    const { part, measure } = measureField(name, value, parent);
     const side = select(name + '-location', [['left', 'Measure start'], ['right', 'Measure end']], value.location, 'Position', parent);
-    part.addEventListener('change', () => { measure.max = String(options.index.parts.find(value => value.id === part.value)!.measures.length); });
     return (): BarPosition => ({ partId: part.value, measureIndex: Number(measure.value) - 1, location: side.value as 'left' | 'right' });
   }
   const base: DirectionPosition = target?.position ?? options.position;
   const firstNote = options.note?.id ?? '';
-  const nextNote = options.index.notes.find(note => note.partId === options.note?.partId && note.voice === options.note.voice && new Fraction(note.at).compare(options.note.at) > 0)?.id ?? '';
+  const nextNote = options.index.view.notes.find(note => note.partId === options.note?.partId && note.voice === options.note.voice && new Fraction(note.at).compare(options.note.at) > 0)?.id ?? '';
   let read!: () => SymbolInsert;
   if (kind === 'note-mark') {
     const initial = original?.kind === kind ? original : undefined, preset = options.preset?.kind === kind ? options.preset : undefined;
@@ -135,8 +143,8 @@ export function createNotationSymbolProperties(options: {
     const initial = original?.kind === kind ? original : undefined, preset = options.preset?.kind === kind ? options.preset : undefined;
     const note = noteChoice('note', initial?.noteId ?? firstNote, 'Main note');
     const shiftAt = (id: string) => {
-      const anchor = options.index.notes.find(n => n.id === id);
-      return anchor && octaveLineOffset(options.index, noteViewPosition(options.index, anchor));
+      const anchor = options.index.view.notes.find(n => n.id === id);
+      return anchor && octaveLineOffset(options.index.view, noteViewPosition(options.index.view, anchor));
     };
     const xmlPitch = initial?.pitch ?? options.note?.pitch ?? { step: 'C', octave: 4 };
     const initialPitch = {...xmlPitch, octave: xmlPitch.octave - (shiftAt(note.value) ?? 0)};
@@ -227,7 +235,7 @@ export function createNotationSymbolProperties(options: {
   refresh();
   return {
     element, category: kind, targetId: target?.id, generation: () => generation,
-    edits() { if (apply.disabled) return []; for (const field of controls) if (field.isConnected && !field.disabled && field instanceof HTMLInputElement && !field.reportValidity()) return []; return edits(); },
+    edits() { if (apply.disabled) return []; for (const field of controls) if (field.isConnected && !field.disabled && (field instanceof HTMLInputElement || field instanceof HTMLSelectElement) && !field.reportValidity()) return []; return edits(); },
     setBusy(value: boolean) { busy = value; refresh(); }, invalidate() { stale = true; picking = undefined; options.onPick(false); reload.hidden = status.hidden = false; refresh(); },
     pick(note: ScoreNote) { if (!picking || busy || stale) return false; picking(note); picking = undefined; generation++; options.onPick(false); refresh(); return true; },
     preview: () => notePicks.map(input => input.value).filter(Boolean),

@@ -44,7 +44,7 @@ export interface ScorePageSettings {
 export interface ScoreLayoutMeasureRef { partId:string; measureIndex:number }
 export interface ScoreLayoutBreak extends ScoreLayoutMeasureRef { kind:'system'|'page' }
 export interface ScoreLayoutWord { sourceId?: string; annotationId: string }
-export interface HiddenLayoutWord { ref: ScoreLayoutWord; text: string; partName: string; measureIndex: number; offset: string; displayIds: string[] }
+export interface HiddenLayoutWord { ref: ScoreLayoutWord; text: string; partName: string; measureIndex: number; offset: string; positionLabel?: UiMessage; displayIds: string[] }
 export interface ScoreLayout { hiddenWords?: ScoreLayoutWord[]; id:string; name:string; partIds?:string[]; page?:ScorePageSettings; breaks?:ScoreLayoutBreak[]; multiMeasureRests?:{splitBefore:ScoreLayoutMeasureRef[]} }
 /** Layout commands share one owner-level revision and a separate batch from notation and arrangement. */
 export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};

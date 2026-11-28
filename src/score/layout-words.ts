@@ -1,3 +1,4 @@
+import { printedBeat } from './position-label.js';
 import { hasAnnotationContent, type ScoreAnnotation } from './annotation-types.js';
 import type { indexMusicXml } from './index.js';
 import type { projectNotation } from './project-notation.js';
@@ -13,7 +14,7 @@ export const wordKey = (ref: ScoreLayoutWord) => JSON.stringify([ref.sourceId, r
 /** Resolve words on their native source, including those outside every occurrence window. */
 export function layoutWordLookup(source: (() => Index) | Projection) {
   const sourceIds = typeof source === 'function' ? undefined : new Set(source.sources.map(item => item.id));
-  const cache = new Map<string | undefined, { words: Map<string,Word>; parts: Index['view']['parts'] }>();
+  const cache = new Map<string | undefined, { words: Map<string,Word>; index: Index }>();
   return ({sourceId, annotationId}: ScoreLayoutWord) => {
     if (sourceIds ? sourceId === undefined || !sourceIds.has(sourceId) : sourceId !== undefined) return;
     let native = cache.get(sourceId);
@@ -23,11 +24,11 @@ export function layoutWordLookup(source: (() => Index) | Projection) {
       for (const mark of index.view.annotations) {
         if (mark.kind === 'words' && hasAnnotationContent(mark) && !index.annotations.ambiguousIds.has(mark.id)) words.set(mark.id,mark);
       }
-      native = {words, parts:index.view.parts};
+      native = {words, index};
       cache.set(sourceId,native);
     }
     const mark = native.words.get(annotationId);
-    if (mark) return {mark, parts:native.parts};
+    if (mark) return {mark, index:native.index};
   };
 }
 
@@ -44,8 +45,8 @@ export function layoutWordView(xml: string, refs: readonly ScoreLayoutWord[], lo
     const native = lookup(ref);
     if (!native) continue;
     const {text, position:{partId, measureIndex, offset}} = native.mark;
-    const partName = native.parts.find(part => part.id === partId)?.name || partId;
-    hidden.set(wordKey(ref), {ref, text, partName, measureIndex, offset, displayIds:[]});
+    const partName = native.index.view.parts.find(part => part.id === partId)?.name || partId;
+    hidden.set(wordKey(ref), {ref, text, partName, measureIndex, offset, positionLabel:printedBeat(native.index, {...native.mark.position, staff:native.mark.position.staff ?? 1}), displayIds:[]});
   }
   const visible: [string,ScoreLayoutWord][] = [];
   for (const word of Array.from(parseMusicXml(xml,true).getElementsByTagNameNS(null,'words'))) {

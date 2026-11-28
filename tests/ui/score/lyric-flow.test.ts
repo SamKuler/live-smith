@@ -35,8 +35,14 @@ test('an imported equivalent meter preserves its readable beat and its own editi
     checkReplacementPreview(h,start,end);
     h.control('Cancel annotation').click();
     root.querySelector<HTMLButtonElement>('[data-canvas] [data-declaration-id=meter]')!.click();
-    assert.equal(root.querySelector<HTMLInputElement>('[name=declaration-beats]')!.disabled,!!extra);
-    assert.equal(h.control('Apply annotation').disabled,!!extra);
+    const groups = root.querySelector<HTMLInputElement>('[name=declaration-beats]');
+    if (extra) {
+      assert.equal(groups, null);
+      assert.ok(root.querySelector('.score-annotation-properties output')!.textContent.includes('(2+3)/8 = (3+2)/8'));
+    } else {
+      assert.equal(groups!.value, '2');
+      assert.equal(h.control('Apply annotation').disabled, false);
+    }
     assert.equal(h.editor.snapshot().xml,leaf.xml);
   }
 });

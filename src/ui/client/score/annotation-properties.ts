@@ -1,8 +1,11 @@
+import type { indexMusicXml } from '../../../score/index.js';
+import { noteViewPosition } from '../../../score/position-label.js';
+import { scoreMeasureChoices } from './property-fields.js';
 import type { ScoreSection } from '../../../score/section-mark.js';
-import { harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
+import { scoreBarChoiceLabels, scorePositionLabel, scorePartLabel, harmonyKindLabel, noteValueLabel, notePitchLabel, writtenPitchLabel } from './labels.js';
 import Fraction from 'fraction.js';
 import { DYNAMIC_SYMBOLS, HARMONY_KINDS, type AnnotationEndpoint, type DirectionPosition, type DynamicMark, type HarmonyDegree, type Placement, type ScoreAnnotation, type ScoreDirection, type Syllabic } from '../../../score/annotation-types.js';
-import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreIndex, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
+import { NOTE_VALUES, SCORE_ARTICULATIONS, type ScoreEdit, type ScoreOwnerEdit, type ScoreNote, type ScorePosition, type WrittenDuration, type WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { isNotationSymbolKind, noteMarkLabel, NOTATION_SYMBOL_LABELS, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
 import { spanStart, spanStop } from '../../../score/symbol-span-index.js';
@@ -26,7 +29,7 @@ function annotationTypeLabel(target: AnnotationTarget): string {
       : target.spanKind === 'wedge' ? target.type === 'stop' ? 'Wedge end (unpaired)' : target.type === 'continue' ? 'Wedge continuation (unpaired)' : 'Wedge start (unpaired)' : 'Unpaired endpoint'
     : isNotationSymbolKind(kind) ? NOTATION_SYMBOL_LABELS[kind] : ANNOTATION_CATEGORIES.find(([key]) => key === kind)?.[1] ?? 'Marking group';
 }
-export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): string {
+export function annotationLabel(target: AnnotationTarget, index: ReturnType<typeof indexMusicXml>): string {
   const label = annotationTypeLabel(target);
   let value = '';
   if ('kind' in target) {
@@ -39,26 +42,32 @@ export function annotationLabel(target: AnnotationTarget, index?: ScoreIndex): s
     else if (target.kind === 'tempo') value = target.value ? `${t(noteValueLabel(target.value.beat.value))}${'.'.repeat(target.value.beat.dots)} = ${target.value.perMinute}` : '';
     else if (target.kind === 'dynamics') value = target.marks.map(mark => 'symbol' in mark ? mark.symbol : mark.text).join(' ');
     else if (target.kind === 'harmony') value = target.chords.map(chord => `${chord.root ? chord.root.step + (chord.root.alter ? ` (${chord.root.alter > 0 ? '+' : ''}${chord.root.alter})` : '') : chord.numeral ?? chord.function ?? ''} ${t(harmonyKindLabel(chord.kind))}`).join(' / ');
-    else if (target.kind === 'slur' || target.kind === 'wedge') { const end = target.endpoints.find(endpoint => endpoint.id === target.endEndpointId)!; value = `${target.shape ? t(target.shape === 'crescendo' ? 'Crescendo' : 'Diminuendo') + ' · ' : ''}→ ${t('Measure')} ${end.position.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(end.position.offset).add(1).toFraction()}`; }
+    else if (target.kind === 'wedge' && target.shape) value = t(target.shape === 'crescendo' ? 'Crescendo' : 'Diminuendo');
     else if (target.kind === 'endpoint') value = (isNotationSymbolKind(target.spanKind) ? t(NOTATION_SYMBOL_LABELS[target.spanKind]) + ' · ' : '') + String(target.number);
     else if (target.kind === 'note-mark') value = target.mark ? t(noteMarkLabel(target.mark)) : '';
     else if (target.kind === 'grace') {
-      const grace = index?.notes.find(note => note.id === target.graceNoteId);
-      value = grace && index ? notePitchLabel(index, grace) : target.pitch ? writtenPitchLabel(target.pitch) : '';
+      const grace = index.view.notes.find(note => note.id === target.graceNoteId);
+      value = grace ? notePitchLabel(index.view, grace) : target.pitch ? writtenPitchLabel(target.pitch) : '';
     }
     else if (target.kind === 'barline') value = t(SYMBOL_VALUE_LABELS[target.style] ?? target.style);
     else if (target.kind === 'repeat') value = t(target.direction === 'forward' ? 'Repeat start' : 'Repeat end');
     else if (target.kind === 'navigation') value = t(SYMBOL_VALUE_LABELS[target.symbol]!);
-  } else if (index) {
-    value = index.annotations.filter(annotation => target.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => target.childIds.includes(endpoint.id)))
+  } else {
+    value = index.view.annotations.filter(annotation => target.childIds.includes(annotation.id) || 'endpoints' in annotation && annotation.endpoints.some(endpoint => target.childIds.includes(endpoint.id)))
       .map(annotation => annotation.kind === 'words' || annotation.kind === 'rehearsal' ? annotation.text : t(ANNOTATION_CATEGORIES.find(([key]) => key === annotation.kind)?.[1] ?? 'Unpaired endpoint')).join(' / ');
   }
-  return `${t(label)}${value ? ` · ${value}` : ''} · ${index?.parts.find(part => part.id === target.position.partId)?.name || target.position.partId} · ${t('Measure')} ${target.position.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(target.position.offset).add(1).toFraction()}`;
+  function location(position: DirectionPosition, includePart: boolean) {
+    const beat = scorePositionLabel(index, { ...position, staff: position.staff ?? 1 });
+    return includePart ? scorePartLabel(index.view.parts, position.partId) + ' · ' + beat : beat;
+  }
+  const start = location(target.position, true);
+  const end = 'endpoints' in target && target.endpoints.find(endpoint => endpoint.id === target.endEndpointId);
+  return [t(label), value, end ? start + ' → ' + location(end.position, end.position.partId !== target.position.partId) : start].filter(Boolean).join(' · ');
 }
 
 /** Context fields read canonical views; the workspace owns their revision and submission. */
 export function createAnnotationProperties(options: {
-  index: ScoreIndex; target?: AnnotationTarget | undefined; category: AnnotationCategory; position: ScorePosition; note?: ScoreNote | undefined;
+  index: ReturnType<typeof indexMusicXml>; target?: AnnotationTarget | undefined; category: AnnotationCategory; position: ScorePosition; note?: ScoreNote | undefined;
   onCategory(category: AnnotationCategory): void; onSubmit(): void; onCancel(): void; onReload(): void;
   onHideWord?: (() => void) | undefined;
   onLyricFlow(verse: string): void;
@@ -99,19 +108,21 @@ export function createAnnotationProperties(options: {
   }
   function permit(node: HTMLElement, field: string) { if (fields && !fields.has(field)) for (const control of [node, ...node.querySelectorAll('input,select,button')]) locked.add(control); }
   function location(name: string, original: DirectionPosition, parent: HTMLElement) {
-    const part = select(`${name}-part`, options.index.parts.map(part => [part.id, part.name || part.id]), original.partId, 'Part', parent, false);
-    const measure = input(`${name}-measure`, String(original.measureIndex + 1), 'Measure', 'number', parent); measure.min = '1'; measure.step = '1';
+    const part = select(`${name}-part`, options.index.view.parts.map(part => [part.id, part.name || part.id]), original.partId, 'Part', parent, false);
+    const measure = select(`${name}-measure`, [], '', 'Measure', parent);
+    const choices = scoreMeasureChoices(measure);
     const offset = input(`${name}-beat`, new Fraction(original.offset).add(1).toFraction(), 'Quarter beat', 'text', parent);
     const staff = input(`${name}-staff`, original.staff === null ? '' : String(original.staff), 'Staff', 'number', parent); staff.min = '1'; staff.step = '1';
     const voice = input(`${name}-voice`, original.voice ?? '', 'Voice', 'text', parent);
-    function limits() { measure.max = String(options.index.parts.find(value => value.id === part.value)!.measures.length); }
-    part.addEventListener('change', limits); limits();
+    const sync = (value?: string) => choices(options.index.view.parts.find(item => item.id === part.value), value);
+    sync(String(original.measureIndex + 1));
+    part.addEventListener('change', () => sync()); translations.push(() => sync());
     const value = (): DirectionPosition => {
       const result = { partId: part.value, measureIndex: Number(measure.value) - 1, offset: new Fraction(offset.value).sub(1).toFraction(), staff: staff.value ? Number(staff.value) : null, voice: voice.value || null };
-      if (!options.index.parts.find(part => part.id === result.partId)?.measures[result.measureIndex]) throw new Error('Choose an existing measure for the annotation.');
+      if (!options.index.view.parts.find(part => part.id === result.partId)?.measures[result.measureIndex]) throw new Error('Choose an existing measure for the annotation.');
       return result;
     };
-    return { value, changed: () => JSON.stringify(value()) !== JSON.stringify(original), set(next: DirectionPosition) { part.value = next.partId; measure.value = String(next.measureIndex + 1); offset.value = new Fraction(next.offset).add(1).toFraction(); staff.value = next.staff === null ? '' : String(next.staff); voice.value = next.voice ?? ''; limits(); } };
+    return { value, changed: () => JSON.stringify(value()) !== JSON.stringify(original), set(next: DirectionPosition) { part.value = next.partId; sync(String(next.measureIndex + 1)); offset.value = new Fraction(next.offset).add(1).toFraction(); staff.value = next.staff === null ? '' : String(next.staff); voice.value = next.voice ?? ''; } };
   }
   function place(value: Placement | null, nullable = false, parent: HTMLElement = group) {
     return select('placement', [...(nullable ? [['', 'Automatic'] as const] : []), ['above', 'Above'], ['below', 'Below']], value ?? (nullable ? '' : 'above'), 'Placement', parent);
@@ -153,7 +164,7 @@ export function createAnnotationProperties(options: {
     read = () => { const marks = rows.map(({ symbol, text }): DynamicMark => symbol.value === 'other' ? { text: text.value } : { symbol: symbol.value as typeof DYNAMIC_SYMBOLS[number] }); return target ? patch({ kind: 'dynamics', marks }) : [{ type: 'insert-annotation', annotation: { kind: 'dynamics', position: position!.value(), placement: placement!.value as Placement, marks } }]; };
   } else if (kind === 'tempo') {
     const value = target && 'value' in target ? target.value : options.preset?.kind === 'tempo' ? options.preset : { beat: { value: 'quarter', dots: 0 } as WrittenDuration, perMinute: '120' };
-    if (target && 'directionId' in target && options.index.directions.find(direction => direction.id === target.directionId)?.sound?.tempo) { const hint = document.createElement('output'); hint.dataset.label = 'This marking group also has an independent playback tempo.'; hint.textContent = t(hint.dataset.label); element.append(hint); }
+    if (target && 'directionId' in target && options.index.view.directions.find(direction => direction.id === target.directionId)?.sound?.tempo) { const hint = document.createElement('output'); hint.dataset.label = 'This marking group also has an independent playback tempo.'; hint.textContent = t(hint.dataset.label); element.append(hint); }
     if (value) {
       const beat = select('beat-unit', NOTE_VALUES.map(value => [value, noteValueLabel(value)]), value.beat.value, 'Beat unit');
       const dots = select('dots', [0, 1, 2, 3].map(value => [String(value), String(value)]), String(value.beat.dots), 'Dots');
@@ -203,7 +214,7 @@ export function createAnnotationProperties(options: {
     };
   } else if (kind === 'lyric') {
     const lyric = target && 'runs' in target ? target : undefined;
-    const existingLyrics = options.index.annotations.filter((value): value is Extract<ScoreAnnotation, { kind: 'lyric' }> => value.kind === 'lyric' && value.noteId === options.note?.id);
+    const existingLyrics = options.index.view.annotations.filter((value): value is Extract<ScoreAnnotation, { kind: 'lyric' }> => value.kind === 'lyric' && value.noteId === options.note?.id);
     let newVerse = 1; while (existingLyrics.some(value => value.verse === String(newVerse))) newVerse++;
     const verse = input('verse', lyric?.verse ?? options.initialVerse ?? String(newVerse), 'Verse'); permit(verse, 'verse');
     if (lyric) {
@@ -244,7 +255,11 @@ export function createAnnotationProperties(options: {
     const start = kind === 'wedge' ? location('start', span && !('noteId' in span.start) ? span.start : basePosition, body) : undefined;
     const end = kind === 'wedge' ? location('end', span && !('noteId' in span.end) ? span.end : basePosition, body) : undefined;
     const startLabel = document.createElement('output'), endLabel = document.createElement('output');
-    const summary = () => { const describe = (id: string) => { const note = options.index.notes.find(value => value.id === id); return note ? `${options.index.parts.find(part => part.id === note.partId)!.name || note.partId} · ${t('Measure')} ${note.measureIndex + 1} · ${t('Quarter beat')} ${new Fraction(note.at).sub(options.index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!.at).add(1).toFraction()} · ${notePitchLabel(options.index, note)}` : t('Select a note'); }; startLabel.textContent = describe(startId); endLabel.textContent = describe(endId); };
+    const describe = (id: string) => {
+      const note = options.index.notes.get(id)?.view;
+      return note ? [scorePartLabel(options.index.view.parts, note.partId), scorePositionLabel(options.index, noteViewPosition(options.index.view, note)), notePitchLabel(options.index.view, note)].join(' · ') : t('Select a note');
+    };
+    const summary = () => { startLabel.textContent = describe(startId); endLabel.textContent = describe(endId); };
     if (kind === 'slur') { label('Start', startLabel, body); label('End', endLabel, body); summary(); translations.push(summary); }
     const startButton = button('Pick start', () => { endpointPreview = true; picking = 'start'; startButton.setAttribute('aria-pressed', 'true'); endButton.setAttribute('aria-pressed', 'false'); options.onPick(true); }, body), endButton = button('Pick end', () => { endpointPreview = true; picking = 'end'; startButton.setAttribute('aria-pressed', 'false'); endButton.setAttribute('aria-pressed', 'true'); options.onPick(true); }, body);
     placement = place(span ? span.placement : kind === 'slur' ? null : 'above', kind === 'slur' || span?.placement === null);
@@ -252,7 +267,7 @@ export function createAnnotationProperties(options: {
     const niente = kind === 'wedge' ? input('niente', '', 'Niente', 'checkbox') : undefined; if (niente) niente.checked = span?.niente ?? false;
     pickNote = note => {
       if (!picking) return false;
-      const measure = options.index.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
+      const measure = options.index.view.parts.find(part => part.id === note.partId)!.measures[note.measureIndex]!;
       const where = { partId: note.partId, measureIndex: note.measureIndex, staff: note.staff, voice: note.voice, offset: new Fraction(note.at).sub(measure.at).toFraction() };
       if (picking === 'start') { startId = note.id; start?.set(where); } else { endId = note.id; end?.set(where); }
       generation++; picking = undefined; options.onPick(false); startButton.setAttribute('aria-pressed', 'false'); endButton.setAttribute('aria-pressed', 'false'); summary(); refreshDisabled(); return true;
@@ -265,17 +280,36 @@ export function createAnnotationProperties(options: {
   } else if (kind === 'direction') {
     const direction = target as ScoreDirection, body = detail('Marking group contents'); const info = document.createElement('output');
     const translate = () => {
-    info.textContent = [...direction.childIds.flatMap(id => { const value = options.index.annotations.find(value => value.id === id || 'endpoints' in value && value.endpoints.some(endpoint => endpoint.id === id)); return value ? [annotationLabel(value, options.index)] : []; }), ...direction.otherTypes, ...(direction.sound ? [`${t('Playback')} · ${t('Tempo')} ${direction.sound.tempo ?? '—'} · ${t('Dynamics')} ${direction.sound.dynamics ?? '—'}`] : []), ...(direction.listening ? [t('Listening settings')] : [])].join(' · '); }; translate(); translations.push(translate); body.append(info);
+    info.textContent = [...direction.childIds.flatMap(id => { const value = options.index.view.annotations.find(value => value.id === id || 'endpoints' in value && value.endpoints.some(endpoint => endpoint.id === id)); return value ? [annotationLabel(value, options.index)] : []; }), ...direction.otherTypes, ...(direction.sound ? [`${t('Playback')} · ${t('Tempo')} ${direction.sound.tempo ?? '—'} · ${t('Dynamics')} ${direction.sound.dynamics ?? '—'}`] : []), ...(direction.listening ? [t('Listening settings')] : [])].join(' · '); }; translate(); translations.push(translate); body.append(info);
     read = () => [{ type: 'update-direction', directionId: direction.id, ...(position!.changed() ? { position: position!.value() } : {}), placement: (placement!.value || null) as Placement | null }];
   } else if (kind === 'endpoint') {
     const endpoint = target as AnnotationEndpoint;
-    const candidates = options.index.annotations.filter((value): value is AnnotationEndpoint => value.kind === 'endpoint' && value.spanKind === endpoint.spanKind && value.position.partId === endpoint.position.partId);
+    const candidates = options.index.view.annotations.filter((value): value is AnnotationEndpoint => value.kind === 'endpoint' && value.spanKind === endpoint.spanKind && value.position.partId === endpoint.position.partId);
     const starts = candidates.filter(value => spanStart(value.spanKind, value.type)), stops = candidates.filter(value => spanStop(value.spanKind, value.type));
-    const start = select('start-endpoint', [['', t('Select endpoint')], ...starts.map(value => [value.id, annotationLabel(value, options.index)] as const)], starts.some(value => value.id === endpoint.id) ? endpoint.id : '', 'Start', group, false);
-    const end = select('end-endpoint', [['', t('Select endpoint')], ...stops.map(value => [value.id, annotationLabel(value, options.index)] as const)], endpoint.type === 'stop' ? endpoint.id : '', 'End', group, false);
-    for (const picker of [start, end]) picker.options[0]!.dataset.label = 'Select endpoint';
-    translations.push(() => { for (const picker of [start, end]) for (const option of [...picker.options].slice(1)) { const value = candidates.find(value => value.id === option.value)!; option.textContent = annotationLabel(value, options.index); } });
-    const body = detail('Continue endpoints'); const continues = candidates.filter(value => value.type === 'continue').map(value => { const control = input(`continue-${value.id}`, '', annotationLabel(value, options.index), 'checkbox', body); control.checked = value.id === endpoint.id; return { id: value.id, control }; });
+    function labelGroup(marks: AnnotationEndpoint[], caption: (i: number) => HTMLElement) {
+      const translate = () => {
+        const labels = scoreBarChoiceLabels(marks.map(mark => annotationLabel(mark, options.index)), i => marks[i]!.position.measureIndex + 1);
+        labels.forEach((text, i) => { caption(i).textContent = text; });
+      };
+      translate(); translations.push(translate);
+    }
+    function endpointPicker(name: string, marks: AnnotationEndpoint[], selected: string, title: string) {
+      const picker = select(name, [['', t('Select endpoint')], ...marks.map(mark => [mark.id, ''] as const)], selected, title, group, false);
+      picker.options[0]!.dataset.label = 'Select endpoint';
+      labelGroup(marks, i => picker.options[i + 1]!);
+      return picker;
+    }
+    const start = endpointPicker('start-endpoint', starts, starts.some(value => value.id === endpoint.id) ? endpoint.id : '', 'Start');
+    const end = endpointPicker('end-endpoint', stops, endpoint.type === 'stop' ? endpoint.id : '', 'End');
+    const body = detail('Continue endpoints'), middle = candidates.filter(value => value.type === 'continue');
+    const continues = middle.map(value => {
+      const control = input(`continue-${value.id}`, '', '', 'checkbox', body);
+      const caption = control.closest('label')!.querySelector('span')!;
+      delete caption.dataset.label;
+      control.checked = value.id === endpoint.id;
+      return { id: value.id, control, caption };
+    });
+    labelGroup(middle, i => continues[i]!.caption);
     read = () => [{ type: 'resolve-annotation-span', kind: endpoint.spanKind, startEndpointId: start.value, endEndpointId: end.value, continueEndpointIds: continues.filter(value => value.control.checked).map(value => value.id) }];
   }
   const directionId = target && 'kind' in target ? 'directionId' in target ? target.directionId : target.kind === 'dynamics' && target.owner.kind === 'direction' ? target.owner.directionId : undefined : undefined;
@@ -328,7 +362,7 @@ export function createAnnotationProperties(options: {
   refreshDisabled();
   return {
     element, category: options.category, targetId: target?.id,
-    edits() { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && control instanceof HTMLInputElement && !control.reportValidity()) return []; return changedEdits(read()); },
+    edits() { if (apply.disabled) return []; for (const control of controls) if (control.isConnected && !control.disabled && (control instanceof HTMLInputElement || control instanceof HTMLSelectElement) && !control.reportValidity()) return []; return changedEdits(read()); },
     generation: () => generation,
     translate() { for (const translate of translations) translate(); },
     setBusy(value: boolean) { blocked = value; refreshDisabled(); },

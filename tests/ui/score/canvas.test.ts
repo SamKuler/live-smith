@@ -1,6 +1,7 @@
+import { formatUiMessage } from '../../../src/i18n/ui-message.js';
 import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
 import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
-import { uiCatalogs } from '../../../src/ui/i18n/messages.js';
+import { serializeUiI18nData, uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolve } from 'node:path';
@@ -15,8 +16,8 @@ import { parseMusicXml } from '../../../src/score/xml.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
 import type { createSavedScorePreview } from '../../../src/ui/client/score/preview.js';
 import { readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
-import { scoreOwnerView } from '../../../src/score/project.js';
-import { createScoreEditor } from '../../../src/score/editor.js';
+import { projectFromLeaf, scoreOwnerView } from '../../../src/score/project.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { prepareScoreClipboard } from '../../../src/score/clipboard-fragment.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
@@ -367,11 +368,15 @@ function previewForDrop(drop: import('../../../src/ui/client/score/workspace.js'
 test('dragging freezes the bound identity, previews without writes and commits one semantic target on release', async t => {
   const committed: unknown[] = [], cancelled: unknown[] = [], previews: unknown[] = [];
   const initial = score(note('start', 'C') + '<note><rest/><duration>12</duration><voice>1</voice></note>', note('other', 'E'));
-  const doc = { ...initial, xml: initial.xml.replace('<part-name>First</part-name>', '<part-name/>').replace('<part-name>Second</part-name>', '<part-name>Part 1</part-name>') };
+  const doc = { ...initial, xml: initial.xml.replaceAll('<measure number="1">', '<measure number="0012">').replace('<part-name>First</part-name>', '<part-name/>').replace('<part-name>Second</part-name>', '<part-name>Part 1</part-name>') };
   const ticket = { revision: 0, xml: doc.xml, noteIds: ['start'], anchorNoteId: 'start', mode: 'move' as const, snap: '1' };
   const h = harness(t, { transform: {
     begin(id, mode) { assert.equal(id, 'start'); assert.equal(mode, 'move'); return ticket; },
-    preview(current, drop) { assert.equal(current, ticket); previews.push(drop); return previewForDrop(drop); },
+    preview(current, drop) {
+      assert.equal(current, ticket); previews.push(drop);
+      const preview = previewForDrop(drop);
+      return { ...preview, target: { partId: drop.partId, measureIndex: 0, offset: '1', staff: drop.staff, voice: '1' } };
+    },
     commit(current, drop) { committed.push({ current, drop }); }, cancel(current) { cancelled.push(current); },
   } });
   Object.defineProperty(h.dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), h.dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
@@ -387,7 +392,7 @@ test('dragging freezes the bound identity, previews without writes and commits o
   h.pointer('start', 'pointerdown', x, y);
   for (const dx of [5, 10, 20]) { h.pointer('start', 'pointermove', x + dx, y); h.flushFrames(); }
   assert.equal(committed.length, 0); assert.ok(previews.length); assert.ok(h.canvas.element.querySelector('.score-transform-preview'));
-  assert.match(h.canvas.element.querySelector('.score-transform-status')!.textContent!, / · 1 · Part 1 · /);
+  assert.match(h.canvas.element.querySelector('.score-transform-status')!.textContent!, / · 1 · Part 1 · Measure 0012 · Beat 2 \(1\/4\)/);
   h.dom.window.document.documentElement.lang = 'zh-CN'; h.pointer('start', 'pointermove', x + 25, y); h.flushFrames();
   assert.match(h.canvas.element.querySelector('.score-transform-status')!.textContent!, /分部 1/);
   h.pointer('start', 'pointerup', destination, y); assert.equal(committed.length, 1); assert.equal(cancelled.length, 0);
@@ -515,9 +520,14 @@ test('real annotation glyphs retain canonical candidates for merged words, numer
     + '<harmony id="harmony"><root><root-step>C</root-step></root><kind>major</kind></harmony>'
     + note('n1', 'C', { extra: '<lyric id="lyric1" number="1"><text>花</text></lyric><lyric id="lyric2" number="2"><text>la</text></lyric>' })
     + note('n2', 'D'), '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+  document.xml = document.xml.replace('<measure number="1">', '<measure number="10">');
   await h.canvas.update(document, []);
   const glyph = (id: string) => h.canvas.annotationBindings().glyphs.find(value => value.ids.includes(id))!;
   for (const id of ['tempo', 'harmony', 'lyric1', 'lyric2']) { assert.ok(glyph(id), id); glyph(id).element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), [id]); }
+  const clef = h.canvas.declarationBindings!().glyphs.find(value => value.element.getAttribute('aria-label')?.includes('Treble clef'))!;
+  for (const node of [h.head('n1'), glyph('a-words').element, glyph('lyric1').element, clef.element]) {
+    assert.match(node.getAttribute('aria-label')!, /Measure 10 · Beat 1 \(1\/4\)/);
+  }
   assert.deepEqual(Array.from(glyph('a-words').ids), ['a-words', 'b-words']);
   glyph('a-words').element.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['a-words', 'b-words']);
@@ -1547,6 +1557,17 @@ test('octave clefs keep the engraved staff pitch and print the octave number on 
   }
 });
 
+test('the alternate meter glyph names both written fractions and selects the original declaration', async t => {
+  const h = harness(t);
+  const dual = '<time id="dual"><beats>2+3</beats><beat-type>8</beat-type><interchangeable><time-relation>equals</time-relation><beats>3+2</beats><beat-type>8</beat-type></interchangeable></time>';
+  const doc = score(note('attack'), '', `<attributes><divisions>4</divisions>${dual}<clef><sign>G</sign><line>2</line></clef></attributes>`);
+  await h.canvas.update(doc, []);
+  const glyph = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes('dual'))!.element;
+  assert.ok(glyph.getAttribute('aria-label')?.includes('(2+3)/8 = (3+2)/8'));
+  glyph.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+  assert.deepEqual(h.selections.at(-1), { declarationIds: ['dual'] });
+});
+
 test('inline, courtesy and repeated octave clefs retain their printed number and declaration owner', async t => {
   const h = entryFixture(t);
   h.resize(250); h.flushFrames();
@@ -2102,10 +2123,11 @@ test('marked note heads refresh source fingering titles and labels in place acro
 
 test('engraved note names track locale and music while the selected head stays accessible', async t => {
   const h = harness(t), doc = chord(), editor = await createScoreEditor(doc);
-  Object.assign(h.dom.window, {LiveSmithI18n:{t:(label:string) => h.dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][label] ?? label : label}});
+  const runtime = readFileSync('src/ui/client/i18n.script.html', 'utf8').replace('__UI_I18N__', serializeUiI18nData());
+  h.dom.window.eval(runtime + '\nwindow.LiveSmithI18n.configure("en");');
   await h.canvas.update(editor.documentView(), ['upper']);
   assert.match(h.head('upper').getAttribute('aria-label')!, /Measure.*G4/);
-  h.dom.window.document.documentElement.lang = 'zh-CN'; await h.canvas.update(editor.documentView(), ['lower']);
+  h.dom.window.eval('window.LiveSmithI18n.configure("zh-CN");'); await h.canvas.update(editor.documentView(), ['lower']);
   assert.match(h.head('upper').getAttribute('aria-label')!, /小节.*G4/);
   assert.equal(h.head('upper').getAttribute('aria-pressed'), 'false'); assert.equal(h.head('lower').getAttribute('aria-pressed'), 'true');
   await editor.apply([{type:'set-pitch',noteId:'upper',pitch:{step:'B',alter:-1,octave:4}}],0);
@@ -2361,9 +2383,16 @@ test('native tempo categories, word languages, formatted runs and ink agree with
     h.dom.window.document.body.append(canvas.element);h.beforeClose(()=>canvas.dispose());
     Object.defineProperty(canvas.element,'clientWidth',{value:960});
   }
-  const fixture=(id:string)=>score('<direction placement="above"><direction-type><words id="'+id+'-first" xml:lang="zh-Hant" font-style="italic" enclosure="rectangle">轻</words><words id="'+id+'-next" xml:lang="ja" font-weight="bold">く</words></direction-type></direction>'+
-    note('n1','C')+'<direction placement="above"><direction-type><words id="'+id+'-tempo" xml:lang="it">Allegro</words></direction-type><sound tempo="93"/></direction>'+note('n2','D')+
-    '<direction placement="below"><direction-type><words id="'+id+'-tempo2" xml:lang="x-lsword-0">Andante</words></direction-type></direction>'+note('n3','E'));
+  const fixture=(id:string,mixed=true)=>score(
+    '<direction placement="above"><direction-type><words id="'+id+'-first" xml:lang="zh-Hant" font-style="italic" color="#aa4433" enclosure="rectangle">'+
+    (mixed?'<![CDATA[轻]]>':'轻')+'</words><symbol>metNoteQuarterUp</symbol><words id="'+id+'-space">'+(mixed?'<![CDATA[ ]]>':' ')+
+    '</words><words id="'+id+'-next" xml:lang="ja" font-weight="bold">'+(mixed?'ゆ<!--layout--><?style keep?><![CDATA[く]]>':'ゆく')+'</words></direction-type></direction>'+
+    note('n1','C')+'<direction placement="above"><direction-type><words id="'+id+'-tempo" xml:lang="it">'+
+    (mixed?'<![CDATA[Allegro]]>':'Allegro')+'</words></direction-type><sound tempo="93"/></direction>'+note('n2','D')+
+    '<direction placement="below"><direction-type><words id="'+id+'-tempo2" xml:lang="x-lsword-0">'+
+    (mixed?'And<!--tempo--><?layout keep?>ante':'Andante')+'</words></direction-type></direction>'+note('n3','E')+
+    '<direction placement="above"><direction-type><words id="'+id+'-nav">'+
+    (mixed?'D.<?layout keep?><![CDATA[C.]]>':'D.C.')+'</words></direction-type><sound dacapo="yes"/></direction>'+note('n4','F'));
   function model(engine:OpenSheetMusicDisplay) {
     return Array.from(engine.Sheet.SourceMeasures,m=>({
       words:m.StaffLinkedExpressions.flatMap(groups=>groups.flatMap(group=>group.EntriesList.map(entry=>[entry.label,entry.expression.language,entry.expression.Placement]))),
@@ -2371,23 +2400,28 @@ test('native tempo categories, word languages, formatted runs and ink agree with
     }));
   }
   const ink=(root:HTMLElement)=>Array.from(root.querySelectorAll('svg text, svg path, svg rect, svg line, svg polygon, svg ellipse'),node=>[node.localName,node.textContent,
-    ...['lang','xml:lang','font-size','font-family','font-style','font-weight','d','x','y','width','height','x1','y1','x2','y2','transform'].map(key=>node.getAttribute(key))]);
-  await plain.update(fixture('plain'),[]);
+    ...['lang','xml:lang','font-size','font-family','font-style','font-weight','fill','d','x','y','width','height','x1','y1','x2','y2','transform'].map(key=>node.getAttribute(key))]);
+  await plain.update(fixture('plain',false),[]);
   const reference=model(h.globals.scoreEngines[0]!);
-  assert.ok(reference[0]!.words.some(([,lang])=>lang==='zh-Hant'));
-  assert.ok(reference[0]!.tempos.some(([label,lang])=>label==='Allegro' && lang==='it'));
+  assert.ok(reference[0]!.words.some(([label,lang])=>label==='轻♩ ゆく' && lang==='zh-Hant'));
+  assert.ok(reference[0]!.tempos.some(([label,lang,,tempo])=>label==='Allegro' && lang==='it' && tempo===93));
   assert.ok(reference[0]!.tempos.some(([label,lang])=>label==='Andante' && lang==='x-lsword-0'));
   const gated=Promise.withResolvers<void>(),entered=Promise.withResolvers<void>();let loads=0;
   h.globals.scoreLoadGate=gated.promise;h.globals.scoreLoadStarted=()=>{if(++loads===2)entered.resolve();};
-  const simultaneous=Promise.all([h.canvas.update(fixture('one'),[]),peer.update(fixture('two'),[])]);
+  const mixed=fixture('one'), nav=inspectScoreDocument(mixed).annotations.find(mark=>mark.id==='one-nav');
+  assert.ok(nav?.kind==='navigation');assert.equal(nav.symbol,'dc');assert.equal(nav.target,'yes');
+  const simultaneous=Promise.all([h.canvas.update(mixed,[]),peer.update(fixture('two'),[])]);
   await entered.promise;gated.resolve();await simultaneous;
   for(const [i,canvas] of [h.canvas,peer].entries()){
     assert.deepEqual(model(h.globals.scoreEngines[i+1]!),reference);
     assert.deepEqual(ink(canvas.element),ink(plain.element));
     const id=i?'two':'one';
-    const ids=Array.from(canvas.annotationBindings().glyphs,glyph=>Array.from(glyph.ids));
-    for(const expected of [[id+'-first',id+'-next'],[id+'-tempo'],[id+'-tempo2']])
-      assert.ok(ids.some(items=>JSON.stringify(items)===JSON.stringify(expected)));
+    const glyphs=canvas.annotationBindings().glyphs;
+    for(const [label, ids] of [['轻♩ ゆく',[id+'-first',id+'-next']],['Allegro',[id+'-tempo']],['Andante',[id+'-tempo2']]] as const) {
+      const glyph=glyphs.find(item=>item.element.textContent===label);
+      assert.ok(glyph,label); assert.deepEqual(Array.from(glyph.ids),ids);
+    }
+    assert.ok(glyphs.every(glyph=>!glyph.ids.includes(id+'-nav')));
   }
   await h.canvas.update(fixture('reloaded'),[]);
   assert.ok(h.canvas.annotationBindings().glyphs.every(g=>g.ids.every(id=>id.startsWith('reloaded-'))));
@@ -2397,18 +2431,70 @@ test('native tempo categories, word languages, formatted runs and ink agree with
 
 test('clicking grouped words selects the leaves that OSMD read while undrawn native text stays selectable',async t=>{
   const h=harness(t);
-  for(const input of ['<![CDATA[ImportedSolo]]>', 'Imported<!--annotation-->Solo', 'ImportedSolo<ext:mark xmlns:ext="urn:editor"/>', 'ImportedSolo']){
-    const merged=input==='ImportedSolo';
+  for(const [input,merged] of [
+    ['ImportedSolo',true],
+    ['<![CDATA[Imported]]><![CDATA[Solo]]>',true],
+    ['Imported<!--annotation-->Solo',true],
+    ['Imported<?layout keep?>Solo',true],
+    ['Imported<ext:mark xmlns:ext="urn:editor">VendorOnly</ext:mark>Solo',false],
+  ] as const){
     const doc=score('<direction><direction-type><words id="first" xml:lang="it" font-style="italic">'+input+
       '</words><words id="sibling" xml:lang="de" font-weight="bold">SiblingWord</words></direction-type><sound tempo="84"/></direction>'+note('n','C'));
     await h.canvas.update(doc,[],{pageView:true});
     const native=inspectScoreDocument(doc).annotations.find(mark=>mark.id==='first')!;
     assert.ok(native.kind==='words');assert.equal(native.text,'ImportedSolo');
     const binding=h.canvas.annotationBindings();
-    const glyph=binding.glyphs.find(item=>item.element.textContent===(merged?'ImportedSoloSiblingWord':'SiblingWord'))!;
+    const glyph=binding.glyphs.find(item=>item.element.textContent===(merged?'ImportedSoloSiblingWord':'SiblingWord'));
+    assert.ok(glyph,input);
     glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
     const selected=h.selections.at(-1)!;assert.ok('annotationIds' in selected);
     assert.deepEqual(Array.from(selected.annotationIds),merged?['first','sibling']:['sibling']);
     assert.equal(binding.unrendered.includes('first'),!merged);
   }
+});
+
+test('hiding the first word retains its language and leaves each repeated occurrence independently selectable', async t => {
+  const h = harness(t);
+  const meters = attributes.replace('<staves>', '<time number="2"><beats>8</beats><beat-type>8</beat-type>' +
+    '<interchangeable><beats>4</beats><beat-type>4</beat-type></interchangeable></time><staves>');
+  const source = score(note('lead', 'A', {staff:2}) + '<direction><direction-type><words id="first" xml:lang="fr"><![CDATA[Bright]]><!--first--></words>'+
+    '<words id="second" xml:lang="de">S<?layout keep?>ky</words></direction-type><staff>2</staff></direction>'+
+    note('n','C',{staff:2,duration:8,type:'half'}) + note('tail','D',{staff:2}), '', meters);
+  source.xml = source.xml.replace('<measure number="1">', '<measure number="A-07">');
+  const project = projectFromLeaf(source), first = project.occurrences[0]!;
+  const editor = await createScoreOwnerEditor(project);
+  await editor.apply([{ type:'place-occurrence',sourceId:first.sourceId,laneId:first.id,at:'8' }],0);
+  const layout = { id:'desk',name:'Desk' }, ref = { sourceId:first.sourceId,annotationId:'first' };
+  await editor.apply([{type:'set-layout',layout:{...layout,hiddenWords:[ref]}}],1);
+  const view = editor.documentView(undefined,undefined,layout.id), recovery = view.layoutWords!.hidden[0]!;
+  assert.equal(formatUiMessage(recovery.positionLabel!), 'Measure A-07 · Beat 3 (1/8)');
+  assert.deepEqual(recovery.ref,ref); assert.equal(recovery.text,'Bright'); assert.equal(recovery.displayIds.length,2);
+  await h.canvas.update(view,[],{pageView:true});
+  const glyphs = h.canvas.annotationBindings().glyphs.filter(glyph => glyph.element.textContent==='Sky');
+  assert.equal(glyphs.length,2);
+  const selectedIds = new Set<string>();
+  for (const glyph of glyphs) {
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+    const selected = h.selections.at(-1)!; assert.ok('annotationIds' in selected);
+    assert.equal(selected.annotationIds.length,1);
+    const [id] = selected.annotationIds;
+    assert.deepEqual(view.layoutWords!.visible![id!],{...ref,annotationId:'second'});
+    selectedIds.add(id!);
+  }
+  assert.equal(selectedIds.size,2);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  const languages = Array.from(engine.Sheet.SourceMeasures).flatMap(measure =>
+    Array.from(measure.StaffLinkedExpressions).flatMap(groups => Array.from(groups).flatMap(group =>
+      Array.from(group.EntriesList).filter(entry => entry.label==='Sky').map(entry => entry.expression.language))));
+  assert.deepEqual(languages,['fr','fr']);
+  await editor.apply([{type:'set-layout',layout}],2);
+  const restored = editor.documentView(undefined,undefined,layout.id);
+  await h.canvas.update(restored,[],{pageView:true});
+  const runs = Array.from(h.canvas.annotationBindings().glyphs)
+    .filter(glyph => glyph.element.textContent==='BrightSky').map(glyph => Array.from(glyph.ids));
+  assert.equal(runs.length,2);
+  assert.deepEqual(new Set(runs.map(([id])=>id)),new Set(recovery.displayIds));
+  assert.deepEqual(new Set(runs.map(([,id])=>id)),selectedIds);
+  assert.ok(runs.every(ids=>ids.length===2));
+  assert.equal(editor.documentView(first.sourceId).xml,source.xml);
 });

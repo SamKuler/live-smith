@@ -1,5 +1,5 @@
 import { NOTE_VALUES, type WrittenDuration } from '../../../score/types.js';
-import { noteValueLabel } from './labels.js';
+import { noteValueLabel, writtenAccidentalLabels } from './labels.js';
 import { createScoreSymbolPreview } from './symbol-preview.js';
 import { symbolNote, symbolScore } from './symbol-score.js';
 import { createScoreActionMenu } from './action-menu.js';
@@ -17,7 +17,7 @@ export interface NoteInputToolState {
   inputEnabled: boolean;
 }
 const values: WrittenDuration['value'][] = ['whole', 'half', 'quarter', 'eighth', '16th', '32nd', '64th'];
-const alterations = [[-2, 'Double flat', 'flat-flat'], [-1, 'Flat', 'flat'], [0, 'Natural', 'natural'], [1, 'Sharp', 'sharp'], [2, 'Double sharp', 'double-sharp']] as const;
+const alterations = [[-2, 'flat-flat'], [-1, 'flat'], [0, 'natural'], [1, 'sharp'], [2, 'double-sharp']] as const;
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
 export function createNoteInputTools(options: {
@@ -59,7 +59,7 @@ export function createNoteInputTools(options: {
     dotted.append(node); controls.push({ button: node, label: dots === 1 ? 'Dotted' : 'Double-dotted' }); return { dots, button: node };
   });
   const accidentals = group('Accidental');
-  const alters = alterations.map(([alter, label, accidental]) => ({ alter, button: button(accidentals, label,
+  const alters = alterations.map(([alter, accidental]) => ({ alter, button: button(accidentals, writtenAccidentalLabels.get(accidental)!,
     symbolScore(symbolNote(undefined, `<pitch><step>B</step><alter>${alter}</alter><octave>4</octave></pitch>`, `<accidental>${accidental}</accidental>`)), { modifier: 'accidentals' }, () => options.onAlter(alter)) }));
   const entry = group('Input');
   const rest = button(entry, 'Rest input', symbolScore(symbolNote({ value: 'quarter', dots: 0 }, '<rest/>')), '.vf-stavenote', () => options.onRest(!state?.rest));

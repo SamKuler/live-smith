@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import { formatUiMessage, uiMessage, type UiMessage } from '../i18n/ui-message.js';
 import { effectiveScoreDeclaration, readMeterGroups } from './declaration-index.js';
+import type { ScoreDeclarationPosition } from './declaration-types.js';
 import type { IndexedScoreNote, indexMusicXml } from './index.js';
 import { ScoreError, type ScoreIndex, type ScoreMeter, type ScoreNote, type ScorePart, type ScorePosition } from './types.js';
 
@@ -20,9 +21,11 @@ export function noteViewPosition(index: ScoreIndex, note: ScoreNote): ScorePosit
   return { partId: note.partId, measureIndex: note.measureIndex, offset: new Fraction(note.at).sub(measure.at).toFraction(), voice: note.voice, staff: note.staff };
 }
 
-export function printedBeat(index: ReturnType<typeof indexMusicXml>, position: Pick<ScorePosition, 'partId' | 'measureIndex' | 'offset' | 'staff'>): UiMessage {
-  const printed = index.view.parts.find(part => part.id === position.partId)!.measures[position.measureIndex]!.number;
-  const bar = printed ? uiMessage('Measure {measure}', { measure: printed }) : uiMessage('Bar in score order {number}', { number: position.measureIndex + 1 });
+export function printedBeat(index: ReturnType<typeof indexMusicXml>, position: ScoreDeclarationPosition): UiMessage {
+  const measures = index.view.parts.find(part => part.id === position.partId)!.measures;
+  const printed = measures[position.measureIndex]?.number;
+  const bar = position.measureIndex === measures.length ? uiMessage('After the last measure')
+    : printed ? uiMessage('Measure {measure}', { measure: printed }) : uiMessage('Bar in score order {number}', { number: position.measureIndex + 1 });
   const time = effectiveScoreDeclaration(index.view.declarations, 'time-signature', position);
   // The native primary meter remains readable when its full declaration requires a read-only form.
   const native = time && index.declarations.find(entry => entry.view === time)!;

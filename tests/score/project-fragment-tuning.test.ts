@@ -77,7 +77,7 @@ test('unavailable tunings, negative and fractional source frets refuse only depe
     for (const edit of [tab(displayId,2,0),chord(displayId,2,0)]) {
       await assert.rejects(editor.apply([edit],0), error => {
         assert.ok(error instanceof ScoreError && typeof error.displayMessage === 'object');
-        assert.deepEqual(error.displayMessage.values, {number:1,measure:1,staff:1,source:'Guitar'});
+        assert.match(error.message, /source 1, Measure 1 · Quarter beat 1, staff 1 \(Guitar\)/);
         return true;
       },kind);
       assert.deepEqual(editor.snapshot(),owner);
@@ -97,7 +97,7 @@ test('unavailable tunings, negative and fractional source frets refuse only depe
 test('same digits on an occupied string and an explicitly unplayable pitched chord refuse atomically', async () => {
   const {owner, displayId} = fragmentTuningProject(), editor = await createScoreOwnerEditor(owner);
   await assert.rejects(editor.apply([chord(displayId,2,3)],0), /already occupied/);
-  await assert.rejects(editor.apply([{type:'add-chord-note',noteId:displayId,input:{kind:'pitched',pitch:{step:'D',octave:4},string:2}}],0), /edit source 1, measure 1, staff 1/);
+  await assert.rejects(editor.apply([{type:'add-chord-note',noteId:displayId,input:{kind:'pitched',pitch:{step:'D',octave:4},string:2}}],0), /edit source 1, Measure 1 · [^,]+, staff 1/);
   assert.deepEqual(editor.snapshot(),owner);
   assert.equal(editor.canUndo,false);
   await editor.apply([chord(displayId,3,4)],0);
@@ -305,7 +305,7 @@ test('a cropped source location retains the native measure and staff even when t
   const view = editor.documentView(), note = indexScoreView(view,true).view.notes.find(n=>n.kind==='pitched')!;
   assert.deepEqual([note.measureIndex,note.staff],[0,2]);
   assert.deepEqual(view.sourceFingerings,{[note.id]:{sourceId,localNoteId,measureIndex:1,staff:2}});
-  await assert.rejects(editor.apply([tab(note.id,1,0)],0), /edit source 1, measure 2, staff 2 \(Guitar\)/);
+  await assert.rejects(editor.apply([tab(note.id,1,0)],0), /edit source 1, Measure A · Quarter beat 1, staff 2 \(Guitar\)/);
 });
 
 

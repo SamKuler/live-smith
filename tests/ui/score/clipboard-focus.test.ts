@@ -330,3 +330,20 @@ for (const insertion of [false, true]) test(insertion
   assert.equal(h.editor.canUndo, false);
   assert.deepEqual(new Set(h.view.selection()), new Set(['target-head', 'target-tail']));
 });
+
+test('mapped paste clears both directions of an existing bar and append collision', async t => {
+  const destination = importScoreDocument(two.xml.replace('</measure></part>', '</measure><measure number="11"><note id="later"><rest/><duration>1</duration><voice>1</voice></note></measure></part>'));
+  const h = await harness(t, true, false, destination); await h.start('later');
+  await until(() => !!h.view.element.querySelector('[name=paste-part]'));
+  const part = h.view.element.querySelector<HTMLSelectElement>('[name=paste-part]')!, measure = h.view.element.querySelector<HTMLSelectElement>('[name=paste-measure]')!;
+  function set(field: HTMLSelectElement, value: string) {
+    field.value = value;
+    for (const event of ['input', 'change']) field.dispatchEvent(new h.win.Event(event, { bubbles: true }));
+  }
+  const submit = h.view.element.querySelector<HTMLButtonElement>('.score-transform-properties [data-label=Apply]')!;
+  const before = h.inspections();
+  assert.equal(measure.value, '2'); set(part, 'S2'); assert.equal(measure.value, '');
+  submit.click(); await h.view.whenIdle(); assert.equal(h.inspections(), before);
+  set(measure, '2'); set(part, 'S1'); assert.equal(measure.value, '');
+  submit.click(); await h.view.whenIdle(); assert.equal(h.pasteCalls(), 0); assert.equal(h.editor.snapshot().revision, 0);
+});

@@ -1,3 +1,4 @@
+import { indexScoreView } from '../../../src/score/index.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { build } from 'esbuild';
@@ -17,8 +18,8 @@ async function harness(t: test.TestContext) {
   const editor = await createScoreEditor(importScoreDocument(xml));
   let form: ReturnType<typeof createNotationSymbolProperties>, submitted = Promise.resolve(), picking = false;
   function open(category: SymbolInsert['kind'], target?: ScoreAnnotation, preset?: NotationSymbolPreset) {
-    form?.dispose(); const index = inspectScoreDocument(editor.snapshot());
-    form = factory({ index, category, target, preset, note: index.notes.find(note => note.id === 'a'), position: { partId: 'P', measureIndex: 0, offset: '0', staff: 1, voice: '1' },
+    form?.dispose(); const index = indexScoreView(editor.snapshot());
+    form = factory({ index, category, target, preset, note: index.view.notes.find(note => note.id === 'a'), position: { partId: 'P', measureIndex: 0, offset: '0', staff: 1, voice: '1' },
       onCancel() {}, onReload() {}, onPick(active) { picking = active; },
       onSubmit() { submitted = editor.apply(JSON.parse(JSON.stringify(form.edits())), editor.snapshot().revision).then(() => {}); },
     }); dom.window.document.body.append(form.element); return form;
