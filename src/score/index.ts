@@ -46,6 +46,13 @@ export interface IndexedScoreNote {
   declaredString?: number;
 }
 
+/** Use the native pitch when engraving rounded the visible note's spelling. */
+export function soundingPitchInView(note: IndexedScoreNote, overrides?: ScoreDocumentView['soundingPitchOverrides']): Fraction | undefined {
+  if (!note.view.pitch) return;
+  const original = overrides?.[note.view.id];
+  return typeof original === 'string' ? new Fraction(original) : soundingPitchFraction(note.view.pitch, note.transpose);
+}
+
 export interface ScoreStreamAnchor { node: Node; before: Fraction; after: Fraction; divisions: Fraction }
 export interface InstrumentTransposition { chromatic: number; diatonic?: number; doubling?:Element }
 export interface PartTransposition { element:Element; interval: InstrumentTransposition; clef?: Element }

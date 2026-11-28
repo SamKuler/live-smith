@@ -4,6 +4,7 @@ import { importScoreDocument, inspectScoreDocument } from '../../../src/score/do
 import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import { rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 function score() {
@@ -30,13 +31,18 @@ function controls(h: Awaited<ReturnType<typeof scoreWorkspaceHarness>>) {
   const { document } = h.dom.window;
   const query = <T extends HTMLElement>(selector: string) => h.view.element.querySelector<T>(selector)!;
   const field = (name: string) => query<HTMLSelectElement>(`[name=score-find-${name}]`);
+  const bound = (end: 'minimum' | 'maximum') => query<HTMLInputElement>(`[name=score-find-${end}]`);
   const action = (name: string) => query<HTMLButtonElement>(`[data-score-find-action=${name}]`);
   const panel = () => query('[role=search]');
   const canvas = () => query('[data-canvas]');
   const key = (target: HTMLElement, key: string, init: KeyboardEventInit = {}) =>
     target.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
   return {
-    panel, field, action, canvas, key,
+    panel, field, bound, action, canvas, key,
+    setBound(end: 'minimum' | 'maximum', value: string, isComposing = false) {
+      const input = bound(end); input.value = value;
+      input.dispatchEvent(new h.dom.window.InputEvent('input', { bubbles: true, isComposing }));
+    },
     open() { canvas().focus(); assert.equal(key(canvas(), 'f', { ctrlKey: true }), false); },
     set(name: string, value: string) {
       const input = field(name); input.value = value;
@@ -305,4 +311,143 @@ test('find indexes visible layouts and retires project navigation during source 
   c.action('next').click(); await h.view.whenIdle();
   assert.deepEqual(c.selected(), ['rest']);
   assert.equal(c.focusedNote(), 'rest');
+});
+
+test('sounding range matches both enharmonic spellings across written, concert and part views', async t => {
+  const original = score(), leaf = importScoreDocument(original.xml
+    .replace('<step>C</step><octave>4</octave>', '<step>F</step><alter>1</alter><octave>4</octave>')
+    .replace('<step>C</step><octave>4</octave>', '<step>F</step><alter>1</alter><octave>4</octave>')
+    .replace('<step>D</step><octave>4</octave>', '<step>G</step><alter>-1</alter><octave>4</octave>')
+    .replace('</time></attributes>', '</time><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose></attributes>'));
+  const editor = await createScoreEditor(leaf);
+  await editor.apply([{ type: 'set-layout', layout: { id: 'part-one', name: 'One', partIds: ['P1'] } }], 0);
+  const h = await scoreWorkspaceHarness(t, leaf, editor), c = controls(h);
+  await h.view.whenIdle(); c.open();
+  for (const [pitch, expected] of [[['F', 1, 4], ['head', 'tail']], [['G', -1, 4], ['solo']]] as const) {
+    c.set('pitch', JSON.stringify(pitch));
+    c.action('select').click(); await h.view.whenIdle();
+    assert.deepEqual(c.selected(), expected);
+  }
+  async function selectRange() {
+    c.set('pitch-mode', 'sounding');
+    c.setBound('minimum', 'E4'); c.setBound('maximum', 'F♭4');
+    c.action('select').click(); await h.view.whenIdle();
+    assert.deepEqual(c.selected(), ['head', 'tail', 'solo']);
+  }
+  await selectRange();
+  h.view.element.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!.click(); await h.view.whenIdle();
+  assert.equal(c.panel(), null);
+  c.open(); await selectRange();
+  h.view.element.querySelector<HTMLButtonElement>('[data-layout-id=part-one]')!.click(); await h.view.whenIdle();
+  c.open(); await selectRange();
+  assert.deepEqual(h.calls, []);
+  assert.equal(editor.snapshot().revision, 1);
+});
+
+test('sounding search refreshes a new native boundary even with identical engraved XML', async t => {
+  const initial = rangeBoundaryScore(), editor = await createScoreEditor(initial);
+  const h = await scoreWorkspaceHarness(t, initial, editor), c = controls(h);
+  await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('[data-pitch-view=concert]')!.click(); await h.view.whenIdle();
+  c.open(); c.set('pitch-mode', 'sounding'); c.setBound('minimum', 'B♭3'); c.setBound('maximum', 'Bb3');
+  const before = scoreWorkspaceState(editor, undefined, 'concert');
+  assert.ok(before.document.soundingPitchOverrides?.edge);
+  assert.equal(c.action('select').disabled, true);
+
+  await editor.apply([{ type: 'set-pitch', noteId: 'edge', pitch: { step: 'C', octave: 4 } }], 0);
+  const after = scoreWorkspaceState(editor, undefined, 'concert');
+  assert.equal(after.document.xml, before.document.xml);
+  assert.equal(after.document.rangeStatusOverrides, before.document.rangeStatusOverrides);
+  assert.equal(after.document.soundingPitchOverrides?.edge, undefined);
+  h.view.update(after); await h.view.whenIdle();
+  assert.equal(c.bound('minimum').value, 'B♭3');
+  assert.equal(c.bound('maximum').value, 'Bb3');
+  c.action('next').click(); await h.view.whenIdle();
+  assert.deepEqual(c.selected(), ['edge']);
+  assert.equal(c.focusedNote(), 'edge');
+  assert.deepEqual(h.calls, []);
+  assert.equal(editor.snapshot().revision, 1);
+});
+
+test('invalid bounds and IME composition protect the selection; valid zero and open ends use existing actions', async t => {
+  const doc = score(), h = await scoreWorkspaceHarness(t, doc), c = controls(h), root = h.dom.window.document;
+  await h.view.whenIdle(); await h.clickNote('head'); await h.clickNote('solo', { ctrlKey: true });
+  c.open(); c.set('pitch-mode', 'sounding');
+  c.setBound('minimum', 'D4'); c.setBound('maximum', 'C4');
+  assert.equal(c.bound('minimum').getAttribute('aria-invalid'), 'true');
+  assert.equal(c.bound('maximum').getAttribute('aria-invalid'), 'true');
+  const error = () => c.panel().querySelector('[role=alert]')!.textContent;
+  assert.equal(error(), 'Enter a lowest note at or below the highest note.');
+  for (const name of ['previous', 'next', 'select', 'filter']) {
+    assert.equal(c.action(name).disabled, true); c.action(name).click();
+  }
+  assert.deepEqual(c.selected(), ['head', 'tail', 'solo']);
+
+  c.setBound('maximum', 'no pitch');
+  root.documentElement.lang = 'zh-CN'; h.view.translate();
+  assert.equal(error(), '请输入音名和八度，如 E4 或 D♭3。');
+  assert.equal(c.bound('minimum').value, 'D4');
+  assert.equal(c.bound('maximum').value, 'no pitch');
+  c.setBound('maximum', '');
+  assert.equal(c.action('select').textContent, '选择匹配（2 项）');
+  const low = c.bound('minimum'); low.focus();
+  low.dispatchEvent(new h.dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+  c.setBound('minimum', 'D', true);
+  assert.equal(error(), '');
+  assert.equal(c.action('filter').disabled, true);
+  assert.equal(c.key(low, 'Escape'), true);
+  assert.ok(c.panel());
+  low.value = 'D(+0.5)4';
+  low.dispatchEvent(new h.dom.window.CompositionEvent('compositionend', { bubbles: true }));
+  assert.equal(c.action('filter').textContent, '筛选选区（0 项）');
+  assert.equal(c.action('filter').disabled, false);
+  c.action('filter').click(); await h.view.whenIdle();
+  assert.deepEqual(c.selected(), []);
+
+  c.setBound('minimum', 'G9');
+  assert.equal(c.action('select').disabled, true);
+  assert.equal(c.status(), '没有匹配的音符或休止符');
+  c.setBound('minimum', ''); c.setBound('maximum', 'C4');
+  c.action('select').click(); await h.view.whenIdle();
+  assert.deepEqual(c.selected(), ['head', 'tail']);
+  c.setBound('maximum', ''); c.set('kind', 'rest');
+  c.action('select').click(); await h.view.whenIdle();
+  assert.deepEqual(c.selected(), ['rest']);
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.editor.snapshot(), doc);
+  assert.equal(h.snapshot().canUndo, false);
+  assert.equal(h.snapshot().canRedo, false);
+});
+
+test('sounding range keeps separate project appearances and omits cropped notes', async t => {
+  const leaf = score(), project = projectFromLeaf(leaf), first = project.occurrences[0]!;
+  project.occurrences.push({ ...first, id: 'cropped', laneId: first.laneId ?? first.id, at: '4', sourceStart: '0', sourceEnd: '3' });
+  const editor = await createScoreOwnerEditor(project);
+  const h = await scoreWorkspaceHarness(t, leaf, undefined, { workspace: scoreWorkspaceState(editor), actions: {
+    async sourceView(id) { return scoreWorkspaceState(editor, id); },
+    async edit() { throw new Error('Unexpected edit'); },
+    async history() { throw new Error('Unexpected history'); },
+  } });
+  const c = controls(h); await h.view.whenIdle(); c.open();
+  c.set('pitch-mode', 'sounding'); c.setBound('minimum', 'C4'); c.setBound('maximum', 'C4');
+  assert.equal(c.action('select').textContent, 'Select matches (2)');
+  c.action('select').click(); await h.view.whenIdle();
+  assert.equal(c.selected().length, 4);
+  c.action('next').click(); await h.view.whenIdle();
+  const visit = c.focusedNote();
+  c.action('next').click(); await h.view.whenIdle();
+  assert.notEqual(c.focusedNote(), visit);
+  c.setBound('minimum', 'D4'); c.setBound('maximum', 'D4');
+  assert.equal(c.status(), 'Matches: 1');
+  c.action('select').click(); await h.view.whenIdle();
+  assert.equal(c.selected().length, 1);
+  const picker = h.view.element.querySelector<HTMLSelectElement>('[name=score-source]')!;
+  picker.value = project.sources[0]!.id;
+  picker.dispatchEvent(new h.dom.window.Event('change', { bubbles: true })); await h.view.whenIdle();
+  assert.equal(c.panel(), null);
+  c.open(); c.set('pitch-mode', 'sounding'); c.setBound('minimum', 'C4'); c.setBound('maximum', 'C4');
+  c.set('value', 'eighth'); c.action('next').click(); await h.view.whenIdle();
+  assert.equal(c.focusedNote(), 'tail');
+  assert.deepEqual(c.selected(), ['head', 'tail']);
+  assert.equal(editor.snapshot().revision, 0);
 });

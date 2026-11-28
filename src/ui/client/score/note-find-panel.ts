@@ -1,10 +1,14 @@
+import { soundingPitchFraction } from '../../../score/pitch-arithmetic.js';
 import { NOTE_VALUES, type ScorePart } from '../../../score/types.js';
-import { noteValueLabel, scorePartLabel, writtenPitchLabel } from './labels.js';
+import { noteValueLabel, parseWrittenPitchLabel, scorePartLabel, writtenPitchLabel } from './labels.js';
 import { createScorePropertyFields, setScoreFieldChoices as setChoices, scoreFindVoiceChoices, scoreFindVoiceCriteria } from './property-fields.js';
 import type { FindNoteValue, ScoreNoteFindCriteria, ScoreNoteFindEntry } from './note-find.js';
 
 export type ScoreNoteFindAction = 'previous' | 'next' | 'select' | 'filter' | 'close';
 type Choice = readonly [string, string];
+type PitchQuery = { criteria: Pick<ScoreNoteFindCriteria, 'pitch' | 'soundingRange'> }
+  | { pending: true } | { error: string; invalid: readonly HTMLInputElement[] };
+let nextPitchErrorId = 0;
 interface Status {
   enabled: boolean;
   matchCount: number;
@@ -37,10 +41,21 @@ export function createScoreNoteFindPanel(options: {
   const part = form.select('part', [], '', 'Part');
   const staff = form.select('staff', [], '', 'Staff');
   const voice = form.select('voice', [], '', 'Voice');
+  const pitchMode = form.select('pitch-mode', [['score', 'Score pitch'], ['sounding', 'Sounding range']], 'score', 'Pitch filter');
   const pitch = form.select('pitch', [], '', 'Pitch');
+  const minimum = form.input('minimum', '', 'Lowest note');
+  const maximum = form.input('maximum', '', 'Highest note');
+  const bounds = [minimum, maximum];
+  for (const input of bounds) input.spellcheck = false;
   const value = form.select('value', [], '', 'Note value');
   const dots = form.select('dots', [], '', 'Dots');
 
+  const pitchError = document.createElement('p');
+  pitchError.id = `score-find-pitch-error-${++nextPitchErrorId}`;
+  pitchError.className = 'score-error';
+  pitchError.setAttribute('role', 'alert');
+  pitchError.hidden = true;
+  fields.append(pitchError);
   const count = document.createElement('output');
   count.setAttribute('role', 'status');
   actions.append(count);
@@ -67,7 +82,28 @@ export function createScoreNoteFindPanel(options: {
 
   let entries: readonly ScoreNoteFindEntry[] = [], parts: readonly ScorePart[] = [];
   let status: Status | undefined;
+  let composing = false;
+
+  function pitchQuery(): PitchQuery {
+    if (pitchMode.value !== 'sounding') return { criteria: pitch.value ? { pitch: pitch.value } : {} };
+    if (composing) return { pending: true };
+    const lowLabel = minimum.value.trim(), highLabel = maximum.value.trim();
+    const low = parseWrittenPitchLabel(lowLabel), high = parseWrittenPitchLabel(highLabel);
+    const invalid: HTMLInputElement[] = [];
+    if (lowLabel && !low) invalid.push(minimum);
+    if (highLabel && !high) invalid.push(maximum);
+    if (invalid.length) return { error: 'Enter a note name and octave, such as E4 or D♭3.', invalid };
+    const lower = low && soundingPitchFraction(low), upper = high && soundingPitchFraction(high);
+    if (lower && upper && lower.compare(upper) > 0)
+      return { error: 'Enter a lowest note at or below the highest note.', invalid: bounds };
+    if (!lower && !upper) return { criteria: {} };
+    const soundingRange = { ...(lower ? { minimum: lower } : {}), ...(upper ? { maximum: upper } : {}) };
+    return { criteria: { soundingRange } };
+  }
   function syncChoices() {
+    const sounding = pitchMode.value === 'sounding';
+    pitch.parentElement!.hidden = sounding;
+    for (const input of bounds) input.parentElement!.hidden = !sounding;
     const any: Choice = ['', t('Any')];
     const pitches = new Map(entries.flatMap(entry => entry.pitch && entry.pitchKey ? [[entry.pitchKey, entry.pitch] as const] : []));
     const staves = [...new Set(entries.map(entry => entry.note.staff))].sort((left, right) => left - right);
@@ -84,6 +120,21 @@ export function createScoreNoteFindPanel(options: {
     setChoices(dots, [any, ...counts.map(dots => [String(dots), String(dots)] as const)]);
   }
   function syncStatus() {
+    const query = pitchQuery();
+    const message = 'error' in query ? t(query.error) : '';
+    if (pitchError.textContent !== message) pitchError.textContent = message;
+    pitchError.hidden = !message;
+    for (const input of bounds) {
+      if ('error' in query && query.invalid.includes(input)) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', pitchError.id);
+      } else {
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+    }
+    const blocked = !('criteria' in query);
+    count.hidden = blocked;
     if (!status) return;
     const { enabled, matchCount, activeMatch, selectCount, filterCount, selectIncludesTies, filterIncludesTies, canFilter } = status;
     const text = !matchCount ? t('No matching notes or rests') : activeMatch === undefined
@@ -91,8 +142,8 @@ export function createScoreNoteFindPanel(options: {
       : t('Matches: {count} / Match {position}', { count: String(matchCount), position: String(activeMatch + 1) });
     if (count.textContent !== text) count.textContent = text;
     for (const control of form.controls) control.disabled = !enabled;
-    previous.disabled = next.disabled = select.disabled = !enabled || !matchCount;
-    filter.disabled = !enabled || !canFilter;
+    previous.disabled = next.disabled = select.disabled = !enabled || blocked || !matchCount;
+    filter.disabled = !enabled || blocked || !canFilter;
     for (const [button, label, amount, ties] of [
       [select, 'Select matches ({count})', selectCount, selectIncludesTies],
       [filter, 'Filter selection ({count})', filterCount, filterIncludesTies],
@@ -112,18 +163,33 @@ export function createScoreNoteFindPanel(options: {
     }
   }
   for (const control of form.controls) control.addEventListener('change', () => {
-    syncChoices();
+    if (control instanceof HTMLSelectElement) syncChoices();
     options.onCriteria();
   });
+  function finishComposition() {
+    if (!composing) return;
+    composing = false;
+    options.onCriteria();
+  }
+  for (const input of bounds) {
+    input.addEventListener('input', event => {
+      if (!composing && !(event instanceof InputEvent && event.isComposing)) options.onCriteria();
+    });
+    input.addEventListener('compositionstart', () => { composing = true; options.onCriteria(); });
+    input.addEventListener('compositionend', finishComposition);
+    input.addEventListener('focusout', finishComposition);
+  }
   return {
     element,
-    criteria(): ScoreNoteFindCriteria {
+    criteria(): ScoreNoteFindCriteria | undefined {
+      const query = pitchQuery();
+      if (!('criteria' in query)) return;
       return {
         ...(kind.value ? { kind: kind.value as 'note' | 'rest' } : {}),
         ...(part.value ? { partId: part.value } : {}),
         ...(staff.value ? { staff: Number(staff.value) } : {}),
         ...scoreFindVoiceCriteria(voice.value),
-        ...(pitch.value ? { pitch: pitch.value } : {}),
+        ...query.criteria,
         ...(value.value ? { value: value.value as FindNoteValue } : {}),
         ...(dots.value ? { dots: Number(dots.value) } : {}),
       };

@@ -54,7 +54,7 @@ import type { ScorePasteCue } from '../../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../../score/clipboard-paste.js';
 import { respellScorePitch } from '../../../score/event-transform-pitch.js';
 import { mapViewPitch } from '../../../score/layout-pitch-interval.js';
-import { contextAt, indexScoreView, soundingPitchFraction } from '../../../score/index.js';
+import { contextAt, indexScoreView, soundingPitchFraction, soundingPitchInView } from '../../../score/index.js';
 import { nativePitchView } from '../../../score/layout-pitch.js';
 import { createScoreIcon, createScoreIconButton } from './icon-button.js';
 import { child, childElements, childText, parseMusicXml } from '../../../score/xml.js';
@@ -582,7 +582,7 @@ export function createScoreWorkspace(options: {
   let noteFind: ReturnType<typeof createScoreNoteFindPanel> | undefined;
   let symbolFind: ReturnType<typeof createSymbolFindPanel> | undefined;
   let symbolFindIndex: { source: typeof indexed; data: ReturnType<typeof indexScoreSymbolFind> } | undefined;
-  let findIndex: { source: typeof indexed; entries: readonly ScoreNoteFindEntry[] } | undefined;
+  let findIndex: { source: typeof indexed; overrides: ScoreDocumentView['soundingPitchOverrides']; entries: readonly ScoreNoteFindEntry[] } | undefined;
   let noteNavigation: { focus: ReturnType<typeof watchScoreFocus>; task: Promise<void>; originId: string | undefined } | undefined;
   let partForm: ReturnType<typeof createPartProperties> | undefined, partRevision = state.document.revision, partIntent = 0, partStale = false;
   let addPartForm: ReturnType<typeof createAddPartProperties> | undefined, addPartRevision = state.document.revision, addPartStale = false;
@@ -833,13 +833,16 @@ export function createScoreWorkspace(options: {
     return (active + (direction === 'next' ? 1 : -1) + count) % count;
   }
   function findMatches(panel: ReturnType<typeof createScoreNoteFindPanel>) {
-    if (findIndex?.source !== indexed) findIndex = { source: indexed, entries: indexScoreNoteFind(indexed) };
+    const overrides = state.document.soundingPitchOverrides;
+    if (!findIndex || findIndex.source !== indexed || findIndex.overrides !== overrides)
+      findIndex = { source: indexed, overrides, entries: indexScoreNoteFind(indexed, overrides) };
     const { entries } = findIndex;
-    const matches = matchScoreNotes(entries, panel.criteria());
+    const criteria = panel.criteria();
+    const matches = criteria ? matchScoreNotes(entries, criteria) : [];
     const selected = selectedIds(), anchor = selectedAnchor();
     const filtered = matches.filter(({ note }) => selected.has(note.id));
     const active = matches.findIndex(({ note }) => note.id === anchor);
-    return { entries, matches, filtered, active, anchor, canFilter: selected.size > 0 };
+    return { entries, matches, filtered, active, anchor, canFilter: criteria !== undefined && selected.size > 0 };
   }
   function refreshNoteFind() {
     if (!noteFind) return;
@@ -2600,9 +2603,7 @@ export function createScoreWorkspace(options: {
       const screen = entry.input?.kind === 'screen' ? entry.input.note : undefined;
       const same = sounding.find(note => {
         if (screen?.kind === 'sounding') {
-          const native = state.document.soundingPitchOverrides?.[note.id];
-          const pitch = typeof native === 'string' ? new Fraction(native) : note.pitch && soundingPitchFraction(note.pitch, indexed.notes.get(note.id)!.transpose);
-          return pitch?.equals(screen.midi);
+          return soundingPitchInView(indexed.notes.get(note.id)!, state.document.soundingPitchOverrides)?.equals(screen.midi);
         }
         if (input.kind === 'unpitched') return note.percussion?.instrumentId === input.instrumentId;
         if (input.kind === 'tab') return !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string && note.tab.fret === input.fret;

@@ -14,6 +14,7 @@ import { createScoreDocument, inspectScoreDocument } from '../../../src/score/do
 import { importScoreFile } from '../../../src/score/files.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { readScoreDraft as readOwnerDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { readProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { clarinetLayoutProject } from '../../app/score/support/transposing-score.js';
 import { child, childElements, childText, parseMusicXml } from '../../../src/score/xml.js';
 import { documentInfoScore } from '../../score/support/document-info.js';
@@ -807,6 +808,77 @@ test('Chinese preset duplication localizes a built-in name and retains a user-de
     assert.equal([...clef.options].find(option=>option.value==='bass')?.textContent,'低音谱号（F4）');
     action('Back to presets').click();
   }
+});
+
+test('published source readback refreshes sounding-range selection in a named project part before linked approval', async t=>{
+  const host=scorePublicationHost();
+  const {h,dom,doc,button,field}=await renderedScoreWindow(t,['en'],{live:{
+    context:host.context,interaction:{target:{}} as never,mutationQueue:new LiveMutationQueue(),
+  }});
+  const xml=score(playedNote('attack',4)+playedNote('second',5)).replace(
+    '<part id="P2"><measure><attributes><divisions>1</divisions>',
+    '<part id="P2"><measure><attributes><divisions>1</divisions><transpose><diatonic>-1</diatonic><chromatic>-2</chromatic></transpose>');
+  await h.state.importFile('Transposing.musicxml',Buffer.from(xml));
+  const params=()=>({draftId:h.state.snapshot().draft.id,expectedRevision:h.state.snapshot().draft.revision});
+  const call=(method:string,extra={})=>h.state.trustedOperate(method,{...params(),...extra});
+  await h.state.importFile('Other.musicxml',Buffer.from(xml),params());
+  const sourceId=h.state.snapshot().workspace.sources![0]!.id;
+  const partId=inspectScoreDocument(h.state.snapshot().workspace.document).parts[1]!.id;
+  await call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:[partId]}}]});
+  await call('live_publish_prepare',{partIds:[partId],startBeat:16,syncTempo:false});
+  await waitForScore(()=>!!h.state.snapshot().live?.preview&&!button('Apply to Live').closest('[hidden]'));
+  assert.deepEqual(host.writes,{create:0,name:0,notes:0});
+  button('Apply to Live').click();
+  await waitForScore(()=>h.state.snapshot().live?.lastResult?.status==='applied'&&!button('Live').disabled);
+  const writes={...host.writes},published=(await readProjectClipLedger(h.directory,h.session.id,params().draftId,{projectKey:'score-fixture'}))!.targets[0]!;
+  assert.equal(published.sourceId,undefined);
+  await call('edit',{sourceId,edits:[{type:'set-note-velocity',noteId:'attack',velocity:111},
+    {type:'set-pitch',noteId:'second',pitch:{step:'G',octave:5}}]});
+  const local=await readOwnerDraft(h.directory,h.session.id,params().draftId);
+  assert.ok(local.document.version===3);
+  const unrelated=local.document.sources[1]!.document;
+  await waitForScore(()=>!!doc.querySelector('[data-layout-id=solo]')&&!button('Live').disabled);
+  const layout=()=>doc.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!;
+  button('Sidebar').click();doc.querySelector<HTMLButtonElement>('[role=tab][data-label=Project]')!.click();
+  layout().click();await waitForScore(()=>layout().getAttribute('aria-pressed')==='true');
+  button('Sidebar').click();
+  const editMenu=doc.querySelector<HTMLElement>('[role=menu][aria-label=Edit]')!;
+  const findCommand=editMenu.querySelector<HTMLButtonElement>('[data-score-command=findNotes]')!;
+  await waitForScore(()=>!findCommand.disabled);
+  (editMenu.previousElementSibling as HTMLButtonElement).click();findCommand.click();
+  const find=()=>doc.querySelector<HTMLElement>('[role=search][aria-label="Find notes"]')!;
+  const findField=(name:string)=>field<HTMLInputElement|HTMLSelectElement>('score-find-'+name);
+  const set=(name:string,value:string)=>{const input=findField(name);input.value=value;input.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
+  const action=(name:string)=>find().querySelector<HTMLButtonElement>(`[data-score-find-action=${name}]`)!;
+  set('pitch-mode','sounding');set('minimum','D4');set('maximum','D4');
+  assert.equal(action('select').disabled,true);
+  host.created[0]!.notes.find(n=>n.pitch===58)!.pitch=62;
+  host.created[0]!.notes.reverse();
+  button('Live').click();doc.querySelector<HTMLButtonElement>('[role=menu][aria-label=Live] [data-text="Read Clip again"]')!.click();
+  await waitForScore(()=>h.state.snapshot().draft.revision===local.document.revision+1&&!action('select').disabled);
+  assert.equal(findField('minimum').value,'D4');assert.equal(findField('maximum').value,'D4');
+  assert.equal(layout().getAttribute('aria-pressed'),'true');
+  action('select').click();
+  await waitForScore(()=>doc.querySelectorAll('[data-note-id][aria-pressed=true]').length===1);
+  const visible=inspectScoreDocument(h.state.snapshot(undefined,'written','solo').workspace.document).notes.find(n=>n.midiPitch===62)!;
+  assert.deepEqual([...doc.querySelectorAll<SVGElement>('[data-note-id][aria-pressed=true]')].map(n=>n.dataset.noteId),[visible.id]);
+  assert.equal(field<HTMLSelectElement>('pitch').value,'E');
+  const merged=await readOwnerDraft(h.directory,h.session.id,params().draftId);
+  assert.ok(merged.document.version===3);assert.deepEqual(merged.document.sources[1]!.document,unrelated);
+  assert.deepEqual(inspectScoreDocument(merged.document.sources[0]!.document).notes.filter(n=>n.partId==='P2').map(n=>[n.id,n.midiPitch]),[['attack',62],['second',77]]);
+  assert.equal(h.state.snapshot(sourceId).workspace.document.noteVelocities?.attack,111);
+  assert.deepEqual(host.writes,writes);
+  assert.equal((await readProjectClipLedger(h.directory,h.session.id,params().draftId,{projectKey:'score-fixture'}))!.targets[0]!.baseline.sources[0]!.velocity,80);
+  button('Live').click();button('Linked editing').click();
+  await waitForScore(()=>h.state.snapshot().live?.status==='review');
+  const preview=h.state.snapshot().live!.preview!;
+  assert.equal(preview.purpose,'notes');assert.equal(preview.revision,merged.document.revision);
+  assert.deepEqual(host.writes,writes);
+  action('next').click();
+  await waitForScore(()=>doc.activeElement?.getAttribute('data-note-id')===visible.id);
+  assert.equal(h.state.snapshot().live!.preview!.token,preview.token);
+  assert.deepEqual(await readOwnerDraft(h.directory,h.session.id,params().draftId),merged);
+  assert.deepEqual(host.writes,writes);
 });
 
 test('sending from the score window remembers the second same-name track and clearing the default preserves its original review', async t => {

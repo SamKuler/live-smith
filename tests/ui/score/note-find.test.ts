@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import Fraction from 'fraction.js';
 import { indexScoreView, importScoreDocument } from '../../../src/score/document.js';
 import { indexScoreNoteFind, matchScoreNotes, type ScoreNoteFindCriteria } from '../../../src/ui/client/score/note-find.js';
 
@@ -49,4 +50,36 @@ test('note find compares engraving pitch and duration of individual written frag
   assert.deepEqual(ids({ kind: 'rest', value: 'quarter', dots: 0 }), ['rest']);
   assert.deepEqual(ids({ kind: 'note', partId: 'P1', voice: 'other' }), ['first','grace','unpitched','head','tail']);
   assert.deepEqual(ids({ kind: 'rest', pitch: JSON.stringify(['F',1,4]) }), []);
+});
+
+test('real pitch range uses timed staff transposition and pitch values independent of octave lines and drum keys', () => {
+  const note = (id: string, content: string, staff = 1, beforePitch = '') =>
+    `<note id="${id}">${beforePitch}${content}<duration>1</duration><type>quarter</type><staff>${staff}</staff></note>`;
+  const document = importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Mixed</part-name>
+    <score-instrument id="DRUM"><instrument-name>Drum</instrument-name></score-instrument>
+    <midi-instrument id="DRUM"><midi-channel>10</midi-channel><midi-unpitched>61</midi-unpitched></midi-instrument>
+    </score-part></part-list><part id="P"><measure number="1">
+    <attributes><divisions>1</divisions><staves>2</staves><transpose><chromatic>-2</chromatic></transpose>
+    <transpose number="2"><chromatic>0</chromatic><octave-change>-1</octave-change></transpose></attributes>
+    <direction><direction-type><octave-shift type="down" size="8"/></direction-type><staff>1</staff></direction>
+    ${note('earlier', pitch('D'))}
+    <attributes><transpose number="1"><chromatic>0</chromatic></transpose></attributes>
+    ${note('later', pitch('D'))}
+    ${note('microtone', pitch('C', 4, 0.5), 1, '<cue/>')}
+    ${note('beyond', pitch('C', 4, 0.500000001))}
+    <direction><direction-type><octave-shift type="stop" size="8"/></direction-type><staff>1</staff></direction>
+    <backup><duration>4</duration></backup>
+    ${note('lower-staff', pitch('C', 5), 2)}
+    ${note('drum', '<unpitched><display-step>C</display-step><display-octave>4</display-octave></unpitched><instrument id="DRUM"/>', 2)}
+    ${note('rest', '<rest/>', 2)}
+    </measure></part></score-partwise>`);
+  const index = indexScoreView(document);
+  const entries = indexScoreNoteFind(index);
+  const ids = (criteria: ScoreNoteFindCriteria) => matchScoreNotes(entries, criteria).map(entry => entry.note.id);
+  assert.equal(index.notes.get('drum')!.view.percussion?.instrumentId, 'DRUM');
+  assert.deepEqual(ids({ soundingRange: { minimum: new Fraction(60), maximum: new Fraction('60.5') } }), ['earlier', 'microtone', 'lower-staff']);
+  assert.deepEqual(ids({ soundingRange: { minimum: new Fraction(62) } }), ['later']);
+  assert.deepEqual(ids({ soundingRange: { maximum: new Fraction(60) }, staff: 2 }), ['lower-staff']);
+  assert.deepEqual(ids({ kind: 'note', staff: 2 }), ['lower-staff', 'drum']);
+  assert.deepEqual(ids({ kind: 'rest', staff: 2 }), ['rest']);
 });
