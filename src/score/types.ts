@@ -143,6 +143,8 @@ export interface ScoreDocumentView {
   rangeStatusOverrides?: Readonly<Record<string, InstrumentRangeStatus>>;
   /** Visible continuations whose parenthesized fingering belongs to the source attack. */
   sourceFingerings?: Readonly<Record<string, ScoreSourceFingering>>;
+  /** Display-only symbols whose source score has no writable notation node. */
+  generatedSymbolIds?: readonly string[];
 }
 
 

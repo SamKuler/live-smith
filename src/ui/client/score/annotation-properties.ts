@@ -335,7 +335,8 @@ export function createAnnotationProperties(options: {
     read = () => [{ type: 'update-direction', directionId: direction.id, ...(position!.changed() ? { position: position!.value() } : {}), placement: (placement!.value || null) as Placement | null }];
   } else if (kind === 'endpoint') {
     const endpoint = target as AnnotationEndpoint;
-    const candidates = options.index.view.annotations.filter((value): value is AnnotationEndpoint => value.kind === 'endpoint' && value.spanKind === endpoint.spanKind && value.position.partId === endpoint.position.partId);
+    const candidates = options.index.view.annotations.filter((value): value is AnnotationEndpoint => value.kind === 'endpoint' && value.spanKind === endpoint.spanKind && value.position.partId === endpoint.position.partId &&
+      (endpoint.generated || duplicate ? value.id === endpoint.id : !value.generated && !value.diagnostics.some(diagnostic => diagnostic.code === 'duplicate-id')));
     const starts = candidates.filter(value => spanStart(value.spanKind, value.type)), stops = candidates.filter(value => spanStop(value.spanKind, value.type));
     function labelGroup(marks: AnnotationEndpoint[], caption: (i: number) => HTMLElement) {
       const translate = () => {
@@ -361,7 +362,9 @@ export function createAnnotationProperties(options: {
       return { id: value.id, control, caption };
     });
     labelGroup(middle, i => continues[i]!.caption);
-    read = () => [{ type: 'resolve-annotation-span', kind: endpoint.spanKind, startEndpointId: start.value, endEndpointId: end.value, continueEndpointIds: continues.filter(value => value.control.checked).map(value => value.id) }];
+    read = () => starts.some(value => value.id === start.value) && stops.some(value => value.id === end.value)
+      ? [{ type: 'resolve-annotation-span', kind: endpoint.spanKind, startEndpointId: start.value, endEndpointId: end.value, continueEndpointIds: continues.filter(value => value.control.checked).map(value => value.id) }]
+      : [];
   }
   const directionId = target && 'kind' in target ? 'directionId' in target ? target.directionId : target.kind === 'dynamics' && target.owner.kind === 'direction' ? target.owner.directionId : undefined : undefined;
   if (directionId && !options.section) button('Entire marking group…', () => options.onTarget(directionId), detail('Marking group'));
@@ -372,7 +375,7 @@ export function createAnnotationProperties(options: {
   const stale = document.createElement('output'); stale.dataset.label = 'The score changed. Reload these fields before applying.'; stale.textContent = t(stale.dataset.label); stale.hidden = true; actions.prepend(stale);
   let blocked = false, invalidated = false;
   function refreshDisabled() {
-    for (const control of controls) control.disabled = blocked || invalidated || duplicate || locked.has(control);
+    for (const control of controls) control.disabled = blocked || invalidated || duplicate || target && 'generated' in target && target.generated || locked.has(control);
     cancel.disabled = false; reload.disabled = blocked;
     apply.disabled ||= target && 'editableFields' in target && !target.editableFields.length && target.kind !== 'endpoint' ? true : false;
     if (!apply.disabled) { try { apply.disabled = changedEdits(read()).length === 0; } catch { /* Invalid field drafts remain available for explicit validation. */ } }

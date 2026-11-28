@@ -83,6 +83,7 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 编辑，叶对象与整个 direction 分别拥有修改和删除命令；未修改的格式、注释及扩展保留。
 `symbol-types.ts`、`annotation-schema.ts`、`note-symbols.ts` 与 `paired-symbols.ts`承载音符标记、倚音、延音、八度线、踏板及小节导航的完整编辑合同。原生 ID 不可承载的 MusicXML 叶元素使用相邻处理指令保留身份，简单内容内部保持标准结构。自然与人工泛音沿用 technical/harmonic；记谱标记和实际演奏语义分别进入对应出口。
 连奏线与渐强渐弱按 part、类型、number 和 XML 顺序解析，允许跨谱表及反向 XML 端点。
+工程结构投影生成的记谱符号按可见宿主、出现项和音符片段分配稳定身份。`generatedSymbolIds` 随文档视图传入 `indexScoreView`，生成标记及含生成端点的跨度保留定位能力，`editableFields` 为空；属性表和删除菜单按生成标记的只读能力呈现。`sourceNode` 仅为真实原生符号提供写入地址。便携工程恢复在相同结构位置补齐历史正文缺省的生成符号身份，原生身份及其余记谱内容继续严格核对。
 明确配对和未解析端点删除用于修复有歧义的跨度。音符结构变化继续协调具体端点元素。
 批量歌词命令 `flow-lyrics` 以谱表、声部、起音和明确来源定位，`lyric-flow.ts` 为窗口预览和宿主事务规划同一批原生歌词。各节按相同起点独立分配，替换检查既有整词和延长关系。`lyric-relations.ts` 为音符变换与刻谱配对显式端点。OSMD 实例按歌词宽度与终止音头的间距为起音预留横向空间，再按实际谱行绘制延长线；画布与图形导出使用同一实现。
 纯标注批次保留 MIDI/Clip 演奏来源，来源事务在实际音符操作时创建。

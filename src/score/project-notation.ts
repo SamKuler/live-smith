@@ -22,6 +22,7 @@ import { uiMessage, type UiMessage } from '../i18n/ui-message.js';
 import { placedSourceNotation } from './project-source-tail.js';
 import { projectDrumAppearances } from './drum-appearance.js';
 import { boundPartChannels } from './playback-instruments.js';
+import { isScoreSymbolElement } from './symbol-identity.js';
 import { placeProjectMeasures, type PlacedPart } from './project-measures.js';
 import { measureTimeline, type MeasureTimeline } from './measure-timeline.js';
 import { decimalText,rational } from './rhythm-time.js';
@@ -547,10 +548,43 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const origin = nodes.get(id);
     return origin && inputs.get(origin.sourceId)!.nativeIndex().index.notes.get(origin.localId);
   }};
+  const generatedSymbolIds: string[] = [], symbolOrdinals = new Map<string, number>();
+  const nativeSymbolIds = new Map<string, ReadonlySet<string | null>>();
+  const elements = [root, ...Array.from(root.getElementsByTagName('*'))];
+  const symbolAddresses = new Set(xmlAddressOwners(elements).keys());
+  for (const element of elements) {
+    if (!isScoreSymbolElement(element)) continue;
+    let id = element.getAttribute('id');
+    if (!id) {
+      let host = element.parentNode as Element;
+      while (host !== root && !host.getAttribute('id')) host = host.parentNode as Element;
+      const key = [host.getAttribute('id') ?? 'score', element.localName, element.getAttribute('type') ?? 'mark'].join('·');
+      const ordinal = (symbolOrdinals.get(key) ?? 0) + 1;
+      symbolOrdinals.set(key, ordinal);
+      id = 'ls·project·symbol·' + key + '·' + ordinal;
+      while (symbolAddresses.has(id)) id = 'ls·' + id;
+      symbolAddresses.add(id);
+      element.setAttribute('id', id);
+    }
+    const origin = nodes.get(id);
+    if (origin) {
+      let native = nativeSymbolIds.get(origin.sourceId);
+      if (!native) {
+        native = new Set(Array.from(inputs.get(origin.sourceId)!.nativeIndex().document.getElementsByTagName('*'))
+          .filter(isScoreSymbolElement).map(node => node.getAttribute('id')));
+        nativeSymbolIds.set(origin.sourceId, native);
+      }
+      if (native.has(origin.localId)) continue;
+    }
+    // Visible projection addresses locate generated notation; only native nodes own source writes.
+    nodes.delete(id);
+    generatedSymbolIds.push(id);
+  }
   const assembled=serializeMusicXml(xml);
   const visible=legacyBody?{xml:assembled,pitchView:nativePitchView(root)}:projectVisiblePitch(assembled,pitchContext,requested,version);
   diagnostics.push(...playbackDiagnostics.values());
   const view: ScoreDocumentView & {pitchView:ScorePitchView} = { ...visible, format: 'musicxml', version: 1, revision: owner.revision,
+    ...(generatedSymbolIds.length ? { generatedSymbolIds } : {}),
     ...(Object.keys(references).length ? { sourceFingerings: references } : {}), ...(diagnostics.length ? { diagnostics } : {}) };
   let clock: MeasureTimeline | undefined;
   function writtenTarget(target: ScoreTransformTarget): ScoreTransformTarget {

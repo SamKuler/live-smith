@@ -150,7 +150,8 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (!pitchView) throw prepared.pitchError;
       return scoreOwnerView(score,undefined,pitchView);
     }
-    if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return {...prepared.view};
+    if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return {...prepared.view,
+      ...(prepared.view.generatedSymbolIds ? {generatedSymbolIds:[...prepared.view.generatedSymbolIds]} : {})};
     return scoreOwnerView(score,sourceId,pitchView);
   }
   const playbackSources: NonNullable<Parameters<typeof scoreNotePlaybackView>[4]> = new WeakMap();

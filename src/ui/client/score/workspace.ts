@@ -1059,7 +1059,7 @@ export function createScoreWorkspace(options: {
     deleteLabel.dataset.label = found.length ? 'Delete selected symbols' : annotation ? isDeclaration(annotation) || isProjectTiming(annotation) ? 'Delete symbol' : !('kind' in annotation) ? 'Delete marking group' : annotation.kind === 'endpoint' ? 'Delete endpoint' : 'Delete annotation' : 'Delete note'; deleteLabel.textContent = t(deleteLabel.dataset.label);
     const canDeleteSymbol = annotation && (isProjectTiming(annotation) || (isDeclaration(annotation)
       ? !annotation.generated && annotation.value !== null && !isStaffSpecificTimeSignature(annotation)
-      : !annotation.diagnostics.some(value => value.code === 'duplicate-id')));
+      : !('generated' in annotation && annotation.generated) && !annotation.diagnostics.some(value => value.code === 'duplicate-id')));
     remove.disabled = busy || readOnly || !!historyPending
       || (selection.kind === 'annotations' ? !found.length || found.some(e => !e.removable)
         : selection.kind === 'symbol' ? !canDeleteSymbol : !deletableNotes(notes).length);

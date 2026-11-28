@@ -11,6 +11,7 @@ import { rational } from './rhythm-time.js';
 import { isRhythmEdit } from './rhythm-edit.js';
 import { matchesDeclarationPosition } from './declaration-index.js';
 import { isDeclarationEdit } from './declaration-edit.js';
+import { isAnnotationEdit } from './annotations.js';
 import type { ScoreDeclarationEdit, ScoreDeclarationPosition } from './declaration-types.js';
 import { editSoundingPitch } from './operations.js';
 import { entryNotePitch, fretForPitch, noteInputSoundingPitch } from './note-input-pitch.js';
@@ -169,7 +170,7 @@ interface ProjectEditAddress {
   bindMembers?: (members: ReadonlyMap<ProjectNode,{id:string;offset:Fraction}>) => ScoreEdit;
   entrySpan?: ReturnType<ProjectNotation['entrySpan']>;
 }
-function addressEdit(projection: ProjectNotation, edit: ProjectedEdit): ProjectEditAddress {
+function addressEdit(projection: ProjectNotation, edit: ProjectedEdit, readOnlySymbols?: ReadonlySet<string>): ProjectEditAddress {
   if (edit.type === 'set-duration') return {routed:edit, refs:edit.noteIds.map(id => projection.resolve(id))};
   if (projection.timing?.meter && edit.type==='set-time-signature' || projection.timing?.tempo && edit.type==='insert-annotation' && edit.annotation.kind==='tempo')
     throw new ScoreError('invalid-edit','Open the source to edit its local timing or choose a project timing event.');
@@ -180,6 +181,7 @@ function addressEdit(projection: ProjectNotation, edit: ProjectedEdit): ProjectE
   // Reuse the typed edit translation when meter cuts give admitted display IDs new native members.
   const bindings = new Map<string,ProjectNode>();
   const routed = translate((id, occurrence, traversal) => {
+    if (readOnlySymbols?.has(id)) throw new ScoreError('invalid-edit','Open the score source to edit this projected symbol.');
     const resolved = projection.resolve(id, occurrence ?? refs[0]?.occurrenceId);
     const node = traversal === undefined ? resolved : { ...resolved, traversal };
     if (refs.length && (refs[0]!.occurrenceId !== node.occurrenceId || refs[0]!.traversal!==undefined && node.traversal!==undefined && refs[0]!.traversal!==node.traversal)) throw new ScoreError('invalid-edit', 'Choose notes and a destination in the same score occurrence.');
@@ -298,10 +300,16 @@ function editBatch(projection: ProjectNotation, sourceId: string, source?: Proje
 }
 
 export function routeProjectEdits(projection: ProjectNotation, edits: readonly ProjectedEdit[], pitchView=projection.view.pitchView, candidate?: (id: string) => ProjectEditSource) {
-  let visibleBeamNotes: ReturnType<typeof indexScoreView> | undefined;
+  let visibleIndex: ReturnType<typeof indexScoreView> | undefined;
+  let readOnlySymbols: ReadonlySet<string> | undefined;
   const addresses = edits.map(edit => {
     if ('insertion' in edit && edit.insertion) throw new ScoreError('invalid-edit','Open the score source to edit its timeline.');
-    return addressEdit(projection,edit);
+    if (!readOnlySymbols && projection.view.generatedSymbolIds?.length && isAnnotationEdit(edit)) {
+      visibleIndex ??= indexScoreView(projection.view,true);
+      readOnlySymbols = new Set(visibleIndex.annotations.annotations.flatMap(({view}) => view.generated
+        ? 'endpoints' in view ? view.endpoints.map(endpoint => endpoint.id) : [view.id] : []));
+    }
+    return addressEdit(projection,edit,readOnlySymbols);
   });
   const hints = pairedTabStrings(projection,edits,addresses);
   const batches = new Map<string, ReturnType<typeof editBatch>>();
@@ -470,8 +478,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       return;
     }
     if (command.type === 'set-beaming' && edit.type === 'set-beaming') {
-      visibleBeamNotes ??= indexScoreView(projection.view,true);
-      const visible = edit.noteIds.map(id => visibleBeamNotes!.notes.get(id));
+      visibleIndex ??= indexScoreView(projection.view,true);
+      const visible = edit.noteIds.map(id => visibleIndex!.notes.get(id));
       const admitted = projection.sourceNativeIndex(primary.sourceId).index;
       if (visible.some((note,i) => {
         const ref = refs[i]!, native = admitted.notes.get(ref.localId);

@@ -51,6 +51,8 @@ export interface AnnotationDiagnostic {
 }
 export interface AnnotationBase {
   id: string;
+  /** At least one endpoint or symbol exists only in the projected view. */
+  generated?: true;
   position: DirectionPosition;
   at: string;
   placement: Placement | null;

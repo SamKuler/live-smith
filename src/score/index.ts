@@ -17,8 +17,17 @@ import { instrumentRangeClassifier } from './instrument-range.js';
 export { midiToPitch, pitchToMidi, soundingPitchFraction } from './pitch-arithmetic.js';
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
 /** Projected setup can include inherited declarations with no editable source node. */
-export function indexScoreView(score: Pick<ScoreDocumentView, 'xml' | 'rangeStatusOverrides'>, projected = false) {
+export function indexScoreView(score: Pick<ScoreDocumentView, 'xml' | 'rangeStatusOverrides' | 'generatedSymbolIds'>, projected = false) {
   const index = indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
+  if (score.generatedSymbolIds?.length) {
+    const generated = new Set(score.generatedSymbolIds);
+    for (const { view } of [...index.annotations.annotations, ...index.annotations.endpoints]) {
+      if (generated.has(view.id) || 'endpoints' in view && view.endpoints.some(endpoint => generated.has(endpoint.id))) {
+        view.generated = true;
+        view.editableFields = [];
+      }
+    }
+  }
   if (score.rangeStatusOverrides) for (const [id, status] of Object.entries(score.rangeStatusOverrides)) {
     const note = index.notes.get(id);
     if (note) note.view.rangeStatus = status;

@@ -197,6 +197,7 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   'Source fingering · string {string}, fret {fret}': '来源指法 · {string} 弦 {fret} 品',
   'Resolve independent beam marks on this chord tone before editing the stem.': '请先处理和弦成员上的独立符杠标记，再编辑共享符干。',
   'Open the score source to edit beams across a projected boundary.': '请打开乐谱来源以编辑跨投影边界的符杠。',
+  'Open the score source to edit this projected symbol.': '请打开乐谱来源以编辑此投影符号。',
   'Convert the imported repeater beam to a tremolo before editing its beaming.': '请先将导入的反复符杠转换为震音记号，再编辑符杠。',
   'Beaming…': '编辑符杠…',
   'Beaming': '符杠',

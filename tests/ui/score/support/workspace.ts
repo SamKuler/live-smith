@@ -71,6 +71,10 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
           const button = dom.window.document.createElement('button'); button.textContent = declaration.id; button.dataset.declarationId = declaration.id;
           button.addEventListener('click', () => onSelect({ declarationIds: [declaration.id] })); element.append(button);
         }
+        for (const annotation of score.annotations) {
+          const button = dom.window.document.createElement('button'); button.textContent = annotation.id; button.dataset.annotationId = annotation.id;
+          button.addEventListener('click', () => onSelect({ annotationIds: [annotation.id] })); element.append(button);
+        }
       }
       for (const button of element.querySelectorAll<HTMLButtonElement>('[data-note-id]')) button.setAttribute('aria-pressed', String(selected.includes(button.dataset.noteId!)));
     }, unfoldPosition() { onUnfold?.(); return unfoldGate; }, refreshEntry() { previewRefreshes++; }, revealPosition(position) { reveals.push(JSON.parse(JSON.stringify(position))); }, unresolvedNotes() { return xml ? inspectScoreDocument({xml}).notes.filter(note => unresolved.includes(note.id)) : []; }, focusNote(id) { const node = [...element.querySelectorAll<HTMLButtonElement>('[data-note-id]')].find(value => value.dataset.noteId === id); (node ?? element).focus(); }, dispose() { element.remove(); } };
@@ -81,9 +85,13 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
     const note = view.element.querySelector<HTMLElement>(`[data-note-id="${id}"]`)!;
     note.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, ...flags })); await view.whenIdle();
   };
+  const clickAnnotation = async (id:string) => {
+    const button = [...view.element.querySelectorAll<HTMLButtonElement>('[data-annotation-id]')].find(node => node.dataset.annotationId === id)!;
+    button.click(); await view.whenIdle();
+  };
   const control = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? view.element.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : view.element.querySelector<HTMLButtonElement>(`button[data-label="${label}"],button[data-icon-label="${label}"]`) ?? view.element.querySelector<HTMLElement>(`button > span[data-label="${label}"]`)!.closest('button')!;
   const key = async (key: string, flags: { ctrlKey?: boolean; shiftKey?: boolean } = {}) => {
     view.element.querySelector<HTMLElement>('[data-canvas]')!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { bubbles: true, key, ...flags })); await view.whenIdle();
   };
-  return { dom, editor, view, calls, reveals, snapshot, setUnfoldGate(value?: Promise<void>, started?: () => void) { unfoldGate = value; onUnfold = started; }, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
+  return { dom, editor, view, calls, reveals, snapshot, setUnfoldGate(value?: Promise<void>, started?: () => void) { unfoldGate = value; onUnfold = started; }, previewRefreshes: () => previewRefreshes, setRenderGate(value?: Promise<void>) { renderGate = value; }, interactions: () => interactions!, decoration: () => decoration, clickNote, clickAnnotation, control, key, setUnresolved(ids: string[]) { unresolved = ids; }, setGate(value?: Promise<void>) { gate = value; }, setReplyGate(value?: Promise<void>) { replyGate = value; }, reject() { failure = true; }, pushBeforeReply() { pushBeforeReply = true; }, failAfterCommit() { failureAfterCommit = true; } };
 }

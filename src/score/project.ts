@@ -492,6 +492,19 @@ function reconcilePortableBody(visible: ScoreDocument, project: ScoreProjectV3, 
   const rendered=(projection:ReturnType<typeof projectNotation>)=>notationTree(layoutXml(projection.view.xml,namedScoreLayout(project.layouts)));
   function matches(projection: ReturnType<typeof projectNotation>, expected = rendered(projection)) {
     if (body.isEqualNode(expected)) return true;
+    if (projection.view.generatedSymbolIds?.length) {
+      const generated = new Set(projection.view.generatedSymbolIds);
+      const normalized = expected.cloneNode(true) as Element;
+      const actualNodes = [body, ...Array.from(body.getElementsByTagName('*'))];
+      const expectedNodes = [normalized, ...Array.from(normalized.getElementsByTagName('*'))];
+      // Earlier project bodies omitted IDs on symbols created by structural projection.
+      for (const [i, node] of expectedNodes.entries()) {
+        const actual = actualNodes[i];
+        if (generated.has(node.getAttribute('id')!) && actual?.nodeName === node.nodeName &&
+          actual.namespaceURI === node.namespaceURI && !actual.hasAttribute('id')) node.removeAttribute('id');
+      }
+      if (body.isEqualNode(normalized)) return true;
+    }
     if (version >= 1) return false;
     // Older renderers left unfolded visual directions without source navigation metadata.
     for(const id of projection.writtenNavigationIds) {
