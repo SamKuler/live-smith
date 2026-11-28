@@ -11,7 +11,7 @@ import type { ScoreOwnerDocument } from './project.js';
 import type { projectNotation } from './project-notation.js';
 import { parseMusicXml } from './xml.js';
 import { rational } from './rhythm-time.js';
-import { ScoreError, type ReviewAnchor, type ReviewComment, type ReviewCommentEdit, type ReviewCommentView, type ReviewMarker, type ReviewPosition, type ReviewTarget } from './types.js';
+import { ScoreError, isReviewResolution, type ReviewAnchor, type ReviewComment, type ReviewCommentEdit, type ReviewCommentView, type ReviewMarker, type ReviewPosition, type ReviewTarget } from './types.js';
 
 function invalid():never { throw new ScoreError('invalid-edit','Choose a valid review comment and written score target.'); }
 function textValue(value:unknown) {
@@ -47,7 +47,8 @@ export function snapshotReviewComments(value:unknown): {reviewComments?:ReviewCo
   const reviewComments=value.map(c=>{
     if(!isPlainJsonObject(c)||!isSafeStorageId(c.id)||ids.has(c.id)||!Array.isArray(c.anchors)||!c.anchors.length||c.anchors.length>4096) invalid();
     ids.add(c.id);
-    return {id:c.id,text:textValue(c.text),anchors:c.anchors.map(anchor)};
+    if(c.resolution!==undefined&&!isReviewResolution(c.resolution))invalid();
+    return {id:c.id,text:textValue(c.text),anchors:c.anchors.map(anchor),...(c.resolution==='resolved'?{resolution:'resolved' as const}:{})};
   });
   return reviewComments.length?{reviewComments}:{};
 }
@@ -303,11 +304,11 @@ export function reviewProjection(owner:ScoreOwnerDocument,xml:string,sourceId?:s
       v.sourceId===a.sourceId&&(!a.occurrenceId||a.occurrenceId===v.persistentId))&&names.has(project.displayId(v.id,part)??''));
   }
   function list():ReviewCommentView[] {
-    return (owner.reviewComments??[]).map(c=>{
+    return (owner.reviewComments??[]).map((c):ReviewCommentView=>{
       const sources=new Set<string>(), markers=c.anchors.flatMap(projectAnchor).sort((a,b)=>compare(a.position,b.position));
       let detached=0;
       for(const a of c.anchors) {if(a.kind==='detached') detached++;else if(a.sourceId) sources.add(a.sourceId);}
-      return {id:c.id,text:c.text,markers,segments:c.anchors.length,detached,last:c.anchors[0]!.last,sourceIds:[...sources],
+      return {id:c.id,text:c.text,resolution:c.resolution??'open',markers,segments:c.anchors.length,detached,last:c.anchors[0]!.last,sourceIds:[...sources],
         related:!!markers.length||c.anchors.some(relevant)};
     }).sort((a,b)=>(a.markers[0]&&b.markers[0]?compare(a.markers[0].position,b.markers[0].position):Number(!!b.markers.length)-Number(!!a.markers.length))||a.id.localeCompare(b.id));
   }
@@ -332,7 +333,8 @@ export function applyReviewComments(existing:ReviewComment[]|undefined,edits:Rev
       else {
         const captured=e.target?capture(e.target):undefined;
         const anchors=captured&&!isDeepStrictEqual(captured.map(reviewAnchorIdentity),c.anchors.map(reviewAnchorIdentity))?captured:c.anchors;
-        comments.set(c.id,{id:c.id,text:e.text!==undefined?textValue(e.text):c.text,anchors});
+        comments.set(c.id,{id:c.id,text:e.text!==undefined?textValue(e.text):c.text,anchors,
+          ...((e.resolution??c.resolution)==='resolved'?{resolution:'resolved' as const}:{})});
       }
     }
   }

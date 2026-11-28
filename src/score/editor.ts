@@ -198,7 +198,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
   function musicCandidate(music:ScoreOwnerDocument,comments:ScoreOwnerDocument['reviewComments']) {
     if(!comments || music.reviewComments===comments)return music;
     if(music===score){
-      const content=(items:ScoreOwnerDocument['reviewComments'])=>items?.map(c=>({id:c.id,text:c.text,anchors:c.anchors.map(reviewAnchorIdentity)}));
+      const content=(items:ScoreOwnerDocument['reviewComments'])=>items?.map(c=>({id:c.id,text:c.text,resolution:c.resolution??'open',anchors:c.anchors.map(reviewAnchorIdentity)}));
       if(isDeepStrictEqual(content(score.reviewComments),content(comments)))return score;
     }
     return {...music,reviewComments:comments};

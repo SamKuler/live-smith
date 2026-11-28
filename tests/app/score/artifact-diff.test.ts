@@ -431,3 +431,28 @@ test('saved layout break overrides count their switch separately from their indi
     }
   }
 });
+
+test('resolution-only versions compare one review change and read the exact side with strict wire values',async t=>{
+  const h=await fixture(t),editor=await createScoreOwnerEditor(h.before);
+  const added=await editor.apply([{type:'add-review-comment',text:'Entry',target:[{kind:'point',position:{partId:'P1',staff:1,measureIndex:0,offset:'0'}}]}],h.before.revision);
+  const id=added.createdCommentIds![0]!,left=await h.save(added.document,h.base.id);
+  const resolved=await editor.apply([{type:'update-review-comment',commentId:id,resolution:'resolved'}],added.document.revision);
+  const right=await h.save(resolved.document,left.id);
+  const pair={storageDirectory:h.storageDirectory,sessionId:h.sessionId,signal:h.signal,artifactRef:right.id,baseArtifactRef:left.id};
+  for(const scope of ['notated-notes','markings-tempo-layouts'] as const)assert.equal((await readScoreArtifactDiff({...pair,scope})).total,0);
+  for(const reverse of [false,true]){
+    const request=reverse?{...pair,artifactRef:left.id,baseArtifactRef:right.id}:pair;
+    const diff=await readScoreArtifactDiff({...request,scope:'review-comments'}),row=diff.rows[0]!;
+    assert.deepEqual(diff.counts,{added:0,removed:0,modified:1,unchanged:0});assert.equal(isScoreArtifactDiff(diff),true);
+    assert.equal(row.kind,'modified');assert.deepEqual([row.before.resolution,row.after.resolution],reverse?['resolved','open']:['open','resolved']);
+    for(const invalid of [undefined,null,'done']){
+      const broken=JSON.parse(JSON.stringify(diff));broken.rows[0].before.resolution=invalid;assert.equal(isScoreArtifactDiff(broken),false);
+    }
+    for(const side of ['before','after'] as const){
+      const location=await readScoreArtifactDiffLocation({...request,side,target:{kind:'review-comment',commentId:id}});
+      assert.equal(location.comment.resolution,row[side].resolution);assert.equal(isScoreArtifactDiffLocation(location),true);
+      assert.equal(location.document.reviewCommentViews?.[0]?.resolution,row[side].resolution);
+      assert.equal(isScoreArtifactDiffLocation({...location,comment:{...location.comment,resolution:undefined}}),false);
+    }
+  }
+});

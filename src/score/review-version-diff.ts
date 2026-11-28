@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { yieldToHost } from '../runtime/host.js';
 import type { ScoreOwnerDocument } from './project.js';
 import { reviewAnchorIdentity, reviewProjection } from './review-comments.js';
-import type { ReviewAnchor, ReviewComment } from './types.js';
+import type { ReviewAnchor, ReviewComment, ReviewResolution } from './types.js';
 import { versionDiffPage, type ScoreVersionDiffOptions } from './version-diff-sources.js';
 
 interface ReviewDiffOrigin {
@@ -13,7 +13,8 @@ interface ReviewDiffOrigin {
   occurrenceAt?: string;
   laneNumber?: number;
 }
-export interface ReviewDiffComment extends ReviewComment {
+export interface ReviewDiffComment extends Omit<ReviewComment,'resolution'> {
+  resolution: ReviewResolution;
   anchors: (ReviewAnchor & { origin?: ReviewDiffOrigin })[];
 }
 export type ReviewDiffRow =
@@ -34,8 +35,9 @@ export interface ScoreReviewVersionDiff {
 function presentReviewComments(owner: ScoreOwnerDocument) {
   const projections = new Map<string, ReturnType<typeof reviewProjection>>();
   return (comment: ReviewComment): ReviewDiffComment => {
-    if (owner.version !== 3) return comment;
-    return { ...comment, anchors: comment.anchors.map(anchor => {
+    const resolution=comment.resolution??'open';
+    if (owner.version !== 3) return {...comment,resolution};
+    return { ...comment, resolution, anchors: comment.anchors.map(anchor => {
       if (anchor.kind === 'detached') return anchor;
       const laneId = anchor.kind === 'staff' ? anchor.laneId : undefined;
       const occurrence = owner.occurrences.find(item => laneId ? (item.laneId ?? item.id) === laneId : item.id === anchor.occurrenceId);
@@ -68,7 +70,7 @@ export async function compareReviewVersions(
   const page = versionDiffPage<Change>(options, (a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   const firstSource = before.version === 3 ? before.sources[0]!.id : after.version === 3 ? after.sources[0]!.id : undefined;
   const content = (owner: ScoreOwnerDocument, comment: ReviewComment) => ({
-    text: comment.text, anchors: comment.anchors.map(anchor => anchor.kind === 'detached' ? anchor :
+    text: comment.text, resolution: comment.resolution??'open', anchors: comment.anchors.map(anchor => anchor.kind === 'detached' ? anchor :
       { ...reviewAnchorIdentity(anchor), ...(owner.version !== 3 && firstSource ? { sourceId: firstSource } : {}) }),
   });
   const counts = { added: 0, removed: 0, modified: 0, unchanged: 0 };

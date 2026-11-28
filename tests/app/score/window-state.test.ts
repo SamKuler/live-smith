@@ -18,10 +18,10 @@ import { contextAt, indexScoreView } from '../../../src/score/index.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
 import { createSession, setSessionArchived } from '../../../src/storage/sessions.js';
-import { readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
+import { readScoreDraft as readOwnerDraft, readScoreOriginal, listScoreDrafts, SCORE_DRAFT_ROOT } from '../../../src/storage/score-drafts.js';
 import { StorageCommitOutcomeUnknownError } from '../../../src/storage/persistence.js';
 import { withStorageTransaction } from '../../../src/storage/persistence.js';
-import { listScoreArtifacts, publishScoreDraftVersion } from '../../../src/storage/score-artifacts.js';
+import { readScoreArtifact as readOwnerArtifact, listScoreArtifacts, publishScoreDraftVersion } from '../../../src/storage/score-artifacts.js';
 import { listLibraryMaterials, inspectLibraryMaterial, MATERIAL_LIBRARY_ROOT } from '../../../src/storage/material-library.js';
 import { interceptStoredWrites, interceptStoredMutationSetup } from '../../storage/support/sqlite-fault-test-helpers.js';
 
@@ -45,12 +45,23 @@ for(const version of [1,2,3] as const)test('review content survives closing a dr
   const target=inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.id;
   const added=await h.state.operate('edit',{...h.input(),edits:[{type:'add-review-comment',text:'Check attack',target:[{kind:'note',noteId:target}]}]});
   const id=added.edit!.createdCommentIds![0]!;
+  const open=await h.state.operate('publish',h.input());
+  const resolved=await h.state.operate('edit',{...h.input(),edits:[{type:'update-review-comment',commentId:id,resolution:'resolved'}]});
+  assert.equal(resolved.saveState,'saved');assert.equal(resolved.workspace.document.reviewCommentViews?.[0]?.resolution,'resolved');
+  await h.state.operate('history',{...h.input(),direction:'undo'});
+  assert.equal(h.state.snapshot().workspace.document.reviewCommentViews?.[0]?.resolution,'open');
+  await h.state.operate('history',{...h.input(),direction:'redo'});
   const saved=await h.state.operate('publish',h.input());
+  assert.notEqual(saved.draft.published!.id,open.draft.published!.id);
+  assert.equal((await h.state.operate('publish',h.input())).draft.published!.id,saved.draft.published!.id);
+  assert.equal((await readOwnerDraft(h.directory,h.session.id,saved.draft.id)).document.reviewComments?.[0]?.resolution,'resolved');
+  const oldVersion=await readOwnerArtifact(h.directory,h.session.id,open.draft.published!.id);
+  assert.equal(oldVersion.document.reviewComments?.[0]?.resolution,undefined);
   await h.state.close();
   for(const source of [{kind:'draft' as const,id:saved.draft.id},{kind:'artifact' as const,id:saved.draft.published!.id}]){
     const reopened=await createScoreWindowState({...h.options,source});
     try {const comment=reopened.snapshot().workspace.document.reviewCommentViews?.[0];
-      assert.equal(comment?.id,id);assert.equal(comment?.text,'Check attack');assert.equal(comment?.markers[0]?.noteId,target);
+      assert.equal(comment?.id,id);assert.equal(comment?.text,'Check attack');assert.equal(comment?.markers[0]?.noteId,target);assert.equal(comment?.resolution,'resolved');
     }finally{await reopened.close();}
   }
 });

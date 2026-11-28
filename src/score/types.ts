@@ -58,15 +58,20 @@ export type ReviewAnchor = (
   | {kind:'staff'; partId:string; staff:number; at:string; end?:string; laneId?:string}
   | {kind:'detached'}
 ) & { sourceId?:string; occurrenceId?:string; last:ReviewPosition & {partName:string} };
-export interface ReviewComment { id:string; text:string; anchors:ReviewAnchor[] }
+export const REVIEW_RESOLUTIONS = ['open', 'resolved'] as const;
+export type ReviewResolution = typeof REVIEW_RESOLUTIONS[number];
+export function isReviewResolution(value:unknown):value is ReviewResolution {
+  return REVIEW_RESOLUTIONS.some(resolution=>resolution===value);
+}
+export interface ReviewComment { id:string; text:string; anchors:ReviewAnchor[]; resolution?:'resolved' }
 export interface ReviewMarker { position:ReviewPosition; end?:ReviewPosition; noteId?:string }
 export interface ReviewCommentView {
-  id:string; text:string; markers:ReviewMarker[]; segments:number; detached:number;
+  id:string; text:string; resolution:ReviewResolution; markers:ReviewMarker[]; segments:number; detached:number;
   last:ReviewAnchor['last']; sourceIds:string[]; related:boolean;
 }
 export type ReviewCommentEdit =
   | {type:'add-review-comment'; text:string; target:ReviewTarget[]}
-  | {type:'update-review-comment'; commentId:string; text?:string; target?:ReviewTarget[]}
+  | {type:'update-review-comment'; commentId:string; text?:string; target?:ReviewTarget[]; resolution?:ReviewResolution}
   | {type:'delete-review-comment'; commentId:string};
 export function isReviewCommentEdit(edit:ScoreOwnerEdit):edit is ReviewCommentEdit {
   return edit.type==='add-review-comment' || edit.type==='update-review-comment' || edit.type==='delete-review-comment';

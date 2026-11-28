@@ -1729,6 +1729,16 @@ test('authored SDK scopes comment creation and reattachment with the fifth edit 
   assert.equal(attached.workspace.document.revision,revision+2);
   const full=await handle.edit(update(hidden.id),revision+2,undefined,'concert');
   assert.equal(full.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.markers[0]?.noteId,hidden.id);
+  assert.equal(full.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.resolution,'open');
+  const resolve=[{type:'update-review-comment' as const,commentId:id,resolution:'resolved' as const}];
+  const resolved=await handle.edit(resolve,full.workspace.document.revision,undefined,doc.pitchView,'solo');
+  assert.equal(resolved.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.resolution,'resolved');
+  const same=await handle.edit(resolve,resolved.workspace.document.revision);
+  assert.equal(same.workspace.document.revision,resolved.workspace.document.revision);
+  await assert.rejects(handle.edit([{type:'update-review-comment',commentId:id,resolution:'open'}],full.workspace.document.revision));
+  const reopened=await handle.edit([{type:'update-review-comment',commentId:id,resolution:'open'}],resolved.workspace.document.revision);
+  assert.equal(reopened.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.resolution,'open');
+
 });
 
 test('authored SDK and embedded score read the named written part without promoting its view to the owner', async t => {

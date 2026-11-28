@@ -45,7 +45,7 @@ export function createSavedScorePreview(document: ScoreDocumentView, title: stri
   let reviewDocument:ScoreDocumentView|undefined;
   const comments=createReviewCommentPanel({
     comments:()=>(reviewDocument??current).reviewCommentViews??[],parts:()=>canvas.displayedParts((reviewDocument??current).xml),scope:()=>String(generation),writable:()=>false,
-    reveal:c=>{void showMarker(c);},
+    reveal:c=>{void showMarker(c);},cancelReveal:cancelNavigation,
     close:()=>{cancelNavigation();if(reviewDocument)restoreCurrent();comments.close();canvas.element.focus();}
   });
   function cancelNavigation() {

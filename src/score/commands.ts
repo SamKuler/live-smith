@@ -9,7 +9,7 @@ import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { scoreClefSettingProperties } from './clefs.js';
-import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { MAX_SCORE_EDIT_COMMANDS, REVIEW_RESOLUTIONS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -60,7 +60,7 @@ const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning'>, Record<string, Schema>> = {
   'add-review-comment': {text:reviewText,target:reviewTarget},
   'delete-review-comment': {commentId:noteId},
-  'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget},
+  'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget,resolution:{enum:[...REVIEW_RESOLUTIONS]}},
   'set-layout': {layout:SCORE_LAYOUT_SCHEMA},
   'set-document-info': { changes: SCORE_DOCUMENT_INFO_CHANGES_SCHEMA },
   'remove-layout': {layoutId:noteId},
@@ -152,7 +152,7 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
   }, ...Object.entries(fields).map(([type, properties]) => ({
     type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
-    ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']}]} : {}),
+    ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']},{required:['resolution']}]} : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
     ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),

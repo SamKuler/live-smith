@@ -237,7 +237,7 @@ export function createScoreWorkspace(options: {
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   const canvas = options.canvas(select, {
     keyboardCommand,
-    review:{open:id=>{reviewPanel.open(id);render();},grid:()=>reviewPanel.picking()?snapValue:undefined,pick:target=>{reviewPanel.pick(target);}},
+    review:{open:id=>{reviewNavigation++;reviewPanel.open(id);render();},grid:()=>reviewPanel.picking()?snapValue:undefined,pick:target=>{reviewPanel.pick(target);}},
     transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag },
     entry: { active: () => (entering || !!pendingSymbol) && !hasContextDraft(), current: () => pendingSymbol ? {
       snap: snapValue, input: { kind: 'rest' },
@@ -327,7 +327,7 @@ export function createScoreWorkspace(options: {
   const addReview=button('Add review comment'),listReview=button('Review comments…'),showReview=button('Show comment markers');
   let showComments=true;
   showReview.setAttribute('role','menuitemcheckbox');
-  addReview.addEventListener('click',()=>{closeContextDrafts();stopEntry();showComments=true;reviewPanel.add();render();});
+  addReview.addEventListener('click',()=>{if(!reviewPanel.canReplaceDraft())return;closeContextDrafts();stopEntry();showComments=true;reviewPanel.add();render();});
   listReview.addEventListener('click',()=>{
     if(!reviewPanel.element.hidden){closeReviewPanel(scoreMenu.button);return;}
     reviewPanel.open();render();
@@ -532,7 +532,7 @@ export function createScoreWorkspace(options: {
       if(!ok || disposed || generation!==viewGeneration)throw Error(t('The score changed. Select the target again.'));
       return id;
     },
-    reveal:c=>{void revealReview(c);},close:()=>closeReviewPanel(canvas.element),
+    reveal:c=>{void revealReview(c);},cancelReveal:()=>{reviewNavigation++;},close:()=>closeReviewPanel(canvas.element),
   });
   propertyRow.append(reviewPanel.element);
   function closeReviewPanel(focus:HTMLElement) {
@@ -558,7 +558,7 @@ export function createScoreWorkspace(options: {
           if(!await switchTo(comment.sourceIds[0]))return;
           marker=state.document.reviewCommentViews?.find(c=>c.id===comment.id)?.markers[0];
         }
-        reviewPanel.open(comment.id,focus.isHeld());
+        if(!reviewPanel.open(comment.id,focus.isHeld()))return;
       }
       if(!marker)return;
       const p=reviewPosition(marker);

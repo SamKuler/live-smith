@@ -222,7 +222,7 @@ export function createScoreArtifactDiffView(input: ArtifactComparisonInput & {
       button.type = "button";
       const target = { kind: "review-comment" as const, commentId: comment.id };
       button.addEventListener("click", () => { void locate(pair, side, { target, label: () => ({ title: t("Review comments") }) }, button, status); });
-      body.append(node("p", "", comment.text), addresses, button);
+      body.append(node("p", "", comment.text), node("p", "field-hint", () => t(comment.resolution==='resolved'?'Resolved':'Open')), addresses, button);
       section.append(body);
     }
     return section;

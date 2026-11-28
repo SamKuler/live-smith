@@ -446,7 +446,7 @@ async function installScoreDifferences(s: Awaited<ReturnType<typeof setup>>) {
   return { pages, locations, fail(offset: number) { failOffset = offset; } };
 }
 
-for(const duringRead of ['close','move-focus'] as const)test('published comment navigation preserves '+duringRead+' while its source loads',async()=>{
+for(const duringRead of ['close','move-focus','filter'] as const)test('published comment navigation preserves '+duringRead+' while its source loads',async()=>{
   const {owner,sourceId}=fragmentTuningProject(),editor=await createScoreOwnerEditor(owner);
   await editor.apply([{type:'add-review-comment',text:'Outside the crop',target:[{kind:'point',position:{partId:'P',staff:1,measureIndex:0,offset:'0'}}]}],0,{sourceId});
   const full=publishedScoreView(editor.snapshot()),native=publishedScoreView(editor.snapshot(),sourceId),s=await setup(),{h}=s;
@@ -472,6 +472,12 @@ for(const duringRead of ['close','move-focus'] as const)test('published comment 
     if(duringRead==='close'){
       button(panel,'Close').click();assert.equal(signal?.aborted,true);gate.resolve();await h.settle();
       assert.equal(panel.hidden,true);assert.equal(button(preview,'Return to score preview'),undefined);
+    }else if(duringRead==='filter'){
+      const filter=panel.querySelector<HTMLSelectElement>('[name=review-filter]')!;
+      filter.focus();filter.value='resolved';filter.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+      assert.equal(signal?.aborted,true);gate.resolve();await h.settle();
+      assert.equal(filter.value,'resolved');assert.equal(h.document.activeElement,filter);
+      assert.equal(panel.querySelector('[role=status]')!.textContent,'No resolved comments');assert.equal(button(preview,'Return to score preview'),undefined);
     }else{
       const other=s.button('Open score editor')!;other.focus();gate.resolve();
       await waitForCondition(()=>!!button(preview,'Return to score preview'),'Expected the selected source');
@@ -579,9 +585,9 @@ for (const language of ['en', 'zh-CN'] as const) test('saved review differences 
 test('review comment comparison displays both texts and opens the requested historic position',async()=>{
   const s=await setup(),{h}=s;
   const p={partId:'P1',staff:1,measureIndex:0,offset:'0'},last={...p,partName:'Guitar'};
-  const old={id:'comment_1',text:'BEFORE <i>',anchors:[{kind:'note',noteId:'melody',offset:'0',last}]};
-  const current={...old,text:'AFTER <b>'},fetch=h.window.fetch,requests:unknown[]=[];
-  const historical={id:old.id,text:old.text,markers:[{position:p,noteId:'melody'}],segments:1,detached:0,last,sourceIds:[],related:true};
+  const old={id:'comment_1',text:'BEFORE <i>',resolution:'open',anchors:[{kind:'note',noteId:'melody',offset:'0',last}]};
+  const current={...old,text:'AFTER <b>',resolution:'resolved'},fetch=h.window.fetch,requests:unknown[]=[];
+  const historical={id:old.id,text:old.text,resolution:'open',markers:[{position:p,noteId:'melody'}],segments:1,detached:0,last,sourceIds:[],related:true};
   const second={...historical,id:'comment_2',text:'Another comment'};
   const gate=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
   let held:RequestInit['signal'];
@@ -589,7 +595,7 @@ test('review comment comparison displays both texts and opens the requested hist
     const path=new URL(String(url)).pathname;
     if(path==='/session-artifact') {
       const response=await fetch(url,init),data=await response.json();
-      data.artifact.score.document.reviewCommentViews=[{...historical,text:current.text},second];
+      data.artifact.score.document.reviewCommentViews=[{...historical,text:current.text,resolution:current.resolution},second];
       return {ok:true,json:async()=>data};
     }
     if(!path.startsWith('/score-artifact-diff'))return fetch(url,init);
@@ -614,10 +620,15 @@ test('review comment comparison displays both texts and opens the requested hist
     assert.equal(held?.aborted,true);gate.resolve();await h.settle();
     assert.equal(preview.querySelector('.score-review-reading')!.textContent,second.text);
     assert.equal([...preview.querySelectorAll('button')].some(button=>button.textContent==='Return to score preview'&&!button.hidden),false);
+    const filter=preview.querySelector<HTMLSelectElement>('[name=review-filter]')!;
+    filter.value='resolved';filter.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+    assert.equal(select.options.length,1);assert.equal(preview.querySelector('.score-review-reading')!.textContent,current.text);
+    const sides=h.document.querySelectorAll('.artifact-diff-content .artifact-score-info-side');
+    assert.equal(sides[0]!.querySelector('.field-hint')!.textContent,'Open');assert.equal(sides[1]!.querySelector('.field-hint')!.textContent,'Resolved');
     b.click();
     await waitForCondition(()=>h.document.querySelector('.artifact-score-preview .score-review-reading')?.textContent===old.text,'Expected the baseline comment');
     assert.deepEqual(requests.at(-1),{...{sessionId:'session-1',artifactRef:revised.ref.id,baseArtifactRef:original.ref.id},side:'before',target:{kind:'review-comment',commentId:old.id}});
-    assert.equal(h.document.querySelector('.artifact-diff-content i'),null);
+    assert.equal(h.document.querySelector('.artifact-diff-content i'),null);assert.equal(filter.value,'all');assert.match(preview.querySelector('.score-review-location')!.textContent!,/^Open/);
   }finally{h.close();}
 });
 
@@ -1071,7 +1082,7 @@ test('historical comment lists navigate between cropped sources on the selected 
     await waitForCondition(() => hasHead('AltoEnd') && !panel.hidden, 'Expected the Alto source');
     const choose = (id: string) => h.select('.score-review-comments [name=review-comment]', id);
     const bass = await pending(ids[1]!, side, () => choose(ids[1]!));
-    assert.match(panel.querySelector('[role=status]')!.textContent!, /^Bass · /);
+    assert.match(panel.querySelector('[role=status]')!.textContent!, /^Open · Bass · /);
     bass.finish();
     await waitForCondition(() => hasHead('BassEnd') && !hasHead('AltoEnd'), 'Expected the selected Bass source');
     assert.equal(panel.querySelector('.score-review-reading')?.textContent, 'Bass ' + version);
@@ -1428,4 +1439,35 @@ test('changing from markings to review comments keeps the chosen version and can
     await waitForCondition(() => !!h.document.querySelector('.artifact-score-note-page')?.textContent?.includes('No changes in notated pitch'),
       'Expected the unchanged notes from the same versions');
   } finally { h.close(); }
+});
+
+for(const library of [false,true])for(const language of ['en','zh-CN'] as const)test('read-only review filters in '+(library?'Library':'saved score')+' use '+language,async()=>{
+  const editor=await createScoreOwnerEditor(document);
+  const added=await editor.apply([
+    {type:'add-review-comment',text:'Await cue',target:[{kind:'note',noteId:'chord'}]},
+    {type:'add-review-comment',text:'Agreed entrance',target:[{kind:'note',noteId:'next'}]},
+  ],0);
+  await editor.apply([{type:'update-review-comment',commentId:added.createdCommentIds![1]!,resolution:'resolved'}],1);
+  const full=publishedScoreView(editor.snapshot()),s=await setup(language,false,{...summary,documentRevision:editor.snapshot().revision},[],{...summary,documentRevision:editor.snapshot().revision}),{h}=s,fetch=h.window.fetch;
+  Object.defineProperty(h.window,'fetch',{configurable:true,value:async(url:string,init?:RequestInit)=>{
+    const response=await fetch(url,init),path=new URL(String(url)).pathname;
+    if(path!=='/session-artifact'&&path!=='/material-library')return response;
+    const value=await response.json(),score=path==='/session-artifact'?value.artifact?.score:value.detail?.score;
+    if(score){score.document=full;score.documentRevision=full.revision;}
+    return {ok:true,json:async()=>value};
+  }});
+  try{
+    s.open();await waitForPreview(h);
+    if(library){s.click(language==='en'?'Material Library':'素材库');await s.waitButton(language==='en'?'Edit in this chat':'在此对话中编辑');await waitForPreview(h);}
+    s.click(language==='en'?'Review comments…':'审阅备注…');
+    const panel=h.document.querySelector<HTMLElement>('.score-review-comments')!,filter=panel.querySelector<HTMLSelectElement>('[name=review-filter]')!,list=panel.querySelector<HTMLSelectElement>('[name=review-comment]')!;
+    assert.deepEqual([...filter.options].map(o=>o.textContent),language==='en'?['All','Open','Resolved']:['全部','待处理','已处理']);
+    assert.equal(filter.disabled,false);filter.value='resolved';filter.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+    assert.equal(list.options.length,1);assert.equal(panel.querySelector('.score-review-reading')!.textContent,'Agreed entrance');
+    assert.match(panel.querySelector('[role=status]')!.textContent!,language==='en'?/^Resolved/:/^已处理/);
+    for(const action of ['Mark as resolved','Reopen comment','Save comment','Delete comment'])assert.equal([...panel.querySelectorAll<HTMLElement>('[data-icon-label],[data-label]')].some(control=>(control.dataset.iconLabel??control.dataset.label)===action&&!control.closest('[hidden]')),false);
+    filter.value='open';filter.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+    assert.equal(list.value,added.createdCommentIds![0]);assert.equal(panel.querySelector('.score-review-reading')!.textContent,'Await cue');
+    assert.equal(s.libraryRequests.some(r=>r.action==='use'),false);assert.deepEqual(s.scoreCommands(),[]);assert.deepEqual(h.errors,[]);
+  }finally{h.close();}
 });

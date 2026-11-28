@@ -68,12 +68,22 @@ test('model pages read every review comment and revise the exact immutable score
   const edits=Array.from({length:10},(_,i)=>({type:'add-review-comment',text:String(i)+'🎵'.repeat(2046),target:[{kind:'note',noteId:'chord'}]}));
   const result=await h.save({revisionOf:initial,expectedRevision:0,edits});assert.ok(!result.failed,result.content);
   const id=result.artifacts![0]!.id,created=JSON.parse(result.content).createdCommentIds as string[];assert.equal(created.length,10);
+  const resolved=await h.save({revisionOf:id,expectedRevision:1,edits:[{type:'update-review-comment',commentId:created[0],resolution:'resolved'}]});
+  assert.equal(resolved.failed,undefined,resolved.content);const resolvedId=resolved.artifacts![0]!.id;
   let offset:number|undefined=0;const seen=new Set<string>();
-  do {const page=JSON.parse((await h.inspect(id,'review-comments',{offset,limit:10})).content);
-    for(const c of page.reviewComments){assert.equal(c.position.noteId,'chord');seen.add(c.id);}offset=page.nextOffset;
+  do {const page=JSON.parse((await h.inspect(resolvedId,'review-comments',{offset,limit:10})).content);
+    for(const c of page.reviewComments){assert.equal(c.position.noteId,'chord');assert.equal(c.status,'visible');assert.equal(c.resolution,c.id===created[0]?'resolved':'open');seen.add(c.id);}offset=page.nextOffset;
   }while(offset!==undefined);
   assert.deepEqual(seen,new Set(created));
   const foreign=await setup(t);assert.equal((await foreign.inspect(id,'review-comments')).failed,true);
+  const resolutionEdit={type:'update-review-comment',commentId:created[0],resolution:'open'};
+  assert.equal((await foreign.save({revisionOf:resolvedId,expectedRevision:2,edits:[resolutionEdit]})).failed,true);
+  assert.equal((await h.save({revisionOf:resolvedId,expectedRevision:1,edits:[resolutionEdit]})).invalidArguments,true);
+  const same=await h.save({revisionOf:resolvedId,expectedRevision:2,edits:[{...resolutionEdit,resolution:'resolved'}]});
+  assert.equal(JSON.parse(same.content).unchanged,true);assert.equal(same.artifacts![0]!.id,resolvedId);
+  const reopened=await h.save({revisionOf:resolvedId,expectedRevision:2,edits:[resolutionEdit]});assert.equal(reopened.failed,undefined,reopened.content);
+  assert.equal(JSON.parse((await h.inspect(reopened.artifacts![0]!.id,'review-comments',{limit:1})).content).reviewComments[0].resolution,'open');
+  assert.equal((await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,resolvedId)).document.reviewComments?.[0]?.resolution,'resolved');
   assert.equal(JSON.parse((await h.inspect(initial,'review-comments')).content).total,0);
   const updated=await h.save({revisionOf:id,expectedRevision:1,edits:[{type:'update-review-comment',commentId:created[0],text:'new'}]});assert.ok(!updated.failed,updated.content);
   const old=await openScoreArtifactDraft(h.input.storageDirectory,h.input.sessionId,id);
@@ -943,4 +953,18 @@ test('model and MCP harmony saves preserve structural display ownership and expl
   assert.equal(text.failed, undefined, text.content);
   const printed = JSON.parse((await h.inspect(text.artifacts![0]!.id, 'annotations')).content).annotations.find((value: { id: string }) => value.id === 'h');
   assert.equal(printed.chords[0].symbol, 'D#7/Bb');
+});
+
+for(const format of ['musicxml','mxl'] as const)test('model review resolution retains exact '+format+' original bytes',async t=>{
+  const h=await setup(t),{storageDirectory,sessionId}=h.input;
+  const bytes=format==='mxl'?Buffer.from(zipSync({'META-INF/container.xml':strToU8('<container><rootfiles><rootfile full-path="score.musicxml"/></rootfiles></container>'),'score.musicxml':strToU8(annotatedScore)})):Buffer.from(annotatedScore);
+  const original={name:'Review.'+format,mediaType:format==='mxl'?'application/vnd.recordare.musicxml':'application/vnd.recordare.musicxml+xml',bytes};
+  const first=await saveScoreArtifact(storageDirectory,sessionId,{document:importScoreFile(bytes,original.name),label:'Review',source:{kind:'editor'},original});
+  const marked=await h.save({revisionOf:first.id,expectedRevision:0,edits:[{type:'add-review-comment',text:'Entry',target:[{kind:'note',noteId:'chord'}]}]});
+  const commentId=JSON.parse(marked.content).createdCommentIds[0],markedId=marked.artifacts![0]!.id;
+  const changed=await h.save({revisionOf:markedId,expectedRevision:1,edits:[{type:'update-review-comment',commentId,resolution:'resolved'}]});
+  assert.equal(changed.failed,undefined,changed.content);const changedId=changed.artifacts![0]!.id;
+  assert.deepEqual(await readScoreArtifactOriginal(storageDirectory,sessionId,changedId),{metadata:first.original,bytes});
+  assert.equal((await readScoreArtifact(storageDirectory,sessionId,markedId)).document.reviewComments?.[0]?.resolution,undefined);
+  assert.equal((await readScoreArtifact(storageDirectory,sessionId,changedId)).document.reviewComments?.[0]?.resolution,'resolved');
 });

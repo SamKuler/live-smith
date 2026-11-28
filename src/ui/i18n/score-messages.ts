@@ -291,6 +291,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   "Cue note": "提示音符",
   "Empty voice": "空声部",
   'Full-score MusicXML and MXL include review comments.':'总谱 MusicXML 和 MXL 包含审阅备注。','{added} added, {removed} removed, {modified} modified':'新增 {added} 条，删除 {removed} 条，修改 {modified} 条',
+  'Filter comments':'筛选备注','Open':'待处理','Resolved':'已处理','Mark as resolved':'标为已处理','Reopen comment':'重新打开',
+  'No open comments':'暂无待处理备注','No resolved comments':'暂无已处理备注',
   'Review comments':'审阅备注','Add review comment':'添加审阅备注','Review comments…':'审阅备注…','Show comment markers':'显示备注标记',
   'Choose a beat inside the original staff measure.':'请选择原谱表小节内的拍位。','All occurrences':'此来源的所有出现项',
   'Project lane {number}':'工程轨 {number}','Occurrence {number} · project beat {beat}':'出现项 {number} · 工程第 {beat} 拍','Note offset {offset} (quarter notes)':'音头内偏移 {offset} 拍',

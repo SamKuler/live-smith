@@ -82,13 +82,15 @@ test('deleting and rewriting a rest in the same batch leaves the former written 
 
 test('project repeats and source-level versus occurrence-level anchors use the actual displayed member',async()=>{
   const e=await createScoreOwnerEditor(leaf());
-  const l=await e.apply([add('source',note('b'))],0), sourceComment=l.createdCommentIds![0]!;
+  const added=await e.apply([add('source',note('b'))],0), sourceComment=added.createdCommentIds![0]!;
+  const l=await e.apply([{type:'update-review-comment',commentId:sourceComment,resolution:'resolved'}],1);
   if(l.document.version===3)assert.fail();
   const p=projectFromLeaf(l.document,{currentSourceId:'src'}), first=p.occurrences[0]!;
   p.occurrences.push({id:'take',sourceId:'src',laneId:first.id,at:'10',sourceStart:'0',sourceEnd:'2',repeatFrom:'0',playLength:'6'});
   const project=await createScoreOwnerEditor(p);
   assert.equal(p.sources[0]!.document.reviewComments,undefined);
   const visits=marker(project,sourceComment).markers;assert.equal(visits.length,4);
+  assert.equal(byId(p,sourceComment).resolution,'resolved');assert.equal(marker(project,sourceComment).resolution,'resolved');
   const second=visits[2]!,part=second.position.partId;
   const gap=point('0',1,2,part);
   const r=await project.apply([add('take',note(second.noteId!)),add('gap',{kind:'point',position:gap})],p.revision);
@@ -257,7 +259,8 @@ test('written note moves follow their member, copies and clipboard carry only mu
 });
 test('full XML and MXL round-trip each owner carrier, detached fallback and damaged comments',async()=>{
   const editor=await createScoreOwnerEditor(leaf());
-  const saved=await editor.apply([add('相談 <&>\n🎵',note('b'))],0);
+  const added=await editor.apply([add('相談 <&>\n🎵',note('b'))],0);
+  const saved=await editor.apply([{type:'update-review-comment',commentId:added.createdCommentIds![0]!,resolution:'resolved'}],1);
   if(saved.document.version===3)assert.fail();
   const owners=[saved.document,scorePerformanceView(saved.document),projectFromLeaf(saved.document)];
   for(const [i,owner] of owners.entries()){
@@ -281,9 +284,9 @@ test('full XML and MXL round-trip each owner carrier, detached fallback and dama
     for(const standard of [importScoreDocument(external),importScoreFile(Buffer.from(compressMusicXml(Buffer.from(external))),'external.mxl')]){
       const restored=importPortableScore(standard);
       assert.equal(restored.version,1);assert.equal(restored.reviewComments?.[0]?.text,owner.reviewComments![0]!.text);
-      assert.equal(restored.reviewComments?.[0]?.anchors[0]?.kind,'detached');
+      assert.equal(restored.reviewComments?.[0]?.anchors[0]?.kind,'detached');assert.equal(restored.reviewComments?.[0]?.resolution,'resolved');
     }
-    const damaged={...payload,reviewComments:[{id:'bad',text:' '} ]};
+    const damaged={...payload,reviewComments:payload.reviewComments.map((c:object)=>({...c,resolution:'done'}))};
     field.textContent='gzip-base64:'+gzipSync(Buffer.from(JSON.stringify(damaged))).toString('base64');
     const imported=importPortableScoreWithView(importScoreDocument(serializeMusicXml(parsed)));
     assert.equal(imported.document.version,owner.version);assert.equal(imported.document.reviewComments,undefined);assert.ok(imported.warnings?.length);
@@ -292,4 +295,40 @@ test('full XML and MXL round-trip each owner carrier, detached fallback and dama
   }
   const owner=saved.document;owner.layouts=[{id:'keys',name:'Keys',partIds:['P']}];
   assert.equal(importPortableScore(importScoreDocument(exportScoreOwnerXml(owner,'keys'))).reviewComments,undefined);
+});
+
+for(const version of [1,2,3] as const)test('review resolution is canonical, undoable and silent in owner v'+version,async()=>{
+  const native=leaf(),owner=version===1?native:version===2?scorePerformanceView(native):projectFromLeaf(native,{currentSourceId:'keys'});
+  const editor=await createScoreOwnerEditor(owner),accepted:boolean[]=[];
+  const work={...(version===3?{sourceId:'keys'}:{}),revisionAccepted:(_revision:number,changed:boolean)=>accepted.push(changed)};
+  const originalMidi=await exportScoreMidi(owner);
+  const first=await editor.apply([add('Listen together',note('b'))],0,work),id=first.createdCommentIds![0]!;
+  assert.equal(marker(editor,id,work.sourceId).resolution,'open');
+  assert.equal(Object.hasOwn(byId(first.document,id),'resolution'),false);
+  const update=(resolution:'open'|'resolved')=>({type:'update-review-comment' as const,commentId:id,resolution});
+  assert.equal((await editor.apply([update('open')],1,work)).document.revision,1);
+  const resolved=await editor.apply([update('resolved')],1,work);
+  assert.equal(byId(resolved.document,id).resolution,'resolved');
+  assert.equal(marker(editor,id,work.sourceId).resolution,'resolved');
+  assert.equal((await editor.apply([update('resolved')],2,work)).document.revision,2);
+  await assert.rejects(editor.apply([update('open')],1,work),/revision/i);
+  await assert.rejects(editor.apply([update('open'),{type:'update-review-comment',commentId:'missing',resolution:'resolved'}],2,work));
+  for(const resolution of ['done',null,1])await assert.rejects(editor.apply([{...update('open'),resolution} as never],2,work));
+  await assert.rejects(editor.apply([{type:'update-review-comment',commentId:id}],2,work));
+  assert.equal(byId(editor.snapshot(),id).resolution,'resolved');
+  assert.equal(byId(await editor.undo(2,work),id).resolution,undefined);
+  assert.equal(byId(await editor.redo(3,work),id).resolution,'resolved');
+  const changed=await editor.apply([{type:'update-review-comment',commentId:id,text:'After the breath',target:[note('c')]}],4,work);
+  assert.equal(byId(changed.document,id).resolution,'resolved');
+  assert.deepEqual(await exportScoreMidi(changed.document),originalMidi);
+  assert.deepEqual(accepted,[false,false,false,false,false]);
+  await editor.apply([{type:'delete-note',noteId:'c'}],5,work);
+  assert.equal(marker(editor,id,work.sourceId).detached,1);
+  const reopened=await editor.apply([update('open')],6,work);
+  assert.equal(Object.hasOwn(byId(reopened.document,id),'resolution'),false);
+  assert.equal(marker(editor,id,work.sourceId).resolution,'open');
+  assert.equal(byId(reopened.document,id).anchors[0]!.kind,'detached');
+  const normalized=serializeScoreDocument({...resolved.document,reviewComments:resolved.document.reviewComments!.map(c=>({...c,resolution:'open'}))} as unknown as ScoreOwnerDocument).document;
+  assert.equal(Object.hasOwn(byId(normalized,id),'resolution'),false);
+  assert.throws(()=>serializeScoreDocument({...resolved.document,reviewComments:resolved.document.reviewComments!.map(c=>({...c,resolution:'done'}))} as unknown as ScoreOwnerDocument));
 });

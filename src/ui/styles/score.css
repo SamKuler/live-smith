@@ -322,6 +322,8 @@
   min-width: 0;
   gap: var(--spacing-2);
 }
+.score-review-header { flex-wrap: wrap; }
+.score-review-header > [name=review-filter] { width: auto; max-width: 100%; flex: none; }
 .score-review-header h3 {
   margin: 0;
   font-size: var(--text-body);
