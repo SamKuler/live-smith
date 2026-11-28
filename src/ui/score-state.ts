@@ -125,7 +125,7 @@ export interface ScoreLiveView {
   canReadSource?: boolean;
   canRecheck?: boolean;
   lastResult?: { revision: number; status: 'pending' | 'applied' | 'partial' | 'cancelled'; targets: { targetId?: string; sourceId?: string; outcome?: 'candidate' | 'baseline' | 'external' | 'unavailable' }[] };
-  sources?: { targetId?: string; sourceId?: string; partId?: string; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
+  sources?: { targetId?: string; sourceId?: string; partId?: string; laneIndex?: number; canRefresh?: boolean; trackName: string; clipName: string; projectBeat: number; available: boolean; location?: import('../live/score-binding.js').ScoreClipLocation; context?: ScoreLiveSourceContext }[];
   source?: { context?: ScoreLiveSourceContext; clipName: string; trackName: string; location: import('../live/score-binding.js').ScoreClipLocation };
   error?: import('../i18n/ui-message.js').UiMessage;
   preview?: {

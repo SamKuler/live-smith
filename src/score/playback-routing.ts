@@ -5,6 +5,8 @@ import { comparePlaybackEvents, type PlaybackTrack } from './source-playback.js'
 
 export { declaredInstrumentChannels } from './playback-instruments.js';
 
+export const isPercussionChannel = (channel: number) => channel === 9;
+
 export interface PlaybackLaneNote {
   start: Fraction; end: Fraction; pitch: number; port: number; channel: number;
   fixed: boolean; percussion: boolean;
@@ -35,7 +37,7 @@ export function allocatePlaybackLanes(notes: PlaybackLaneNote[], occupied: Set<s
   for (const note of notes.filter(note=>!note.fixed).sort((a, b) => a.start.compare(b.start))) {
     throwIfAborted(signal);
     if (overlaps(note,note.channel)) {
-      if (note.percussion || note.channel === 9) throw new ScoreError('unsupported-musicxml', 'Overlapping percussion notes require independent MIDI device routes.');
+      if (note.percussion || isPercussionChannel(note.channel)) throw new ScoreError('unsupported-musicxml', 'Overlapping percussion notes require independent MIDI device routes.');
       const laneKey = `${note.port}:${note.channel}`, lanes = extraLanes.get(laneKey) ?? [];
       let channel = lanes.find(channel => !overlaps(note,channel));
       if (channel === undefined) {

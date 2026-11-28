@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 import type { ScoreOwnerDocument } from '../score/project.js';
-import { ScoreError, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
+import { ScoreError, type LiveScoreSource, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
 import { captureClipNote } from '../score/clip-validation.js';
 import { linkedPartCandidates, projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
@@ -20,7 +20,7 @@ export interface ScoreLiveBaseline {
   sourceRevision: number;
   documentRevision: number;
   snapshot: ScoreClipSnapshot;
-  sources: ClipScoreSource[];
+  sources: LiveScoreSource[];
 }
 export interface ScoreLiveIntent {
   operationId: string;
@@ -78,17 +78,26 @@ export function validateScoreLiveRecord(value: unknown): ScoreLiveRecord {
   const record = value as ScoreLiveRecord;
   for (const baseline of [record.baseline, ...(record.pending ? [record.pending.baseline] : [])]) {
     baseline.snapshot.notes.forEach(captureClipNote);
-    checkSources(baseline.sources);
+    validateLiveScoreSources(baseline.sources);
   }
   if (record.pending) {
-    checkSources(record.pending.sources);
+    validateLiveScoreSources(record.pending.sources);
     record.pending.observed?.notes.forEach(captureClipNote);
     if (intentDigest(record.pending) !== record.pending.digest) throw new Error('Saved Live score intent changed.');
   }
   if (new Set(record.receipts.map(receipt => receipt.operationId)).size !== record.receipts.length) throw new Error('Duplicate Live score receipts.');
   return record;
 }
-function checkSources(sources: ClipScoreSource[]) {
+export function validateLiveScoreSources(sources: LiveScoreSource[]) {
+  for (const {originHash, pressureKeys} of sources) {
+    if (originHash !== undefined && originHash !== null &&
+        (typeof originHash !== 'string' || originHash.length !== 64 || /[^0-9a-f]/u.test(originHash))) {
+      throw new Error('Saved Live score origin evidence is invalid.');
+    }
+    if (pressureKeys !== undefined && (typeof originHash !== 'string' || !Array.isArray(pressureKeys) ||
+        pressureKeys.length > 128 || pressureKeys.some((key,i) => !Number.isInteger(key) || key < 0 || key > 127 ||
+          i > 0 && key <= pressureKeys[i-1]!))) throw new Error('Saved Live score pressure keys are invalid.');
+  }
   sources.forEach(captureClipNote);
   if (new Set(sources.map(source => source.id)).size !== sources.length) throw new Error('Duplicate score source identity.');
 }

@@ -1,21 +1,21 @@
 import type { AgentAction } from '../agent/action-schema.js';
 import { parseAgentAction } from '../agent/action-schema.js';
 import { validateAgentPlan } from '../agent/actions.js';
-import { sourcesFromScoreClipReadback } from '../live/score-edit.js';
+import { publishedClipNotes, sourcesFromScoreClipReadback } from '../live/score-edit.js';
 import { uiMessage, UiMessageError } from '../i18n/ui-message.js';
 import { createHash } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { isDeepStrictEqual } from 'node:util';
 import { isSafeStorageId, requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
-import { readScoreLiveRecordInDraft, validateScoreLiveRecord, type ScoreLiveBaseline } from './score-live.js';
+import { readScoreLiveRecordInDraft, validateScoreLiveRecord, validateLiveScoreSources, type ScoreLiveBaseline } from './score-live.js';
 import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 import { clipNumberFraction, clipFractionNumber } from '../score/clip-time.js';
 import { resolveLinkedPart, projectLinkedClip } from '../score/linked-clip-projection.js';
 import { laneDisplayPrefix } from '../score/project-notation.js';
 import { initialSourceOccurrenceId, scoreOwnerStructure, type ScoreOwnerDocument, type ScoreProjectV3 } from '../score/project.js';
-import { ScoreError, type ClipScoreSource } from '../score/types.js';
+import { ScoreError, type LiveScoreSource } from '../score/types.js';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 
 export interface ProjectClipTarget {
@@ -35,7 +35,7 @@ export interface ProjectClipChange {
   targetId?: string;
   sourceId?: string;
   before: ScoreLiveBaseline;
-  after: ClipScoreSource[];
+  after: LiveScoreSource[];
   write: 'unknown' | 'unattempted' | 'unconfirmed' | 'confirmed';
   setterSnapshot?: ScoreClipSnapshot;
   result?: 'candidate' | 'baseline' | 'external' | 'unavailable';
@@ -94,7 +94,7 @@ interface ScorePublicationOutput {
   partId: string;
   name: string;
   durationBeats: number;
-  sources: ClipScoreSource[];
+  sources: LiveScoreSource[];
   clipStarted?: true;
   clipId?: string;
   createdSnapshot?: ScoreClipSnapshot;
@@ -224,7 +224,8 @@ function validate(ledger: ProjectClipLedger) {
     for (const part of publication.parts) {
       if (!isSafeStorageId(part.targetId) || !part.partId || typeof part.name !== 'string' ||
           !(part.durationBeats > 0) || !Number.isFinite(part.durationBeats) || !Array.isArray(part.sources)) throw new ScoreDraftRevisionError();
-      const notes = part.sources.map(({ id: _id, selected: _selected, ...note }) => note);
+      validateLiveScoreSources(part.sources);
+      const notes = publishedClipNotes(part.sources);
       const { sessionSlot } = part;
       const existing = part.existingArrangement;
       if (sessionSlot !== undefined || existing !== undefined) {
@@ -345,11 +346,12 @@ export async function preparePartTrackCleanup(transaction: StorageTransactionCon
     matches: (stored: ProjectClipLedger | undefined) => !stored?.partTrackBindings?.parts.some(reused) };
 }
 
-export async function prepareProjectClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, targetId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
+export async function prepareProjectClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, targetId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline, expectedTargets?: ProjectClipTarget[]) {
   requireActiveStorageTransaction(transaction,directory);
   const ledger = await read(directory, sessionId, draftId);
   const target = ledger?.targets.find(t=>projectTargetId(t)===targetId);
-  if (!ledger || !target || unresolvedProjectOperation(ledger) || scorePublicationPending(ledger) || !isDeepStrictEqual(target.baseline,before)) throw new ScoreDraftRevisionError();
+  if (!ledger || !target || target.retired || ledger.set?.operation || unresolvedProjectOperation(ledger) || scorePublicationPending(ledger) ||
+      expectedTargets && !isDeepStrictEqual(ledger.targets,expectedTargets) || !isDeepStrictEqual(target.baseline,before)) throw new ScoreDraftRevisionError();
   target.baseline = baseline;
   return {key:key(sessionId,draftId),bytes:Buffer.from(JSON.stringify(validate(ledger)))};
 }

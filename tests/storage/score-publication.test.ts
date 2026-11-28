@@ -180,3 +180,35 @@ test('Take Lane publication pins its parent and reviewed row without changing hi
   await h.write({...intent, parts: [legacy], digest: legacyDigest});
   assert.equal((await h.read())?.publication?.digest, legacyDigest);
 });
+
+
+test('publication intents and confirmed targets validate the optional origin hash on persisted JSON reads',async t=>{
+  const h=await fixture(t), key=`live-smith-score-drafts/${h.session.id}/live-project/${h.draftId}.json`;
+  const valid='af09'.repeat(16);
+  for(const originHash of [undefined,null,valid,{},false,valid.toUpperCase(),valid+'\n']) {
+    const sources=h.part.sources.map(row=>({...row,...(originHash===undefined?{}:{originHash})}));
+    const part={...h.part,sources}, publication={...h.intent,parts:[part]};
+    // Construct the matching digest for the exact JSON under test, including malformed source fields.
+    const digest=scorePublicationDigest(publication as typeof h.intent);
+    const baseline={projectKey:'score',identity:{song:'1',track:'12',parent:'20',clip:'5'},sourceRevision:0,documentRevision:0,
+      snapshot:{...h.createdSnapshot,notes:h.part.sources.map(({id:_id,...note})=>note)},sources};
+    const target={targetId:'target',projection:'notes',sourceId:'source',partId:'P1',baseline,projectBeat:0};
+    for (const record of [{version:1,targets:[],operations:[],publication:{...publication,digest}},{version:1,targets:[target],operations:[]}]) {
+      await writeStoredJson(h.directory,key,record);
+      if(originHash===undefined || originHash===null || originHash===valid) assert.deepEqual(await h.read(),record);
+      else await assert.rejects(h.read(),/origin evidence/);
+    }
+  }
+});
+
+
+test('confirmed pressure keys round-trip MIDI keys and reject malformed persisted evidence',async t=>{
+  const h=await fixture(t);
+  for (const keys of [[0,60,127],[-1],[128],[60.5],[62,62],[62,60],'60']) {
+    const sources=h.part.sources.map(note=>({...note,originHash:'a'.repeat(64),pressureKeys:keys}));
+    const intent={...h.intent,parts:[{...h.part,sources}]};
+    await h.write({...intent,digest:scorePublicationDigest(intent as typeof h.intent)});
+    if (Array.isArray(keys) && keys.length===3) assert.deepEqual((await h.read())!.publication!.parts[0]!.sources[0]!.pressureKeys,keys);
+    else await assert.rejects(h.read(),/pressure keys/);
+  }
+});

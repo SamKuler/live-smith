@@ -15,6 +15,9 @@ export interface PlayedNote extends GraceTimingNote, ResolvedPlaybackNote {
   sourceNoteIds: ReadonlySet<string>;
   /** Every sounding tie boundary has one complete source connection. */
   sourceComplete: boolean;
+  /** Number of written attacks and continuations included in this played sound. */
+  performedMembers?: number;
+  cropped?: true;
   sourceAt: Fraction;
   traversal?: number; intervalIndex?:number; endIntervalIndex?:number; tieStart?: boolean; tieStop?: boolean;
   pass: number;

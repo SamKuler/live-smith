@@ -18,7 +18,7 @@ type Side = 'before' | 'after';
 type Bucket = Record<Side, Set<number>>;
 
 /** A change must be forced by the complete two-coordinate correspondence on both snapshots. */
-function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
+export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
   if (before.length !== notes.length) return fail();
   const after = notes.map(captureClipNote);
   const buckets = new Map<string, Bucket>();

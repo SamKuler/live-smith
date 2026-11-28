@@ -65,6 +65,8 @@ export function midiTrackPortAt(events: readonly MidiPerformanceEvent[], tick: n
   return port;
 }
 
+export const isMidiKeyPressure = (event: MidiPerformanceEvent) => event.kind === 'channel' && (event.status & 0xf0) === 0xa0;
+
 /** Endpoint overrides affect only that event; the original control timeline continues unchanged. */
 export function eventPorts(events: readonly MidiPerformanceEvent[]): Map<string, number> {
   let port = 0;

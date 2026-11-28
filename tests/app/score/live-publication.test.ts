@@ -4,16 +4,12 @@ import test from 'node:test';
 import { StatementSync } from 'node:sqlite';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { writeMidi } from 'midi-file';
-import { join } from 'node:path';
 import { CuePoint, MidiClip, type NoteDescription } from '@ableton-extensions/sdk';
 import { validateAgentPlan } from '../../../src/agent/actions.js';
 import { executeAgentPlanWithProgress } from '../../../src/live/executor.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
-import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
-import { createSession, restoreSession, updateSession } from '../../../src/storage/sessions.js';
+import { restoreSession, updateSession } from '../../../src/storage/sessions.js';
 import { readProjectClipLedger, scorePublicationDigest, withProjectClipLedger, type ScorePublicationIntent } from '../../../src/storage/score-live-project.js';
 import { listScoreArtifacts, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { ScoreError } from '../../../src/score/types.js';
@@ -29,25 +25,11 @@ import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-h
 import { sessionMutationFence } from '../../../src/app/session/session-fences.js';
 import { sessionMutationFenceKey } from '../../../src/app/session/session-mutation-fence.js';
 
-const xml = '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part><score-part id="P2"><part-name>Bass</part-name></score-part></part-list>' + ['P1','P2'].map((id,i)=>`<part id="${id}"><measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes><direction id="words-${id}"><direction-type><words>Keep this</words></direction-type><sound tempo="108"/></direction><barline location="left"><repeat direction="forward"/></barline><note id="note-${id}"><pitch><step>C</step><octave>${4-i}</octave></pitch><duration>4</duration><type>whole</type></note><barline location="right"><repeat direction="backward"/></barline></measure></part>`).join('')+'</score-partwise>';
+import { publicationWindow as fixture, publicationScore as xml } from './support/publication-window.js';
 
 const unrelatedTechnique = xml.replace(
   '<octave>3</octave></pitch><duration>4</duration><type>whole</type></note>',
   '<octave>3</octave></pitch><duration>4</duration><type>whole</type><play><other-play type="bow">custom</other-play></play></note>');
-
-async function fixture(t:test.TestContext, input: string | Uint8Array = xml) {
-  const host = scorePublicationHost();
-  const dir=await mkdtemp(join(tmpdir(),'score-publish-')),session=await createSession(dir,{projectKey:'score',title:'Publication',scope:{kind:'selection',identity:'set',label:'Set'}});
-  const queue=new LiveMutationQueue(),options={storageDirectory:dir,sessionId:session.id,projectKey:'score',live:{context:host.context,interaction:{target:{}} as never,mutationQueue:queue}};
-  const window=await createScoreWindowState(options);await window.importFile(typeof input === 'string' ? 'Original.musicxml' : 'Original.mid',Buffer.from(input));
-  t.after(async()=>{await window.close();await rm(dir,{recursive:true,force:true});});
-  const params=()=>({draftId:window.snapshot().draft.id,expectedRevision:window.snapshot().draft.revision});
-  const call=(method:string,extra={})=>window.trustedOperate(method,{...params(),...extra});
-  const prepare=()=>call('live_publish_prepare',{partIds:['P1','P2'],startBeat:16,syncTempo:true});
-  const confirm=()=>call('live_confirm_project',{token:window.snapshot().live!.preview!.token});
-  const ledger=()=>readProjectClipLedger(dir,session.id,params().draftId,{projectKey:'score'});
-  return {...host,window,options,dir,session,queue,params,call,prepare,confirm,ledger,};
-}
 
 test('publishing two parts retains original notation and repeats, then linked edit and undo update both created Clips',async t=>{
   const h=await fixture(t),before=(await readScoreDraft(h.dir,h.session.id,h.params().draftId)).document;
@@ -279,7 +261,7 @@ test('project owner lanes and selected source parts share the owner history with
   assert.deepEqual(targets.slice(1).map(t=>t.sourceId),[sourceId,sourceId]);assert.equal(new Set(targets.map(t=>t.targetId)).size,3);
   await h.call('live_enable');await h.call('edit',{sourceId,edits:[{type:'set-pitch',noteId:'note-P2',pitch:{step:'E',octave:3}}]});
   await waitForScore(()=>h.window.snapshot().live?.status==='synced');assert.deepEqual(h.created[2]!.notes.map(n=>n.pitch),[52,52]);assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch),[60,60]);
-  await assert.rejects(h.call('live_reload',{targetId:targets[2]!.targetId}));
+  await h.call('live_reload',{targetId:targets[2]!.targetId});
   await assert.rejects(h.call('live_capture_new',{sourceId}));
   await h.call('live_capture_new',{targetId:targets[2]!.targetId});assert.equal(h.window.snapshot().live?.canReadSource,true);
 });

@@ -4,7 +4,7 @@ import type { MidiEvent } from 'midi-file';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { carriesChannelAssociation, eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { carriesChannelAssociation, isMidiKeyPressure, eventPorts, performanceNotes, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { IndexedScoreNote } from './index.js';
 import type { deriveXmlPlayback } from './midi-export.js';
 import { playbackBindingKey, type PlaybackBinding } from './playback-bindings.js';
@@ -28,7 +28,18 @@ export interface PlaybackEvent {
   /** Original FF20 association of a metadata or device event, before tracks are sliced and merged. */
   association?: { channel: number | null; track: string; tick: number };
 }
-export interface PlaybackNote {
+interface PitchDependencies {
+  percussion?: true;
+  pressureKeys?: number[];
+}
+export interface PlaybackNoteOrigin extends PitchDependencies {
+  groupId: string;
+  members: readonly string[];
+  ordinary: boolean;
+  complete: boolean;
+  repeated: boolean;
+}
+export interface PlaybackNote extends PitchDependencies {
   on: PlaybackEvent;
   off: PlaybackEvent;
   groupId: string;
@@ -41,6 +52,9 @@ export interface PlaybackNote {
   /** Visit number within this logical source, independent of other notes and timing edits. */
   occurrence?: number;
   placement?: string;
+  /** Native ownership before an arrangement visit prefixes the playback group. */
+  origin?: PlaybackNoteOrigin;
+  clipped?: true;
 }
 export interface PlaybackTrack { id: string; events: PlaybackEvent[]; notes: PlaybackNote[] }
 const fail = (message: string): never => { throw new ScoreError('unsupported-musicxml', message); };
@@ -103,16 +117,16 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>,
     const terminal = applicable.findLast(entry => entry.at.compare(end)<0)?.expression;
     const on = xml.mapTime(run.cursor.add(start.sub(run.start))).add(expression?.startOffset ?? 0);
     const off = xml.mapTime(run.cursor.add(end.sub(run.start)), true).add(terminal?.endOffset ?? 0);
-    return {start, end, on, off, velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release};
+    return {start, end, on, off, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release};
   };
 }
 
 /** Complete source notes and raw controls follow the same continuous runs as XML. */
-export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml)): Generator<void,PlaybackTrack> {
+export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackContext, signal?: AbortSignal, notesOnly = false, projectNote = sourceNoteProjector(xml), retainPressure = false): Generator<void,PlaybackTrack> {
   throwIfAborted(signal);
   const result: PlaybackTrack = { id: track.id, events: [], notes: [] };
   const paired = new Set(track.notes.flatMap(note => [note.on, note.off]));
-  const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
+  const controls = track.events.filter(value => !paired.has(value) && (!notesOnly || retainPressure && isMidiKeyPressure(value.event) || isEnd(value.event) || value.event.kind==='meta' && value.event.metaType===0x51));
   const chronological = controls.filter(value => !isEnd(value.event)).sort(comparePlaybackEvents);
   const state = new Map<string, PlaybackEvent>();
   let count = 0;
@@ -161,7 +175,7 @@ export function* sourceTrackSteps(track: PlaybackTrack, xml: SourcePlaybackConte
       if (on.event.kind === 'channel' && velocity !== undefined) on.event = { ...on.event, data: [on.event.data[0]!, velocity] };
       if (off.event.kind === 'channel' && release !== undefined) off.event = { ...off.event, status: 0x80 | (off.event.status & 15), data: [off.event.data[0]!, release] };
       if (on.event.kind === 'channel' && on.event.data[1] === 0) continue;
-      result.events.push(on, off); result.notes.push({ ...note, on, off, releaseVelocity:release ?? note.releaseVelocity });
+      result.events.push(on, off); result.notes.push({ ...note, on, off, ...(visit.complete ? {} : {clipped:true as const}), releaseVelocity:release ?? note.releaseVelocity });
     }
     for (const value of controls) {
       if (checkpoint()) yield;

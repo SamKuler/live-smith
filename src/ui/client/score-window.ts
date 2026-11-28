@@ -608,8 +608,8 @@ async function readBoundSource(method: 'live_reload' | 'live_capture_new') {
   await workspace?.whenIdle();
   if (!snapshot || !connected || fileBusy || closing) return;
   const input = { draftId: snapshot.draft.id, expectedRevision: snapshot.workspace.document.revision };
-  const choices = snapshot.live?.sources?.filter(source => source.available && (method !== 'live_reload' || source.canRefresh !== false)) ?? [];
-  const matches = choices.filter(source => source.sourceId === workspace?.sourceId);
+  const choices = snapshot.live?.sources?.filter(source => source.available) ?? [];
+  const matches = choices.filter(source => source.sourceId !== undefined && source.sourceId === workspace?.sourceId);
   const selected = matches.length === 1 ? matches[0] : choices.length === 1 ? choices[0] : undefined;
   if (selected || !choices.length) {
     await fileOperation(() => request(method, { ...input, ...(selected?.targetId ? { targetId: selected.targetId } : selected ? { sourceId: selected.sourceId } : {}) }), true); return;
@@ -618,7 +618,10 @@ async function readBoundSource(method: 'live_reload' | 'live_capture_new') {
   sourceChoice.replaceChildren(...choices.map(source => {
     const option = document.createElement('option'); option.value = source.targetId ?? source.sourceId!;
     if (source.targetId) option.dataset.targetId = source.targetId;
-    option.textContent = `${source.trackName} · ${source.clipName}`; return option;
+    option.textContent = [source.trackName, source.clipName, source.partId,
+      source.laneIndex ? localization.format({source:'Output lane {number}',values:{number:source.laneIndex+1}}) : undefined,
+      source.location?.kind === 'take-lane' ? source.location.laneName : undefined].filter(Boolean).join(' · ');
+    return option;
   }));
   readSource.dataset.text = method === 'live_reload' ? 'Read Clip again' : 'Capture as new score'; readSource.textContent = t(readSource.dataset.text);
   openPanel('source'); sourceChoice.focus();

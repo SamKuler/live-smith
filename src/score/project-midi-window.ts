@@ -103,7 +103,7 @@ function* cropPlaybackTracks(tracks: PlaybackTrack[], start: Fraction, end: Frac
       else output.events.push(on);
       if (clippedOff) output.releases.push(off);
       else output.events.push(off);
-      output.notes.push({ ...note, on, off });
+      output.notes.push({ ...note, on, off, ...(clippedOn || note.off.at.compare(end) > 0 ? {clipped:true as const} : {}) });
     }
     for (const point of track.events) {
       if (++work % 256 === 0) yield;

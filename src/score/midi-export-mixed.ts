@@ -27,7 +27,8 @@ import type { PlayedNote } from './midi-export-grace.js';
 import { xmlPlaybackSteps, type Instrument, type ScorePlaybackOptions, type TimedEvent } from './midi-export.js';
 import { midiTickGrid, preferredMidiDivision, sectionTickGrid, sampledTempoGrid } from './midi-tick-grid.js';
 import { midiPartRoute, mixedRouteAllocation, reservePartRecordings, type PlaybackRoute as Route } from './mixed-part-route.js';
-import { materializeMidiPorts, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
+import { retainPitchDependencies } from './recorded-pitch-dependencies.js';
+import { isMidiKeyPressure, materializeMidiPorts, performanceNotes, writeMidiPerformance, type MidiPerformanceEvent, type MidiPerformanceState } from './midi-performance.js';
 import type { ScoreProjectV3 } from './project.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { scorePerformanceView } from './performance-groups.js';
@@ -96,6 +97,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   const selections: ReturnType<typeof recordedPartSelection>[] = [];
   for (const group of score.groups) if (group.kind === 'midi' && !group.routing) {
     const raw = rawPlaybackTracks(group.id, group.performance);
+    if (options.readbackOrigins) retainPitchDependencies(raw);
     for (const track of raw) for (const note of track.notes) note.partId = notePart(group.id, note.sourceId);
     let sourceTracks = raw;
     if (options.parts && (!group.parts.length || group.parts.some(part => !options.parts!.has(part.partId)))) {
@@ -183,7 +185,9 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   for (const group of score.groups) {
     throwIfAborted(options.signal);
     if (group.kind === 'midi' && group.routing) {
-      for (const source of rawPlaybackTracks(group.id, group.performance)) for (const note of source.notes) {
+      const raw = rawPlaybackTracks(group.id, group.performance);
+      if (options.readbackOrigins) retainPitchDependencies(raw);
+      for (const source of raw) for (const note of source.notes) {
         if (!selectedNote(group.id, note.sourceId) || isCue(group.id, note.sourceId) || isAlternate(group.id, note.sourceId)) continue;
         const { route, partId } = boundRoutes.get(playbackBindingKey(group.id,note.sourceId))!, track = trackFor(route.track);
         const on = routeEvent(note.on, route), off = routeEvent(note.off, route);
@@ -205,7 +209,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   // Preserve each raw stream's equal-tick sequence. Other sources are merged as independent streams.
   let noteCount = xml.notes.length, controlCount = xml.timed.length;
   for (const [id, track] of tracks) {
-    const played = yield* sourceTrackSteps(track, xml, options.signal, projection, projectNote);
+    const played = yield* sourceTrackSteps(track, xml, options.signal, projection, projectNote, options.readbackOrigins);
     const recording = recordedNotes.get(id);
     if (recording) {
       played.notes.push(...recording.notes);
@@ -230,7 +234,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     }
     for (const controlTrack of selection.controls(routes)) {
       if (score.meterPlayback) controlTrack.events = controlTrack.events.filter(point => !isMapEvent(point,0x58));
-      const controls = yield* sourceTrackSteps(controlTrack,xml,options.signal,projection,projectNote);
+      const controls = yield* sourceTrackSteps(controlTrack,xml,options.signal,projection,projectNote,options.readbackOrigins);
       controlCount += controls.events.length;
       if (controlCount > MAX_STANDARD_MIDI_EVENTS) fail('Expanded score exceeds the MIDI event processing budget.');
       const destination = tracks.get(controlTrack.id)!;
@@ -415,6 +419,10 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
     const endpoints = new Set(track.notes.flatMap(note=>[note.on,note.off]));
     track.events = track.events.filter(event=>endpoints.has(event) || event.at.compare(xml.cursor)<=0);
   }
+  if (options.readbackOrigins) {
+    retainPitchDependencies([...tracks.values()]);
+    if (projection) for (const track of tracks.values()) track.events = track.events.filter(point=>!isMidiKeyPressure(point.event));
+  }
   let result = [...tracks.values()].filter(track => track.events.length);
   let end = result.flatMap(track => track.events).reduce((end, value) => value.at.compare(end) > 0 ? value.at : end, new Fraction(0));
   if (options.parts) {
@@ -452,6 +460,30 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   for (const note of result.flatMap(track=>track.notes).sort((a,b)=>comparePlaybackEvents(a.on,b.on))) {
     const key=JSON.stringify([note.groupId,note.sourceId]), occurrence=occurrences.get(key)??0;
     note.occurrence=occurrence;occurrences.set(key,occurrence+1);
+  }
+  if (options.readbackOrigins) {
+    const firstPlay = new Map<string, NonNullable<PlaybackNote['origin']>>();
+    for (const track of result) for (const note of track.notes) {
+      const key = playbackBindingKey(note.groupId, note.sourceId);
+      const members = note.xml ? [...note.xml.sourceNoteIds] : bindings.get(key)?.notes.map(n => n.view.id) ?? [];
+      const origin = {
+        groupId: note.groupId, members: members.sort(), repeated: false,
+        ...(note.percussion ? {percussion:true as const} : {}),
+        ...(note.pressureKeys ? {pressureKeys:note.pressureKeys} : {}),
+        ordinary: !note.percussion && members.every(id => {
+          const n=xml.index.notes.get(id);
+          return n?.view.kind==='pitched' && !n.view.tab && !n.declaredString && !n.view.grace && n.clef!=='TAB' && n.clef!=='percussion';
+        }),
+        complete: members.length > 0 && !note.clipped && (!note.xml || note.xml.sourceComplete &&
+          !note.xml.cropped && (note.xml.performedMembers ?? 1) === members.length),
+      };
+      note.origin = origin;
+      for (const id of members) {
+        const prior = firstPlay.get(id);
+        if (prior) { prior.repeated = true; origin.repeated = true; }
+        else firstPlay.set(id, origin);
+      }
+    }
   }
   validateTrackMaps(result, end.compare(xml.cursor) > 0 ? end : xml.cursor);
   if (output==='midi') validateRoutes(result);
@@ -546,7 +578,7 @@ function projectConductor(project: ScoreProjectV3, options: ScorePlaybackOptions
       result = yield* scorePerformanceSteps(
         { ...backing, xml: notation.xml },
         {
-          ...(options.signal ? { signal: options.signal } : {}), ...(local ? { parts: new Set(local) } : {}),
+          ...(options.readbackOrigins ? {readbackOrigins:true} : {}), ...(options.signal ? { signal: options.signal } : {}), ...(local ? { parts: new Set(local) } : {}),
           authoredRestTail: notation.authoredRestTail,
           projectMeter: !project.timing?.meter && id === reference.id ? 'primary' : 'omit',
           omitTempo: !!project.timing?.tempo,

@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
+import { publishedClipNotes } from '../../live/score-edit.js';
 import { parseAgentAction } from '../../agent/action-schema.js';
 import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
-import { projectScoreNotes, type ScorePerformanceNote } from '../../score/note-performance.js';
+import { projectScoreNotes, type PerformanceOrigin, type ScorePerformanceNote } from '../../score/note-performance.js';
 import { projectLinkedClip, resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
-import { ScoreError, type ClipScoreSource } from '../../score/types.js';
+import { ScoreError, type LiveScoreSource } from '../../score/types.js';
 import { projectClipTargetDocument as liveTargetDocument, type ProjectClipTarget } from '../../storage/score-live-project.js';
 import { splitLiveNoteLanes } from './note-lanes.js';
 export { projectClipTargetDocument as liveTargetDocument } from '../../storage/score-live-project.js';
@@ -16,26 +18,39 @@ export function liveTargetAvailable(owner:ScoreOwnerDocument,target:ProjectClipT
       : document.version!==3 && resolveLinkedPart(document,target.groupId!,target.partId)===target.partId;
   } catch {return false;}
 }
-export function projectedPartLanes(notes: readonly ScorePerformanceNote[]) {
+function sourceEvidence(origin: PerformanceOrigin | undefined): Pick<LiveScoreSource,'originHash'|'pressureKeys'> {
+  if (!origin) return {};
+  const {pressureKeys, ...ownership} = origin;
+  return {originHash:createHash('sha256').update(JSON.stringify(ownership)).digest('hex'), ...(pressureKeys?.length ? {pressureKeys:[...pressureKeys]} : {})};
+}
+
+export function projectedPartLanes(notes: readonly ScorePerformanceNote[], origins?: ReadonlyMap<string, PerformanceOrigin>) {
   return splitLiveNoteLanes(notes.map(note => ({
+    ...sourceEvidence(origins?.get(note.id)),
     id: note.id, pitch: note.pitch, startTime: clipFractionNumber(note.start), duration: clipFractionNumber(note.end.sub(note.start)),
     velocity: note.velocity, releaseVelocity: note.releaseVelocity, selected: false,
   })));
 }
 
-export async function projectLiveTarget(owner:ScoreOwnerDocument,target:ProjectClipTarget,leafSourceId?:string,signal?:AbortSignal,availableLanes:ReadonlySet<number>=new Set([0])):Promise<ClipScoreSource[]> {
+export async function projectTargetLanes(owner:ScoreOwnerDocument, target:ProjectClipTarget, leafSourceId?:string,
+  signal?:AbortSignal, origins = new Map<string, PerformanceOrigin>()) {
   const document=liveTargetDocument(owner,target,leafSourceId);
   if(!document || !liveTargetAvailable(owner,target,leafSourceId))throw new ScoreError('invalid-edit','The linked score part is unavailable.');
   if(target.projection!=='notes') {
     if(document.version===3)throw new ScoreError('invalid-edit','The linked score source is unavailable.');
-    return projectLinkedClip(document,target.groupId!,target.partId,signal);
+    return {lanes:[await projectLinkedClip(document,target.groupId!,target.partId,signal)] as LiveScoreSource[][]};
   }
-  const {notes}=await projectScoreNotes(document,{...(signal?{signal}:{}),parts:new Set([target.partId])});
+  const {notes}=await projectScoreNotes(document,{origins,...(signal?{signal}:{}),parts:new Set([target.partId])});
+  return {notes, lanes:projectedPartLanes(notes,origins)};
+}
+
+export async function projectLiveTarget(owner:ScoreOwnerDocument,target:ProjectClipTarget,leafSourceId?:string,signal?:AbortSignal,availableLanes:ReadonlySet<number>=new Set([0])):Promise<LiveScoreSource[]> {
+  const {notes,lanes}=await projectTargetLanes(owner,target,leafSourceId,signal);
+  if (!notes) return lanes[0]!;
   const snapshot = target.baseline.snapshot;
   const endMarker = snapshot.location.kind === 'session' && snapshot.looping ? snapshot.loopEnd : snapshot.endMarker;
   if (notes.some(note => clipFractionNumber(note.start) < snapshot.startMarker || clipFractionNumber(note.end) > endMarker))
     throw new ScoreError('invalid-edit','The score extends beyond this Live Clip. Create new MIDI tracks for the longer score.');
-  const lanes = projectedPartLanes(notes);
   if(lanes.some((_notes,index)=>!availableLanes.has(index)))throw new ScoreError('invalid-edit','This part needs another MIDI track to preserve simultaneous unisons. Create MIDI tracks again.');
   const sources = lanes[target.laneIndex ?? 0] ?? [];
   const { duration, location, startTime } = snapshot;
@@ -43,7 +58,7 @@ export async function projectLiveTarget(owner:ScoreOwnerDocument,target:ProjectC
     : {type: 'create_midi_clip', startBeat: startTime};
   try {
     parseAgentAction({ ...placement, durationBeats: duration,
-      notes: sources.map(({ id: _id, selected: _selected, ...note }) => note) });
+      notes: publishedClipNotes(sources) });
   } catch {
     throw new ScoreError('invalid-edit','The notes do not fit this linked Clip. Shorten or split the part before syncing.');
   }

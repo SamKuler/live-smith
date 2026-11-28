@@ -121,6 +121,8 @@ function mergeTies(notes: PlayedNote[], projection: boolean): PlayedNote[] {
     (note, edge) => JSON.stringify([note.part, note.source.view.voice, tieNumber(note.source,edge), note.port, note.channel, note.pitch, note.traversal]),
     (attack, release) => {
       attack.release = release.release;
+      attack.performedMembers = (attack.performedMembers ?? 1) + (release.performedMembers ?? 1);
+      if (release.cropped) attack.cropped = true;
       if (release.endIntervalIndex !== undefined) attack.endIntervalIndex = release.endIntervalIndex;
       attack.sourceComplete = attack.sourceComplete && release.sourceComplete;
       if (attack.sourceNoteIds !== release.sourceNoteIds) attack.sourceNoteIds = new Set([...attack.sourceNoteIds, ...release.sourceNoteIds]);
@@ -143,7 +145,7 @@ export async function exportScoreMidi(document: import('./project.js').ScoreOwne
 }
 
 interface MixedXmlContext { excluded: ReadonlySet<string> }
-export interface ScorePlaybackOptions { signal?: AbortSignal; parts?: ReadonlySet<string>; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit'; omitTempo?:boolean }
+export interface ScorePlaybackOptions { readbackOrigins?: boolean; signal?: AbortSignal; parts?: ReadonlySet<string>; authoredRestTail?: boolean; projectMeter?: 'primary' | 'omit'; omitTempo?:boolean }
 function* prepareXmlPlayback(document: ScoreDocument, options: ScorePlaybackOptions, mixed: boolean, projection = false) {
   const { signal } = options;
   yield;
@@ -337,7 +339,7 @@ export function* xmlPlaybackSteps(document: ScoreDocument, options: ScorePlaybac
         if(played.length>=MAX_STANDARD_MIDI_EVENTS)fail('Expanded score exceeds the MIDI event processing budget.');
         const originalStart=clock.at(measure,new Fraction(source.view.at)),originalEnd=originalStart.add(source.view.duration);
         const {attack,release,...tieEdges}=occurrenceEdges(source,originalStart,run,runIndex,final);
-        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...tieEdges,part:part.id,pass:occurrence.pass};
+        const note:PlayedNote={...expression,...context.sources.get(source.view.id)!,...(originalStart.compare(run.start)<0 || originalEnd.compare(run.end)>0 && !final || fineEnd && !fineEnd.equals(stop) ? {cropped:true} : {}),sourceAt:originalStart.compare(run.start)<0?run.start:originalStart,start,end:fineEnd ?? stop,traversal:runIndex,intervalIndex:Math.max(clock.intervalAt(measure,originalStart)!,run.firstInterval),endIntervalIndex:Math.min(clock.intervalAt(measure,originalEnd)??run.lastInterval,run.lastInterval),...tieEdges,part:part.id,pass:occurrence.pass};
         timing.set(note,{start,end:stop,attack,release,expression:expressions.at(-1)!}); played.push(note);
       }
     }

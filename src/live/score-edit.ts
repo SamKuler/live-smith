@@ -5,7 +5,7 @@ import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
 import { midiClipGeometryKey } from "./midi-clip-timing.js";
 import { clipMusicFields, clipMusicKey, clipMusicKeys, clipMusicMatches, clipMusicValue } from '../score/clip-note-values.js';
 import { captureClipNote } from '../score/clip-validation.js';
-import type { ClipScoreSource } from '../score/types.js';
+import type { ClipScoreSource, LiveScoreSource } from '../score/types.js';
 import { readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from './score-binding.js';
 
 type Api = ExtensionContext<'1.0.0'>;
@@ -17,7 +17,7 @@ export interface ScoreClipEditContext {
   sourceRevision: number;
   baseline: ScoreClipSnapshot;
   sources: readonly ClipScoreSource[];
-  candidateSources: readonly ClipScoreSource[];
+  candidateSources: readonly LiveScoreSource[];
   /** Recheck the owning Session, Set, grant (when applicable), and current operation.
    * The caller also supplies the existing synchronous Edit Scope boundary to the executor. */
   assertCurrent(): void;
@@ -158,8 +158,8 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   const candidates = sourceMap(entry.candidateSources);
   for (const change of action.changes) if (change.type === 'insert') {
     const source = candidates.get(change.sourceId)!;
-    const { id, ...note } = source;
-    const inserted = { ...note, selected: false };
+    const { id } = source;
+    const inserted = { ...captureClipNote(source), selected: false };
     output.push(inserted);
     sources.push({ id, ...inserted });
   }
@@ -208,9 +208,14 @@ function matchSources(sources: readonly ClipScoreSource[], notes: readonly NoteD
   }
   return result;
 }
-export function sourcesFromScoreClipReadback(sources: readonly ClipScoreSource[], observed: ScoreClipSnapshot): ClipScoreSource[] {
+export function publishedClipNotes(sources: readonly LiveScoreSource[]): NoteDescription[] {
+  return sources.map(({id: _id, originHash: _origin, pressureKeys: _pressure, selected: _selected, ...note}) => note);
+}
+
+export function sourcesFromScoreClipReadback(sources: readonly LiveScoreSource[], observed: ScoreClipSnapshot): LiveScoreSource[] {
   const occurrences = matchSources(sources, observed.notes, new Set(), observed);
-  return sources.map(source => ({ ...observed.notes[occurrences.get(source.id)!]!, id: source.id }));
+  return sources.map(source => ({ ...observed.notes[occurrences.get(source.id)!]!, id: source.id, ...(source.originHash !== undefined ? {originHash:source.originHash} : {}),
+    ...(source.pressureKeys ? {pressureKeys:[...source.pressureKeys]} : {}) }));
 }
 function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | undefined {
   try { return readBoundScoreClip(context, binding); } catch { return undefined; }

@@ -16,6 +16,7 @@ import type { MidiClip } from '@ableton-extensions/sdk';
 import { captureWindowScoreClip, createScoreLiveWindow, type ScoreClipCapture, type ScoreLiveDependencies, type ScoreLiveWindow } from './live-window.js';
 import { withProjectClipLedger, prepareProjectClipRefresh, prepareProjectClipCapture, readProjectClipLedger } from '../../storage/score-live-project.js';
 import { readBoundScoreClip } from '../../live/score-binding.js';
+import { preparePublishedClipRefresh } from './published-clip-refresh.js';
 import { refreshClipNotation } from '../../score/clip-refresh.js';
 import { scoreClipGeometryMatches, scoreClipSnapshotMatches } from '../../live/score-edit.js';
 import { matchesCapturedScoreClip, prepareLeafClipRefresh, prepareRemovedClipRoute, captureScoreLiveBaseline, readScoreLiveRecord, readScoreLiveRecordInDraft } from '../../storage/score-live.js';
@@ -45,7 +46,7 @@ import { isScorePitchView, ScoreError, type ScorePitchView } from '../../score/t
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
-import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
+import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, saveScoreDraftLiveBaseline, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
 import { listPassages, readPassagePreview } from './passage-library.js';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
@@ -873,37 +874,46 @@ export async function createScoreWindowState(options: {
           }
           try {
             if (live!.view().status === 'unconfirmed') throw new UiMessageError(uiMessage('Check the previous Live score operation before syncing again.'));
-            if ('projection' in target && target.projection==='notes')throw new UiMessageError(uiMessage('Capture this Clip as a new score to keep its Live changes.'));
             if (!target.partId) throw new UiMessageError(uiMessage('The linked score part cannot be identified. Capture the Clip again.'));
             if (!scoreClipGeometryMatches(observed,target.baseline.snapshot)) {
               throw new UiMessageError(uiMessage('The source Clip timing changed in Live. Keep this draft or capture the Clip as a new score.'));
             }
-            const sourceId = editor.isProject ? target.sourceId : undefined;
-            const leaf = editor.leaf(sourceId);
             const reviews=editor.reviewSourceChanges();
-            const result = await refreshClipNotation(leaf,target.groupId!,target.partId,target.baseline.sources,observed.notes,reviews?.forSource(sourceId));
+            const capturedSourceId = editor.isProject ? target.sourceId : undefined;
+            const result = 'projection' in target && target.projection==='notes'
+              ? await preparePublishedClipRefresh(editor.snapshot(),target.ledger,target,observed,reviews)
+              : {...await refreshClipNotation(editor.leaf(capturedSourceId),target.groupId!,target.partId,target.baseline.sources,observed.notes,reviews?.forSource(capturedSourceId)),sourceId:capturedSourceId};
+            const sourceId = result.sourceId;
             const check = () => {
               authority(); selected(input);
-              if (!scoreClipSnapshotMatches(readBoundScoreClip(context,target.binding),observed,result.sources)) throw invalid();
+              if (!scoreClipSnapshotMatches(readBoundScoreClip(context,target.binding),observed,result.sources)) throw new UiMessageError(uiMessage('The Clip changed during readback. Read it again.'));
             };
             check();
-            if (!isDeepStrictEqual(target.baseline.snapshot,observed) || !isDeepStrictEqual(leaf,result.document)) {
-              await editor.refreshSource(result.document,sourceId,revision,async document=>{
+            const changed = result.document && !isDeepStrictEqual(editor.leaf(sourceId),result.document);
+            if (changed || !isDeepStrictEqual(target.baseline.snapshot,observed) || !isDeepStrictEqual(target.baseline.sources,result.sources)) {
+              const persist = async (document:ScoreOwnerDocument) => {
+                if ('verify' in result) await result.verify?.(document);
+                check();
                 const next = {...target.baseline,snapshot:observed,sources:result.sources,sourceRevision:target.baseline.sourceRevision+1,documentRevision:document.revision};
                 try {
-                  remember(await saveScoreDraft(storageDirectory,sessionId,summary.id,{document,expectedRevision:revision,projectKey,assertCurrent:check,
-                    liveCapture: tx=>target.sourceId ? prepareProjectClipRefresh(tx,storageDirectory,sessionId,summary.id,projectTargetId(target),target.baseline,next)
-                      : prepareLeafClipRefresh(tx,storageDirectory,sessionId,summary.id,target.baseline,next)}));
+                  const prepare = (tx:StorageTransactionContext) => 'ledger' in target
+                    ? prepareProjectClipRefresh(tx,storageDirectory,sessionId,summary.id,projectTargetId(target),target.baseline,next,target.ledger.targets)
+                    : prepareLeafClipRefresh(tx,storageDirectory,sessionId,summary.id,target.baseline,next);
+                  const options = {projectKey,assertCurrent:check};
+                  remember(changed ? await saveScoreDraft(storageDirectory,sessionId,summary.id,{document,expectedRevision:revision,...options,liveCapture:prepare})
+                    : await saveScoreDraftLiveBaseline(storageDirectory,sessionId,summary.id,document,options,prepare));
                 } catch (error) {
                   if (!isStorageCommitOutcomeUnknownError(error)) throw error;
                   const head = await readScoreDraft(storageDirectory,sessionId,summary.id);
-                  const stored = target.sourceId
+                  const stored = 'ledger' in target
                     ? (await readProjectClipLedger(storageDirectory,sessionId,summary.id,{projectKey}))?.targets.find(t=>projectTargetId(t)===projectTargetId(target))
                     : await readScoreLiveRecord(storageDirectory,sessionId,summary.id,{projectKey});
                   if (!isDeepStrictEqual(head.document,document) || !isDeepStrictEqual(stored?.baseline,next)) throw error;
                   remember(head.summary);
                 }
-              },editorWork(check),reviews);
+              };
+              if (changed && result.document) await editor.refreshSource(result.document,sourceId,revision,persist,editorWork(check),reviews);
+              else await persist(editor.snapshot());
             }
             const head=await readScoreDraft(storageDirectory,sessionId,summary.id);
             if (head.document.revision!==editor.documentView().revision) throw new ScoreDraftRevisionError();

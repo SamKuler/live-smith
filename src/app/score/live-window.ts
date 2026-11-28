@@ -181,7 +181,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     const readable = Boolean(binding && !closed && !setRetired && draftId === current.draftId);
     if (project) {
       const shift = clipNumberFraction(projectFrontExtension(project.targets));
-      const sources = project.targets.map(target => ({targetId:projectTargetId(target),...(target.sourceId?{sourceId:target.sourceId}:{}),partId:target.partId,canRefresh:target.projection!=='notes', ...sourceView(target.baseline.snapshot), projectBeat:clipFractionNumber(clipNumberFraction(target.projectBeat).add(shift)), available:!closed&&!setRetired&&projectBindings.has(projectTargetId(target))}));
+      const sources = project.targets.map(target => ({targetId:projectTargetId(target),...(target.sourceId?{sourceId:target.sourceId}:{}),partId:target.partId,...(target.laneIndex!==undefined ? {laneIndex:target.laneIndex} : {}),canRefresh:target.projection!=='notes', ...sourceView(target.baseline.snapshot), projectBeat:clipFractionNumber(clipNumberFraction(target.projectBeat).add(shift)), available:!closed&&!setRetired&&projectBindings.has(projectTargetId(target))}));
       const localTargets = project.targets.filter(target => target.baseline.projectKey === projectKey);
       const allAvailable = localTargets.length > 0 && localTargets.every(target => projectBindings.has(projectTargetId(target))) && !closed && !setRetired;
       if (allAvailable && projectAvailability?.revision !== current.revision) {
@@ -192,7 +192,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         projectAvailability = { revision: current.revision, available };
       }
       const leaf = project.leaf && project.targets.find(t => t.sourceId === project?.leafSourceId)?.baseline.snapshot;
-      return { ...capabilities, status, canImportLocators:!!locatorReference(), ...(leaf ? { source: sourceView(leaf) } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available && s.canRefresh), canCaptureSource:sources.some(s=>s.available), canRecheck: !!setLedger?.operation || !!publicationState && publicationPending(publicationState) || status === 'unconfirmed', sources,
+      return { ...capabilities, status, canImportLocators:!!locatorReference(), ...(leaf ? { source: sourceView(leaf) } : {}), ...(lastResult ? { lastResult } : {}), linked: !!grant, canChoose: !closed && !setRetired, canLink: allAvailable && projectAvailability?.available === true, canReadSource: sources.some(s => s.available), canCaptureSource:sources.some(s=>s.available), canRecheck: !!setLedger?.operation || !!publicationState && publicationPending(publicationState) || status === 'unconfirmed', sources,
         ...(error ? { error } : {}) };
     }
     const waitingForSave = readable && grant && status === 'synced' && !current.saved;
@@ -872,7 +872,9 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       const candidates=saved?activeProjectClipTargets(input.ownerDocument!(),saved).filter(t=>t.baseline.projectKey === projectKey && (targetId?projectTargetId(t)===targetId:t.sourceId===id)):[];
       const target=candidates.length===1?candidates[0]:undefined;
       const bound=target&&projectBindings.get(projectTargetId(target));
-      if (target && bound) return { ...target, binding:bound };
+      const attached=target && project.targets.find(item=>projectTargetId(item)===projectTargetId(target));
+      if (target && bound && saved && attached && matchesCapturedScoreClip(target.baseline,attached.baseline,projectKey))
+        return { ...target, binding:bound, ledger:saved };
     } else if (sourceId === undefined && binding && record) {
       return { baseline:record.baseline, binding, groupId:record.targetGroupId ?? 'legacy-clip', partId:targetPartId, sourceId:undefined };
     }

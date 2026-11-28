@@ -6,9 +6,14 @@ import { performanceTempoBpm, projectProjectPerformance, projectScorePerformance
 import type { ScorePlaybackOptions } from './midi-export.js';
 import { laneDisplayPrefix } from './project-notation.js';
 import type { ScoreOwnerDocument } from './project.js';
-import { comparePlaybackEvents } from './source-playback.js';
+import { comparePlaybackEvents, type PlaybackNoteOrigin } from './source-playback.js';
 import { ScoreError } from './types.js';
 
+export interface PerformanceOrigin extends PlaybackNoteOrigin {
+  sourceId?: string;
+  visitId?: string;
+  partId: string;
+}
 export interface ScorePerformanceNote {
   id: string;
   partId: string;
@@ -21,19 +26,25 @@ export interface ScorePerformanceNote {
 export interface ScoreNotePerformance { notes: ScorePerformanceNote[]; end: Fraction; initialTempo?: number }
 
 /** Projects selected part IDs (visible IDs in V3) on the whole score's clock. */
-export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> = {}): Promise<ScoreNotePerformance> {
+export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> & { origins?: Map<string, PerformanceOrigin> } = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
-  const performance = document.version===3 ? await projectProjectPerformance(document,options,true) : await projectScorePerformance(document,options,'notes');
-  const lanes = document.version===3 ? new Map(Array.from(occurrenceVisits(document.occurrences),visit=>[visit.id,laneDisplayPrefix(visit.laneId??visit.id)])) : undefined;
+  const playback = {...options,readbackOrigins:options.origins!==undefined};
+  const performance = document.version===3 ? await projectProjectPerformance(document,playback,true) : await projectScorePerformance(document,playback,'notes');
+  const lanes = document.version===3 ? new Map(Array.from(occurrenceVisits(document.occurrences),visit=>[visit.id,visit])) : undefined;
   const notes:ScorePerformanceNote[] = [];
   const ordered = performance.tracks.flatMap(track => track.notes).sort((a, b) => comparePlaybackEvents(a.on, b.on));
   for (const [index, note] of ordered.entries()) {
     if (index % 256 === 0) await yieldToHost(options.signal);
     if(note.on.event.kind!=='channel' || note.off.event.kind!=='channel') continue;
-    const lane=lanes?.get(note.placement!);
+    const visit=lanes?.get(note.placement!);
+    const lane=visit && laneDisplayPrefix(visit.laneId??visit.id);
     if(lanes && lane===undefined) throw new ScoreError('unsupported-musicxml','A played note has no visible score part.');
-    notes.push({
-      id:'ls-score-performance-v1:'+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url'),
+    const id='ls-score-performance-v1:'+Buffer.from(JSON.stringify([note.groupId,note.sourceId,note.occurrence??0]),'utf8').toString('base64url');
+    if (options.origins && note.origin) options.origins.set(id, {
+      ...note.origin, partId:note.partId, complete:note.origin.complete && !note.clipped,
+      ...(visit ? {sourceId:visit.sourceId,visitId:visit.id} : {}),
+    });
+    notes.push({ id,
       partId:(lane??'')+note.partId,pitch:note.on.event.data[0]!,start:note.on.at,end:note.off.at,velocity:note.on.event.data[1]!,releaseVelocity:note.releaseVelocity,
     });
   }

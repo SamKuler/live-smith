@@ -13,7 +13,7 @@ import { importMidiScore } from '../../src/score/midi.js';
 import { importClipScore } from '../../src/score/clip-source.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 import { snapshotScoreDocument } from '../../src/score/snapshot.js';
-import { projectScoreNotes } from '../../src/score/note-performance.js';
+import { projectScoreNotes, type PerformanceOrigin } from '../../src/score/note-performance.js';
 import { indexMusicXml } from '../../src/score/index.js';
 import { parseMusicXml, child, childText, childElements, appendElement, serializeMusicXml } from '../../src/score/xml.js';
 
@@ -550,4 +550,20 @@ test('a retained tempo source reads the visits of shared insertions independentl
   assert.deepEqual(values(selected), [[60, '0', '4', 80, 64]]);
   project.sources[0]!.document = authority(grace.replace('<note>', '<note time-only="invalid">'));
   await assert.rejects(projectScoreNotes(project), /finite repeat pass/);
+});
+
+
+test('same-tick key pressure uses the SMF order on the note track without changing published values or duration',async()=>{
+  const bytes=Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:96},tracks:[[
+    {deltaTime:0,type:'noteAftertouch',channel:0,noteNumber:61,amount:80},
+    {deltaTime:0,type:'noteOn',channel:0,noteNumber:60,velocity:84},
+    {deltaTime:0,type:'noteAftertouch',channel:0,noteNumber:62,amount:80},
+    {deltaTime:96,type:'noteAftertouch',channel:0,noteNumber:63,amount:80},
+    {deltaTime:0,type:'noteOff',channel:0,noteNumber:60,velocity:31},
+    {deltaTime:0,type:'noteAftertouch',channel:0,noteNumber:64,amount:80},
+    {deltaTime:96,type:'endOfTrack'}]]}));
+  const {document}=await importMidiScore(bytes,{title:'Key pressure'}),origins=new Map<string,PerformanceOrigin>();
+  const plain=await projectScoreNotes(document),observed=await projectScoreNotes(document,{origins});
+  assert.deepEqual(observed,plain);
+  assert.deepEqual(origins.get(observed.notes[0]!.id)?.pressureKeys,[62,63]);
 });

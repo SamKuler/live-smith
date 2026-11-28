@@ -242,6 +242,18 @@ export async function readScoreDraft(directory: string | undefined, sessionId: s
   });
 }
 
+export function saveScoreDraftLiveBaseline(directory:string, sessionId:string, id:string, expected:ScoreOwnerDocument,
+  options:ScoreDraftMutation, prepare:(tx:StorageTransactionContext)=>Promise<Companion>) {
+  return withStorageTransaction(directory,async tx=>{
+    const head = await readScoreDraftInTransaction(tx,directory,sessionId,id,options);
+    if (!isDeepStrictEqual(head.document,expected)) throw new ScoreDraftRevisionError();
+    if (head.summary.pendingPublication) throw new ScoreDraftPublicationPendingError();
+    const {key,bytes} = await prepare(tx);
+    await writeStoredBytes(directory,key,bytes,{assertCurrent:publicationGuard(options)});
+    return head.summary;
+  });
+}
+
 export async function saveScoreDraft(directory: string | undefined, sessionId: string, id: string, input: SaveScoreDraftInput): Promise<ScoreDraftSummary> {
   requireDirectory(directory);
   const key = draftKey(sessionId, id);

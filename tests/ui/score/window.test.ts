@@ -1024,9 +1024,9 @@ test('Live publication uses the visible part layout and the shared project revie
   assert.equal(h.button('Apply to Live').textContent,'应用到 Live');
   h.button('Apply to Live').click(); const confirm=await h.next('live_confirm_project');
   assert.deepEqual(confirm.params,{draftId:'first',expectedRevision:1,token:'publish-review'});
-  h.reply(confirm,h.state({...state,sequence:review.sequence+1,live:{...live,canCaptureSource:true,canReadSource:false,canLink:true,sources:[{targetId:'published-B',partId:'B',trackName:'Cello',clipName:'Duo',projectBeat:16,available:true,canRefresh:false}]}}));
+  h.reply(confirm,h.state({...state,sequence:review.sequence+1,live:{...live,canCaptureSource:true,canReadSource:true,canLink:true,sources:[{targetId:'published-B',partId:'B',trackName:'Cello',clipName:'Duo',projectBeat:16,available:true,canRefresh:false}]}}));
   await wait(()=>!h.button('Live').disabled);
-  assert.equal(h.button('Read Clip again').hidden,true); assert.equal(h.button('Capture as new score').hidden,false);
+  assert.equal(h.button('Read Clip again').hidden,false); assert.equal(h.button('Capture as new score').hidden,false);
   assert.equal(h.button('Linked editing').disabled,false);
   h.button('Capture as new score').click(); const capture=await h.next('live_capture_new');
   assert.deepEqual(capture.params,{draftId:'first',expectedRevision:1,targetId:'published-B'}); h.reply(capture);
@@ -1385,8 +1385,13 @@ test('Live source commands distinguish several targets from the same document',a
     {targetId:'published',sourceId:'shared',partId:'P2',trackName:'Copy',clipName:'Published',projectBeat:0,available:true,canRefresh:false},
   ]};
   h.socket.receive({state:h.state({live})});
-  h.button('Read Clip again').click(); const reload=await h.next('live_reload');
-  assert.deepEqual(reload.params,{draftId:'first',expectedRevision:0,targetId:'captured'});h.reply(reload,h.state({live}));
+  h.button('Read Clip again').click();
+  await wait(()=>!h.field('live-source').closest('[hidden]'));
+  const selected=h.field<HTMLSelectElement>('live-source');
+  assert.deepEqual([...selected.options].map(o=>o.textContent),['Original · Captured · P1','Copy · Published · P2']);
+  selected.value='published'; selected.closest('form')!.requestSubmit();
+  const reload=await h.next('live_reload');
+  assert.deepEqual(reload.params,{draftId:'first',expectedRevision:0,targetId:'published'});h.reply(reload,h.state({live}));
   await wait(()=>!h.button('Live').disabled); h.button('Capture as new score').click();
   await wait(()=>!h.field('live-source').closest('[hidden]'));
   const picker=h.field<HTMLSelectElement>('live-source'); assert.deepEqual([...picker.options].map(option=>option.value),['captured','published']);

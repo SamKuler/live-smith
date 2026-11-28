@@ -5,12 +5,12 @@ import { assertEditScopesAllow } from '../../agent/edit-scopes.js';
 import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
 import { captureScoreClip, type ScoreClipSnapshot } from '../../live/score-binding.js';
-import { scoreClipGeometryMatches, scoreClipSnapshotMatches, sourcesFromScoreClipReadback } from '../../live/score-edit.js';
+import { publishedClipNotes, scoreClipGeometryMatches, scoreClipSnapshotMatches, sourcesFromScoreClipReadback } from '../../live/score-edit.js';
 import { AgentPlanExecutionError, executeAgentPlanWithProgress, type MidiCreationHooks } from '../../live/executor.js';
 import { ArrangementRangeOccupiedError, overlappingArrangementClips } from '../../live/resolve.js';
 import { midiClipHasAuthoringTiming, midiClipMarkersCoverSection } from '../../live/midi-clip-timing.js';
 import type { LiveInteractionContext } from '../../live/context.js';
-import { projectScoreNotes } from '../../score/note-performance.js';
+import { type PerformanceOrigin, projectScoreNotes } from '../../score/note-performance.js';
 import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
 import { clipFractionNumber } from '../../score/clip-time.js';
 import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
@@ -244,7 +244,8 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     return ledger;
   },true);
   await recoveryAvailable();assertCurrent();
-  const performance=await projectScoreNotes(selected,{signal,parts:new Set(request.partIds)});
+  const origins=new Map<string,PerformanceOrigin>();
+  const performance=await projectScoreNotes(selected,{origins,signal,parts:new Set(request.partIds)});
   const durationBeats=clipFractionNumber(performance.end);
   if(!(durationBeats>0))throw new UiMessageError(uiMessage('Add music or a measured rest before creating a Live Clip.'));
   const sourceId=request.sourceId??(document.version!==3?saved.leafSourceId??createStorageId('score-source'):undefined);
@@ -254,7 +255,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     ...(request.destination && request.destination.kind !== 'session' ? {} : {projectKey}),
     ...(sourceId?{sourceId}:{}),parts:request.partIds.flatMap((partId):ScorePublicationPart[]=>{
       const name=parts.find(p=>p.id===partId)!.name;
-      const lanes = projectedPartLanes(performance.notes.filter(note => note.partId === partId));
+      const lanes = projectedPartLanes(performance.notes.filter(note => note.partId === partId),origins);
       if (request.destination) {
         if (lanes.length !== 1) throw new UiMessageError(uiMessage('This part needs {count} Live Clips to preserve its notes. Create MIDI tracks or export MIDI.', {count: lanes.length}));
         return [{ targetId: createStorageId('score-target'), partId, name: name.trim() || partId,
@@ -271,7 +272,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const destination = request.destination;
   const message = destination?.kind === 'take-lane' ? 'Publish score to Take Lane Clip' : destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' : destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
   const stages: AgentPlan[] = operation.parts.map(part => {
-    const notes = part.sources.map(({ id: _id, selected: _selected, ...note }) => note);
+    const notes = publishedClipNotes(part.sources);
     if (part.sessionSlot || part.existingArrangement) {
       const placement = part.sessionSlot ? { type: 'create_session_midi_clip', slotIndex: part.sessionSlot.slotIndex }
         : { type: 'create_midi_clip', startBeat: part.startBeat,
