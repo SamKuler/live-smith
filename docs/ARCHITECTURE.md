@@ -428,9 +428,7 @@ MIDI 导出等待已接纳的编辑队列，核对草稿身份和修订后取得
 保存对话框只接受受信任顶层文档。文件编辑使用草稿存储边界，Live 写入继续由独立的
 目标观察、权限和变更队列负责。
 
-`notation/octave-clefs.ts` 为 OSMD 的八度谱号补齐图形支持，沿用原谱号指令的音高映射，
-使用 VexFlow 音乐字体绘制 8 和 15。编辑器、符号预览及乐谱 SVG/PDF 导出共用此适配；
-起始、行内和行末提示谱号均保留数字标记与整体选中颜色。
+`notation/clef-engraving.ts` 将五线谱 G、F、C 谱号的声明线位映射到 VexFlow 音高和调号布局。相同中央 C 位置的谱号共用排布，谱首、行内和行末提示使用原谱号字形，并以音乐字体绘制八度数字。部分取消调号时，还原号保留原音级的谱位。编辑画布、符号预览和原生乐谱 SVG/PDF 导出共用此适配。
 
 `app/score/live-window.ts` 持有当前草稿的精确 Clip binding、内存 Link grant、按保存顺序
 排队的修订快照与当前 Live 操作。候选列表遍历当前 Song 中 MIDI Track 的 Arrangement、Session Slot 和

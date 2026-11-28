@@ -1,5 +1,5 @@
 import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
-import { octaveClefEngraver } from '../notation/octave-clefs.js';
+import { clefEngraver } from '../notation/clef-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
@@ -59,7 +59,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
     [library.TieTypes.SIMPLE, 'tie'], [library.TieTypes.HAMMERON, 'hammer-on'],
     [library.TieTypes.PULLOFF, 'pull-off'], [library.TieTypes.SLIDE, 'slide'],
   ]);
-  return class extends octaveClefEngraver(library) {
+  return class extends clefEngraver(library) {
     private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();

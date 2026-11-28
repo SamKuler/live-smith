@@ -1601,6 +1601,49 @@ test('pointer pitch entry maps an active octave line and returns to the ordinary
   assert.deepEqual(h.hits.map(value => value.kind === 'pitched' ? value.pitch : undefined), [{ step: 'C', octave: 5 }, { step: 'E', octave: 4 }]);
 });
 
+test('five-line clefs retain their font glyph and accept the reference pitch at the engraved head', async t => {
+  const h = entryFixture(t), outline = new Map<string, string>();
+  for (const sign of ['G', 'F', 'C'] as const) for (let line = 1; line <= 5; line++) {
+    const octave = sign === 'F' ? 3 : 4;
+    const doc = score(note('reference', sign, { octave }), '',
+      `<attributes><divisions>4</divisions><clef id="native-clef"><sign>${sign}</sign><line>${line}</line></clef></attributes>`);
+    await h.update(doc);
+    const measure = h.engine().GraphicSheet.MeasureList[0]![0]! as import('opensheetmusicdisplay').VexFlowMeasure;
+    const head = h.notes().find(n => !n.sourceNote.isRest())!;
+    const glyph = h.canvas.declarationBindings().glyphs.find(g => g.ids.includes('native-clef'))!;
+    const path = glyphCommands(glyph.element.querySelector('path')!);
+    if (outline.has(sign)) assert.equal(path, outline.get(sign), sign + line);
+    else outline.set(sign, path);
+    const y = measure.getVFStave().getYForLine(5 - line);
+    assert.equal(head.vfnote[0].getYs()[head.vfnoteIndex], y, sign + line);
+    h.fire('click', h.head('reference'), head.PositionAndShape.AbsolutePosition.x * 10, y);
+    const target = h.hits.at(-1)!;
+    assert.deepEqual(target.kind === 'pitched' && target.pitch, { step: sign, octave });
+  }
+  assert.equal(new Set(outline.values()).size, 3);
+});
+
+test('partial key cancellations keep the lines of the removed accidentals at the barline and inside a measure', async t => {
+  const h = entryFixture(t);
+  for (const [sign, line, fifths] of [['C', 1, 4], ['G', 3, 4], ['G', 4, -4], ['F', 2, 4], ['C', 5, -4]] as const) {
+    const key = (n: number) => `<key><fifths>${n}</fifths></key>`;
+    const attributes = `<attributes><divisions>4</divisions>${key(fifths)}<clef><sign>${sign}</sign><line>${line}</line></clef></attributes>`;
+    const first = score(note('first'), '', attributes);
+    const change = `<attributes>${key(fifths / 2)}</attributes>`;
+    const second = `<measure number="2">${change}${note('second')}<attributes>${key(fifths)}</attributes>${note('third')}${change}${note('fourth')}</measure>`;
+    await h.update(importScoreDocument(first.xml.replace('</part>', second + '</part>')));
+    const measures = h.engine().GraphicSheet.MeasureList.map(row => row[0] as import('opensheetmusicdisplay').VexFlowMeasure);
+    type Signature = { accList: { line: number; type: string }[] };
+    const startKey = (measure: typeof measures[number]) => measure.getVFStave().getModifiers(undefined, 'keysignatures')[0] as unknown as Signature;
+    const original = Array.from(startKey(measures[0]!).accList, accidental => accidental.line);
+    const expected = [...original.slice(2).map(line => ({ type: 'n', line })), ...original.slice(0, 2).map(line => ({ type: fifths > 0 ? '#' : 'b', line }))];
+    const inline = measures[1]!.staffEntries.flatMap(entry => (entry as import('opensheetmusicdisplay').VexFlowStaffEntry).vfKeys ?? []).at(-1)!;
+    for (const signature of [startKey(measures[1]!), (inline as unknown as { keySignature: Signature }).keySignature]) {
+      assert.deepEqual(Array.from(signature.accList, ({ type, line }) => ({ type, line })), expected);
+    }
+  }
+});
+
 // VexFlow scales and translates the same font outlines between score symbols.
 const glyphCommands = (path: Element) => path.getAttribute('d')!.replace(/[^a-z]/gi, '');
 
