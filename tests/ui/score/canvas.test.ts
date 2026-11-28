@@ -5,12 +5,12 @@ import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import { serializeUiI18nData, uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import Fraction from 'fraction.js';
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
+import type { OpenSheetMusicDisplay, VexFlowGraphicalNote, VexFlowVoiceEntry, VexFlowMeasure } from 'opensheetmusicdisplay';
+import Fraction from 'fraction.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import type { ScoreDocument, ScoreNote, ScoreEdit } from '../../../src/score/types.js';
 import { prepareScoreEngraving } from '../../../src/ui/client/score/binding.js';
@@ -550,6 +550,66 @@ test('saved read-only previews retain ordinary engraving without interaction dra
   await preview.update(score(note('note', 'C', { extra: '<accidental>sharp</accidental>' }).replace('</step>', '</step><alter>1</alter>')), []);
   assert.ok(preview.element.querySelector('svg')); assert.equal(preview.element.querySelector('[role=button]'), null);
   assert.equal(preview.element.querySelector('.vf-score-modifier'), null);
+});
+
+test('complete harmony labels use native chord layout and retain distinct selectable owners at empty and shared beats', async t => {
+  const h = harness(t);
+  const document = score('<harmony id="custom"><root><root-step>C</root-step></root><kind text="custom">other</kind><bass><bass-step>E</bass-step></bass><degree><degree-value>9</degree-value><degree-alter>1</degree-alter><degree-type>add</degree-type></degree><offset>2</offset></harmony>'
+    + '<harmony id="slash"><root><root-step>F</root-step><root-alter>1</root-alter></root><kind text="7(b9)">dominant</kind><bass><bass-step>A</bass-step><bass-alter>1</bass-alter></bass><degree print-object="no"><degree-value>9</degree-value><degree-alter>-1</degree-alter><degree-type>add</degree-type></degree><offset>2</offset></harmony>'
+    + '<harmony id="nc"><root><root-step text="">C</root-step></root><kind text="N.C.">none</kind><offset>5</offset></harmony>'
+    + note('n', 'C', { duration: 16, type: 'whole' }), '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+  await h.canvas.update(document, []);
+  const labels = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.flatMap(row => row.flatMap(measure => measure?.staffEntries.flatMap(entry => entry.graphicalChordContainers) ?? []));
+  assert.deepEqual(Array.from(labels, label => label.GraphicalLabel.Label.text), ['Ccustom(add#9)/E', 'F#7(b9)/A#', 'N.C.']);
+  for (const [index, id] of ['custom', 'slash', 'nc'].entries()) {
+    const glyph = h.canvas.annotationBindings().glyphs.find(value => value.ids.includes(id)); assert.ok(glyph, id);
+    assert.equal(glyph.element, labels[index]!.GraphicalLabel.SVGNode);
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds, [id]);
+  }
+});
+
+test('stacked harmony arrangements own native text rows, dividers and selection as one marking', async t => {
+  const h = harness(t);
+  for (const arrangement of ['vertical', 'horizontal', 'diagonal', undefined] as const) {
+    const doc = score(`<harmony id="stack"${arrangement ? ` arrangement="${arrangement}"` : ''}><root><root-step>C</root-step></root><kind text="maj7">major-seventh</kind><root><root-step>D</root-step></root><kind>suspended-fourth</kind></harmony>` + note('n'), '', attributes.replace('<staves>2</staves>', '<staves>1</staves>'));
+    await h.canvas.update(doc, []);
+    const native = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList.flatMap(row => row.flatMap(measure => measure?.staffEntries.flatMap(entry => entry.graphicalChordContainers) ?? []))[0]!;
+    const rows = Array.from(native.GraphicalLabel.TextLines).filter(row => row.text);
+    assert.deepEqual(rows.map(row => row.text), arrangement === 'horizontal' ? ['Cmaj7 / Dsus4'] : ['Cmaj7', 'Dsus4']);
+    if (arrangement === 'diagonal') assert.ok(rows[1]!.xOffset > rows[0]!.xOffset + rows[0]!.width);
+    const glyph = h.canvas.annotationBindings().glyphs.find(value => value.ids.includes('stack'))!;
+    assert.equal(glyph.element, native.GraphicalLabel.SVGNode);
+    for (const text of glyph.element.querySelectorAll('text')) if (text.textContent) {
+      text.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+      assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['stack']);
+    }
+  }
+});
+
+test('offbeat harmony uses an exact formatter tick while retaining whole notes and private anchor identity', async t => {
+  const h = harness(t);
+  for (const offset of ['15/4', '1/3']) for (const rest of [false, true]) for (const staff of [1, 2]) {
+    const event = (id: string, staff: number) => rest ? `<note id="${id}"><rest measure="yes"/><duration>16</duration><voice>${staff}</voice><staff>${staff}</staff></note>` : note(id, 'C', { duration: 16, type: 'whole', staff, voice: String(staff) });
+    const editor = await createScoreEditor(score(event('one', 1) + '<backup><duration>16</duration></backup>' + event('two', 2)));
+    await editor.apply([{ type: 'insert-annotation', annotation: { kind: 'harmony', position: { partId: 'P1', measureIndex: 0, offset, staff }, placement: 'above', symbol: 'F#maj7b13b9b5/Gb' } }], 0);
+    const document = editor.snapshot(), source = prepareScoreEngraving(document.xml);
+    assert.deepEqual(source.index.notes.map(note => [note.id, note.duration]), [['one', '4'], ['two', '4']]);
+    assert.deepEqual(source.renderIndex.notes.map(note => note.id), ['one', 'two']);
+    const hidden = Array.from(parseMusicXml(source.xml).getElementsByTagName('note')).filter(note => !['one', 'two'].includes(note.getAttribute('id')!));
+    assert.equal(hidden.length, 1); assert.equal(hidden[0]!.getAttribute('print-object'), 'no');
+    await h.canvas.update(document, []);
+    const measure = h.globals.scoreEngines.at(-1)!.GraphicSheet.MeasureList[0]![staff - 1]! as VexFlowMeasure;
+    const entry = measure.staffEntries.find(entry => Math.abs(entry.relInMeasureTimestamp.RealValue - new Fraction(offset).div(4).valueOf()) < 1e-10)!;
+    const vexNote = (entry.graphicalVoiceEntries[0] as VexFlowVoiceEntry).vfStaveNote;
+    const voice = Object.values(measure.vfVoices).find(voice => voice.getTickables().includes(vexNote))!;
+    let before = new Fraction(0);
+    for (const tickable of voice.getTickables()) { if (tickable === vexNote) break; if (!tickable.shouldIgnoreTicks()) { const ticks = tickable.getTicks(); before = before.add(new Fraction(ticks.numerator, ticks.denominator)); } }
+    assert.ok(before.equals(new Fraction(offset).mul(4096)), `${offset}/${rest}/${staff}`);
+    const glyph = h.canvas.annotationBindings().glyphs[0]!; assert.equal(glyph.element.textContent, 'F#maj7b13b9b5/Gb');
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), Array.from(glyph.ids));
+    assert.equal(h.canvas.unresolvedNotes().length, 0);
+  }
 });
 
 test('real annotation glyphs retain canonical candidates for merged words, numeric tempo, lyrics and chord symbols', async t => {

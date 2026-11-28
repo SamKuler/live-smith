@@ -11,6 +11,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   'The Take Lane Clip could not be confirmed. Check the Live result before publishing again.': 'Take Lane Clip 的创建结果待确认，请检查 Live 结果后再发布。',
   'The selected performance does not fit one Take Lane Clip. Shorten or split the part before publishing.': '所选演奏超出一个 Take Lane Clip 的范围，请缩短或拆分分部后再发布。',
   'Create "{clip}" on track {trackIndex} {trackName}, Take Lane {laneIndex} {laneName}, beats {start}–{end} ({duration} beats, {count} notes). Uses this track’s instrument and routing.': '在轨道 {trackIndex} {trackName} 的 Take Lane {laneIndex} {laneName}，第 {start}–{end} 拍创建“{clip}”（{duration} 拍，{count} 个音符）。使用该轨道的乐器和路由。',
+  'Chord text': '和弦文本',
+  'Enter a chord such as Cm7, F#7(b9)/A# or N.C., or use Chord details for other spellings.': '请输入 Cm7、F#7(b9)/A# 或 N.C. 等和弦；其他拼写可在“和弦详情”中编辑。',
   'Export measure range…': '导出小节选区…',
   'Export measure range': '导出小节选区',
   'First measure': '起始小节',

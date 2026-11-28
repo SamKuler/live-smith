@@ -8,6 +8,7 @@ import { hasAnnotationContent, type ScoreAnnotation } from '../../../score/annot
 import { NOTE_SPANS, type NoteMark } from '../../../score/symbol-types.js';
 import type { ScoreEngravingSource, ScoreHeadBinding } from './binding.js';
 import type { DrawnExpression, EngravingGlyph } from './engraving-ownership.js';
+import { engravedHarmonyOwner } from './harmony-engraving.js';
 
 export interface AnnotationGlyph { element: SVGElement; ids: string[] }
 export interface AnnotationBindings { glyphs: AnnotationGlyph[]; unrendered: string[]; unresolved: string[] }
@@ -96,6 +97,8 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
       }
       for (const harmony of entry.graphicalChordContainers) {
         const chord = harmony.GetChordSymbolContainer;
+        const owner = engravedHarmonyOwner(chord);
+        if (owner) { const mark = byId.get(owner); if (mark) add(harmony.GraphicalLabel.SVGNode, [mark]); continue; }
         const candidates = at(part, measure.parentSourceMeasure.measureListIndex, beats(entry.relInMeasureTimestamp), staff).filter(value => value.kind === 'harmony');
         const matched = candidates.filter(value => value.kind === 'harmony' && value.chords.some(value => value.root && chord.RootPitch
           && value.root.step === library.Pitch.getNoteEnumString(chord.RootPitch.FundamentalNote) && value.root.alter === chord.RootPitch.AccidentalHalfTones

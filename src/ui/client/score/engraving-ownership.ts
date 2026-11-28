@@ -1,5 +1,6 @@
 import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
 import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
+import { installHarmonySymbols, installHarmonySpacing, installHarmonyDividers, minimumHarmonyWidth, withHarmonyLabels } from './harmony-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
@@ -61,6 +62,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
   ]);
   const endClefVisibility = new WeakMap<object, boolean>();
   return class extends clefEngraver(library, endClefVisibility) {
+    private harmonyWidth = 0;
+    protected override getContainerContentWidth() { return Math.max(super.getContainerContentWidth(), this.harmonyWidth); }
     private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
@@ -86,7 +89,10 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       this.bindWords?.(this.Sheet);
       this.bindWords = undefined;
       const source = getSource?.();
-      if (source) applyClefVisibility(library, this.Sheet, source.clefVisibility);
+      if (source) {
+        applyClefVisibility(library, this.Sheet, source.clefVisibility);
+        installHarmonySymbols(this.Sheet, source, this.EngravingRules, library);
+      }
       const small = source?.crossStaffBeams.size
         ? installWrittenCrossStaffBeams(this.Sheet, source.crossStaffBeams, library.Beam, note => {
           const part = note.ParentStaff.ParentInstrument.IdString, entry = note.ParentVoiceEntry;
@@ -94,12 +100,13 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           if (voice !== undefined) return beamMarkAddress(part,note.SourceMeasure.measureListIndex,note.ParentStaff.Id,voice,writtenCueClass(source,note),
             new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction());
         }) : [];
-      super.updateGraphic();
+      withHarmonyLabels(library, () => super.updateGraphic());
       const measures = new Set(small.map(note => this.EngravingRules.GNote(note)?.parentVoiceEntry.parentStaffEntry.parentMeasure));
       for (const measure of measures) if (measure instanceof library.VexFlowMeasure)
         includeMeasuredCueBeamNotes(measure,this.EngravingRules);
     }
     override render() {
+      this.harmonyWidth = 0;
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
         calculateRehearsalMark(measure: SourceMeasure): void;
         createMetronomeMark(expression: InstantaneousTempoExpression): void;
@@ -109,6 +116,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
+      if (source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installHarmonySpacing(this, library.unitInPixels));
       if (source?.lyricStops.size) restore.push(installLyricExtends(this,source,library.unitInPixels));
       if (source?.beamMarks.size) for (const row of this.GraphicSheet.MeasureList) for (const measure of row) {
         if (!measure) continue;
@@ -229,7 +237,14 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         };
         restore.push(() => { calculator.calculateRehearsalMark = place; });
       }
-      try { super.render(); } catch (error) { expressions.length = 0; throw error; }
+      try {
+        super.render();
+        // Endless editing keeps a dense measure at its measured width and lets the canvas scroll.
+        if (source && this.EngravingRules.PageFormat.IsUndefined) {
+          const minimum = minimumHarmonyWidth(this, library.unitInPixels);
+          if (minimum > super.getContainerContentWidth()) { this.harmonyWidth = minimum; expressions.length = 0; super.render(); }
+        }
+      } catch (error) { expressions.length = 0; throw error; }
       finally { calculator.createMetronomeMark = create; for (const reset of restore) reset(); }
     }
     protected override createOrRefreshRenderBackend(pageWidth?: number) {
@@ -238,6 +253,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       drawer.drawSheet = function (sheet) {
         glyphs.length = 0; declarations.length = 0;
         const restore: (() => void)[] = [], seen = new Set<Drawable>();
+        restore.push(installHarmonyDividers(drawer, library));
         function captureDrawing(drawable: { draw(...args: never[]): unknown }, name: string, context: () => ReturnType<Drawable['getContext']>, record: (element: Element) => void, id?: string) {
           const draw = drawable.draw;
           drawable.draw = function (...args) {

@@ -7,6 +7,8 @@ import { child, childElements, childText, xmlAddressOwners } from './xml.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { NOTE_VALUES } from './types.js';
+import { harmonyAccidental, harmonySymbolText } from './harmony-display.js';
+import { harmonyDegreeAlteration } from './harmony-kinds.js';
 import { DYNAMIC_SYMBOLS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
 export interface IndexedAnnotation {
   element: Element;
@@ -56,10 +58,35 @@ function pitchClass(element: Element | undefined, prefix: string): PitchClass | 
 export function readHarmony(element: Element): HarmonyChordView[] {
   return harmonyGroups(element).map((entries, index) => {
     const get = (name: string) => entries.find(entry => entry.localName === name);
-    return { index, root: pitchClass(get('root'), 'root'), numeral: get('numeral')?.textContent ?? null, function: get('function')?.textContent ?? null,
-      kind: get('kind')?.textContent ?? '', text: get('kind')?.getAttribute('text') ?? null,
-      inversion: get('inversion') ? Number(get('inversion')!.textContent) : null, bass: pitchClass(get('bass'), 'bass'),
-      degrees: entries.filter(entry => entry.localName === 'degree').map(entry => ({ value: Number(childText(entry, 'degree-value')), alter: Number(childText(entry, 'degree-alter')), type: childText(entry, 'degree-type') as 'add' | 'alter' | 'subtract' })) };
+    const numeral = get('numeral'), numeralRoot = numeral && child(numeral, 'numeral-root'), numeralKey = numeral && child(numeral, 'numeral-key');
+    const chord = { index, root: pitchClass(get('root'), 'root'), numeral: numeralRoot ? annotationText(numeralRoot) : null,
+      ...(numeral && child(numeral, 'numeral-alter') ? { numeralAlter: Number(childText(numeral, 'numeral-alter')) } : {}),
+      ...(numeralKey ? { numeralKey: { fifths: Number(childText(numeralKey, 'numeral-fifths')), mode: childText(numeralKey, 'numeral-mode') ?? '' } } : {}),
+      function: get('function') ? annotationText(get('function')!) : null,
+      kind: get('kind') ? annotationText(get('kind')!) : '', text: get('kind')?.getAttribute('text') ?? null,
+      inversion: get('inversion') ? Number(annotationText(get('inversion')!)) : null, bass: pitchClass(get('bass'), 'bass'),
+      degrees: entries.filter(entry => entry.localName === 'degree').map(entry => ({ value: Number(childText(entry, 'degree-value')), alter: Number(childText(entry, 'degree-alter')), type: childText(entry, 'degree-type') as 'add' | 'alter' | 'subtract', ...(entry.hasAttribute('print-object') ? { printObject: entry.getAttribute('print-object') !== 'no' } : {}) })) };
+    function pitchText(name: string) {
+      const node = get(name), step = node && child(node, name === 'numeral' ? 'numeral-root' : name + '-step'), alter = node && child(node, name + '-alter');
+      if (!step) return undefined;
+      const text = step.getAttribute('text') ?? annotationText(step), accidental = alter?.getAttribute('print-object') === 'no' ? '' : harmonyAccidental(Number(alter ? annotationText(alter) : 0));
+      return (alter?.getAttribute('location') ?? (name === 'numeral' ? 'left' : 'right')) === 'left' ? accidental + text : text + accidental;
+    }
+    return { ...chord, symbol: harmonySymbolText(chord, {
+      ...(pitchText('root') !== undefined ? { root: pitchText('root')! } : {}),
+      ...(pitchText('numeral') !== undefined ? { root: pitchText('numeral')! } : {}),
+      ...(pitchText('bass') !== undefined ? { bass: pitchText('bass')! } : {}),
+      ...(get('bass') && child(get('bass')!, 'bass-separator') ? { bassSeparator: childText(get('bass')!, 'bass-separator')! } : {}),
+      kindSymbol: get('kind')?.getAttribute('use-symbols') === 'yes',
+      degreeBrackets: get('kind')?.getAttribute('bracket-degrees') === 'yes' ? 'square' : get('kind')?.getAttribute('parentheses-degrees') === 'no' ? 'none' : 'parentheses',
+      degrees: entries.filter(entry => entry.localName === 'degree' && entry.getAttribute('print-object') !== 'no').map(entry => {
+        const value = child(entry, 'degree-value')!, type = child(entry, 'degree-type')!;
+        const kind = annotationText(type) as 'add' | 'alter' | 'subtract';
+        const prefix = type.getAttribute('text') ?? (kind === 'subtract' ? 'no' : kind === 'add' ? 'add' : '');
+        const alteration = harmonyDegreeAlteration(chord.kind, { value: Number(annotationText(value)), type: kind, alter: Number(childText(entry, 'degree-alter')) });
+        return prefix + (kind === 'subtract' ? '' : harmonyAccidental(alteration, child(entry, 'degree-alter')?.getAttribute('plus-minus') === 'yes')) + (value.getAttribute('text') ?? annotationText(value));
+      }),
+    }) };
   });
 }
 export function readLyric(element: Element) {
@@ -144,7 +171,10 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     }
     else if (name === 'harmony') {
       const chords = readHarmony(element);
-      view = { ...common, kind: 'harmony', chords, editableFields: chords.some(chord => chord.root) ? ['root', 'kindValue', 'bass', 'degrees', 'position'] : ['position'] };
+      view = { ...common, kind: 'harmony', chords, editableFields: chords.some(chord => chord.root) ? ['symbol', 'root', 'kindValue', 'kindText', 'bass', 'degrees', 'position'] : ['position'] };
+      if (element.getAttribute('print-object') === 'no') view.visible = false;
+      const arrangement = element.getAttribute('arrangement');
+      if (arrangement === 'horizontal' || arrangement === 'vertical' || arrangement === 'diagonal') view.arrangement = arrangement;
       if (chords.some(chord => !chord.root))
         view.diagnostics.push(diagnostic('functional-harmony', 'Functional harmony groups retain their original notation.'));
     }

@@ -4,6 +4,7 @@ import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
 import { SCORE_LAYOUT_SCHEMA } from './layouts.js';
 import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
+import { parseHarmonySymbol } from './harmony-symbol.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
@@ -174,6 +175,14 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
   for (const edit of commands) if (edit.type === 'set-part-range' && edit.range) {
     validateInstrumentRange(edit.range);
     edit.range = normalizeInstrumentRange(edit.range);
+  }
+  for (const edit of commands) {
+    if (edit.type === 'insert-annotation' && edit.annotation.kind === 'harmony' && 'symbol' in edit.annotation) {
+      parseHarmonySymbol(edit.annotation.symbol);
+    }
+    if (edit.type === 'update-annotation' && edit.change.kind === 'harmony' && edit.change.symbol !== undefined) {
+      parseHarmonySymbol(edit.change.symbol);
+    }
   }
   return commands;
 }

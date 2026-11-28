@@ -87,6 +87,12 @@ DOM 变更由宿主的 `annotation-xml.ts`、`annotations.ts` 和 `annotation-sp
 批量歌词命令 `flow-lyrics` 以谱表、声部、起音和明确来源定位，`lyric-flow.ts` 为窗口预览和宿主事务规划同一批原生歌词。各节按相同起点独立分配，替换检查既有整词和延长关系。`lyric-relations.ts` 为音符变换与刻谱配对显式端点。OSMD 实例按歌词宽度与终止音头的间距为起音预留横向空间，再按实际谱行绘制延长线；画布与图形导出使用同一实现。
 纯标注批次保留 MIDI/Clip 演奏来源，来源事务在实际音符操作时创建。
 
+`harmony-symbol.ts` 用固定 English 语法的 `chord-symbol` 解析和弦文本。`commands.ts` 校验并保留公共 symbol 形状，`layout-pitch-edits.ts` 在音高转换前通过 `resolveHarmonyWrite` 展开为 root、kind、bass、degrees 和 kindText。内部 `replaceSpelling` 意图随投影、来源字段归并和最终写入传递，公共编辑 schema 仅接受原文本或结构输入。该适配器读取固定 4.0.0 包的内部修饰符字典，沿用解析器的 token 边界恢复显式低音级；检查其余修饰符的独立贡献时，通过各 token 的括号保留固定根音及角色边界，继续使用同一解析器。内部字典适配集中在此模块，Node 与浏览器构建共同验证。`harmony-kinds.ts` 定义 MusicXML kind 基底；alter/subtract 相对既有音级，add 相对 dominant 基准。输入的根音、低音拼写和后缀各自保存，完整后缀通过 kind@text 与 degree@print-object 配合显示。`none` 的占位根音在接纳与视图投影中保持原样。
+
+`harmony-display.ts` 为检查结果和结构属性提供同一标签。numeral 的根音、变音与局部调号分别读取；kind 的音级括号及 degree-alter 的正负号属性决定相应显示。文本提交按音乐结构和显示值共同判定变化，并将根音和低音的变音号置于输入拼写对应的默认右侧。结构性 kind/degree 修改清理过时后缀；根音、低音分别拥有各自的显示拼写，结构字段编辑保留原排印位置。音级更新先匹配保留音级的音乐值，再更新其原节点，保留该节点的属性、注释与扩展。其他和弦组、原生 ID 和 frame 继续保留。
+
+`score/harmony-engraving.ts` 在 OSMD 图形构造前安装原生和弦容器和完整标签，使标签宽度、拍位、上下间距与选择身份参与同一刻谱流程。多组和弦的 arrangement 决定原生标签各行的宽高、偏移和分隔线，省略时使用垂直排列。`harmony-anchors.ts` 收集最终排版 XML 中的和弦拍位；`spacing-anchors.ts` 在缺少带时值起音的位置加入隐藏休止与游标恢复，使 VexFlow 按精确拍位分配文字宽度。辅助节点只存在于交给刻谱引擎的临时 XML；规范文档、来源索引和保存文件保持原节点与时值。画布、保存版预览及 PDF/SVG 共用该流程。
+
 `cue-edit.ts` 通过记谱持续关系或演奏绑定身份切换完整提示音符。`note-ties.ts` 统一视觉延音与普通声音延音的结构；端点改动沿用路由等价检查。`playback-bindings.ts` 在输出时解析绑定来源的提示状态，保留原始 backing。提示倚音不参与播放借时与 make-time。MIDI 和新建 Live 音符投影省略提示音符的起止事件；关联 Clip 的派生候选保留音符身份和表达属性，使用 muted 静音。独立控制器事件继续走其实际路由。
 
 `annotation-time.ts` 统一记谱位置与播放、监听位置。direction offset 默认只影响记谱，

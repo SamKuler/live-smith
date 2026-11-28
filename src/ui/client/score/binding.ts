@@ -1,5 +1,4 @@
 import { clefSpacingAnchors } from './clef-anchors.js';
-import { addScoreSpacingAnchors } from './spacing-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -19,6 +18,8 @@ import { insertedMeasureDeclarations, declarationCopy } from '../../../score/mea
 import { appendOrderedNoteChild, cloneStructure } from '../../../score/score-xml-structure.js';
 import type { ScoreIndex, ScoreNote } from '../../../score/types.js';
 import { appendElement, child, childElements, childText, directText, parseMusicXml, serializeMusicXml } from '../../../score/xml.js';
+import { addScoreSpacingAnchors } from './spacing-anchors.js';
+import { harmonySpacingAnchors } from './harmony-anchors.js';
 
 export interface EngravingTimeSignature { numerator: number; denominator: number; groups?: number[]; symbol: 'common' | 'cut' | 'normal'; visible: boolean }
 export interface ScoreEngravingSource {
@@ -346,7 +347,10 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
   const spacingIndex = indexMusicXml(engravingDocument);
   const clefVisibility = new Map(spacingIndex.declarations.flatMap(({ element, view }) =>
     view.kind === 'clef' && !view.additional ? [[JSON.stringify([view.partId, view.staff, view.measureIndex, view.offset]), element.getAttribute('print-object') !== 'no'] as const] : []));
-  addScoreSpacingAnchors(engravingDocument, spacingIndex, clefSpacingAnchors(spacingIndex));
+  addScoreSpacingAnchors(engravingDocument, spacingIndex, [
+    ...clefSpacingAnchors(spacingIndex),
+    ...harmonySpacingAnchors(spacingIndex),
+  ]);
   const documentInfo = readScoreDocumentInfo(document.documentElement!);
   return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(engravingDocument), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }

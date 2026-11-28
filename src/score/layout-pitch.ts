@@ -1,5 +1,6 @@
 import type { InstrumentRangeStatus } from './instrument-range.js';
 import { uiMessage } from '../i18n/ui-message.js';
+import { harmonyGroups } from './annotation-index.js';
 import { pitchDecimalText, soundingPitchFraction } from './pitch-arithmetic.js';
 import { transformKey } from './layout-pitch-key.js';
 import { mapViewPitch, viewInterval, nativePitchView, isOctave, unison, mapViewFifths, type PitchViewInterval, type SustainPitchContext, fragmentViewInterval } from './layout-pitch-interval.js';
@@ -38,14 +39,18 @@ function pitchClassField(field: Element, prefix: string, value: PitchViewInterva
 
 }
 export function transposeHarmony(harmony: Element, value: PitchViewInterval): void {
-  for (const numeral of childElements(harmony, 'numeral')) {
+  for (const group of harmonyGroups(harmony)) {
+    const kind = group.find(node => node.localName === 'kind');
+    if (kind && directText(kind) === 'none') continue;
+    for (const numeral of group.filter(node => node.localName === 'numeral')) {
     const key = child(numeral, 'numeral-key'), fifths = key && child(key, 'numeral-fifths');
     if (!fifths) continue;
     if (!Number.isInteger(value.chromatic))
       throw new PitchViewError(uiMessage('Harmony {id} needs a local key outside the circle of fifths.', { id: harmony.getAttribute('id') ?? '' }));
     replaceText(fifths, String(mapViewFifths(Number(directText(fifths)), value)));
+    }
+    for (const name of ['root', 'bass']) for (const field of group.filter(node => node.localName === name)) pitchClassField(field, name, value);
   }
-  for (const name of ['root', 'bass']) for (const field of childElements(harmony, name)) pitchClassField(field, name, value);
 }
 
 function siblingAttributes(attributes: Element) {

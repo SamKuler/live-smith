@@ -1,4 +1,5 @@
 import { measureTimeline } from './measure-timeline.js';
+import { resolveHarmonyWrite } from './harmony-symbol.js';
 import Fraction from 'fraction.js';
 import type { Document } from '@xmldom/xmldom';
 import { contextAt, indexMusicXml } from './index.js';
@@ -18,7 +19,10 @@ export function pitchPosition(index: ReturnType<typeof indexMusicXml>, p: { part
 export type RoutedPitchEdit = ScoreEdit & { sourcePitchOffset?: string };
 /** Convert only absolute values entered on a visible score. Structural positions and identities stay native. */
 export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, target?: ScorePitchView, indexed?: ReturnType<typeof indexMusicXml>): ScoreEdit {
-  const { sourcePitchOffset, ...edit } = routed;
+  const { sourcePitchOffset, ...visible } = routed;
+  let edit: ScoreEdit = visible;
+  if (edit.type === 'insert-annotation' && edit.annotation.kind === 'harmony') edit = { ...edit, annotation: resolveHarmonyWrite(edit.annotation) };
+  if (edit.type === 'update-annotation' && edit.change.kind === 'harmony') edit = { ...edit, change: resolveHarmonyWrite(edit.change) };
   if (!target || nativePitchView(document.documentElement!) === target && !sourcePitchOffset) return edit;
   if (edit.type !== 'set-pitch' && edit.type !== 'insert-event' && edit.type !== 'add-chord-note' && edit.type !== 'set-key-signature' &&
     !(edit.type === 'insert-annotation' && ['grace', 'harmony'].includes(edit.annotation.kind)) &&
@@ -70,8 +74,10 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
       const a = edit.annotation;
       if (a.kind === 'grace') return { ...edit, annotation: { ...a, pitch: mapViewPitch(a.pitch, note(a.noteId), true) } };
       if (a.kind === 'harmony') {
+        const structure = resolveHarmonyWrite(a);
+        if (structure.kindValue === 'none') return { ...edit, annotation: structure };
         const v = position(a.position);
-        return { ...edit, annotation: { ...a, root: pitchClass(a.root, v), bass: a.bass ? pitchClass(a.bass, v) : null } };
+        return { ...edit, annotation: { ...structure, root: pitchClass(structure.root, v), bass: structure.bass ? pitchClass(structure.bass, v) : null } };
       }
       return edit;
     }
@@ -79,8 +85,10 @@ export function nativePitchEdit(document: Document, routed: RoutedPitchEdit, tar
       const a = edit.change, existing = index.annotations.annotations.find(a => a.view.id === edit.annotationId)?.view;
       if (a.kind === 'grace' && a.pitch && existing?.kind === 'grace') return { ...edit, change: { ...a, pitch: mapViewPitch(a.pitch, note(a.noteId ?? existing.graceNoteId), true) } };
       if (a.kind === 'harmony' && existing?.kind === 'harmony') {
+        const structure = resolveHarmonyWrite(a);
+        if ((structure.kindValue ?? existing.chords[a.chordIndex]?.kind) === 'none') return { ...edit, change: structure };
         const v = position(existing.position);
-        return { ...edit, change: { ...a, ...(a.root ? { root: pitchClass(a.root, v) } : {}), ...(a.bass ? { bass: pitchClass(a.bass, v) } : {}) } };
+        return { ...edit, change: { ...structure, ...(structure.root ? { root: pitchClass(structure.root, v) } : {}), ...(structure.bass ? { bass: pitchClass(structure.bass, v) } : {}) } };
       }
       return edit;
     }

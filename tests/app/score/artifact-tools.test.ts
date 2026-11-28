@@ -556,6 +556,38 @@ test('the shared native runtime lists and executes score tools with the host-sel
   assert.deepEqual(live.writes, []); assert.equal(live.song.tempo, 120);
 });
 
+test('model chord text saves inspect the same structure and stable annotation IDs through immutable versions', async t => {
+  const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
+  const notes = JSON.parse((await h.inspect(id, 'notes')).content), note = notes.notes[0];
+  const next = await h.save({ revisionOf: id, expectedRevision: notes.documentRevision, edits: [{ type: 'insert-annotation', annotation: {
+    kind: 'harmony', position: { partId: note.partId, measureIndex: note.measureIndex, offset: '0', staff: note.staff }, placement: 'above', symbol: 'F#7(b9)/A#',
+  } }] });
+  assert.equal(next.failed, undefined, next.content);
+  const ref = next.artifacts![0]!.id, page = JSON.parse((await h.inspect(ref, 'annotations')).content);
+  const mark = page.annotations.find((a: { kind: string }) => a.kind === 'harmony');
+  assert.equal(mark.chords[0].symbol, 'F#7(b9)/A#'); assert.equal(mark.chords[0].kind, 'dominant'); assert.deepEqual(mark.chords[0].bass, { step: 'A', alter: 1 });
+  const changed = await h.save({ revisionOf: ref, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'C11' } }] });
+  assert.equal(changed.failed, undefined, changed.content);
+  const result = JSON.parse((await h.inspect(changed.artifacts![0]!.id, 'annotations')).content).annotations.find((a: { id: string }) => a.id === mark.id);
+  assert.equal(result.chords[0].symbol, 'C11'); assert.deepEqual(result.chords[0].degrees, [{ value: 3, alter: 0, type: 'subtract', printObject: false }]);
+  assert.equal(JSON.parse((await h.inspect(ref, 'annotations')).content).annotations.find((a: { id: string }) => a.id === mark.id).chords[0].symbol, 'F#7(b9)/A#');
+  const bad = await h.save({ revisionOf: ref, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'Cgarbage' } }] });
+  assert.equal(bad.failed, true);
+  assert.equal((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.length, 3);
+});
+
+test('model retyping a custom chord display writes the parsed meaning at the same annotation identity', async t => {
+  const h = await setup(t);
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="h"><root><root-step>C</root-step></root><kind text="7">minor</kind></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>';
+  const initial = (await h.save({ label: 'Chord meaning', xml })).artifacts![0]!.id;
+  const page = JSON.parse((await h.inspect(initial, 'annotations')).content), mark = page.annotations.find((a: { kind: string }) => a.kind === 'harmony');
+  assert.equal(mark.chords[0].symbol, 'C7'); assert.equal(mark.chords[0].kind, 'minor');
+  const next = await h.save({ revisionOf: initial, expectedRevision: page.documentRevision, edits: [{ type: 'update-annotation', annotationId: mark.id, change: { kind: 'harmony', chordIndex: 0, symbol: 'C7' } }] });
+  assert.equal(next.failed, undefined, next.content);
+  const result = JSON.parse((await h.inspect(next.artifacts![0]!.id, 'annotations')).content).annotations.find((a: { id: string }) => a.id === mark.id);
+  assert.equal(result.chords[0].kind, 'dominant'); assert.equal(result.chords[0].symbol, 'C7');
+});
+
 test('model annotation inspection supplies persistent IDs consumed by immutable revision saves',async t=>{
   const h=await setup(t),saved=await h.save(),id=saved.artifacts![0]!.id;
   const inspected=JSON.parse((await h.inspect(id,'annotations')).content),directions=JSON.parse((await h.inspect(id,'directions')).content);
@@ -890,4 +922,25 @@ test('model save and inspect round-trip authored staff lines and independent dis
   }
   const saved=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,ref);
   assert.equal(inspectScoreDocument(saved.document).notes.find(n=>n.id==='n')?.midiPitch,48);
+});
+
+test('model and MCP harmony saves preserve structural display ownership and explicit text replacement through admission', async t => {
+  const h = await setup(t);
+  const xml = '<score-partwise><part-list><score-part id="P"><part-name>Study</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><harmony id="h"><root><root-step>F</root-step><root-alter location="left">1</root-alter></root><kind text="7" use-symbols="no">dominant</kind><bass><bass-step>A</bass-step><bass-alter location="left">1</bass-alter></bass></harmony><note id="n"><rest measure="yes"/><duration>4</duration><voice>1</voice></note></measure></part></score-partwise>';
+  const initial = (await h.save({ label: 'Spelling', xml })).artifacts![0]!.id;
+  const pitch = { root: { step: 'D', alter: 1 }, bass: { step: 'B', alter: -1 } };
+  const patch = (fields: object) => ({ type: 'update-annotation', annotationId: 'h', change: { kind: 'harmony', chordIndex: 0, ...fields } });
+  const grouped = await h.save({ revisionOf: initial, expectedRevision: 0, edits: [patch({ ...pitch, kindText: 'dom7' })] });
+  assert.equal(grouped.failed, undefined, grouped.content);
+  const tools = createScoreArtifactToolset({ ...h.input, actor: { kind: 'mcp', clientId: 'spelling-editor', clientName: 'Score editor' } });
+  const split = await tools.callTool({ id: 'structure', name: 'save_score_artifact', arguments: JSON.stringify({ revisionOf: initial, expectedRevision: 0, edits: [patch(pitch), patch({ kindText: 'dom7' })] }) });
+  assert.equal(split.failed, undefined, split.content);
+  const saved = await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, split.artifacts![0]!.id);
+  assert.equal(saved.document.xml, (await readScoreArtifact(h.input.storageDirectory, h.input.sessionId, grouped.artifacts![0]!.id)).document.xml);
+  const mark = JSON.parse((await h.inspect(split.artifacts![0]!.id, 'annotations')).content).annotations.find((value: { id: string }) => value.id === 'h');
+  assert.equal(mark.chords[0].symbol, '#Ddom7/bB');
+  const text = await tools.callTool({ id: 'text', name: 'save_score_artifact', arguments: JSON.stringify({ revisionOf: split.artifacts![0]!.id, expectedRevision: 1, edits: [patch({ symbol: 'D#7/Bb' })] }) });
+  assert.equal(text.failed, undefined, text.content);
+  const printed = JSON.parse((await h.inspect(text.artifacts![0]!.id, 'annotations')).content).annotations.find((value: { id: string }) => value.id === 'h');
+  assert.equal(printed.chords[0].symbol, 'D#7/Bb');
 });

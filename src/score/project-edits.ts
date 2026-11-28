@@ -1,6 +1,7 @@
 import { noteViewPosition, printedBeat } from './position-label.js';
 import { claimField, conflictingProjectEdits as conflict, type FieldClaims } from './project-field-claims.js';
 import type { ProjectEditSource } from './project-edit-source.js';
+import { resolveHarmonyWrite } from './harmony-symbol.js';
 import { croppedPitchContext } from './layout-pitch-interval.js';
 import { nativePitchEdit, pitchPosition, type RoutedPitchEdit } from './layout-pitch-edits.js';
 import { indexScoreView, type IndexedScoreNote } from './index.js';
@@ -113,6 +114,17 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
     case 'delete-annotation-endpoint': return { ...edit, endpointId: local(edit.endpointId) };
     default: return { ...edit, noteId: local(edit.noteId) };
   }
+}
+
+/** Group new harmonies by their admitted source position, musical structure and print settings. */
+function harmonyInsertKey(edit: ScoreEdit): string | undefined {
+  if (edit.type !== 'insert-annotation' || edit.annotation.kind !== 'harmony') return;
+  const { position, placement, root, kindValue, kindText, bass, degrees } = resolveHarmonyWrite(edit.annotation);
+  return JSON.stringify([
+    position.partId, position.measureIndex, rational(position.offset).toFraction(), position.staff, placement,
+    [root.step, root.alter], kindValue, kindText ?? null, bass && [bass.step, bass.alter],
+    degrees.map(degree => [degree.value, degree.alter, degree.type, degree.printObject ?? true]),
+  ]);
 }
 
 /** Values keyed by the source property they set. Destination IDs are values, not target identity. */
@@ -390,7 +402,7 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     return declarationKey;
   }
   const entries = new Map<string, { visit: string; start: Fraction; end: Fraction; sustains: ReadonlySet<string>; placement: 'empty' | 'overwrite'; staff: number; value: unknown }[]>();
-  const chordCounts = new Map<string, number>();
+  const insertCounts = new Map<string, number>();
   const aliases = new Map<string, { visits: Set<string>; value: unknown; operation: RoutedEdit; chordSpelling?: readonly (string | number)[] }>();
   function route(edit: ScoreEdit, order: number, {routed,refs,bindMembers,entrySpan}: ProjectEditAddress) {
     for (const node of refs) {
@@ -509,7 +521,8 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     if (command.type==='update-annotation' || command.type==='delete-annotation') assign(primary,targets[0]!,[['present',command.type==='update-annotation']]);
     const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields, visit);
-    let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
+    const harmonyKey = harmonyInsertKey(nativeCommand);
+    let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : harmonyKey ?? nativeCommand;
     if (native.type === 'insert-event' && nativeCommand.type === 'insert-event') {
       if (native.content.kind === 'chord') {
         let context: ReturnType<typeof pitchPosition> | undefined;
@@ -539,16 +552,16 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
       value = input.kind === 'unpitched' ? input : { string: input.string, sounding: noteInputSoundingPitch(nativeNote, input) };
       if (input.kind === 'pitched') chordSpelling = [input.pitch.step, input.pitch.alter ?? 0, input.pitch.octave];
     }
-    let chordOrdinal: number | undefined;
-    if (command.type === 'add-chord-note') {
-      const sequence = JSON.stringify([primary.sourceId, targets, visit]);
-      chordOrdinal = chordCounts.get(sequence) ?? 0;
-      chordCounts.set(sequence, chordOrdinal + 1);
+    let insertOrdinal: number | undefined;
+    if (command.type === 'add-chord-note' || harmonyKey !== undefined) {
+      const sequence = JSON.stringify([primary.sourceId, targets, visit, harmonyKey]);
+      insertOrdinal = insertCounts.get(sequence) ?? 0;
+      insertCounts.set(sequence, insertOrdinal + 1);
     }
-    const key = JSON.stringify([primary.sourceId, command.type, targets, chordOrdinal,
+    const key = JSON.stringify([primary.sourceId, command.type, targets, insertOrdinal,
       originalCommand.type === 'set-lyric' ? originalCommand.verse : originalCommand.type === 'set-articulation' ? originalCommand.articulation : declarationKey ?? (
       originalCommand.type === 'insert-event' || originalCommand.type === 'create-tuplet' ? originalCommand.position :
-      originalCommand.type === 'insert-annotation' ? originalCommand.annotation : null)]);
+      originalCommand.type === 'insert-annotation' ? harmonyKey ?? originalCommand.annotation : null)]);
     const prior = aliases.get(key);
     if (prior && (prior.visits.size > 1 || !prior.visits.has(visit)) && (!fields && declarationKey === undefined || isDeepStrictEqual(value, prior.value))) {
       if (!isDeepStrictEqual(value, prior.value)) conflict();

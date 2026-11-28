@@ -1,6 +1,7 @@
 import type { BarPosition, NoteMark, SpanKind, SymbolInsert, SymbolChange } from './symbol-types.js';
 import type { UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { WrittenDuration, WrittenPitch } from './types.js';
+import type { HarmonyStructure } from './harmony-symbol.js';
 export type Placement = 'above' | 'below';
 export type Syllabic = 'single' | 'begin' | 'middle' | 'end';
 export interface DirectionPosition {
@@ -27,17 +28,21 @@ export interface HarmonyDegree {
   value: number;
   alter: number;
   type: 'add' | 'alter' | 'subtract';
+  printObject?: boolean;
 }
 export interface HarmonyChordView {
   index: number;
   root: PitchClass | null;
   numeral: string | null;
+  numeralAlter?: number;
+  numeralKey?: { fifths: number; mode: string };
   function: string | null;
   kind: string;
   text: string | null;
   inversion: number | null;
   bass: PitchClass | null;
   degrees: HarmonyDegree[];
+  symbol: string;
 }
 export interface AnnotationDiagnostic {
   code: string;
@@ -82,6 +87,8 @@ export type PointAnnotation = AnnotationBase & (
 } | {
   kind: 'harmony';
   chords: HarmonyChordView[];
+  visible?: boolean;
+  arrangement?: 'horizontal' | 'vertical' | 'diagonal';
 } | {
   kind: 'lyric';
   noteId: string;
@@ -180,11 +187,7 @@ export type AnnotationInsert = SymbolInsert | TextMark & {
   kind: 'harmony';
   position: HarmonyPosition;
   placement: Placement;
-  root: PitchClass;
-  kindValue: HarmonyKind;
-  bass: PitchClass | null;
-  degrees: HarmonyDegree[];
-} | {
+} & (HarmonyStructure | { symbol: string }) | {
   kind: 'slur';
   startNoteId: string;
   endNoteId: string;
@@ -213,6 +216,8 @@ export type AnnotationChange = SymbolChange | TextMark & {
   kindValue?: HarmonyKind;
   bass?: PitchClass | null;
   degrees?: HarmonyDegree[];
+  kindText?: string | null;
+  symbol?: string;
 } | {
   kind: 'slur';
   startNoteId?: string;
