@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFile } from 'node:fs/promises';
+import type { Element } from '@xmldom/xmldom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { createScoreOwnerEditor } from '../../src/score/editor.js';
-import { exportScoreOwnerXml, importPortableScore, scoreLayoutView, scoreOwnerView } from '../../src/score/project.js';
+import { firstPrintPageFields } from '../../src/score/layout-xml.js';
+import { importScoreFile } from '../../src/score/files.js';
+import { measureExcerptXml } from '../../src/score/measure-excerpt.js';
+import { exportScoreMidi } from '../../src/score/midi-export.js';
+import { projectNotation } from '../../src/score/project-notation.js';
+import { compressMusicXml } from '../../src/score/mxl-export.js';
+import { exportScoreOwnerXml, importPortableScore, projectFromLeaf, scoreLayoutView, scoreOwnerView } from '../../src/score/project.js';
 import type { ScoreLayout } from '../../src/score/types.js';
-import { appendElement, childElements, parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
+import { appendElement, child, childElements, parseMusicXml, scoreProjectFields, serializeMusicXml } from '../../src/score/xml.js';
 
 const leaf = () => createScoreDocument({title:'Duo', parts:[{id:'A',name:'Violin',clef:'treble'},{id:'B',name:'Cello',clef:'bass'}], measures:3, meter:{beats:4,beatType:4}});
 const parts = (xml:string) => inspectScoreDocument({xml}).parts.map(part=>part.id);
@@ -158,6 +166,7 @@ test('coincident breaks share one visible measure and restore the original local
   assert.equal(secondBar.getElementsByTagName('print')[0]!.getAttribute('new-page'),'yes');
   assert.equal(prints[0]!.getElementsByTagName('page-width')[0]!.textContent,document.getElementsByTagName('page-width')[0]!.textContent);
   const restored=importPortableScore(importScoreDocument(xml));
+  assert.deepEqual(restored.layouts,[saved]);
   const baseline=parseMusicXml(scoreOwnerView(restored).xml);
   assert.equal(baseline.getElementsByTagName('print').length,1);
   assert.equal(baseline.getElementsByTagName('page-width')[0]!.textContent,'1150');
@@ -290,6 +299,300 @@ async function lowerPerformance(xml:string) {
   const state=parseMidiPerformance(await exportScoreMidi(importPortableScore(importScoreDocument(xml))));
   return performanceNotes(state).filter(n=>n.pitch===62).map(n=>[n.startTick/state.ticksPerQuarterNote,n.endTick/state.ticksPerQuarterNote]);
 }
+
+function pageLayout(width:number, type?:'both'|'odd'|'even', payload='') {
+  return '<page-layout><page-height>1600</page-height><page-width>'+width+'</page-width>'+
+    (type ? '<page-margins type="'+type+'"><left-margin>70</left-margin><right-margin>60</right-margin><top-margin>50</top-margin><bottom-margin>40</bottom-margin></page-margins>' : '')+
+    payload+'</page-layout>';
+}
+const pageAt = (measure: Element) =>
+  childElements(measure,'print').map(print=>child(print,'page-layout')).find(page=>page!==undefined);
+const bodyBars = (xml:string) => childElements(child(parseMusicXml(xml,true).documentElement!,'part')!,'measure');
+
+test('named part XML and MXL inherit complete page declarations at shared measures',async()=>{
+  const first=pageLayout(1100,'odd','<page-margins type="even"><left-margin>90</left-margin><right-margin>65</right-margin><top-margin>50</top-margin><bottom-margin>40</bottom-margin></page-margins>');
+  const second=pageLayout(1700,'both','<!--print note--><?engraving native?><v:paper xml:id="page-paper" value="kind:sheet"><![CDATA[cotton]]></v:paper>');
+  const third=pageLayout(1300);
+  const partsFixture=independentParts([
+    '<print>'+first+'</print>'+silence(4),
+    '<print id="donor" page-number="ii" new-page="yes" xmlns:v="urn:vendor">'+second+
+      '<system-layout><system-distance>44</system-distance></system-layout><staff-layout><staff-distance>60</staff-distance></staff-layout></print>'+silence(4),
+    silence(4),'<print>'+third+'</print>'+silence(4),
+  ], [lowerNote(0,4),'<print id="local"><system-layout><top-system-distance>28</top-system-distance></system-layout></print>'+lowerNote(1,4),lowerNote(2,4),lowerNote(3,4)]);
+  const source=importScoreDocument(partsFixture.xml
+    .replace('<score-partwise ','<score-partwise xmlns:kind="urn:paper-kind" ')
+    .replace('<part id="B">','<part id="B" xmlns:kind="urn:unrelated-kind">'));
+  const editor=await createScoreOwnerEditor(source);
+  const overridden={...lowerLayout,id:'page-override',page:full.page!};
+  const customBreaks:ScoreLayout={...lowerLayout,id:'custom-breaks',breaks:[]};
+  await editor.apply([set(lowerLayout),set(overridden),set(customBreaks),set(full)],0);
+  const owner=editor.snapshot();
+  const part=exportScoreOwnerXml(owner,lowerLayout.id), fullBefore=scoreOwnerView(owner).xml;
+  const xmlBytes=new TextEncoder().encode(part);
+  const out=[importScoreFile(xmlBytes,'Lower.musicxml'),importScoreFile(compressMusicXml(xmlBytes),'Lower.mxl')];
+  const expectedNotes=inspectScoreDocument({xml: fullBefore}).notes.filter(note=>note.partId==='B');
+  for (const opened of out) {
+    const portable=importPortableScore(opened), xml=scoreLayoutView(portable,lowerLayout.id).xml;
+    const bars=bodyBars(xml), pages=bars.map(pageAt);
+    assert.deepEqual(pages.map(page=>page && child(page,'page-width')?.textContent),['1100','1700',undefined,'1300']);
+    assert.deepEqual(childElements(pages[0]!,'page-margins').map(margins=>[margins.getAttribute('type'),child(margins,'left-margin')?.textContent]),[['odd','70'],['even','90']]);
+    assert.equal(child(pages[1]!,'page-height')?.textContent,'1600');
+    assert.equal(child(pages[1]!,'page-margins')?.getAttribute('type'),'both');
+    const paper=pages[1]!.getElementsByTagNameNS('urn:vendor','paper')[0]!;
+    assert.equal(paper.getAttributeNS('http://www.w3.org/XML/1998/namespace','id'),'page-paper');
+    assert.equal(paper.lookupNamespaceURI('kind'),'urn:paper-kind');
+    assert.deepEqual(Array.from(pages[1]!.childNodes).filter(node=>node.nodeType===7||node.nodeType===8).map(node=>node.nodeValue),['print note','native']);
+    assert.equal(paper.textContent,'cotton');
+    const print=pages[1]!.parentNode as Element;
+    assert.equal(print.getAttribute('id'),'local');
+    assert.equal(print.getAttribute('new-page'),'yes');
+    assert.equal(print.getAttribute('page-number'),null);
+    assert.equal(child(print,'staff-layout'),undefined);
+    const system=child(print,'system-layout')!;
+    assert.deepEqual(childElements(system).map(el=>[el.localName,el.textContent]),[['top-system-distance','28']]);
+    assert.deepEqual(inspectScoreDocument({xml}).notes,expectedNotes);
+    assert.deepEqual(await lowerPerformance(xml),await lowerPerformance(fullBefore));
+  }
+  const authored=bodyBars(exportScoreOwnerXml(owner,overridden.id)).map(pageAt);
+  assert.deepEqual(authored.map(page=>page && child(page,'page-width')?.textContent),['1397','1397',undefined,'1397']);
+  assert.deepEqual(childElements(authored[0]!,'page-margins').map(margins=>[margins.getAttribute('type'),child(margins,'left-margin')?.textContent]),[['odd','100'],['even','100']]);
+  const noBreak=pageAt(bodyBars(exportScoreOwnerXml(owner,customBreaks.id))[1]!)!;
+  assert.equal(child(noBreak,'page-width')?.textContent,'1700');
+  assert.equal((noBreak.parentNode as Element).getAttribute('new-page'),null);
+  assert.deepEqual(scoreOwnerView(importPortableScore(importScoreDocument(exportScoreOwnerXml(owner)))).xml,source.xml);
+  assert.deepEqual(fullBefore,source.xml);
+});
+
+test('coincident page declarations prefer the first visible block in document order',async()=>{
+  const declaration = (width:number) => '<print new-page="yes">'+pageLayout(width)+'</print>';
+  const editor=await createScoreOwnerEditor(independentParts(
+    [silence(4),declaration(1100)+silence(4)],
+    ['<print>'+pageLayout(1000)+'</print>'+lowerNote(0,4),lowerNote(1,4)],
+    ['<print>'+pageLayout(1200)+'</print>'+silence(4),declaration(1500)+silence(4)],
+  ));
+  await editor.apply([set(lowerLayout),set({...lowerLayout,id:'duet',partIds:['C','B']})],0);
+  const width=(id:string)=>bodyBars(exportScoreOwnerXml(editor.snapshot(),id)).map(bar=> {
+    const page=pageAt(bar); return page && child(page,'page-width')?.textContent;
+  });
+  assert.deepEqual(width(lowerLayout.id),['1000','1100']);
+  const duet=parseMusicXml(exportScoreOwnerXml(editor.snapshot(),'duet'),true).documentElement!;
+  assert.deepEqual(childElements(duet,'part').map(part=>[
+    part.getAttribute('id'),childElements(part,'measure').map(pageAt).map(page=>page && child(page,'page-width')?.textContent),
+  ]),[['B',['1000',undefined]],['C',['1200','1500']]]);
+  assert.equal(firstPrintPageFields(childElements(duet,'part')).get('page-width'),'1000');
+  await editor.apply([{type:'reorder-parts',partIds:['C','B','A']}],1);
+  assert.deepEqual(width(lowerLayout.id),['1000','1500']);
+});
+
+test('page declarations follow rational shared starts and preserve coincident zero-duration measures',async()=>{
+  const zero='<attributes><time><senza-misura/></time></attributes>';
+  const source=independentParts(
+    [silence(.5),'<print>'+pageLayout(1700)+'</print>'+zero,'<print new-page="yes">'+pageLayout(1500)+'</print>'+silence(1.5),silence(2)],
+    [lowerNote(0,.25),lowerNote(1,.25),zero,lowerNote(2,1.5),lowerNote(3,2)]);
+  const document=parseMusicXml(source.xml,true).documentElement!;
+  for (const part of childElements(document,'part')) {
+    for (const bar of childElements(part,'measure').slice(1, part.getAttribute('id')==='A'?3:4)) bar.setAttribute('non-controlling','yes');
+  }
+  const editor=await createScoreOwnerEditor(importScoreDocument(serializeMusicXml(document.ownerDocument!)));
+  await editor.apply([set(lowerLayout)],0);
+  const part=exportScoreOwnerXml(editor.snapshot(),lowerLayout.id);
+  const bars=bodyBars(part);
+  assert.deepEqual(bars.map(bar=>pageAt(bar)?.getElementsByTagName('page-width')[0]?.textContent),[undefined,undefined,'1700','1500',undefined]);
+  assert.deepEqual(bars.map(bar=>childElements(bar,'print').map(print=>print.getAttribute('new-page'))),[[],[],[null],['yes'],[]]);
+  assert.deepEqual(await lowerPerformance(part),await lowerPerformance(exportScoreOwnerXml(editor.snapshot())));
+});
+
+test('filling a visible zero-length measure preserves its original shared print anchor',async()=>{
+  const zero='<attributes><time><senza-misura/></time></attributes>';
+  const source=independentParts(
+    [silence(.5),'<print new-page="yes">'+pageLayout(1500)+'</print>'+zero,silence(1.5)],
+    [lowerNote(0,.5),zero],
+  );
+  const xml=source.xml.replaceAll(/implicit="yes" number="[23]"/gu,'$& non-controlling="yes"');
+  const owner=importScoreDocument(xml);
+  const editor=await createScoreOwnerEditor(owner);
+  await editor.apply([set(lowerLayout)],0);
+  const part=exportScoreOwnerXml(editor.snapshot(),lowerLayout.id);
+  const excerpt=measureExcerptXml(owner.xml,{first:0,last:0,partIds:['B']});
+  const complete=await lowerPerformance(exportScoreOwnerXml(editor.snapshot()));
+  for (const projected of [part,excerpt]) {
+    const bars=bodyBars(projected);
+    assert.equal(pageAt(bars[1]!)?.getElementsByTagName('page-width')[0]?.textContent,'1500');
+    assert.equal(child(bars[1]!,'print')?.getAttribute('new-page'),'yes');
+    const notes=inspectScoreDocument({xml:projected}).notes;
+    assert.deepEqual(notes.map(note=>[note.id,note.duration]),[['lower-0','1/2']]);
+    assert.deepEqual(await lowerPerformance(projected),complete);
+  }
+});
+
+const printFixture=(name:string)=>readFile(new URL('./support/layout-print/'+name+'.musicxml',import.meta.url),'utf8');
+
+test('page geometry follows the part-list order across native XML, named parts and excerpts',async()=>{
+  const xml=await printFixture('score-order');
+  const editor=await createScoreOwnerEditor(importScoreDocument(xml));
+  const solo={...lowerLayout,partIds:['C']}, duet={id:'duet',name:'Duet',partIds:['B','A']};
+  await editor.apply([set(solo),set(duet)],0);
+  const owner=editor.snapshot(), standard=exportScoreOwnerXml(owner), first=parseMusicXml(standard,true).documentElement!;
+  const read=(root:Element)=>firstPrintPageFields(childElements(root,'part'));
+  assert.deepEqual(childElements(first,'part').map(part=>part.getAttribute('id')),['B','A','C']);
+  assert.equal(read(first).get('page-width'),'1500');
+  assert.equal(read(first).get('left-margin'),undefined);
+  const visible=parseMusicXml(exportScoreOwnerXml(owner,duet.id),true).documentElement!;
+  assert.deepEqual(childElements(visible,'part').map(part=>part.getAttribute('id')),['B','A']);
+  assert.equal(read(visible).get('page-width'),'1500');
+  assert.equal(read(visible).get('left-margin'),undefined);
+
+  const named=exportScoreOwnerXml(owner,solo.id), bytes=new TextEncoder().encode(named);
+  const opened=[importScoreFile(bytes,'Solo.musicxml'),importScoreFile(compressMusicXml(bytes),'Solo.mxl')];
+  const excerpt=measureExcerptXml(standard,{first:1,last:1,partIds:['C']});
+  for (const view of [named,...opened.map(file=>scoreLayoutView(importPortableScore(file),solo.id).xml),excerpt]) {
+    for (const bar of bodyBars(view)) {
+      const page=pageAt(bar)!;
+      assert.equal(child(page,'page-width')?.textContent,'1500');
+      assert.equal(child(page,'page-height')?.textContent,'1700');
+      assert.equal(child(page,'page-margins'),undefined);
+    }
+    assert.equal(child(child(child(parseMusicXml(view,true).documentElement!,'defaults')!,'page-layout')!,'page-width')?.textContent,'1200');
+  }
+});
+
+test('a materialized same-beat boundary carries its native break independently of other geometry',async()=>{
+  for (const [caseName,widths] of [
+    ['noUnrelated',[undefined,undefined]],
+    ['withUnrelated',['1500',undefined]],
+    ['atPadded',[undefined,'1400']],
+  ] as const) {
+    const source=importScoreDocument(await printFixture('asynchronous-'+caseName));
+    const editor=await createScoreOwnerEditor(source);
+    await editor.apply([set(lowerLayout)],0);
+    const owner=editor.snapshot();
+    const part=exportScoreOwnerXml(owner,lowerLayout.id), bars=bodyBars(part);
+    assert.deepEqual(bars.map(bar=>pageAt(bar)?.getElementsByTagName('page-width')[0]?.textContent),widths);
+    assert.equal(child(bars[1]!,'print')?.getAttribute('new-page'),'yes');
+    assert.deepEqual(inspectScoreDocument({xml:part}).notes.map(note=>[note.id,note.duration]),[['b1','1/2']]);
+    assert.deepEqual(await lowerPerformance(part),await lowerPerformance(exportScoreOwnerXml(owner)));
+    assert.equal(scoreOwnerView(owner).xml,source.xml);
+  }
+});
+
+test('distinct native page boundaries cannot claim the same materialized visible measure',async()=>{
+  const zero='<attributes><time><senza-misura/></time></attributes>';
+  for (const geometry of [true,false]) {
+    const mark=(width:number)=>geometry?'<print new-page="yes">'+pageLayout(width)+'</print>':'<print new-page="yes"/>';
+    const source=independentParts([silence(.5),mark(1500)+zero,mark(1600)+silence(1.5)],[lowerNote(0,.5),zero]);
+    const xml=source.xml.replaceAll(/implicit="yes" number="[23]"/gu,'$& non-controlling="yes"');
+    const owner=importScoreDocument(xml), editor=await createScoreOwnerEditor(owner);
+    await editor.apply([set(lowerLayout)],0);
+    const snapshot=editor.snapshot();
+    assert.throws(()=>exportScoreOwnerXml(snapshot,lowerLayout.id),/part A, measure 3.*beat 1\/2.*part A, measure 2/i);
+    assert.deepEqual(editor.snapshot(),snapshot);
+  }
+});
+
+function reopenPrintLayout(xml:string,format:'musicxml'|'mxl') {
+  const bytes=new TextEncoder().encode(xml);
+  return importPortableScore(importScoreFile(format==='mxl'?compressMusicXml(bytes):bytes,'Layout.'+format));
+}
+
+function writtenPages(xml:string) {
+  const root=parseMusicXml(xml,true).documentElement!;
+  return childElements(root,'part').flatMap(part=>childElements(part,'measure').flatMap((measure,measureIndex)=>
+    childElements(measure,'print').flatMap(print=>{
+      const layout=child(print,'page-layout'), start=print.getAttribute('new-page');
+      return layout || start==='yes' ? [{
+        partId:part.getAttribute('id'),measureIndex,start,width:layout && child(layout,'page-width')?.textContent,
+        paper:layout?.getElementsByTagNameNS('urn:paper','stock')[0]?.lookupNamespaceURI('stock'),
+      }] : [];
+    }),
+  ));
+}
+
+test('portable named layouts keep zero-length and sounding pages attached through repeated XML and MXL exports',async()=>{
+  const fixture=await printFixture('portable-anchor-source');
+  const xml=fixture.replace('<print new-page="yes">','<print new-page="yes" xmlns:stock="urn:native-stock">')
+    .replace('<page-width>1400</page-width>','<page-width>1400</page-width><paper:stock xmlns:paper="urn:paper" code="stock:cover"/>');
+  const source=importScoreDocument(xml), editor=await createScoreOwnerEditor(source);
+  const native:ScoreLayout={id:'native',name:'Native',partIds:['B','C']};
+  const explicit:ScoreLayout={...native,id:'explicit',breaks:[
+    {partId:'B',measureIndex:1,kind:'page'},{partId:'C',measureIndex:2,kind:'page'},
+  ]};
+  await editor.apply([set(explicit),set(native)],0);
+  const owner=editor.snapshot(), midi=await exportScoreMidi(owner);
+  const ownerBody=scoreOwnerView(owner).xml, whole=exportScoreOwnerXml(owner);
+  const expected=[
+    {partId:'C',measureIndex:1,start:'yes',width:'1400',paper:'urn:native-stock'},
+    {partId:'C',measureIndex:2,start:'yes',width:'1650',paper:undefined},
+  ];
+  const actualBreaks=expected.map(({partId,measureIndex})=>({partId,measureIndex,kind:'page'}));
+  for (const layout of [explicit,native]) {
+    const initial=exportScoreOwnerXml(owner,layout.id);
+    assert.deepEqual(writtenPages(initial),expected);
+    const notes=inspectScoreDocument({xml:initial}).notes, performance=await lowerPerformance(initial);
+    for (const format of ['musicxml','mxl'] as const) {
+      let portable=initial;
+      for (let cycle=0;cycle<2;cycle++) {
+        const opened=reopenPrintLayout(portable,format);
+        const view=scoreLayoutView(opened,layout.id);
+        assert.deepEqual(view.layout.breaks,layout.breaks ? actualBreaks : undefined);
+        assert.deepEqual(writtenPages(view.xml),expected);
+        portable=exportScoreOwnerXml(opened,layout.id);
+        assert.deepEqual(writtenPages(portable),expected);
+        assert.deepEqual(inspectScoreDocument({xml:portable}).notes,notes);
+        assert.deepEqual(await lowerPerformance(portable),performance);
+      }
+    }
+  }
+  const opened=reopenPrintLayout(whole,'mxl');
+  assert.deepEqual(opened.layouts,[explicit,native]);
+  assert.ok(parseMusicXml(scoreOwnerView(opened).xml,true).documentElement!.isEqualNode(parseMusicXml(ownerBody,true).documentElement!));
+  assert.equal(ownerBody,source.xml);
+  assert.deepEqual(await exportScoreMidi(editor.snapshot()),midi);
+  assert.deepEqual(editor.snapshot(),owner);
+});
+
+test('repeated project source pages and authored references survive portable layout export',async()=>{
+  const source=independentParts([silence(4),'<print new-page="yes">'+pageLayout(1400)+'</print>'+silence(4)],
+    [lowerNote(0,4),lowerNote(1,4)]);
+  const project=projectFromLeaf(source,{currentSourceId:'original'});
+  const first=project.occurrences[0]!;
+  project.occurrences.push({...first,id:'again',laneId:first.laneId??first.id,at:'8'});
+  const partId=projectNotation(project).displayId(first.id,'B')!;
+  const layout:ScoreLayout={...lowerLayout,partIds:[partId],breaks:[
+    {partId,measureIndex:1,kind:'page'},{partId,measureIndex:3,kind:'page'},
+  ]};
+  const editor=await createScoreOwnerEditor(project);
+  await editor.apply([set(layout)],0);
+  const owner=editor.snapshot(), originalMidi=await exportScoreMidi(owner), fullXml=exportScoreOwnerXml(owner);
+  const part=exportScoreOwnerXml(owner,layout.id), pages=writtenPages(part), notes=inspectScoreDocument({xml:part}).notes;
+  assert.deepEqual(pages.map(({measureIndex,start,width})=>[measureIndex,start,width]),[[1,'yes','1400'],[3,'yes','1400']]);
+  assert.deepEqual(notes.map(note=>note.at),['0','4','8','12']);
+  for (const format of ['musicxml','mxl'] as const) {
+    let portable=part;
+    for (let cycle=0;cycle<2;cycle++) {
+      const reopened=reopenPrintLayout(portable,format);
+      assert.deepEqual(reopened.layouts,[layout]);
+      assert.deepEqual(writtenPages(scoreLayoutView(reopened,layout.id).xml),pages);
+      portable=exportScoreOwnerXml(reopened,layout.id);
+      assert.deepEqual(writtenPages(portable),pages);
+      assert.deepEqual(inspectScoreDocument({xml:portable}).notes,notes);
+    }
+    const restored=reopenPrintLayout(fullXml,format);
+    assert.ok(restored.version===3);
+    assert.deepEqual(restored.layouts,[layout]);
+    assert.equal(restored.sources[0]!.document.xml,source.xml);
+    assert.deepEqual(await exportScoreMidi(restored),originalMidi);
+  }
+});
+
+test('a hidden page declaration without a visible shared boundary reports its part and beat',async()=>{
+  const source=independentParts([silence(.5),'<print new-page="yes">'+pageLayout(1500)+'</print>'+silence(1.5)],[lowerNote(0,2)]);
+  const editor=await createScoreOwnerEditor(importScoreDocument(source.xml.replace('implicit="yes" number="2"','non-controlling="yes" implicit="yes" number="2"')));
+  await editor.apply([set(lowerLayout)],0);
+  const snapshot=editor.snapshot();
+  assert.throws(()=>exportScoreOwnerXml(snapshot,lowerLayout.id),/part A.*measure 2.*beat 1\/2/i);
+  assert.deepEqual(editor.snapshot(),snapshot);
+});
+
 test('standalone part XML retains repeat visits, alternate endings and visible navigation identities',async()=>{
   const forward='<barline location="left"><repeat direction="forward"/></barline>';
   const end=(pass:number,side:string,repeat='')=>'<barline location="'+side+'"><ending number="'+pass+'" type="'+(side==='left'?'start':'stop')+'"/>'+repeat+'</barline>';

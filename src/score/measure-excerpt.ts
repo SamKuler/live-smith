@@ -4,11 +4,11 @@ import { measureKey, measureTimeline } from './measure-timeline.js';
 import { bindInheritedSetup, prependMeasureSetup } from './measure-declarations.js';
 import { materializePartTime } from './measure-structure.js';
 import { decimalText } from './rhythm-time.js';
-import { firstPrintPageFields, inheritPrintPageFields, layoutXml } from './layout-xml.js';
+import { applyLayoutProjection, firstPrintPageFields, inheritFirstPrintSystemDistance, type LayoutPrintOrigin } from './layout-xml.js';
 import { planRestRanges, writeRestRanges } from './layout-rests.js';
 import { excerptReferences, excerptRelations, type MeasureExcerpt } from './excerpt-relations.js';
 import { excerptTempo, excerptPartControls } from './excerpt-controls.js';
-import { childElements, parseMusicXml, serializeMusicXml } from './xml.js';
+import { child, childElements, parseMusicXml, serializeMusicXml } from './xml.js';
 import { ScoreError } from './types.js';
 export type { MeasureExcerpt } from './excerpt-relations.js';
 
@@ -44,8 +44,17 @@ export function measureExcerptXml(xml: string, range: MeasureExcerpt): string {
   let index=indexMusicXml(document),clock=measureTimeline(index);
   if (!isMeasureExcerpt(range) || range.last>=clock.groups.length || range.partIds.some(id=>!index.view.parts.some(p=>p.id===id)))
     throw new ScoreError('invalid-edit','Choose visible parts and a valid measure range.');
-  const parts=childElements(root,'part'), page=firstPrintPageFields(parts), chosen=new Set(range.partIds);
+  const parts=childElements(root,'part'), chosen=new Set(range.partIds);
+  const distance=firstPrintPageFields(parts).get('system-distance');
   const keep=(bar:IndexedScoreMeasure)=>clock.groupIndex(bar)>=range.first&&clock.groupIndex(bar)<=range.last;
+  const zeroMeasures=new Set<Element>(), printOrigins=new Map<Element,LayoutPrintOrigin>();
+  if (chosen.size<parts.length) for (const bar of index.measures) {
+    // Materialization can fill a written zero-length measure while keeping its original print anchor.
+    if (bar.span.equals(0)) zeroMeasures.add(bar.element);
+    if (keep(bar) && childElements(bar.element,'print').some(print=>print.getAttribute('new-page')==='yes' || child(print,'page-layout'))) {
+      printOrigins.set(bar.element,{partId:bar.partId,measureIndex:bar.measureIndex,beat:clock.start(bar).toFraction()});
+    }
+  }
   const refs=excerptReferences(root,index,clock);
   const reference=index.view.parts.find(p=>chosen.has(p.id))!.id;
   const materialized=parts.filter(p=>{
@@ -81,12 +90,11 @@ export function measureExcerptXml(xml: string, range: MeasureExcerpt): string {
     for (const bar of bars) if (!keep(bar)) part.removeChild(bar.element);
   }
   bindInheritedSetup(copies,retained.map(bar=>bar.element),root);
-  if (partial) {
-    inheritPrintPageFields(page,parts);
-  }
+  if (partial) inheritFirstPrintSystemDistance(distance,parts);
   const first=parts.flatMap(p=>childElements(p,'measure').slice(0,1))[0];
   if (first) excerptTempo(clock,range.first,range.last,first,entryRegion);
-  const standalone=layoutXml(serializeMusicXml(document),{id:'excerpt',name:'Excerpt',partIds:range.partIds});
+  applyLayoutProjection(document,{id:'excerpt',name:'Excerpt',partIds:range.partIds},{zeroMeasures,printOrigins});
+  const standalone=serializeMusicXml(document);
   refs(parseMusicXml(standalone,true).documentElement!);
   return standalone;
 }

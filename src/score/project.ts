@@ -12,7 +12,7 @@ import {editProjectTiming,snapshotProjectTiming,relocateProjectMeter} from './pr
 import { cloneJsonValue } from '../model/json-clone.js';
 import { layoutWordLookup, layoutWordOrigin } from './layout-words.js';
 import { FULL_SCORE_LAYOUT_ID, layoutPartMeasures, namedScoreLayout, snapshotLayouts } from './layouts.js';
-import { LAYOUT_FIELD, layoutXml, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
+import { LAYOUT_FIELD, layoutXml, printedLayoutBreaks, projectScoreLayout, takeScoreFields, writeScoreField, pruneEmptyScoreMetadata } from './layout-xml.js';
 import type {ScoreDocumentInfo,ScoreLayout,ScoreProjectTiming} from './types.js';
 import {navigationMarker} from './symbol-read.js';
 import { isScoreSymbolElement } from './symbol-identity.js';
@@ -365,6 +365,7 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
     writeScoreField(root, SCORE_PROJECT_FIELD, portableData(portable,view.pitchView));
   } else if (owner.layouts?.length || !full) {
     const {hiddenWords:_hiddenWords,...printedLayout}=view.layout;
+    if (!full && printedLayout.breaks) printedLayout.breaks=printedLayoutBreaks(root);
     const layouts=full ? owner.layouts : [printedLayout];
     const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
     writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {}),...(restBaseline.length?{restBaseline}:{})}));

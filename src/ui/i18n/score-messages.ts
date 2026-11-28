@@ -1434,6 +1434,8 @@ export const scoreMessages: Readonly<Record<string, string>> = {
   'Open the score source to edit its timeline.': '请打开来源乐谱以编辑其时间线。',
   'Part {part}, measure {measure}: {reason}': '分部 {part} 第 {measure} 小节：{reason}',
   'Part {part}, measure {measure}: the navigation barline at beat {beat} needs a matching visible measure boundary.': '分部 {part}，第 {measure} 小节：第 {beat} 拍的导航小节线需要对应的可见小节边界。',
+  'Part {part}, measure {measure}: the page layout at beat {beat} needs a matching visible measure boundary.': '分部 {part}，第 {measure} 小节：第 {beat} 拍的页面声明需要对应的可见小节边界。',
+  'Part {part}, measure {measure}: the page boundary at beat {beat} shares a visible measure with part {otherPart}, measure {otherMeasure}.': '分部 {part}，第 {measure} 小节：第 {beat} 拍的分页边界与分部 {otherPart} 第 {otherMeasure} 小节落在同一可见小节。',
   'The shifted tie shares its boundary with another tie in this voice.': '移动后的延音线与本声部另一条延音线在同一拍位重合。',
   'The cross-staff tie needs more time on the selected staff.': '跨谱表延音在所选谱表上需要更长的时值。',
   'An imported element has no time or voice ownership.': '一个导入元素缺少时间位置或所属声部。',

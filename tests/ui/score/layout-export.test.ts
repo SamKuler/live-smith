@@ -256,7 +256,7 @@ test('SVG preview and standalone export render tall custom paper beyond the canv
   assert.deepEqual(['width','height'].map(key=>svg.documentElement.getAttribute(key)),['600mm','2000mm']);
 });
 
-test('lower part preview and export inherit missing first-print fields and keep their own overrides',async t=>{
+test('lower part preview and export inherit the first-page declaration and use defaults for fields omitted by a visible override',async t=>{
   const {window,api}=harness(t), source=score();
   const original=source.xml.replace('<part-list>','<defaults><scaling><millimeters>8</millimeters><tenths>40</tenths></scaling><page-layout><page-width>1110</page-width><page-height>1400</page-height></page-layout></defaults><part-list>')
     .replace('<attributes>','<print><page-layout><page-height>1380</page-height><page-width>1200</page-width><page-margins type="both"><left-margin>70</left-margin><right-margin>65</right-margin></page-margins></page-layout><system-layout><system-distance>45</system-distance></system-layout></print><attributes>');
@@ -276,7 +276,9 @@ test('lower part preview and export inherit missing first-print fields and keep 
   const lowerPrint='<print><page-layout><page-height>1315</page-height><page-margins type="odd"><right-margin>80</right-margin></page-margins></page-layout></print>';
   const lower=saved.replace(/(<part id="C"><measure[^>]*>)/u,'$1'+lowerPrint);
   const size=resolveScorePageGeometry(layoutXml(lower,solo));
-  assert.deepEqual([size.width,size.height,size.margins.left,size.margins.right,size.systemDistance],[240,263,14,16,9]);
+  assert.deepEqual([size.width,size.height,size.margins.left,size.margins.right,size.systemDistance],[222,263,15,16,9]);
+  const wholeGeometry=resolveScorePageGeometry(lower.replace('<page-height>1380</page-height>',''));
+  assert.deepEqual([wholeGeometry.width,wholeGeometry.height,wholeGeometry.margins.left,wholeGeometry.margins.right],[240,280,14,13]);
   const authored=resolveScorePageGeometry(layoutXml(lower,{...solo,page:violin.page!}));
   assert.ok(Math.abs(authored.width-279.4)<.001 && Math.abs(authored.height-215.9)<.001);
   assert.equal(owner.xml,saved);

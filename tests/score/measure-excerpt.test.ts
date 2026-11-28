@@ -39,6 +39,39 @@ test('a written excerpt keeps selected voices, internal ties, entry declarations
   assert.deepEqual([...tempos],[[0,Math.round(60000000/87)],[smf.header.ticksPerBeat,Math.round(60000000/109)]]);
 });
 
+test('an excerpt retains only page declarations anchored in the selected measures',()=>{
+  const defaults='<defaults><page-layout><page-height>1600</page-height><page-width>1200</page-width></page-layout></defaults>';
+  const first='<print><page-layout><page-height>1700</page-height><page-width>1000</page-width></page-layout><system-layout><system-distance>42</system-distance></system-layout></print>';
+  const later='<print new-page="yes"><page-layout><page-margins type="both"><left-margin>73</left-margin><right-margin>89</right-margin><top-margin>41</top-margin><bottom-margin>48</bottom-margin></page-margins></page-layout></print>';
+  const upper=bar(first+setup+note('p1'),'1')+bar(note('p2'),'2')+bar(later+note('p3'),'3')+bar(note('p4'),'4');
+  const lower=bar(setup+note('q1'),'1')+bar(note('q2'),'2')+bar(note('q3'),'3')+bar(note('q4'),'4');
+  const source=score(upper,lower).replace('<part-list>',defaults+'<part-list>');
+  for (const [start,end,expected] of [
+    [0,0,[['no break','1000',undefined]]],
+    [1,3,[[undefined,undefined,undefined],['yes',undefined,'73'],[undefined,undefined,undefined]]],
+    [2,3,[['no break',undefined,'73'],[undefined,undefined,undefined]]],
+    [3,3,[[undefined,undefined,undefined]]],
+  ] as const) {
+    const document=parseMusicXml(crop(source,start,end,['B']),true), root=document.documentElement!;
+    assert.equal(child(child(child(root,'defaults')!,'page-layout')!,'page-width')?.textContent,'1200');
+    const measures=childElements(child(root,'part')!,'measure');
+    const declarations=measures.map(measure=>{
+      const print=childElements(measure,'print').find(print=>child(print,'page-layout'));
+      const page=print && child(print,'page-layout');
+      const margins=page && child(page,'page-margins');
+      return [print && (print.getAttribute('new-page')??'no break'),page && child(page,'page-width')?.textContent,margins && child(margins,'left-margin')?.textContent];
+    });
+    assert.deepEqual(declarations,expected);
+    assert.equal(document.getElementsByTagName('system-distance')[0]?.textContent,'42');
+    assert.deepEqual(indexMusicXml(document).view.notes.map(note=>note.id),['q1','q2','q3','q4'].slice(start,end+1));
+  }
+});
+
+test('an unrepresentable page declaration in an excerpt reports its original score position',async()=>{
+  const original=await readFile(new URL('./support/layout-print/excerpt-error-original.musicxml',import.meta.url),'utf8');
+  assert.throws(()=>crop(original,2,2,['B']),/part A, measure 4.*beat 9\/2/i);
+});
+
 test('spans surrounding the excerpt, clipped references and partial repeats name their required bars',()=>{
   const slur=(edge:string)=>'<slur type="'+edge+'" number="1"/>';
   const s=score(bar(setup+note('a',slur('start')))+bar(note('b'))+bar(note('c',slur('stop')))+bar(note('d')));
