@@ -12,8 +12,8 @@ import test from 'node:test';
 import Fraction from 'fraction.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { importScoreFile } from '../../../src/score/files.js';
-import { importPortableScore } from '../../../src/score/project.js';
-import { inspectScoreDocument } from '../../../src/score/document.js';
+import { importPortableScore,exportScoreOwnerXml, projectFromLeaf } from '../../../src/score/project.js';
+import { importScoreDocument,inspectScoreDocument } from '../../../src/score/document.js';
 import { contextAt, indexScoreView } from '../../../src/score/index.js';
 import { parseMidiPerformance, performanceNotes } from '../../../src/score/midi-performance.js';
 import { writeStandardMidi } from '../../../src/attachments/midi-writer.js';
@@ -37,6 +37,23 @@ async function harness(t: test.TestContext, callbacks: Pick<Parameters<typeof cr
   return { directory, session, options, state, input, firstId, edit };
 }
 
+for(const version of [1,2,3] as const)test('review content survives closing a draft, publishing and reopening owner v'+version,async t=>{
+  const h=await harness(t);
+  const original=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><note id="head"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration></note></measure></part></score-partwise>');
+  const owner=version===1?original:version===2?scorePerformanceView(original):projectFromLeaf(original,{currentSourceId:'keys'});
+  await h.state.importFile('Study.musicxml',Buffer.from(exportScoreOwnerXml(owner)));
+  const target=inspectScoreDocument(h.state.snapshot().workspace.document).notes[0]!.id;
+  const added=await h.state.operate('edit',{...h.input(),edits:[{type:'add-review-comment',text:'Check attack',target:[{kind:'note',noteId:target}]}]});
+  const id=added.edit!.createdCommentIds![0]!;
+  const saved=await h.state.operate('publish',h.input());
+  await h.state.close();
+  for(const source of [{kind:'draft' as const,id:saved.draft.id},{kind:'artifact' as const,id:saved.draft.published!.id}]){
+    const reopened=await createScoreWindowState({...h.options,source});
+    try {const comment=reopened.snapshot().workspace.document.reviewCommentViews?.[0];
+      assert.equal(comment?.id,id);assert.equal(comment?.text,'Check attack');assert.equal(comment?.markers[0]?.noteId,target);
+    }finally{await reopened.close();}
+  }
+});
 test('a new piano draft has two staves and completed edits and history survive reopening', async t => {
   const h = await harness(t);
   assert.equal(h.state.snapshot().draft.title, '');

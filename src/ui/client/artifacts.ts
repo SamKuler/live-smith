@@ -31,7 +31,7 @@ interface Dependencies {
   read(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal?: AbortSignal): Promise<unknown>;
   materialLibrary(input: MaterialLibraryRequest, signal?: AbortSignal): Promise<unknown>;
   libraryAudioUrl(sessionId: string, id: string): string;
-  readArtifact(input: { sessionId: string; artifact: ArtifactRef }, signal?: AbortSignal): Promise<unknown>;
+  readArtifact(input: { sessionId: string; artifact: ArtifactRef;sourceId?:string }, signal?: AbortSignal): Promise<unknown>;
   readScoreArtifactDiff(input: ScoreArtifactDiffRequest, signal?: AbortSignal): Promise<unknown>;
   readScoreArtifactDiffLocation(input: ScoreArtifactDiffLocationRequest, signal?: AbortSignal): Promise<unknown>;
   readMidiArtifactDiff(input: { sessionId: string; artifactRef: string; baseArtifactRef?: string }, signal?: AbortSignal): Promise<unknown>;
@@ -788,7 +788,11 @@ function createArtifactLibraryView(deps: Dependencies) {
               const readOriginal = (value.score.original || value.score.originals) && deps.originalScoreUrl ? scoreOriginal : undefined;
               const portableUrl = deps.portableScoreUrl;
               scorePreview = createSavedScorePreview(value.score.document, value.label, readOriginal, value.score.originals,
-                portableUrl ? signal => readOriginalScoreFile(portableUrl(scoreOwner, "artifact", ref.id), signal, "The score file is unavailable.") : undefined);
+                portableUrl ? signal => readOriginalScoreFile(portableUrl(scoreOwner, "artifact", ref.id), signal, "The score file is unavailable.") : undefined,async(sourceId,signal)=>{
+                  const result=await deps.readArtifact({sessionId:scoreOwner,artifact:ref,sourceId},signal);
+                  if(!isSessionArtifactDetail(result)||result.sessionId!==scoreOwner||result.artifact.ref.id!==ref.id||!result.artifact.score?.document)throw Error(t('Saved version is unavailable.'));
+                  return result.artifact.score.document;
+                });
               card.insertBefore(scorePreview.element, provenance);
             }
           }

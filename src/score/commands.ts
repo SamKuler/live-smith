@@ -8,7 +8,7 @@ import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { SCORE_CLEFS } from './clefs.js';
-import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
+import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
 const noteId: Schema = { type: 'string', minLength: 1 };
@@ -40,6 +40,12 @@ const noteIds: Schema = { type:'array', minItems:1, maxItems:MAX_SCORE_EDIT_COMM
 const declarationPosition = { partId: noteId, measureIndex: { type: 'integer', minimum: 0 }, offset: rational, staff: { type: ['integer', 'null'], minimum: 1 } } satisfies Record<string, Schema>;
 export const SCORE_STAFF_TUNING_POSITION_SCHEMA: Schema = {type:'object', additionalProperties:false,
   required:['partId','measureIndex','offset','staff'], properties:{...declarationPosition,staff:string}};
+const reviewText: Schema = {type:'string',minLength:1,maxLength:2048};
+const reviewTarget: Schema = {type:'array',minItems:1,maxItems:4096,items:{oneOf:[
+  {type:'object',additionalProperties:false,required:['kind','noteId'],properties:{kind:{const:'note'},noteId}},
+  {type:'object',additionalProperties:false,required:['kind','position'],properties:{kind:{const:'point'},position:SCORE_STAFF_TUNING_POSITION_SCHEMA}},
+  {type:'object',additionalProperties:false,required:['kind','start','end'],properties:{kind:{const:'range'},start:SCORE_STAFF_TUNING_POSITION_SCHEMA,end:SCORE_STAFF_TUNING_POSITION_SCHEMA}},
+]}};
 const staffTuningEdit: Schema = {
   type:'object', additionalProperties:false, required:['type','position'], anyOf:[{required:['strings']},{required:['capo']}],
   properties:{type:{const:'set-staff-tuning'},position:SCORE_STAFF_TUNING_POSITION_SCHEMA,
@@ -51,6 +57,9 @@ const actual: Schema={type:'integer',minimum:2,maximum:32}, normal: Schema={type
 const meterGroups: Schema = {type:'array',minItems:1,maxItems:128,items:{type:'object',additionalProperties:false,required:['beats','beatType'],properties:{beats:{type:'integer',minimum:1,maximum:255},beatType:{enum:[1,2,4,8,16,32,64,128]}}}};
 const bpm: Schema = { type:'number',exclusiveMinimum:0 };
 const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 'set-staff-tuning'>, Record<string, Schema>> = {
+  'add-review-comment': {text:reviewText,target:reviewTarget},
+  'delete-review-comment': {commentId:noteId},
+  'update-review-comment': {commentId:noteId,text:reviewText,target:reviewTarget},
   'set-layout': {layout:SCORE_LAYOUT_SCHEMA},
   'set-document-info': { changes: SCORE_DOCUMENT_INFO_CHANGES_SCHEMA },
   'remove-layout': {layoutId:noteId},
@@ -139,8 +148,9 @@ function scoreEditsSchema(includePrivatePresets:boolean): Schema {
     properties: { type: { const: 'add-part' }, partId: noteId, presetId: { enum: [...SCORE_INSTRUMENT_PRESET_IDS] },
       name: { type: 'string' }, referencePartId: noteId, referenceStaff: { type: 'integer', minimum: 1 } },
   }, ...Object.entries(fields).map(([type, properties]) => ({
-    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
+    type: 'object' as const, additionalProperties: false, required: ['type', ...Object.keys(properties).filter(name => name !== 'insertion' && !(type==='update-review-comment' && name!=='commentId') && !(type === 'flow-lyrics' && name === 'conflicts') && !(['set-project-tempo','set-project-meter'].includes(type) && (['eventId','ramp','pickup','firstBarLength','symbol'].includes(name))) && !(type === 'insert-event' && name === 'placement') && !(type === 'set-time-signature' && ['declarationId','pickup','symbol'].includes(name)) && !(type === 'set-clef' && ['measureIndex','offset','octaveChange','declarationId'].includes(name)) && !(type === 'set-key-signature' && name === 'declarationId') && !(type === 'place-occurrence' && ['laneId', 'sourceStart', 'sourceEnd', 'repeatFrom', 'playLength', 'sourcePadding'].includes(name)) && !(type === 'insert-measures' && ['count', 'durationBeats', 'voice', 'beforeMeasureIndex'].includes(name)) && !(['transform-events', 'set-part-name', 'set-part-abbreviation'].includes(type) && ['lanes', 'pitch', 'resetDisplay'].includes(name)))],
     properties: { type: { const: type }, ...properties },
+    ...(type === 'update-review-comment' ? {anyOf:[{required:['text']},{required:['target']}]} : {}),
     ...(type === 'set-project-meter' ? { not: {required:['pickup','firstBarLength']} } : {}),
     ...(type === 'set-clef' ? { dependentRequired: { measureIndex:['offset'],offset:['measureIndex'] } } : {}),
     ...(type === 'place-occurrence' ? { dependentRequired: { sourceStart:['sourceEnd'],sourceEnd:['sourceStart'] } } : {}),
@@ -170,6 +180,7 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
 export function parseScoreEdits(value: unknown): ScoreEdit[] {
   return parseScoreOwnerEdits(value).map(edit => {
     if (edit.type === 'set-document-info') throw new ScoreError('invalid-edit', 'Use the score owner to edit score information.');
+    if (isReviewCommentEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit review comments.');
     if (isLayoutEdit(edit)) throw new ScoreError('invalid-edit','Use the score owner to edit layouts.');
     if (isArrangementEdit(edit)) throw new ScoreError('invalid-edit', 'Choose a score project to arrange occurrences.');
     return edit;

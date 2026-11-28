@@ -49,6 +49,38 @@ async function setup(t: test.TestContext) {
   const inspect = (artifactRef: string, section = 'summary', page: Record<string, unknown> = {}) => call('inspect_score_artifact', { artifactRef, section, ...page });
   return { input, tools, call, save, inspect, controller, invalidate: () => { current = false; } };
 }
+test('the artifact save endpoint publishes a replacement written head with identical music and a detached review',async t=>{
+  const h=await setup(t);
+  const xml='<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>';
+  const original=(await h.save({label:'Identity',xml})).artifacts![0]!.id;
+  const mark=await h.save({revisionOf:original,expectedRevision:0,edits:[{type:'add-review-comment',text:'Old head',target:[{kind:'note',noteId:'a'}]}]});
+  const before=mark.artifacts![0]!.id,changed=await h.save({revisionOf:before,expectedRevision:1,edits:[
+    {type:'delete-note',noteId:'a'},{type:'set-pitch',noteId:'a',pitch:{step:'C',octave:4}}
+  ]});
+  assert.equal(changed.failed,undefined,changed.content);
+  const after=changed.artifacts![0]!.id;assert.notEqual(after,before);
+  const old=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,before),next=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,after);
+  assert.equal(old.document.xml,next.document.xml);assert.equal(next.document.revision,2);
+  assert.equal(old.document.reviewComments?.[0]?.anchors[0]?.kind,'note');assert.equal(next.document.reviewComments?.[0]?.anchors[0]?.kind,'detached');
+});
+test('model pages read every review comment and revise the exact immutable score under the Session grant',async t=>{
+  const h=await setup(t),initial=(await h.save()).artifacts![0]!.id;
+  const edits=Array.from({length:10},(_,i)=>({type:'add-review-comment',text:String(i)+'🎵'.repeat(2046),target:[{kind:'note',noteId:'chord'}]}));
+  const result=await h.save({revisionOf:initial,expectedRevision:0,edits});assert.ok(!result.failed,result.content);
+  const id=result.artifacts![0]!.id,created=JSON.parse(result.content).createdCommentIds as string[];assert.equal(created.length,10);
+  let offset:number|undefined=0;const seen=new Set<string>();
+  do {const page=JSON.parse((await h.inspect(id,'review-comments',{offset,limit:10})).content);
+    for(const c of page.reviewComments){assert.equal(c.position.noteId,'chord');seen.add(c.id);}offset=page.nextOffset;
+  }while(offset!==undefined);
+  assert.deepEqual(seen,new Set(created));
+  const foreign=await setup(t);assert.equal((await foreign.inspect(id,'review-comments')).failed,true);
+  assert.equal(JSON.parse((await h.inspect(initial,'review-comments')).content).total,0);
+  const updated=await h.save({revisionOf:id,expectedRevision:1,edits:[{type:'update-review-comment',commentId:created[0],text:'new'}]});assert.ok(!updated.failed,updated.content);
+  const old=await openScoreArtifactDraft(h.input.storageDirectory,h.input.sessionId,id);
+  assert.deepEqual(old.document.reviewComments?.map(c=>c.id),created);
+  const unchanged=await h.save({revisionOf:updated.artifacts![0]!.id,expectedRevision:2,edits:[{type:'update-review-comment',commentId:created[0],text:'new'}]});
+  assert.equal(JSON.parse(unchanged.content).unchanged,true);
+});
 const pitchEdit = (step: WrittenPitch['step'] = 'G', noteId = 'melody'): ScoreEdit => ({ type: 'set-pitch', noteId, pitch: { step, octave: 4 } });
 
 test('model lyric flow revises one inspected project source and preserves the immutable original artifact',async t=>{

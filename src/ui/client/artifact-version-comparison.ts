@@ -99,7 +99,7 @@ export function createArtifactVersionComparison<T extends Pair>(input: ArtifactC
     if (previous && previous.disabled !== baseline.selectedOptions[0]?.disabled) reset();
   }
   update(artifact);
-  return { element: detail, summary, content, t, node, bindings, update,
+  return { element: detail, summary, content, t, node, bindings, update, reset,
     page(offset: number) { cancel(); pendingOffset = offset; loaded = false; void read(); },
     resume() { if (retry.hidden) void read(); },
     dispose: input.clearOnClose ? clear : cancel };

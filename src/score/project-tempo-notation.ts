@@ -81,6 +81,14 @@ export function writeProjectTempo(
 type Sample = TempoSample | { at:Fraction; bpm:number; visible:false };
 type Target = {measure:IndexedScoreMeasure; offset:Fraction};
 
+function tempoGlyphId(sampleId: string, suffix: string) {
+  return 'ls·project·tempo·' + sampleId + suffix;
+}
+
+export function projectTempoStartMarkId(eventId: string) {
+  return tempoGlyphId(eventId, '·mark');
+}
+
 function writeTempoSamples(clock:ReturnType<typeof measureTimeline>, samples:readonly Sample[], glyphs:Record<string,string>,
   locate:(sample:Sample)=>Target | undefined) {
   const measures = new Map<IndexedScoreMeasure, { sample: Sample; offset: Fraction }[]>();
@@ -105,11 +113,10 @@ function writeTempoSamples(clock:ReturnType<typeof measureTimeline>, samples:rea
       let direction:Element | undefined;
       if (sample.visible) {
         direction = appendElement(bar, 'direction');
-        const prefix = 'ls·project·tempo·' + sample.id;
         direction.setAttribute('placement', 'above');
         direction.setAttribute('system', 'only-top');
         const identify = (node: Element, suffix: string) => {
-          const id = prefix + suffix;
+          const id = tempoGlyphId(sample.id, suffix);
           node.setAttribute('id', id);
           glyphs[id] = sample.eventId;
         };
@@ -117,7 +124,7 @@ function writeTempoSamples(clock:ReturnType<typeof measureTimeline>, samples:rea
         if (sample.precedingEnd) {
           const end = sample.precedingEnd,
             mark = appendElement(appendElement(direction, 'direction-type'), 'metronome');
-          const id = 'ls·project·tempo·' + end.eventId + '·end·mark';
+          const id = tempoGlyphId(end.eventId, '·end·mark');
           mark.setAttribute('id', id);
           glyphs[id] = end.eventId;
           appendElement(mark, 'beat-unit', 'quarter');

@@ -15,11 +15,12 @@ import { importMidiScore } from "../../../../src/score/midi.js";
 import { appendScoreSource, type ScoreOwnerDocument } from "../../../../src/score/project.js";
 import { saveScoreArtifact, listScoreArtifacts } from "../../../../src/storage/score-artifacts.js";
 import { listScoreDrafts } from "../../../../src/storage/score-drafts.js";
-import { scoreVersionDiffLeafFixture, scoreVersionDiffProjectFixture } from "../../../score/support/score-version-diff.js";
+import { scoreNotationDiffProjectFixture, scoreVersionDiffLeafFixture, scoreVersionDiffProjectFixture } from "../../../score/support/score-version-diff.js";
 import type { MidiArtifactDiff } from "../../../../src/app/midi/midi-artifact-diff.js";
 import type { SessionArtifactDetail } from "../../../../src/app/session/session-artifacts.js";
 import { saveMidiArtifact } from "../../../../src/storage/midi-artifacts.js";
 import { createSession, listSessions, setSessionArchived } from "../../../../src/storage/sessions.js";
+import { isScoreArtifactDiff, isScoreArtifactDiffLocation } from "../../../../src/ui/client/wire-contracts/score-artifact-diff.js";
 import { isSessionArtifactDetail } from "../../../../src/ui/client/wire-contracts/artifacts.js";
 import { isMidiArtifactDiff } from "../../../../src/ui/client/wire-contracts/midi-artifact-diff.js";
 import { midiBytes, noteTrack } from "../../../attachments/support/midi-test-helpers.js";
@@ -45,6 +46,11 @@ const scoreLocation: ScoreArtifactDiffLocation = { ...scorePair, side: "before",
   measureIndex: 0, measureNumber: "A", at: "0", offset: "0", staff: 1, voice: "1", duration: "1/3",
   grace: false, pitch: { kind: "pitched", step: "C", octave: 4 }, pitchView: "written" },
   document: { format: "musicxml", version: 1, revision: 0, pitchView: "written", xml: scoreVersionDiffLeafFixture().before.xml } };
+const notationDiff: ScoreArtifactDiff = { ...scorePair, scope: "markings-tempo-layouts", counts: { added: 0, removed: 0, modified: 0 },
+  offset: 0, limit: 1, total: 0, rows: [], documentInfoChanges: [] };
+const layoutTarget = { kind: "layout", layoutId: "band", boundary: { kind: "break", partId: "分部.1", measureIndex: 0 } } as const;
+const layoutLocation: ScoreArtifactDiffLocation = { ...scorePair, side: "before", target: layoutTarget, document: scoreLocation.document,
+  position: { partId: layoutTarget.boundary.partId, measureIndex: 0, offset: "0", staff: 1, voice: "1" } };
 const cases = [
   { path: "/session-artifact", input: { sessionId: "session", artifact: { kind: "midi", id: "midi-1" } }, result: detail,
     invalid: [{ artifact: { kind: "midi", id: "../foreign" } }, { artifact: { kind: "other", id: "midi-1" } },
@@ -58,19 +64,31 @@ const cases = [
     side: "before", sourceId: "source-a", noteId: longNativeNoteId }, result: scoreLocation,
     invalid: [{ artifactRef: "../foreign" }, { baseArtifactRef: "../foreign" }, { sourceId: "source:a" },
       { side: "current" }, { side: undefined }, { noteId: "" }, { noteId: 2 }, { noteId: undefined }, { offset: 0 }] },
+  { path: "/score-artifact-diff", input: { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1",
+    scope: "markings-tempo-layouts", limit: 1 }, result: notationDiff,
+    invalid: [{ scope: "tempo" }, { scope: null }, { scope: [] }, { target: layoutTarget }] },
+  { path: "/score-artifact-diff-location", input: { sessionId: "session", artifactRef: "score-2", baseArtifactRef: "score-1",
+    side: "before", target: layoutTarget }, result: layoutLocation,
+    invalid: [{ sourceId: "source-a" }, { noteId: "note-a" }, { position: layoutLocation.position }, { target: null },
+      { target: { ...layoutTarget, xml: "<score-partwise/>" } },
+      { target: { ...layoutTarget, boundary: { ...layoutTarget.boundary, measureIndex: -1 } } },
+      { target: { ...layoutTarget, boundary: { ...layoutTarget.boundary, partId: "" } } },
+      { target: { kind: "annotation", annotationKind: "tempo", ordinal: 1.5 } },
+      { target: { kind: "project-tempo", eventId: "../mark" } }] },
 ];
 function route(url: string, pathname: string): URL { const target = new URL(url); target.pathname = pathname; return target; }
 
 for (const entry of cases) {
-  test(`${entry.path} authenticates exact bounded inputs and emits no foreground events`, async () => {
+  const label = "scope" in entry.input ? entry.path + " with notation scope" : "target" in entry.input ? entry.path + " with notation target" : entry.path;
+  test(`${label} authenticates exact bounded inputs and emits no foreground events`, async () => {
     const calls: unknown[] = [];
     const read = async (input: unknown, signal: AbortSignal) => { calls.push(input); assert.equal(signal.aborted, false); };
     const bridge = await createChatBridge({ buildState: async () => state, renderHtml: () => "",
       handleCommand: async () => assert.fail("Read endpoints must not run commands"), handleSend: async () => {},
       readSessionArtifact: async (input, signal) => { await read(input, signal); return detail; },
       readMidiArtifactDiff: async (input, signal) => { await read(input, signal); return diff; },
-      readScoreArtifactDiff: async (input, signal) => { await read(input, signal); return scoreDiff; },
-      readScoreArtifactDiffLocation: async (input, signal) => { await read(input, signal); return scoreLocation; },
+      readScoreArtifactDiff: async (input, signal) => { await read(input, signal); return input.scope === "markings-tempo-layouts" ? notationDiff : scoreDiff; },
+      readScoreArtifactDiffLocation: async (input, signal) => { await read(input, signal); return input.target ? layoutLocation : scoreLocation; },
     });
     const target = route(bridge.url, entry.path);
     const events = await openBridgeEvents(route(bridge.url, "/events"));
@@ -113,7 +131,7 @@ for (const entry of cases) {
   });
 
   for (const ending of ["disconnect", "bridge close"] as const) {
-    test(`${entry.path} ${ending} cancels only the read and waits for cleanup`, { timeout: 3_000 }, async () => {
+    test(`${label} ${ending} cancels only the read and waits for cleanup`, { timeout: 3_000 }, async () => {
       const entered = Promise.withResolvers<void>(); const aborted = Promise.withResolvers<void>(); const cleanup = Promise.withResolvers<void>();
       const read = async (_input: unknown, signal: AbortSignal): Promise<never> => {
         entered.resolve(); await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
@@ -213,12 +231,16 @@ test("score HTTP reads return exact native notes from immutable versions and rec
       const locate = (input: ScoreArtifactDiffLocationRequest) => post("/score-artifact-diff-location", input);
       const pair = { sessionId, artifactRef: target.id };
       const lookup = { ...pair, side: "before" as const, noteId: longNativeNoteId };
+      const notation = await scoreNotationDiffProjectFixture();
+      const notationBase = await save(notation.before), notationAfter = await save(notation.after, notationBase.id);
+      const notationPair = { sessionId, artifactRef: notationAfter.id, scope: "markings-tempo-layouts" as const };
       const snapshot = await listScoreArtifacts(h.storage, sessionId);
       const drafts = await listScoreDrafts(h.storage, sessionId);
       const beforeReads = refreshes;
       const response = await diff(pair);
       assert.equal(response.status, 200);
       const changed = await response.json() as ScoreArtifactDiff;
+      assert.equal(changed.scope, "notated-notes");
       assert.equal(changed.baseArtifactRef, base.id);
       assert.equal(changed.counts.modified, 1);
       assert.deepEqual(changed.documentInfoChanges, []);
@@ -229,6 +251,7 @@ test("score HTTP reads return exact native notes from immutable versions and rec
         const response = await locate({ ...lookup, side });
         assert.equal(response.status, 200);
         const result = await response.json() as ScoreArtifactDiffLocation;
+        assert.ok("note" in result);
         assert.deepEqual([result.side, result.note.noteId, result.note.pitch], [side, longNativeNoteId, { kind: "pitched", step, octave: 4 }]);
         assert.equal(inspectScoreDocument(result.document).notes.find(note => note.id === longNativeNoteId)?.pitch?.step, step);
       }
@@ -236,12 +259,28 @@ test("score HTTP reads return exact native notes from immutable versions and rec
       const midiLocation = await locate({ sessionId, artifactRef: projectTarget.id, side: "after", sourceId: midiSource.id, noteId: midiNote.id });
       assert.equal(midiLocation.status, 200);
       const midiResult = await midiLocation.json() as ScoreArtifactDiffLocation;
+      assert.ok("note" in midiResult);
       assert.deepEqual(Object.keys(midiResult).sort(), ["artifactRef", "baseArtifactRef", "baseVersion", "document", "note", "sessionId", "side", "version"]);
       assert.deepEqual(Object.keys(midiResult.document).sort(), ["format", "pitchView", "revision", "version", "xml"]);
       assert.deepEqual([midiResult.note.sourceId, midiResult.note.noteId, midiResult.document.xml], [midiSource.id, midiNote.id, midiSource.document.xml]);
       const wrongSource = await locate({ sessionId, artifactRef: projectTarget.id, side: "before", sourceId: midiSource.id, noteId: midiNote.id });
       assert.ok(wrongSource.status >= 400);
       assert.match((await wrongSource.json() as { error: string }).error, /note is unavailable/u);
+      const result = await diff(notationPair);
+      assert.equal(result.status, 200);
+      const marks = await result.json();
+      assert.ok(isScoreArtifactDiff(marks) && marks.scope === "markings-tempo-layouts");
+      const words = marks.rows.find(row => row.category === "annotation" && row.kind === "modified" && row.after.content.kind === "words");
+      assert.ok(words?.category === "annotation" && words.kind === "modified");
+      const notationLookup = { sessionId, artifactRef: notationAfter.id, side: "after" as const, target: words.after.target };
+      const located = await locate(notationLookup);
+      const native = await located.json();
+      assert.ok(isScoreArtifactDiffLocation(native) && "position" in native);
+      assert.deepEqual([native.target, native.position?.measureIndex, native.document.xml],
+        [words.after.target, 1, notation.after.sources[0]!.document.xml]);
+      const missingBase = await diff({ ...notationPair, baseArtifactRef: "missing-version" });
+      assert.ok(missingBase.status >= 400);
+      assert.match((await missingBase.json() as { error: string }).error, /Saved score artifact data is unavailable/u);
       assert.deepEqual(await listScoreArtifacts(h.storage, sessionId), snapshot);
       assert.deepEqual(await listScoreDrafts(h.storage, sessionId), drafts);
       assert.equal(refreshes, beforeReads);
@@ -254,11 +293,11 @@ test("score HTTP reads return exact native notes from immutable versions and rec
         assert.equal(response.status, 200, await response.text());
       };
       const open = fs.open;
-      async function readWhileChanging(read: () => Promise<Response>, change: () => void | Promise<void>) {
+      async function readWhileChanging(sha256: string, read: () => Promise<Response>, change: () => void | Promise<void>) {
         const entered = Promise.withResolvers<void>();
         const release = Promise.withResolvers<void>();
         const paused = t.mock.method(fs, "open", async (...args: Parameters<typeof fs.open>) => {
-          if (basename(String(args[0])) === base.sha256) {
+          if (basename(String(args[0])) === sha256) {
             entered.resolve();
             await release.promise;
           }
@@ -276,19 +315,19 @@ test("score HTTP reads return exact native notes from immutable versions and rec
         }
         return pending;
       }
-      const changedSession = await readWhileChanging(() => diff(pair), () => select(other.id));
+      const changedSession = await readWhileChanging(notationBase.sha256, () => diff(notationPair), () => select(other.id));
       assert.equal(changedSession.status, 409);
       assert.match((await changedSession.json() as { error: string }).error, /active Session changed/u);
-      const inactive = await locate(lookup);
+      const inactive = await locate(notationLookup);
       assert.equal(inactive.status, 409); await inactive.text();
       await select(sessionId);
 
-      const changedSet = await readWhileChanging(() => locate(lookup), () => { song.handle.id = 2n; });
+      const changedSet = await readWhileChanging(notationBase.sha256, () => locate(notationLookup), () => { song.handle.id = 2n; });
       assert.ok(changedSet.status >= 400);
       assert.match((await changedSet.json() as { error: string }).error, /Live Set changed/u);
       song.handle.id = 1n;
 
-      const archived = await readWhileChanging(() => diff(pair), async () => { await setSessionArchived(h.storage, sessionId, true); });
+      const archived = await readWhileChanging(base.sha256, () => diff(pair), async () => { await setSessionArchived(h.storage, sessionId, true); });
       assert.equal(archived.status, 404); await archived.text();
       const archivedLocation = await locate(lookup);
       assert.equal(archivedLocation.status, 404); await archivedLocation.text();

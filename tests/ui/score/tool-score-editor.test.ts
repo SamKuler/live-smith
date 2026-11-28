@@ -36,9 +36,9 @@ async function harness(t: test.TestContext, twoParts = false) {
   let sequence = 0, gate: Promise<void> | undefined; const calls: string[] = [];
   const snapshot = () => ({ editorId: 'e', draftId: 'd', sequence: sequence++, workspace: { document: editor.documentView(), canUndo: editor.canUndo, canRedo: editor.canRedo }, saveState: 'unsaved' as const });
   const carrier = create({ source: { source: { kind: 'score-draft', draftId: 'd' } }, async call(method, params) {
-    calls.push(method); const input = params as { edits: ScoreEdit[]; expectedRevision: number; direction: 'undo' | 'redo' };
+    calls.push(method); const input = params as { edits: ScoreEdit[]; expectedRevision: number; direction: 'undo' | 'redo'; layoutId?: string };
     if (method === 'scoreOpen') return snapshot();
-    if (method === 'scoreEdit') { await gate; const edit = await editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision); return { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}), ...(edit.annotationSelection ? { annotationSelection: edit.annotationSelection } : {}) } } : {}) }; }
+    if (method === 'scoreEdit') { await gate; const edit = await editor.apply(JSON.parse(JSON.stringify(input.edits)), input.expectedRevision, input); return { ...snapshot(), ...(edit.selection ? { edit: { selection: edit.selection, ...(edit.cursor ? { cursor: edit.cursor } : {}), ...(edit.annotationSelection ? { annotationSelection: edit.annotationSelection } : {}) } } : {}) }; }
     if (method === 'scoreHistory') { await editor[input.direction](input.expectedRevision); return snapshot(); }
     throw new Error(`Unexpected command: ${method}`);
   }, subscribe() { return () => {}; }, opened() {}, release() {} });
@@ -51,6 +51,16 @@ async function harness(t: test.TestContext, twoParts = false) {
   const hold = () => { const deferred = Promise.withResolvers<void>(); gate = deferred.promise; return deferred; };
   return { dom, editor, carrier, original, calls, button, change, selected, hold };
 }
+
+test('embedded editor submits the supplied layout when editing a comment', async t => {
+  const { carrier, editor, original } = await harness(t);
+  const edits: ScoreOwnerEdit[] = [{ type: 'add-review-comment', text: 'Entrance', target: [{ kind: 'note', noteId: original }] }];
+  const before = editor.snapshot();
+  await assert.rejects(carrier.handle.edit(edits, before.revision, undefined, undefined, ''), /layout/i);
+  assert.deepEqual(editor.snapshot(), before);
+  const full = await carrier.handle.edit(edits, before.revision);
+  assert.equal(full.workspace.document.reviewCommentViews?.[0]?.markers[0]?.noteId, original);
+});
 
 for (const mode of ['annotation', 'transform'] as const) test(`tool editor cancelled ${mode} keeps its selection and accepts the write and undo`, async t => {
   const h = await harness(t); h.carrier.handle.element.querySelector<HTMLButtonElement>(`[data-note-id="${h.original}"]`)!.click();

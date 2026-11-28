@@ -51,7 +51,29 @@ export interface ScoreLayout { hiddenWords?: ScoreLayoutWord[]; id:string; name:
 export type ScoreLayoutEdit = {type:'set-layout'; layout:ScoreLayout} | {type:'remove-layout'; layoutId:string};
 export function isLayoutEdit(edit:ScoreOwnerEdit):edit is ScoreLayoutEdit { return edit.type==='set-layout' || edit.type==='remove-layout'; }
 
+export interface ReviewPosition { partId: string; staff: number; measureIndex: number; offset: string }
+export type ReviewTarget = {kind:'note'; noteId:string} | {kind:'point'; position:ReviewPosition} | {kind:'range'; start:ReviewPosition; end:ReviewPosition};
+export type ReviewAnchor = (
+  | {kind:'note'; noteId:string; offset:string}
+  | {kind:'staff'; partId:string; staff:number; at:string; end?:string; laneId?:string}
+  | {kind:'detached'}
+) & { sourceId?:string; occurrenceId?:string; last:ReviewPosition & {partName:string} };
+export interface ReviewComment { id:string; text:string; anchors:ReviewAnchor[] }
+export interface ReviewMarker { position:ReviewPosition; end?:ReviewPosition; noteId?:string }
+export interface ReviewCommentView {
+  id:string; text:string; markers:ReviewMarker[]; segments:number; detached:number;
+  last:ReviewAnchor['last']; sourceIds:string[]; related:boolean;
+}
+export type ReviewCommentEdit =
+  | {type:'add-review-comment'; text:string; target:ReviewTarget[]}
+  | {type:'update-review-comment'; commentId:string; text?:string; target?:ReviewTarget[]}
+  | {type:'delete-review-comment'; commentId:string};
+export function isReviewCommentEdit(edit:ScoreOwnerEdit):edit is ReviewCommentEdit {
+  return edit.type==='add-review-comment' || edit.type==='update-review-comment' || edit.type==='delete-review-comment';
+}
+
 export interface ScoreDocumentV1 {
+  reviewComments?: ReviewComment[];
   layouts?: ScoreLayout[];
   format: 'musicxml';
   version: 1;
@@ -64,6 +86,7 @@ export type ScorePerformanceGroup =
   | { id: string; kind: 'midi'; routing?: 'part'; performance: MidiPerformanceState; endpointResiduals: NonNullable<MidiScoreBacking['endpointResiduals']>; parts: MidiScoreBacking['parts'] }
   | { id: string; kind: 'clip'; routing?: 'part'; sources: ClipScoreSource[]; sourceOrigin: string; sourceEnd?: string; endpointResiduals: ClipScoreBacking['endpointResiduals'] };
 export interface ScoreDocumentV2 {
+  reviewComments?: ReviewComment[];
   layouts?: ScoreLayout[];
   format: 'musicxml'; version: 2; revision: number; xml: string;
   groups: ScorePerformanceGroup[];
@@ -89,6 +112,7 @@ export interface ScoreSourceFingering {
 }
 
 export interface ScoreDocumentView {
+  reviewCommentViews?: ReviewCommentView[];
   pitchView?: ScorePitchView;
   format: 'musicxml';
   version: 1;
@@ -259,13 +283,13 @@ export interface ScoreDocumentInfo {
 export const SCORE_DOCUMENT_INFO_FIELDS = ['title', 'subtitle', 'composers', 'lyricists', 'copyright'] as const;
 export type ScoreDocumentInfoChanges = ScoreDocumentInfo & { title?: string };
 export type ScoreDocumentInfoEdit = { type: 'set-document-info'; changes: ScoreDocumentInfoChanges };
-export type ScoreOwnerEdit = ScoreEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit;
+export type ScoreOwnerEdit = ScoreEdit | ReviewCommentEdit | ScoreArrangementEdit | ScoreLayoutEdit | ScoreDocumentInfoEdit;
 
 export function isArrangementEdit(edit: ScoreOwnerEdit): edit is ScoreArrangementEdit {
   return edit.type === 'set-project-meter' || edit.type === 'set-project-tempo' || edit.type === 'remove-project-timing' || edit.type === 'add-section' || edit.type === 'update-section' || edit.type === 'remove-section' || edit.type === 'move-occurrence' || edit.type === 'place-occurrence' || edit.type === 'remove-occurrence' || edit.type === 'set-occurrence-window';
 }
 
-export interface ScoreEditFeedback { projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
+export interface ScoreEditFeedback { createdCommentIds?:string[]; projectTimingSelection?:string; selection: string[]; cursor?: ScorePosition; annotationSelection?: string; declarationSelection?: string; tupletSelection?: string }
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;

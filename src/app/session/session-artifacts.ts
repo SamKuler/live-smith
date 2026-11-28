@@ -361,14 +361,14 @@ export async function listSessionArtifacts(input: SessionInput & { offset?: numb
     ...(catalog.continuation ? { continuation: catalog.continuation } : {}) };
 }
 
-export async function readSessionArtifact(input: SessionInput & { artifact: ArtifactRef }): Promise<SessionArtifactDetail> {
+export async function readSessionArtifact(input: SessionInput & { artifact: ArtifactRef;sourceId?:string }): Promise<SessionArtifactDetail> {
   const catalog = await readSessionArtifactCatalog(input);
   let artifact = catalog.artifacts.find((entry) => artifactKey(entry.ref) === artifactKey(input.artifact));
   if (!artifact) throw new Error("That saved artifact is not available in this Session.");
   if (artifact.ref.kind === "midi") artifact = await hydrateMidiArtifact(input, artifact, MAX_MIDI_ARTIFACT_NOTES);
   if (artifact.ref.kind === "score") {
     const saved = await readScoreArtifact(input.storageDirectory, input.sessionId, artifact.ref.id, input.signal);
-    artifact = { ...artifact, score: { ...scoreArtifactSummary(saved.artifact), ...(saved.originals ? { originals: saved.originals } : {}), document: publishedScoreView(saved.document) } };
+    artifact = { ...artifact, score: { ...scoreArtifactSummary(saved.artifact), ...(saved.originals ? { originals: saved.originals } : {}), document: publishedScoreView(saved.document,input.sourceId) } };
   }
   if (artifact.ref.kind === "device-parameters") {
     const saved = await readDeviceParameterArtifact(input.storageDirectory, input.sessionId, artifact.ref.id);

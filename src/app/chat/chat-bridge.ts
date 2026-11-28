@@ -31,6 +31,7 @@ import type {
 import type { MidiPartPreview, SessionArtifactDetail } from "../session/session-artifacts.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery, type SessionSearchInput, type SessionSearchResult } from "../session/search-contracts.js";
 import type { SessionFileExport } from "../../storage/file-export.js";
+import { isScoreDiffTarget } from "../../score/version-diff-target.js";
 import { scoreMediaTypes, type ScoreFile } from "../../score/export-contracts.js";
 import { MAX_PENDING_ATTACHMENT_COUNT } from "../../attachments/contracts.js";
 import type { SessionAttachmentRef } from "../../storage/attachments.js";
@@ -423,7 +424,7 @@ export interface ChatBridgeOptions {
   readLibraryWaveform?(sessionId: string, id: string, signal: AbortSignal): Promise<{ peaks: number[]; durationSeconds: number } | undefined>;
   readSessionArtifacts?(input: { sessionId: string; offset: number; query?: string; kind?: ArtifactRef["kind"] }, signal: AbortSignal): Promise<unknown>;
   readDeviceParameters?(input: ParameterArtifactRead, signal: AbortSignal): Promise<unknown>;
-  readSessionArtifact?(input: { sessionId: string; artifact: ArtifactRef }, signal: AbortSignal): Promise<SessionArtifactDetail>;
+  readSessionArtifact?(input: { sessionId: string; artifact: ArtifactRef; sourceId?:string }, signal: AbortSignal): Promise<SessionArtifactDetail>;
   readMidiArtifactDiff?(input: { sessionId: string; artifactRef: string; baseArtifactRef?: string }, signal: AbortSignal): Promise<MidiArtifactDiff>;
   readScoreArtifactDiff?(input: ScoreArtifactDiffRequest, signal: AbortSignal): Promise<ScoreArtifactDiff>;
   readScoreArtifactDiffLocation?(input: ScoreArtifactDiffLocationRequest, signal: AbortSignal): Promise<ScoreArtifactDiffLocation>;
@@ -2326,11 +2327,11 @@ export async function createChatBridge(
         assertJsonContentType(request);
         const input = await readRequestBody(request) as Record<string, unknown>;
         if (!input || typeof input !== "object" || Array.isArray(input) ||
-            Object.keys(input).some((key) => !["sessionId", "artifact"].includes(key)) ||
-            !isSafeStorageId(input.sessionId) || !isArtifactRef(input.artifact)) {
+            Object.keys(input).some((key) => !["sessionId", "artifact","sourceId"].includes(key)) ||
+            !isSafeStorageId(input.sessionId) || !isArtifactRef(input.artifact) || input.sourceId!==undefined && (input.artifact.kind!=="score"||!isSafeStorageId(input.sourceId))) {
           throw new ChatBridgeRequestValidationError("Choose a saved Session artifact.");
         }
-        const result = await options.readSessionArtifact({ sessionId: input.sessionId, artifact: input.artifact }, beginReadOnlyBuild(response, handlerTerminal));
+        const result = await options.readSessionArtifact({ sessionId: input.sessionId, artifact: input.artifact,...(input.sourceId?{sourceId:input.sourceId}:{}) }, beginReadOnlyBuild(response, handlerTerminal));
         if (closing || response.destroyed) return;
         sendJson(response, result);
         return;
@@ -2368,8 +2369,8 @@ export async function createChatBridge(
         assertExactQueryParameters(url, ["token"], locating ? "Score artifact diff location" : "Score artifact differences");
         assertJsonContentType(request);
         const input = await readRequestBody<Record<string, unknown>>(request);
-        const errorMessage = locating ? "Choose a saved score version and a valid note location." : "Choose a saved score version and a valid difference page.";
-        const allowed = ["sessionId", "artifactRef", "baseArtifactRef", ...(locating ? ["side", "sourceId", "noteId"] : ["offset", "limit"])];
+        const errorMessage = locating ? "Choose a saved score version and a valid score location." : "Choose a saved score version and a valid difference page.";
+        const allowed = ["sessionId", "artifactRef", "baseArtifactRef", ...(locating ? ["side", "sourceId", "noteId", "target"] : ["offset", "limit", "scope"])];
         if (!input || typeof input !== "object" || Array.isArray(input) ||
             Object.keys(input).some(key => !allowed.includes(key)) ||
             !isSafeStorageId(input.sessionId) || !isSafeStorageId(input.artifactRef) ||
@@ -2380,21 +2381,28 @@ export async function createChatBridge(
           ...(input.baseArtifactRef === undefined ? {} : { baseArtifactRef: input.baseArtifactRef }) };
         let result: ScoreArtifactDiff | ScoreArtifactDiffLocation;
         if (locating) {
-          const { side, sourceId, noteId } = input;
-          if (side !== "before" && side !== "after" || sourceId !== undefined && !isSafeStorageId(sourceId) ||
-              typeof noteId !== "string" || noteId.length === 0) {
-            throw new ChatBridgeRequestValidationError(errorMessage);
+          const { side, sourceId, noteId, target } = input;
+          if (side !== "before" && side !== "after") throw new ChatBridgeRequestValidationError(errorMessage);
+          let location: ScoreArtifactDiffLocationRequest;
+          if (target !== undefined) {
+            if (Object.hasOwn(input, "sourceId") || Object.hasOwn(input, "noteId") || !isScoreDiffTarget(target, isSafeStorageId))
+              throw new ChatBridgeRequestValidationError(errorMessage);
+            location = { ...pair, side, target };
+          } else {
+            if (sourceId !== undefined && !isSafeStorageId(sourceId) || typeof noteId !== "string" || noteId.length === 0)
+              throw new ChatBridgeRequestValidationError(errorMessage);
+            location = { ...pair, side, noteId, ...(sourceId === undefined ? {} : { sourceId }) };
           }
-          result = await readLocation!({ ...pair, side, noteId, ...(sourceId === undefined ? {} : { sourceId }) },
-            beginReadOnlyBuild(response, handlerTerminal));
+          result = await readLocation!(location, beginReadOnlyBuild(response, handlerTerminal));
         } else {
-          const { offset, limit } = input;
+          const { offset, limit, scope } = input;
           if (offset !== undefined && (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) ||
-              limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 256)) {
+              limit !== undefined && (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 256) ||
+              scope !== undefined && scope !== "notated-notes" && scope !== "markings-tempo-layouts" && scope !== "review-comments") {
             throw new ChatBridgeRequestValidationError(errorMessage);
           }
-          result = await readDiff!({ ...pair, ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }) },
-            beginReadOnlyBuild(response, handlerTerminal));
+          result = await readDiff!({ ...pair, ...(offset === undefined ? {} : { offset }), ...(limit === undefined ? {} : { limit }),
+            ...(scope === undefined ? {} : { scope }) }, beginReadOnlyBuild(response, handlerTerminal));
         }
         if (!closing && !response.destroyed) sendJson(response, result);
         return;

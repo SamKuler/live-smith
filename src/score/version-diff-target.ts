@@ -1,0 +1,38 @@
+import type { ScoreLayoutMeasureRef } from './types.js';
+
+export const SCORE_NOTATION_DIFF_ANNOTATIONS = ['words', 'rehearsal', 'dynamics', 'lyric', 'tempo'] as const;
+export type ScoreNotationDiffAnnotationKind = typeof SCORE_NOTATION_DIFF_ANNOTATIONS[number];
+
+export interface ScoreNotationDiffAnnotationTarget {
+  kind: 'annotation';
+  sourceId?: string;
+  annotationKind: ScoreNotationDiffAnnotationKind;
+  ordinal: number;
+}
+export type ScoreNotationDiffTarget = ScoreNotationDiffAnnotationTarget
+  | { kind: 'project-tempo'; eventId: string }
+  | { kind: 'layout'; layoutId: string; boundary?: ScoreLayoutMeasureRef & { kind: 'break' | 'rest-split' } };
+
+export type ScoreReviewDiffTarget = { kind: 'review-comment'; commentId: string };
+export type ScoreDiffTarget = ScoreNotationDiffTarget | ScoreReviewDiffTarget;
+
+export function isScoreNotationDiffAnnotationKind(value: unknown): value is ScoreNotationDiffAnnotationKind {
+  return SCORE_NOTATION_DIFF_ANNOTATIONS.some(kind => kind === value);
+}
+
+const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
+const ordinal = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
+export function isScoreDiffTarget(value: unknown, isStorageId: (value: unknown) => boolean): value is ScoreDiffTarget {
+  if (!record(value)) return false;
+  if (value.kind === 'review-comment') return only(value, ['kind', 'commentId']) && isStorageId(value.commentId);
+  if (value.kind === 'annotation') return only(value, ['kind', 'sourceId', 'annotationKind', 'ordinal']) &&
+    (value.sourceId === undefined || isStorageId(value.sourceId)) && isScoreNotationDiffAnnotationKind(value.annotationKind) && ordinal(value.ordinal);
+  if (value.kind === 'project-tempo') return only(value, ['kind', 'eventId']) && isStorageId(value.eventId);
+  if (value.kind !== 'layout' || !only(value, ['kind', 'layoutId', 'boundary']) || !isStorageId(value.layoutId)) return false;
+  const boundary = value.boundary;
+  return boundary === undefined || record(boundary) && only(boundary, ['kind', 'partId', 'measureIndex']) &&
+    (boundary.kind === 'break' || boundary.kind === 'rest-split') && typeof boundary.partId === 'string' && boundary.partId.length > 0 &&
+    ordinal(boundary.measureIndex);
+}

@@ -78,8 +78,8 @@ export function createToolScoreEditor(options: {
             return result.workspace;
           },
           inspectStaffTuning: staffTuningFor(state),
-          async edit(edits, revision, pitchView) {
-            const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}) });
+          async edit(edits, revision, pitchView, layoutId) {
+            const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
             const current = state!, receipt = next.workspace, latest = current.workspace;
             // Current source projections are resolved by the workspace from the canonical subscription.
             if (next.draftId !== current.draftId || receipt.document.revision !== latest.document.revision ||
@@ -165,7 +165,7 @@ export function createToolScoreEditor(options: {
       if (disconnected) throw new Error('The score editor has disconnected. Reopen it to continue.');
       return staffTuningFor(requested ?? state!)(position, expectedRevision, scope);
     },
-    async edit(edits, expectedRevision, sourceId, pitchView) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) });
+    async edit(edits, expectedRevision, sourceId, pitchView, layoutId) { const next = await command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) });
       if (!disposed && workspace?.sourceId === sourceId && state?.workspace.document.revision === next.workspace.document.revision && next.edit) workspace?.update({ ...next.workspace, edit: next.edit }); return next; },
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }),

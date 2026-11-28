@@ -12,7 +12,7 @@ import { declarationLabel } from './declaration-properties.js';
 import { bindScoreDeclarations, type DeclarationGlyph, type DeclarationBindings } from './declaration-binding.js';
 import Fraction from 'fraction.js';
 import type { OpenSheetMusicDisplay, VexFlowGraphicalNote } from 'opensheetmusicdisplay';
-import type { ScoreDocumentView, ScoreNote, ScorePosition } from '../../../score/types.js';
+import type { ScoreDocumentView, ScoreNote, ScorePart, ScorePosition } from '../../../score/types.js';
 import { bindScoreHeads, prepareScoreEngraving, type ScoreEngravingSource, type ScoreHeadBinding } from './binding.js';
 import type { EngravedWordOwners } from './word-engraving.js';
 import { selectionEngraver, type EngravingGlyph, type DrawnExpression, type DrawnDeclaration } from './engraving-ownership.js';
@@ -29,6 +29,7 @@ let engraving: ReturnType<typeof importEngraver> | undefined;
 /** OSMD owns engraving; canonical note IDs own editing and selection. */
 export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) => void, options: ScoreCanvasOptions = {}): ScoreCanvas & {
   refreshAccessibleNames(): void;
+  displayedParts(xml: string): readonly ScorePart[];
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings(): AnnotationBindings;
   declarationBindings(): DeclarationBindings;
@@ -103,7 +104,45 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       else if (target.rest) target.element.setAttribute('aria-label', restLabel(target.rest));
     }
   }
+  let paintedReview:{geometry:typeof geometry;comments:ScoreCanvasDecoration['reviewComments']}|undefined;
+  function foldedReviewLocation(p:import('../../../score/types.js').ReviewPosition) {
+    const col=source?.measureColumns.get(JSON.stringify([p.partId,p.measureIndex]))?.left;
+    const glyph=col===undefined?undefined:focusTargets.find(f=>f.rest&&f.rest.partId===p.partId&&f.rest.staff===p.staff&&f.rest.start<=col&&col<f.rest.start+f.rest.count)?.element;
+    const svg=glyph?.ownerSVGElement,ctm=svg?.getScreenCTM?.();
+    if(!glyph||!svg||!ctm)return;
+    const rect=glyph.getBoundingClientRect(),point=svg.createSVGPoint();
+    point.x=rect.left+rect.width/2;point.y=rect.top;
+    const at=point.matrixTransform(ctm.inverse());
+    return {svg,x:at.x,y:at.y-12};
+  }
+  function paintComments() {
+    if(paintedReview?.geometry===geometry && paintedReview?.comments===decoration.reviewComments)return;
+    paintedReview={geometry,comments:decoration.reviewComments};
+    for(const badge of canvas.querySelectorAll('.score-review-marker,.score-review-span'))badge.remove();
+    if(!geometry||!options.review)return;
+    const groups=new Map<SVGSVGElement,Map<string,{x:number;y:number;comments:Map<string,string>}>>();
+    for(const c of decoration.reviewComments??[])for(const m of c.markers) {
+      for(const span of geometry.reviewSpans(m)){
+        const line=document.createElementNS('http://www.w3.org/2000/svg','line');
+        line.classList.add('score-review-span');line.setAttribute('aria-hidden','true');
+        line.setAttribute('x1',String(span.x1));line.setAttribute('x2',String(span.x2));line.setAttribute('y1',String(span.y));line.setAttribute('y2',String(span.y));span.svg.append(line);
+      }
+      const p=geometry.reviewLocation(m)??foldedReviewLocation(m.position);if(!p)continue;
+      const page=groups.get(p.svg)??new Map();groups.set(p.svg,page);
+      const key=Math.round(p.x)+','+Math.round(p.y),group=page.get(key)??{x:p.x,y:p.y,comments:new Map()};page.set(key,group);group.comments.set(c.id,c.text);
+    }
+    for(const [svg,page] of groups)for(const {x,y,comments} of page.values()) {
+      const ns='http://www.w3.org/2000/svg', g=document.createElementNS(ns,'g'), dot=document.createElementNS(ns,'circle'), label=document.createElementNS(ns,'text');
+      g.classList.add('score-review-marker');g.setAttribute('tabindex','0');g.setAttribute('role','button');g.setAttribute('aria-label',[...comments.values()].join(' / '));g.setAttribute('transform','translate('+x+' '+y+')');
+      dot.setAttribute('r','8');label.setAttribute('text-anchor','middle');label.setAttribute('dy','.33em');label.textContent=comments.size>1?String(comments.size):'•';g.append(dot,label);
+      const open=()=>options.review?.open([...comments.keys()][0]!);
+      g.addEventListener('click',e=>{e.stopPropagation();open();});
+      g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.stopPropagation();open();}});
+      svg.append(g);
+    }
+  }
   function paint() {
+    paintComments();
     restorePaint();
     const theme = getComputedStyle(element), root = getComputedStyle(document.documentElement);
     const accent = theme.getPropertyValue('--color-accent').trim() || root.getPropertyValue('--color-accent').trim();
@@ -207,7 +246,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     annotationBindings = onSelect ? bindScoreAnnotations(renderer!, source!, bindings, drawnExpressions, canvas, library, wordOwners!, glyphs) : { glyphs: [], unrendered: [], unresolved: [] };
     declarationBindings = onSelect ? bindScoreDeclarations(source!, drawnDeclarations) : { glyphs: [], unrendered: [] };
     focusTargets = onSelect ? bindings.map(binding => ({ key: `note:${JSON.stringify([binding.note.id, binding.fragmentOffset])}`, element: binding.element, note: binding })) : [];
-    if (onSelect || options.entry) for (const range of source!.restRanges) {
+    if (onSelect || options.entry || options.review) for (const range of source!.restRanges) {
       for (const measure of renderer!.GraphicSheet.MeasureList[range.start]??[]) {
         if (!measure?.isMultiRestMeasure()) continue;
         const glyph=measure.getSVGGElement()?.querySelector<SVGElement>('.vf-multirest');
@@ -254,7 +293,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       glyph.element.dataset.tupletId=group.id; glyph.element.setAttribute('role','button');
       focusTargets.push({key:`tuplet:${group.id}:${ordinal}`,element:glyph.element,tuplet:{id:group.id,label:`${group.actual}:${group.normal}`}});
     }
-    geometry = options.transform || options.entry || options.clef ? createScoreInteractionGeometry(renderer!, source!, bindings, library) : undefined;
+    geometry = options.transform || options.entry || options.clef || options.review ? createScoreInteractionGeometry(renderer!, source!, bindings, library) : undefined;
     if (options.clef) for (const clef of geometry!.initialClefBindings()) {
       const { element: glyph, partId, staff, measureIndex } = clef;
       if (declarationBindings.glyphs.some(value => value.element.contains(glyph))) continue;
@@ -318,6 +357,12 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   const click = (event: MouseEvent) => {
     if (suppressClick) { suppressClick = false; return; }
     const target = matching(event.target, event);
+    const grid=options.review?.grid?.();
+    if(grid && !target?.rest && hasCurrentGeometry()) {
+      if(target?.note){options.review?.pick?.({kind:'note',noteId:target.note.note.id});return;}
+      const position=geometry?.reviewPoint(event.clientX,event.clientY,grid);
+      if(position){options.review?.pick?.({kind:'point',position});return;}
+    }
     if (target?.rest || target?.clef || target?.declaration) { select(target, event); return; }
     if (options.entry?.active()) {
       if (event.button !== 0 || !(event.target instanceof Element) || !canvas.contains(event.target) || !hasCurrentGeometry()) return;
@@ -560,6 +605,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     if (group && canvas.contains(group)) group.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }
   function focusEngravedNote(id?: string, sharedAt?: string) {
+    if(id && !onSelect && options.review){const head=bindings.find(b=>b.note.id===id)?.element;if(head){head.setAttribute('tabindex','-1');head.focus({preventScroll:true});return;}}
     const candidates = focusTargets.filter(target => target.note?.note.id === id);
     const at = sharedAt === undefined ? undefined : new Fraction(sharedAt);
     const preferred = at ? candidates.filter(target => new Fraction(target.note!.sharedAt).compare(at) <= 0).at(-1) : undefined;
@@ -583,6 +629,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition, unfoldPosition, setRestExpansion, refreshAccessibleNames,
+    displayedParts(xml){return loadedXml===xml && source?source.index.parts:[];},
     restDisplay:()=>({available:!!source?.restRanges.length,expanded:expandedRests}),
     refreshEntry,
     cancelInteraction,

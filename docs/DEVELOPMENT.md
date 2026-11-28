@@ -195,6 +195,8 @@ await editor.saveVersion(state.workspace.document.revision);
 
 `editor.getView(expectedRevision, { sourceId, layoutId, pitchView })` 可显式读取总谱、命名分谱或来源的音高表示；`sourceId` 与 `layoutId` 互斥，二者都省略时读取总谱。`pitchView` 为 `written` 或 `concert`。返回文档的 `pitchView` 表示该 XML 中音高值的解释方式；用 `editor.edit(edits, expectedRevision, sourceId, view.pitchView)` 提交基于该视图的编辑。省略选项时，叶谱和来源采用原生表示，工程总谱与命名分谱优先采用书写表示；按当前可见范围受标准记谱限制时返回可表达的实音。默认编辑采用同一解析结果，显式模式按所指定的表示解释。查询结果只交给调用方，各组件的查看模式独立。
 
+在命名分谱上添加或重新挂接审阅备注时，将读取该分谱的 ID 作为第五个参数传给 `editor.edit(edits, expectedRevision, undefined, view.pitchView, layoutId)`。宿主按该布局核对目标。总谱编辑省略来源和布局参数。显式提供的布局 ID 须有效，并与来源参数互斥。
+
 `editor.getStaffTuning(position, expectedRevision, { sourceId, layoutId, pitchView })` 读取指定谱表拍位的调弦。`position` 包含 `partId`、零基 `measureIndex`、精确四分音符分数 `offset` 和一基 `staff`。结果包含实际 `documentRevision`、`pitchView`、显示 `position`、原生 `source.position`、弦数、各弦的裸弦音名、有效空弦音高与 `declaredHere`，以及变调夹值。弦号从谱面最上方的 `1` 开始；未知值为 `null`。该读取保持组件当前视图和草稿内容。
 
 调弦写入使用 `set-staff-tuning`，字段为 `position`、可选 `strings: [{ string, pitch }]` 和可选 `capo`。`pitch` 沿用 `WrittenPitch`，表示加变调夹前的实际空弦音；两种音高视图使用相同值。省略字段保留现状，`null` 撤去本拍局部声明，`capo: 0` 明确关闭变调夹。

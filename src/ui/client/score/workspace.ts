@@ -64,6 +64,9 @@ import { initialClef } from '../../../score/measure-declarations.js';
 import { noteInputSoundingPitch } from '../../../score/note-input-pitch.js';
 import { durationBeats, rational } from '../../../score/rhythm-time.js';
 import { firstWritablePosition, inputVoice, notePosition, positionBeatType, positionContext, positionMeasure, selectionDuration, sustainStart } from './rhythm-context.js';
+import { createReviewCommentPanel, reviewPosition } from './review-comments.js';
+import type { ReviewCommentView, ReviewTarget } from '../../../score/types.js';
+import { isReviewCommentEdit } from '../../../score/types.js';
 import { indexScoreNoteFind, matchScoreNotes, type ScoreNoteFindEntry } from './note-find.js';
 import { createScoreNoteFindPanel, type ScoreNoteFindAction } from './note-find-panel.js';
 import { indexScoreSymbolFind, strokeEdits } from './symbol-find.js';
@@ -71,12 +74,13 @@ import { createSymbolFindPanel, type SymbolFindAction } from './symbol-find-pane
 import { isScoreFocusTarget, watchScoreFocus } from './focus-ownership.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
-export interface ScoreCanvasDecoration { showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export interface ScoreCanvasDecoration { reviewComments?: readonly ReviewCommentView[]; showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 interface ScoreSelectionTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string }
 export interface ScoreTransformTicket extends ScoreSelectionTicket { mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
 export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
 export interface ScoreTransformPreview { target: ProjectedTransformNote['position']; notes: readonly ProjectedTransformNote[]; pitch?: ScoreEventTransform['pitch']; preserve: boolean }
 export interface ScoreCanvasInteractions {
+  review?:{open(id:string):void; grid?():string|undefined;pick?(target:ReviewTarget):void};
   restDisplayChanged?():void;
   keyboardCommand?(event: KeyboardEvent): ScoreCommandId | undefined;
   entry?: {
@@ -134,7 +138,7 @@ export interface ScoreWorkspaceActions {
   };
   sourceView?(id: string | undefined, revision: number, pitchView?: ScorePitchView, layoutId?: string): Promise<ScoreWorkspaceState>;
   inspectStaffTuning?(position: ScoreStaffTuningPosition, revision: number, scope: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
-  edit(edits: readonly ScoreOwnerEdit[], revision: number, pitchView?: ScorePitchView): Promise<ScoreWorkspaceUpdate>;
+  edit(edits: readonly ScoreOwnerEdit[], revision: number, pitchView?: ScorePitchView, layoutId?:string): Promise<ScoreWorkspaceUpdate>;
   history(direction: 'undo' | 'redo', revision: number): Promise<ScoreWorkspaceState>;
   clipboard?: ScorePasteActions & {
     write(input: ScoreClipboardSelection): Promise<void>;
@@ -233,6 +237,7 @@ export function createScoreWorkspace(options: {
   const error = document.createElement('p'); error.className = 'score-error'; error.setAttribute('role', 'alert'); error.hidden = true;
   const canvas = options.canvas(select, {
     keyboardCommand,
+    review:{open:id=>{reviewPanel.open(id);render();},grid:()=>reviewPanel.picking()?snapValue:undefined,pick:target=>{reviewPanel.pick(target);}},
     transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag },
     entry: { active: () => (entering || !!pendingSymbol) && !hasContextDraft(), current: () => pendingSymbol ? {
       snap: snapValue, input: { kind: 'rest' },
@@ -319,7 +324,16 @@ export function createScoreWorkspace(options: {
     item.addEventListener('click', () => selectPitch(mode));
     return item;
   });
-  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const addReview=button('Add review comment'),listReview=button('Review comments…'),showReview=button('Show comment markers');
+  let showComments=true;
+  showReview.setAttribute('role','menuitemcheckbox');
+  addReview.addEventListener('click',()=>{closeContextDrafts();stopEntry();showComments=true;reviewPanel.add();render();});
+  listReview.addEventListener('click',()=>{
+    if(!reviewPanel.element.hidden){closeReviewPanel(scoreMenu.button);return;}
+    reviewPanel.open();render();
+  });
+  showReview.addEventListener('click',()=>{showComments=!showComments;render();});
+  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton,addReview,listReview,showReview, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -475,7 +489,8 @@ export function createScoreWorkspace(options: {
     else preferences.delete(id);
   }
   async function submitEdits(edits: readonly ScoreOwnerEdit[], revision: number) {
-    const receipt = await options.actions.edit(edits, revision, activeMode());
+    const receipt = edits.some(isReviewCommentEdit) && !selectedSource && layoutId!==FULL_SCORE_LAYOUT_ID
+      ? await options.actions.edit(edits,revision,activeMode(),layoutId) : await options.actions.edit(edits, revision, activeMode());
     return currentCommandReceipt(receipt);
   }
   let documentInfoForm: ReturnType<typeof createDocumentInfoProperties> | undefined;
@@ -485,6 +500,74 @@ export function createScoreWorkspace(options: {
   }
   let state: ScoreWorkspaceState = { ...owner, document: layoutDocument(owner) }, indexed = indexScoreView(state.document, true), index = indexed.view;
   let selection: ViewSelection = { kind: 'notes', ids: new Set() };
+  let continuousSelection:ViewSelection|undefined;
+  function reviewTarget():ReviewTarget[] {
+    if(selection.kind!=='notes')return [];
+    const ids=selection.writtenIds??(selection.anchor?[selection.anchor]:[]);
+    const notes=ids.flatMap(id=>indexed.notes.get(id)?.view??[]);
+    if(continuousSelection!==selection||notes.length<2||notes.every(n=>n.partId===notes[0]!.partId&&n.at===notes[0]!.at))return notes.map(n=>({kind:'note',noteId:n.id}));
+    const groups=new Map<string,typeof notes>();
+    for(const n of notes){const key=JSON.stringify([n.partId,n.staff]),row=groups.get(key)??[];row.push(n);groups.set(key,row);}
+    const ranges:ReviewTarget[]=[];
+    for(const row of groups.values()) {
+      const first=row.reduce((a,b)=>new Fraction(a.at).compare(b.at)<=0?a:b),last=row.reduce((a,b)=>new Fraction(a.at).add(a.duration).compare(new Fraction(b.at).add(b.duration))>=0?a:b);
+      const start=notePosition(indexed,first),p=notePosition(indexed,last),end={...p,offset:new Fraction(p.offset).add(last.duration).toFraction()};
+      const {partId,staff,measureIndex,offset}=start;
+      if(new Fraction(first.at).compare(new Fraction(last.at).add(last.duration))<0)
+        ranges.push({kind:'range',start:{partId,staff,measureIndex,offset},end:{partId,staff,measureIndex:end.measureIndex,offset:end.offset}});
+      else ranges.push(...row.map(n=>({kind:'note' as const,noteId:n.id})));
+    }
+    return ranges;
+  }
+  let reviewNavigation=0;
+  const reviewPanel=createReviewCommentPanel({
+    comments:()=>state.document.reviewCommentViews??[],parts:()=>index.parts,scope:()=>JSON.stringify([viewGeneration,state.document.revision,layoutId,selectedSource]),
+    writable:()=>!readOnly&&!busy&&!disposed&&!historyPending,readOnly:()=>hostReadOnly,target:reviewTarget,
+    notePosition:id=>{const note=indexed.notes.get(id);return note?notePosition(indexed,note.view):undefined;},
+    submit:async edit=>{
+      const generation=viewGeneration,revision=state.document.revision;
+      let id:string|undefined;
+      const ok=await run(async()=>{if(viewGeneration!==generation||state.document.revision!==revision)throw Error(t('The score changed. Select the target again.'));
+        const result=await submitEdits([edit],revision);id=result.edit?.createdCommentIds?.[0];return result;});
+      if(!ok || disposed || generation!==viewGeneration)throw Error(t('The score changed. Select the target again.'));
+      return id;
+    },
+    reveal:c=>{void revealReview(c);},close:()=>closeReviewPanel(canvas.element),
+  });
+  propertyRow.append(reviewPanel.element);
+  function closeReviewPanel(focus:HTMLElement) {
+    reviewNavigation++;reviewPanel.close();render();focus.focus({preventScroll:true});
+  }
+  async function revealReview(comment:ReviewCommentView) {
+    const ticket=++reviewNavigation,revision=state.document.revision,focus=watchScoreFocus();
+    let view=viewGeneration;
+    const current=()=>!disposed && ticket===reviewNavigation && revision===state.document.revision && view===viewGeneration;
+    async function switchTo(source:string|undefined) {
+      setEditingView(owner,source,FULL_SCORE_LAYOUT_ID);
+      view=viewGeneration;
+      await refreshView();
+      return current() && selectedSource===source && layoutId===FULL_SCORE_LAYOUT_ID;
+    }
+    try {
+      let marker=comment.markers[0];
+      if(!marker && comment.detached<comment.segments){
+        const source=layoutId!==FULL_SCORE_LAYOUT_ID || selectedSource?undefined:comment.sourceIds[0];
+        if(!await switchTo(source))return;
+        marker=state.document.reviewCommentViews?.find(c=>c.id===comment.id)?.markers[0];
+        if(!marker && !source && comment.sourceIds[0]){
+          if(!await switchTo(comment.sourceIds[0]))return;
+          marker=state.document.reviewCommentViews?.find(c=>c.id===comment.id)?.markers[0];
+        }
+        reviewPanel.open(comment.id,focus.isHeld());
+      }
+      if(!marker)return;
+      const p=reviewPosition(marker);
+      await canvas.unfoldPosition?.(p);
+      if(!current())return;
+      canvas.revealPosition?.(p);
+      if(marker.noteId&&focus.isHeld())canvas.focusNote?.(marker.noteId);
+    }finally{focus.dispose();}
+  }
   const selectedIds = () => selection.kind === 'notes' ? selection.ids : new Set<string>();
   const selectedAnchor = () => selection.kind === 'notes' ? selection.anchor : undefined;
   let noteFind: ReturnType<typeof createScoreNoteFindPanel> | undefined;
@@ -951,12 +1034,13 @@ export function createScoreWorkspace(options: {
     undo.disabled = !!pendingView || (busy && !inserting) || hostReadOnly || !!historyPending || (!state.canUndo && !inserting); redo.disabled = !!pendingView || busy || hostReadOnly || !!historyPending || !state.canRedo;
     noteList.disabled = busy || readOnly;
     const notes = selectedNotes();
+    addReview.disabled=busy||readOnly||!!historyPending;showReview.setAttribute('aria-checked',String(showComments));reviewPanel.refresh();
     const contextDraftActive = hasContextDraft();
     cueNote.disabled = busy || readOnly || !!historyPending || contextDraftActive || !notes.length;
     const cueFlags = [...selectedIds()].map(id => indexed.notes.get(id)!.view.cue);
     const cueChecked = cueFlags.some(Boolean) ? cueFlags.every(Boolean) ? 'true' : 'mixed' : 'false';
     cueNote.setAttribute('aria-checked', cueChecked);
-    properties.hidden = !!beamDraft || !!documentInfoForm || !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
+    properties.hidden = (!reviewPanel.element.hidden && !contextDraftActive) || !!beamDraft || !!documentInfoForm || !!layoutForm || !!clefDraft || !!tupletDraft || !arrangement.hidden || (!contextDraftActive && !entering && !notes.length);
     position.hidden = !cursor;
     const annotation = selectedTarget();
     const found = selectedAnnotations();
@@ -1246,6 +1330,7 @@ export function createScoreWorkspace(options: {
       try {
         const renderedIndex = indexed;
         await canvas.update(state.document, [...selectedIds()], {
+          ...(showComments&&state.document.reviewCommentViews?{reviewComments:state.document.reviewCommentViews}:{}),
           viewId: JSON.stringify([layoutId, selectedSource]), ...(showRangeWarnings ? {showRangeWarnings} : {}), ...decorateSelection(), ...(pageView ? { pageView } : {}),
           ...(symbolForm && !symbolStale && 'preview' in symbolForm ? { endpointNoteIds: symbolForm.preview() } : {}),
           ...(revealAnnotation ? { revealAnnotation } : {}),
@@ -1973,6 +2058,7 @@ export function createScoreWorkspace(options: {
       return;
     }
     if (!indexed.notes.has(hit.noteId)) return;
+    if(reviewPanel.pick({kind:'note',noteId:hit.noteId}))return;
     if (pendingSymbol) {
       const head = indexed.notes.get(hit.noteId)!.view;
       placeSymbol(notePosition(indexed, head), undefined, isNoteOwnedSymbol(pendingSymbol.kind) ? head : undefined); return;
@@ -1991,6 +2077,7 @@ export function createScoreWorkspace(options: {
       else selected.add(hit.noteId);
     }
     selection = { kind: 'notes', ids: expandSelection(selected), writtenIds:[...selected], anchor: hit.range && anchor ? anchor : hit.noteId };
+    continuousSelection=hit.range&&!hit.additive?selection:undefined;
     cursor = notePosition(indexed, indexed.notes.get(hit.noteId)!.view); positionDirty = false;
     durationDirty = false; durationKey = ''; render();
   }
@@ -2277,7 +2364,7 @@ export function createScoreWorkspace(options: {
       } else {
         if (!keepDraft) closeSymbol();
         const anchor = selectedAnchor();
-        selection = { kind: 'notes', ids: expandSelection(next.edit.selection), anchor: next.edit.cursor ? next.edit.selection.find(id => indexed.notes.has(id)) : anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
+        selection = { kind: 'notes', ids: expandSelection(next.edit.selection), writtenIds:next.edit.selection.filter(id=>indexed.notes.has(id)), anchor: next.edit.cursor ? next.edit.selection.find(id => indexed.notes.has(id)) : anchor && next.edit.selection.includes(anchor) ? anchor : next.edit.selection.find(id => indexed.notes.has(id)) };
       }
     } else if (selection.kind === 'notes') {
       if (reindex) selection = { kind: 'notes', ids: expandSelection(selection.ids), writtenIds:selection.writtenIds?.filter(id=>indexed.notes.has(id)), ...(selection.anchor && indexed.notes.has(selection.anchor) ? { anchor: selection.anchor } : {}) };
@@ -2728,7 +2815,7 @@ export function createScoreWorkspace(options: {
         if (native) {
           const note = indexed.notes.get(native.anchorNoteId)?.view;
           if (!note) return;
-          selection = {kind:'notes',ids:expandSelection(native.noteIds),anchor:note.id};
+          selection = {kind:'notes',ids:expandSelection(native.noteIds),writtenIds:[...native.noteIds],anchor:note.id};
           cursor = notePosition(indexed,note); positionDirty = false;
           canvas.revealPosition?.(cursor);
         }

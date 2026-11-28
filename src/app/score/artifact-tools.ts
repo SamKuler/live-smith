@@ -8,7 +8,8 @@ import { throwIfAborted } from '../../runtime/host.js';
 import { SCORE_EDITS_SCHEMA, SCORE_PUBLIC_EDITS_SCHEMA, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
 import { markedTuplets } from '../../score/rhythm-tuplets.js';
 import { importScoreDocument, inspectScoreDocument, indexScoreView } from '../../score/document.js';
-import { exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import { reviewProjection } from '../../score/review-comments.js';
+import { scoreLayoutContext, exportScoreOwnerXml, importPortableScore, scoreLayoutPitchView, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { inspectScoreStaffTuning } from '../../score/staff-tuning-inspect.js';
 import type { ScoreStaffTuningPosition, ScoreStaffTuningScope } from '../../score/staff-tuning-types.js';
@@ -34,23 +35,24 @@ const saveSchema = {
   type: 'object', additionalProperties: false,
   properties: {
     label: { type: 'string', minLength: 1, maxLength: 120 }, create:newScoreSchema, xml: { type: 'string', minLength: 1 },
-    revisionOf: { type: 'string' }, sourceId: { type: 'string' }, pitchView: { enum: [...SCORE_PITCH_VIEWS] },
+    revisionOf: { type: 'string' }, layoutId:{type:'string',minLength:1}, sourceId: { type: 'string' }, pitchView: { enum: [...SCORE_PITCH_VIEWS] },
     expectedRevision: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, edits: SCORE_EDITS_SCHEMA,
   },
+  not:{required:['sourceId','layoutId']},
   oneOf: [
-    { required: ['label','create'], not:{anyOf:['xml','edits','expectedRevision','revisionOf','sourceId','pitchView'].map(name=>({required:[name]}))} },
-    { required: ['label', 'xml'], not: { anyOf: [{required:['create']},{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }, { required: ['pitchView'] }] } },
+    { required: ['label','create'], not:{anyOf:['xml','edits','expectedRevision','revisionOf','sourceId','layoutId','pitchView'].map(name=>({required:[name]}))} },
+    { required: ['label', 'xml'], not: { anyOf: [{required:['create']},{ required: ['edits'] }, { required: ['expectedRevision'] }, { required: ['revisionOf'] }, { required: ['sourceId'] }, { required: ['pitchView'] },{required:['layoutId']}] } },
     { required: ['edits', 'expectedRevision'], not: { anyOf:[{required:['xml']},{required:['create']}] } },
   ],
 } satisfies Schema;
 const inspectSchema = {
   type: 'object', additionalProperties: false, required: ['artifactRef', 'section'],
   allOf: [
-    { if: { required: ['layoutId'] }, then: { properties: { section: { enum: ['xml', 'staff-tuning', 'parts', 'notes'] } }, not: { required: ['sourceId'] } } },
+    { if: { required: ['layoutId'] }, then: { properties: { section: { enum: ['xml', 'staff-tuning', 'parts', 'notes', 'review-comments'] } }, not: { required: ['sourceId'] } } },
     { if: { properties: { section: { const: 'staff-tuning' } } }, then: { required: ['position'], properties: { limit: { maximum: 256 } } },
       else: { not: { required: ['position'] } } },
   ],
-  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'staff-tuning', 'xml'] },
+  properties: { artifactRef: { type: 'string' }, layoutId: { type: 'string', minLength: 1 }, sourceId: { type: 'string' }, section: { enum: ['summary', 'sources', 'occurrences', 'sections', 'timing', 'layouts', 'parts', 'notes', 'tuplets', 'declarations', 'annotations', 'directions', 'staff-tuning', 'review-comments','xml'] },
     pitchView: { enum: [...SCORE_PITCH_VIEWS] }, position: SCORE_STAFF_TUNING_POSITION_SCHEMA,
     offset: { type: 'integer', minimum: 0, maximum: Number.MAX_SAFE_INTEGER }, limit: { type: 'integer', minimum: 1, maximum: 16384 } },
 } satisfies Schema;
@@ -62,7 +64,7 @@ export const scoreArtifactTools = [{ type: 'function', function: {
   parameters: saveSchema,
 } }, { type: 'function', function: {
   name: 'inspect_score_artifact',
-  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning or xml. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts, measure breaks and hiddenWords. A named layout hides a native words annotation by annotationId and, in a project, sourceId. Read annotations in that source to get the local ID. Restore its visibility by removing the reference from hiddenWords. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. To apply page settings to several layouts, use one set-layout per selected layout in the same batch and keep each layout unchanged outside its page fields. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts and notes accept layoutId for the visible layout or sourceId for the native source. Parts can include a sounding pitch range. Use set-part-range with inclusive playable bounds and optional nested comfortable bounds, or null to clear. Eligible pitched notes return rangeStatus. Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys and optional defaultAppearance for new entries. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned pitchView to save_score_artifact. Omit sourceId. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
+  description: 'Read an exact Session score version. Choose summary, sources, occurrences, sections, timing, layouts, parts, notes, tuplets, declarations, annotations, directions, staff-tuning, review-comments or xml. Review comments list their stable IDs, text and first visible position. Declarations provide stable clef, key and time IDs, staff scope and exact measure positions. Use set-clef or set-key-signature to edit a supported value, move-declaration to reposition it, and delete-declaration to restore inheritance. Tuplet IDs belong to written group markers. Create a group with create-tuplet using position, actual and normal counts, and unit; use ordinary insert-event to fill its slots. Use edit-tuplet with a tupletId to reshape the ratio, change bracket visibility, or dissolve the group. Layouts list saved page settings, visible canonical parts, measure breaks and hiddenWords. A named layout hides a native words annotation by annotationId and, in a project, sourceId. Read annotations in that source to get the local ID. Restore its visibility by removing the reference from hiddenWords. Submit set-layout with a complete layout or remove-layout with its layoutId in a separate owner-level batch. To apply page settings to several layouts, use one set-layout per selected layout in the same batch and keep each layout unchanged outside its page fields. The built-in full-score layout includes every part. Sources list stable IDs and titles. Timing lists project-owned meter and tempo events with stable IDs, exact quarter positions, and optional ramp endpoints. Use set-project-meter, set-project-tempo or remove-project-timing in the full score. Sections list section IDs, exact performed project beats and text. Use add-section, update-section or remove-section in a full-score revision. Occurrences list source IDs, exact project starts and optional half-open source windows. playLength spans all visits; repeatFrom is the source beat revisited after sourceEnd. Use set-occurrence-window or pass sourceStart and sourceEnd when placing an occurrence. Set both endpoints to null to restore the whole source. Pass sourceId to read that source with its local editable IDs. Set pitchView to written or concert to choose the displayed notation. Notation pages return the effective pitchView for subsequent pages and edits. Summary has counts, version, documentRevision and original-file metadata. Parts and notes accept layoutId for the visible layout or sourceId for the native source. Parts can include a sounding pitch range. Use set-part-range with inclusive playable bounds and optional nested comfortable bounds, or null to clear. Eligible pitched notes return rangeStatus. Parts include names, abbreviations, display overrides and declared percussion instrument IDs with zero-based MIDI keys and optional defaultAppearance for new entries. A keys array lists the declared alternatives for an instrument with timed mapping changes. For insert-event, add-chord-note or conversion of a rest, pass the selected instrumentId, displayStep, displayOctave and notehead in an unpitched input. On an existing drum note, set-unpitched accepts the fields to change across its sustain. Staff-tuning requires position with partId, zero-based measureIndex, exact quarter-note offset from the measure start and one-based staff. It returns physical open-string pitches, capo and which values are declared at that position. Use sourceId to read a source or layoutId to filter the read by a named layout. To edit in place in the full score or a named layout, submit set-staff-tuning with tuning.position and pass the returned pitchView to save_score_artifact. Omit sourceId. For a direct edit to a project source, use tuning.source.position and pass tuning.source.sourceId to save_score_artifact. Omit unchanged strings or capo and use null to clear a local declaration. Parts, notes, annotations, directions and staff-tuning use item offsets with limit 1–256 (default 64); notes include editable IDs, rests, voice/staff and exact rational quarter-note times. Part, annotation, direction and tuning pages can contain fewer items than the requested limit and share the 16384-code-point JSON payload budget; oversized individual items are explicitly omitted with an XML paging fallback. Annotation run and chord indexes belong to this documentRevision. For a portable MusicXML export, request xml with layoutId from layouts or full-score, and omit sourceId. XML uses Unicode code-point offsets with limit 1–16384 (default 8192); concatenate pages using nextOffset to reconstruct the complete XML for the selected view. Summary accepts offset 0 and limit 1. MIDI backing and original bytes remain host-owned.',
   parameters: inspectSchema,
 } }, passageTool, instrumentTool] satisfies ModelTool[];
 
@@ -109,7 +111,7 @@ export function createScoreArtifactToolset(input: {
         }
       } catch (error) { throwIfAborted(input.signal); return invalid(error); }
 
-      let reservedId: string | undefined, projectTimingSelection:string|undefined;
+      let reservedId: string | undefined, projectTimingSelection:string|undefined, createdCommentIds:string[]|undefined;
       try {
         current();
         if (call.name === 'list_score_notation_presets') {
@@ -147,11 +149,12 @@ export function createScoreArtifactToolset(input: {
         if (revisionOf) {
           const source = await readScoreArtifact(input.storageDirectory, input.sessionId, revisionOf, input.signal);
           const work: ScoreEditorWork = { signal: input.signal, assertCurrent: current,
+            ...(typeof args.layoutId==='string'&&!passage ? {layoutId:args.layoutId} : {}),
             ...(source.artifact.original ? { promotion: { originals: { current: 'original' } } } : {}),
             ...(typeof args.sourceId === 'string' ? { sourceId: args.sourceId } : {}),
             ...(args.pitchView !== undefined ? { pitchView: args.pitchView as ScorePitchView } : {}) };
           const editor = await createScoreOwnerEditor(source.document, work);
-          let edited: { document: ScoreOwnerDocument; projectTimingSelection?: string };
+          let edited: { document: ScoreOwnerDocument; projectTimingSelection?: string; createdCommentIds?:string[] };
           if (passage) {
             const access = {...input,assertCurrent:current};
             await requirePassageSession(input.storageDirectory,access);
@@ -175,7 +178,7 @@ export function createScoreArtifactToolset(input: {
             }
             edited = await editor.apply(edits,args.expectedRevision as number,work);
           }
-          document=edited.document; projectTimingSelection=edited.projectTimingSelection;
+          document=edited.document;createdCommentIds=edited.createdCommentIds; projectTimingSelection=edited.projectTimingSelection;
           if (document.revision === source.document.revision) {
             current();
             return savedResult(source.artifact, true,projectTimingSelection);
@@ -199,7 +202,7 @@ export function createScoreArtifactToolset(input: {
         };
         const artifact = await saveScoreArtifact(input.storageDirectory, input.sessionId,
           revisionSource ? { ...savedInput, revisionOf: revisionSource } : savedInput);
-        return savedResult(artifact,false,projectTimingSelection);
+        return savedResult(artifact,false,projectTimingSelection,createdCommentIds);
       } catch (error) {
         const outcomeUnknown = isStorageCommitOutcomeUnknownError(error);
         if (!outcomeUnknown) throwIfAborted(input.signal);
@@ -216,8 +219,8 @@ export function createScoreArtifactToolset(input: {
   };
 }
 
-function savedResult(artifact: ScoreArtifact, unchanged = false,projectTimingSelection?:string) {
-  return { content: JSON.stringify({ artifacts: [scoreArtifactView(artifact)], ...(projectTimingSelection?{projectTimingSelection}:{}), ...(unchanged ? { unchanged: true } : {}) }),
+function savedResult(artifact: ScoreArtifact, unchanged = false,projectTimingSelection?:string,createdCommentIds?:string[]) {
+  return { content: JSON.stringify({ artifacts: [scoreArtifactView(artifact)], ...(createdCommentIds?{createdCommentIds}:{}), ...(projectTimingSelection?{projectTimingSelection}:{}), ...(unchanged ? { unchanged: true } : {}) }),
     artifacts: [{ kind: 'score' as const, id: artifact.id }], progressKey: JSON.stringify([artifact.id, artifact.sha256]) };
 }
 function invalid(error: unknown) {
@@ -302,6 +305,18 @@ function inspectPage(artifact: ScoreArtifact, owner: ScoreOwnerDocument, args: R
       ...(offset + limit < total ? { nextOffset: offset + limit } : {}) };
   }
   if (limit > 256) throw new ScoreError('invalid-edit', 'Score item pages accept a limit of at most 256 items.');
+  if (section==='review-comments') {
+    const layout=sourceId===undefined?scoreLayoutContext(owner,layoutId,pitchView):undefined;
+    const view=layout?.view??scoreOwnerView(owner,sourceId,pitchView);
+    const rows=reviewProjection(owner,view.xml,sourceId,layout?.project).list().filter(c=>
+      sourceId===undefined && (!layoutId || layoutId==='full-score') || c.related).map(c=>({
+        id:c.id,text:c.text,segments:c.segments,detached:c.detached,position:c.markers[0]??null,
+        status:c.detached===c.segments?'detached':c.detached?'partial':c.markers.length?'visible':'outside-view',sourceIds:c.sourceIds
+      }));
+    const {entries,total,nextOffset}=boundedScoreItems(rows,offset,limit,artifact.id,{layoutId:'full-score'});
+    return {...scoreArtifactView(artifact),section,offset,limit,total,paginationUnit:'items',reviewComments:entries,
+      ...(sourceId?{sourceId}:{}),...(layoutId?{layoutId}:{}),...(nextOffset!==undefined?{nextOffset}:{})};
+  }
   if (section === 'staff-tuning') {
     const view = { ...(sourceId ? { sourceId } : {}), ...(layoutId ? { layoutId } : {}) };
     const { strings, ...tuning } = inspectScoreStaffTuning(owner, args.position as ScoreStaffTuningPosition, { ...view, ...(pitchView ? { pitchView } : {}) });

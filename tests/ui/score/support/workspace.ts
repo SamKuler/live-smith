@@ -39,15 +39,15 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
       try { return wireState(scoreWorkspaceState(editor, id, pitchView, layoutId)); }
       catch (reason) { throw wireError(reason); }
     },
-    async edit(edits, revision, pitchView) {
+    async edit(edits, revision, pitchView,layoutId) {
       calls.push({ edits, revision }); await gate;
       try {
         if (failure) throw new Error('Rejected');
-        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision, pitchView ? {pitchView} : {});
+        const result = await editor.apply(JSON.parse(JSON.stringify(edits)), revision, {...(pitchView?{pitchView}:{}),...(layoutId?{layoutId}:{})});
         if (pushBeforeReply || failureAfterCommit) view.update(snapshot());
         await replyGate;
         if (failureAfterCommit) throw new Error('Reply lost');
-        return { ...snapshot(), ...(result.selection ? { edit: { selection: result.selection, ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.tupletSelection ? { tupletSelection: result.tupletSelection } : {}) } } : {}) };
+        return { ...snapshot(), ...(result.selection || result.createdCommentIds ? { edit: { selection: result.selection??[],...(result.createdCommentIds?{createdCommentIds:result.createdCommentIds}:{}), ...(result.cursor ? { cursor: result.cursor } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.tupletSelection ? { tupletSelection: result.tupletSelection } : {}) } } : {}) };
       } catch (reason) {
         throw wireError(reason);
       }

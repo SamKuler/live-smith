@@ -2,8 +2,18 @@ import { throwIfAborted } from '../../runtime/host.js';
 import {
   compareScoreVersions, readNativeScoreDiffNote, type ScoreDiffNote, type ScoreVersionDiff,
 } from '../../score/note-version-diff.js';
-import { scoreOwnerView } from '../../score/project.js';
-import type { ScoreDocumentView } from '../../score/types.js';
+import { compareScoreNotationVersions, readNativeScoreDiffAnnotation,
+  type ScoreNotationVersionDiff } from '../../score/notation-version-diff.js';
+import type { ScoreNotationDiffTarget, ScoreReviewDiffTarget } from '../../score/version-diff-target.js';
+import { indexMusicXml } from '../../score/index.js';
+import { FULL_SCORE_LAYOUT_ID } from '../../score/layouts.js';
+import { projectNotation } from '../../score/project-notation.js';
+import { projectTempoStartMarkId } from '../../score/project-tempo-notation.js';
+import { publishedScoreView, scoreLayoutView, scoreOwnerView, type ScoreOwnerDocument } from '../../score/project.js';
+import type { ReviewCommentView, ScoreDocumentView, ScorePosition } from '../../score/types.js';
+import { comparisonCanvasPosition } from '../../score/version-diff-sources.js';
+import { parseMusicXml } from '../../score/xml.js';
+import { compareReviewVersions, type ScoreReviewVersionDiff } from '../../score/review-version-diff.js';
 import { readScoreArtifact, ScoreArtifactStorageError } from '../../storage/score-artifacts.js';
 
 interface ScoreArtifactVersionPair {
@@ -14,13 +24,28 @@ interface ScoreArtifactVersionPair {
   baseVersion: number;
 }
 
-export interface ScoreArtifactDiff extends ScoreVersionDiff, ScoreArtifactVersionPair {}
+export type ScoreArtifactDiff = ScoreArtifactVersionPair & (ScoreVersionDiff | ScoreNotationVersionDiff | ScoreReviewVersionDiff);
 
-export interface ScoreArtifactDiffLocation extends ScoreArtifactVersionPair {
-  side: 'before' | 'after';
+type DiffSide = 'before' | 'after';
+interface ScoreReviewLocation extends ScoreArtifactVersionPair {
+  side: DiffSide;
+  target: ScoreReviewDiffTarget;
+  comment: ReviewCommentView;
+  sourceId?: string;
+  document: ScoreDocumentView;
+}
+interface ScoreNoteDiffLocation extends ScoreArtifactVersionPair {
+  side: DiffSide;
   note: ScoreDiffNote;
   document: ScoreDocumentView;
 }
+interface ScoreNotationDiffLocation extends ScoreArtifactVersionPair {
+  side: DiffSide;
+  target: ScoreNotationDiffTarget;
+  document: ScoreDocumentView;
+  position?: ScorePosition;
+}
+export type ScoreArtifactDiffLocation = ScoreNoteDiffLocation | ScoreNotationDiffLocation | ScoreReviewLocation;
 
 interface ScoreArtifactPairRequest {
   sessionId: string;
@@ -29,15 +54,15 @@ interface ScoreArtifactPairRequest {
 }
 
 export interface ScoreArtifactDiffRequest extends ScoreArtifactPairRequest {
+  scope?: ScoreArtifactDiff['scope'];
   offset?: number;
   limit?: number;
 }
 
-export interface ScoreArtifactDiffLocationRequest extends ScoreArtifactPairRequest {
-  side: ScoreArtifactDiffLocation['side'];
-  sourceId?: string;
-  noteId: string;
-}
+type NoteLocationRequest = { side: DiffSide; sourceId?: string; noteId: string; target?: never };
+type ReviewLocationRequest = { side: DiffSide; target: ScoreReviewDiffTarget; sourceId?: never; noteId?: never };
+type NotationLocationRequest = { side: DiffSide; target: ScoreNotationDiffTarget; sourceId?: never; noteId?: never };
+export type ScoreArtifactDiffLocationRequest = ScoreArtifactPairRequest & (NoteLocationRequest | NotationLocationRequest | ReviewLocationRequest);
 
 interface ScoreArtifactReadContext {
   storageDirectory: string | undefined;
@@ -71,10 +96,18 @@ async function readPair(input: ScoreArtifactPairRequest & ScoreArtifactReadConte
   return { pair, before: before.document, after: after.document };
 }
 
-export async function readScoreArtifactDiff(input: ScoreArtifactDiffRequest & ScoreArtifactReadContext): Promise<ScoreArtifactDiff> {
+type ArtifactReadInput = ScoreArtifactDiffRequest & ScoreArtifactReadContext;
+
+export function readScoreArtifactDiff(input: ArtifactReadInput & { scope?: 'notated-notes' }): Promise<ScoreArtifactVersionPair & ScoreVersionDiff>;
+export function readScoreArtifactDiff(input: ArtifactReadInput & { scope: 'markings-tempo-layouts' }): Promise<ScoreArtifactVersionPair & ScoreNotationVersionDiff>;
+export function readScoreArtifactDiff(input: ArtifactReadInput & { scope: 'review-comments' }): Promise<ScoreArtifactVersionPair & ScoreReviewVersionDiff>;
+export function readScoreArtifactDiff(input: ArtifactReadInput): Promise<ScoreArtifactDiff>;
+export async function readScoreArtifactDiff(input: ArtifactReadInput): Promise<ScoreArtifactDiff> {
   const { pair, before, after } = await readPair(input);
-  const { offset, limit, signal } = input;
-  const diff = await compareScoreVersions(before, after, {
+  const { scope, offset, limit, signal } = input;
+  const compare = scope === 'markings-tempo-layouts' ? compareScoreNotationVersions :
+    scope === 'review-comments' ? compareReviewVersions : compareScoreVersions;
+  const diff = await compare(before, after, {
     ...(offset === undefined ? {} : { offset }),
     ...(limit === undefined ? {} : { limit }),
     signal,
@@ -83,12 +116,77 @@ export async function readScoreArtifactDiff(input: ScoreArtifactDiffRequest & Sc
   return { ...pair, ...diff };
 }
 
-export async function readScoreArtifactDiffLocation(
-  input: ScoreArtifactDiffLocationRequest & ScoreArtifactReadContext,
-): Promise<ScoreArtifactDiffLocation> {
+function previewDocument(view: ScoreDocumentView): ScoreDocumentView {
+  const { format, version, revision, xml, pitchView } = view;
+  return { format, version, revision, xml, ...(pitchView === undefined ? {} : { pitchView }) };
+}
+
+function notationLocation(owner: ScoreOwnerDocument, target: ScoreNotationDiffTarget) {
+  if (target.kind === 'annotation') {
+    const position = readNativeScoreDiffAnnotation(owner, target);
+    if (position) return { document: previewDocument(scoreOwnerView(owner, target.sourceId)), position };
+    return;
+  }
+  if (target.kind === 'project-tempo') {
+    if (owner.version !== 3) return;
+    const event = owner.timing?.tempo?.find(event => event.id === target.eventId);
+    if (!event) return;
+    const projection = projectNotation(owner);
+    const document = previewDocument(projection.view);
+    const markId = projectTempoStartMarkId(event.id);
+    if (projection.timingGlyphs[markId] !== event.id) return { document };
+    const index = indexMusicXml(parseMusicXml(document.xml, true));
+    const mark = index.annotations.annotations.find(entry => entry.view.id === markId)?.view;
+    if (mark?.kind !== 'tempo' || !mark.value || mark.value.beat.value !== 'quarter' || mark.value.beat.dots || Number(mark.value.perMinute) !== event.bpm)
+      return { document };
+    const { partId, measureIndex } = mark.position;
+    const measure = index.measures.find(measure => measure.partId === partId && measure.measureIndex === measureIndex)!;
+    return { document, position: comparisonCanvasPosition(measure, mark.position) };
+  }
+  if (target.layoutId === FULL_SCORE_LAYOUT_ID) return;
+  const layout = owner.layouts?.find(layout => layout.id === target.layoutId);
+  if (!layout) return;
+  const { boundary } = target;
+  if (!boundary) return { document: previewDocument(scoreLayoutView(owner, layout.id)) };
+  const { partId, measureIndex } = boundary;
+  const refs = boundary.kind === 'break' ? layout.breaks : layout.multiMeasureRests?.splitBefore;
+  if (!refs?.some(ref => ref.partId === partId && ref.measureIndex === measureIndex)) return;
+  const document = previewDocument(scoreLayoutView(owner, layout.id));
+  const measure = indexMusicXml(parseMusicXml(document.xml, true)).measures
+    .find(measure => measure.partId === partId && measure.measureIndex === measureIndex);
+  if (!measure) return;
+  return { document, position: comparisonCanvasPosition(measure, { partId, measureIndex, offset: '0', staff: null, voice: null }) };
+}
+
+type LocationReadInput = ScoreArtifactDiffLocationRequest & ScoreArtifactReadContext;
+
+export function readScoreArtifactDiffLocation(input: LocationReadInput & NoteLocationRequest): Promise<ScoreNoteDiffLocation>;
+export function readScoreArtifactDiffLocation(input: LocationReadInput & NotationLocationRequest): Promise<ScoreNotationDiffLocation>;
+export function readScoreArtifactDiffLocation(input: LocationReadInput & ReviewLocationRequest): Promise<ScoreReviewLocation>;
+export function readScoreArtifactDiffLocation(input: LocationReadInput): Promise<ScoreArtifactDiffLocation>;
+export async function readScoreArtifactDiffLocation(input: LocationReadInput): Promise<ScoreArtifactDiffLocation> {
   const { pair, before, after } = await readPair(input);
-  const { side, sourceId, noteId, signal } = input;
+  const { side, signal } = input;
   const owner = side === 'before' ? before : after;
+  if (input.target?.kind === 'review-comment') {
+    const { target } = input;
+    const document = publishedScoreView(owner);
+    const comment = document.reviewCommentViews?.find(item => item.id === target.commentId);
+    if (!comment) throw new Error('This review comment is unavailable in the selected version.');
+    if (!comment.markers.length) for (const sourceId of comment.sourceIds) {
+      const source = publishedScoreView(owner, sourceId);
+      const candidate = source.reviewCommentViews?.find(item => item.id === target.commentId);
+      if (candidate?.markers.length) return { ...pair, side, target, comment: candidate, document: source, sourceId };
+    }
+    return { ...pair, side, target, comment, document };
+  }
+  if (input.target) {
+    const result = notationLocation(owner, input.target);
+    throwIfAborted(signal);
+    if (!result) throw new Error('This location is unavailable in the selected score version.');
+    return { ...pair, side, target: input.target, ...result };
+  }
+  const { sourceId, noteId } = input;
   const note = readNativeScoreDiffNote(owner, sourceId, noteId);
   if (!note) throw new Error('This note is unavailable in the selected score version.');
   const document = scoreOwnerView(owner, sourceId);

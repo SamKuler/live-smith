@@ -106,6 +106,7 @@ function reenter(measure: Element, source: IndexedScoreMeasure[], previous: Inde
 
 /** Project beats and source measure numbers belong to distinct clocks when several takes share a staff. */
 export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, reference: { measures: IndexedScoreMeasure[]; clock: MeasureTimeline },historicAttributes=false, version: ScoreProjectionVersion = 2, channelResets = new Set<Element>()) {
+  const writtenRows: {part:string; occurrence:string; index:number; at:Fraction; offset:Fraction; span:Fraction; traversal?:number}[] = [];
   const local = new Map<string, { occurrence: string; index: number; span: Fraction; includesMeasureEnd: boolean; window?: WrittenWindowMeasure }>();
   const display = new Map<string, { column: number; start: Fraction; end: Fraction; traversal?: number }[]>();
   const lanes = new Map<string, PlacedPart[]>();
@@ -211,6 +212,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
           const includesMeasureEnd = !part.window || end.equals(part.window.sourceClock.measureMap.get(measureKey(source.partId,index))!.span);
           views.push({ column, start:offset, end, ...(origin ? { traversal:origin.traversal } : {}) });
           display.set(key, views);
+          writtenRows.push({part:id,occurrence:part.occurrence,index,at:start,offset,span:source.span,...(origin ? {traversal:origin.traversal} : {})});
           local.set(measureKey(id, column), { occurrence: part.occurrence, index, span: source.span, includesMeasureEnd, ...(origin ? { window:origin } : {}) });
         }
         column++;
@@ -226,6 +228,7 @@ export function placeProjectMeasures(parts: PlacedPart[], legacyBody: boolean, r
     bindInheritedSetup(copies, retained, parts[0]!.element.ownerDocument!.documentElement!);
   }
   return {
+    writtenRows,
     *referenceBodies() {
       for (const part of parts) {
         const measures = nativeMeasures.get(part)!;

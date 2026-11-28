@@ -3516,7 +3516,7 @@ label {
 .artifact-diff-legend .before::before { border: 1px dashed var(--color-muted); }
 .artifact-diff-legend .after::before { background: var(--color-accent); }
 
-.artifact-diff-baseline { @apply my-2; }
+.artifact-diff-baseline, .artifact-diff-scope { @apply my-2; }
 .artifact-score-note-page, .artifact-score-info { @apply grid min-w-0 gap-2; }
 .artifact-score-info h4 { @apply m-0 text-label font-medium; }
 .artifact-score-info-group { @apply grid min-w-0 gap-1 border-t border-divider py-2; }
@@ -3531,9 +3531,11 @@ label {
 .artifact-score-changes { @apply m-0 grid min-w-0 list-none p-0; }
 .artifact-score-change { @apply flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-divider py-2; }
 .artifact-score-change-fields { @apply grid min-w-0 gap-1 text-small text-muted; flex: 1 1 15rem; overflow-wrap: anywhere; }
+.artifact-score-notation-values { white-space: break-spaces; }
 .artifact-score-change-fields strong { @apply font-medium text-text; }
 .artifact-score-change-actions { @apply flex items-center gap-1; }
-.artifact-score-preview-heading h3 { min-width: 0; overflow-wrap: anywhere; }
+.artifact-score-preview-title { min-width: 0; white-space: break-spaces; overflow-wrap: anywhere; }
+.artifact-score-preview-title > .field-hint { margin: 0; }
 
 .plugin-result-file { @apply grid min-w-0 gap-2; }
 

@@ -23,7 +23,7 @@ const fail = (message: string): never => { throw new ScoreError('invalid-edit', 
 const fresh = (kind: string) => `ls-${kind}-${randomUUID()}`;
 
 /** Apply the entire fragment to a private document and working source snapshot. */
-export function pasteScoreFragment(document: Document, working: ScoreDocumentV2, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue) {
+export function pasteScoreFragment(document: Document, working: ScoreDocumentV2, text: string, target: ScorePasteTarget, lanes?: readonly ClipboardLaneMapping[], cue?: ScorePasteCue, review?:import('./review-comments.js').NativeReviewChange) {
   const fragment = parseScoreClipboard(text), source = clipboardSourceDocument(fragment);
   const sourceLanes = new Map(fragment.lanes.map(lane => [lane.id, lane]));
   let mappings: ClipboardLaneMapping[];
@@ -45,7 +45,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     const bindings=working.bindings.filter(binding=>binding.source.groupId===group.id).map(binding=>({noteId:binding.noteId,sourceIds:[binding.source.sourceId]}));
     return group.kind==='midi'?createMidiScoreTransaction(group,bindings,document):createClipScoreTransaction(group.id,{...group,partId:'',bindings},document);
   });
-  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections,undefined,working.groups);
+  const transaction=createSourceScoreTransaction<import('./types.js').MidiScoreBacking|import('./types.js').ClipScoreBacking>(backends,new Map(),working.meterProjections,undefined,working.groups,review);
   let clearEnvelope: ClipboardClearEnvelope | undefined;
   const insertion=target.insertion;
   if(insertion!==undefined) {
@@ -73,7 +73,7 @@ export function pasteScoreFragment(document: Document, working: ScoreDocumentV2,
     effect = applyRhythmEdit(document, {
       type: 'transform-events', mode: 'copy', noteIds: fragment.events.map(event => event.segments[0]!.id),
       anchorNoteId: fragment.anchor, target, lanes: transformLanes,
-    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) }, undefined,working.groups);
+    }, targetPeers, { ...source, peersFor: id => eventPeers.get(id), ...(clearEnvelope ? { clearEnvelope } : {}) }, undefined,working.groups,review?.retained);
     return { ...effect, sustains: effect.sustains.filter(sustain => sustain.source.kind !== 'copy') };
   });
   const reconciled=transaction.finish();

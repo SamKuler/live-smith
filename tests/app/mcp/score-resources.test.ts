@@ -10,6 +10,7 @@ import { createSession } from '../../../src/storage/sessions.js';
 import { createMcpServerClient, revokeMcpServerClient } from '../../../src/storage/mcp-server-auth.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { importPortableScore, scoreOwnerView } from '../../../src/score/project.js';
+import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { exportScoreMidi } from '../../../src/score/midi-export.js';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { importMidiScore } from '../../../src/score/midi.js';
@@ -24,6 +25,15 @@ async function fixture(t: test.TestContext) {
   return { directory, session, client: grant.client, signal: new AbortController().signal };
 }
 
+test('MCP score and original resources preserve their own review text and bytes',async t=>{
+  const h=await fixture(t),editor=await createScoreOwnerEditor(importScoreDocument(annotatedScore));
+  const changed=await editor.apply([{type:'add-review-comment',text:'Resource note',target:[{kind:'note',noteId:'melody'}]}],0);
+  const original=Buffer.from(annotatedScore);
+  const saved=await saveScoreArtifact(h.directory,h.session.id,{document:changed.document,label:'Review',source:{kind:'editor'},original:{name:'source.musicxml',mediaType:'application/vnd.recordare.musicxml+xml',bytes:original}});
+  const read=(kind:'score'|'score-original')=>readMcpResourceBytes(h.directory,h.client,mcpResourceUri(h.session.id,kind,saved.id),h.signal);
+  assert.deepEqual(importPortableScore(importScoreDocument((await read('score')).bytes.toString('utf8'))).reviewComments,changed.document.reviewComments);
+  assert.deepEqual((await read('score-original')).bytes,original);
+});
 test('MCP transfers portable score performance and exact retained original bytes', async t => {
   const h = await fixture(t);
   const bytes = writeStandardMidi({ durationBeats: 4, tracks: [{ name: 'Piano', channel: 1, notes: [{ pitch: 60, startTime: 0.1, duration: 0.9, velocity: 90 }] }] });

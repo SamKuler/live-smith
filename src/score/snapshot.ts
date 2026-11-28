@@ -1,3 +1,4 @@
+import { admitReviewReferences,snapshotReviewComments } from './review-comments.js';
 import { layoutWordLookup } from './layout-words.js';
 import { layoutPartMeasures, snapshotLayouts } from './layouts.js';
 import { snapshotClipBacking } from './clip-validation.js';
@@ -25,8 +26,9 @@ export function snapshotScoreDocument(value: unknown): ScoreDocument {
   }
   const parsed = parseMusicXml(input.xml), index = indexMusicXml(parsed);
   const layouts = input.layouts === undefined ? undefined : snapshotLayouts(input.layouts,layoutPartMeasures(parsed.documentElement!),layoutWordLookup(()=>index));
-  if (input.version === 2) return {...snapshotV2(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {})};
-  const result: ScoreDocument = { format: 'musicxml', version: 1, revision: input.revision as number, xml: serializeMusicXml(parsed), ...(layouts?.length ? {layouts} : {}) };
+  const review = admitReviewReferences(snapshotReviewComments(input.reviewComments).reviewComments,id=>id===undefined?index:undefined);
+  if (input.version === 2) return {...review,...snapshotV2(input, index, serializeMusicXml(parsed)), ...(layouts?.length ? {layouts} : {})};
+  const result: ScoreDocument = { ...review, format: 'musicxml', version: 1, revision: input.revision as number, xml: serializeMusicXml(parsed), ...(layouts?.length ? {layouts} : {}) };
   if (input.midi !== undefined && input.clipSource !== undefined) invalid('MIDI and Clip sources are mutually exclusive.');
   if (input.clipSource !== undefined) result.clipSource = snapshotClipBacking(input.clipSource, index);
   if (input.midi === undefined) return result;

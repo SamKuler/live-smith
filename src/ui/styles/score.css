@@ -1,5 +1,11 @@
 .score-workspace [hidden] { display: none !important; }
 
+.score-review-comments[hidden], .score-review-comments [hidden] { display:none !important; }
+.score-review-span { stroke:var(--color-accent); opacity:.65; stroke-width:2px; pointer-events:none; }
+.score-review-marker { cursor:pointer; }
+.score-review-marker circle { fill:var(--color-accent); stroke:var(--color-foreground,#333); stroke-width:1px; }
+.score-review-marker text { fill:#272522; font:600 10px sans-serif; }
+.score-review-marker:focus-visible circle { stroke:currentColor; stroke-width:3px; }
 .score-shortcut-dialog {
   width: min(42rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2rem);
@@ -287,7 +293,51 @@
 
 .score-fingering-reference { display: inline-flex; align-items: center; gap: var(--spacing-1); max-width: 100%; font-size: var(--text-label); }
 .score-workspace-toolbar .icon-button, .score-find-actions .icon-button, .score-fingering-reference .icon-button, .score-tuning-field .icon-button, .score-shortcut-header .icon-button { flex: 0 0 auto; }
-.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-lyric-rows .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-workspace-toolbar .icon-button svg, .score-find-actions .icon-button svg, .score-fingering-reference .icon-button svg, .score-tuning-field .icon-button svg, .score-shortcut-dialog .icon-button svg, .score-lyric-rows .icon-button svg, .score-review-comments .icon-button svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.score-note-properties.score-review-comments {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  min-width: 0;
+}
+.score-review-header, .score-review-navigation, .score-review-actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--spacing-2);
+}
+.score-review-header h3 {
+  margin: 0;
+  font-size: var(--text-body);
+  font-weight: 600;
+}
+.score-review-header > .icon-button { margin-inline-start: auto; }
+.score-review-navigation { flex: 1 1 0; max-width: 36rem; gap: var(--spacing-1); }
+.score-review-navigation select { flex: 1 1 0; min-width: 0; text-overflow: ellipsis; }
+.score-review-comments .icon-button { flex: none; }
+.score-review-comments .score-review-editor, .score-review-position label { min-width: 0; align-items: stretch; }
+.score-review-comments textarea {
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  max-height: 18dvh;
+  box-sizing: border-box;
+  resize: vertical;
+  color: var(--color-text);
+  font-size: var(--text-body);
+}
+.score-review-reading { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18dvh; overflow: auto; color: var(--color-text); }
+.artifact-score-preview-heading > .score-preview-return { margin-inline-start: auto; }
+.score-review-location { margin: 0; overflow-wrap: anywhere; }
+.score-review-position {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(5.25rem, 100%), 1fr));
+  gap: var(--spacing-2);
+  max-width: 36rem;
+}
+.score-review-position :is(input, select) { width: 100%; }
+.score-review-actions { flex-wrap: wrap; }
+.score-review-actions .primary { margin-inline-start: auto; }
 .score-export-menu .score-menu-icon { display: flex; align-items: center; gap: var(--spacing-2); }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }

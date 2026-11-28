@@ -54,6 +54,17 @@ async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 't
     settled: () => waitForScore(() => ['conflict', 'unconfirmed'].includes(state.snapshot().live!.status), JSON.stringify(state.snapshot().live)),
   };
 }
+test('trusted comment and history revisions persist on a linked Clip with zero Live note writes',async t=>{
+  const h=await fixture(t);await h.enable();await h.synced();
+  const note=inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n=>n.kind==='pitched')!;
+  const revision=h.input().expectedRevision;
+  const result=await h.state.trustedOperate('edit',{...h.input(),edits:[{type:'add-review-comment',text:'Fingering',target:[{kind:'note',noteId:note.id}]}]});
+  const id=result.edit!.createdCommentIds![0]!;
+  assert.equal(result.workspace.document.revision,revision+1);assert.equal(result.workspace.document.reviewCommentViews?.[0]?.id,id);
+  const undone=await h.state.trustedOperate('history',{...h.input(),direction:'undo'});assert.equal(undone.workspace.document.reviewCommentViews,undefined);
+  const redone=await h.state.trustedOperate('history',{...h.input(),direction:'redo'});assert.equal(redone.workspace.document.reviewCommentViews?.[0]?.id,id);
+  await h.state.close();assert.equal(h.writes(),0);
+});
 async function addOtherPart(h: Awaited<ReturnType<typeof fixture>>) {
   await h.state.trustedOperate('edit', { ...h.input(), edits: [{ type: 'add-part', partId: 'other', name: 'Other', clef: 'treble', referencePartId: h.options.initialClip.targetPartId }] });
 }

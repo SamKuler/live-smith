@@ -349,9 +349,50 @@ export function createScoreInteractionGeometry(renderer: OpenSheetMusicDisplay, 
       return element?.querySelector('path') ? [{ element, partId, staff, measureIndex: row.measureIndex }] : [];
     });
   }
+  function reviewPoint(clientX:number,clientY:number,grid:string) {
+    const snap=new Fraction(grid);
+    for(const row of rows) {
+      const p=point(row.svg,clientX,clientY);
+      if(!p||p.x<contentLeft(row)||p.x>contentRight(row)||p.y<row.entryTop||p.y>row.entryBottom)continue;
+      const interval=source.intervals[row.measureIndex]!, owner=source.timeline.locate(row.partId,interval.start.add(interval.end).div(2));
+      if(owner.kind!=='measure')continue;
+      const from=interval.start.sub(source.timeline.start(owner.measure)),first=from.div(snap).ceil().mul(snap).sub(from);
+      const best=nearestGridOffset(row,p.x,snap,false,first);
+      if(best)return {partId:row.partId,staff:row.staff,measureIndex:owner.measure.measureIndex,offset:from.add(best.offset).toFraction()};
+    }
+  }
+  function reviewSpans(marker:import('../../../score/types.js').ReviewMarker) {
+    const {position:p,end}=marker;
+    if(!end)return [];
+    const bar=source.timeline.measureMap.get(JSON.stringify([p.partId,p.measureIndex])),last=source.timeline.measureMap.get(JSON.stringify([end.partId,end.measureIndex]));
+    if(!bar||!last)return [];
+    const from=source.timeline.start(bar).add(p.offset),to=source.timeline.start(last).add(end.offset);
+    return rows.flatMap(row=>{
+      if(row.partId!==p.partId||row.staff!==p.staff)return [];
+      const {start, end:stop}=source.intervals[row.measureIndex]!;
+      const left=from.compare(start)>0?from:start,right=to.compare(stop)<0?to:stop;
+      if(left.compare(right)>=0)return [];
+      const x1=xAt(row,left.sub(start)),x2=xAt(row,right.sub(start));
+      return x1===undefined||x2===undefined?[]:[{svg:row.svg,x1:x1*library.unitInPixels,x2:x2*library.unitInPixels,y:row.measure.getVFStave().getYForLine(0)-12}];
+    });
+  }
+  function reviewLocation(marker:import('../../../score/types.js').ReviewMarker) {
+    const p=marker.position, bar=source.timeline.measureMap.get(JSON.stringify([p.partId,p.measureIndex]));
+    if(!bar)return;
+    const at=source.timeline.start(bar).add(p.offset),row=rowFor(p.partId,p.staff,at,p.measureIndex);
+    if(!row)return;
+    if(marker.noteId) {
+      const head=bindings.find(b=>b.note.id===marker.noteId);
+      if(!head)return;
+      const rect=head.element.getBoundingClientRect(),pos=point(row.svg,rect.left+rect.width/2,rect.top);
+      if(pos)return {svg:row.svg,x:pos.x*library.unitInPixels,y:pos.y*library.unitInPixels-13};
+    }
+    const x=xAt(row,at.sub(source.intervals[row.measureIndex]!.start));
+    if(x!==undefined)return {svg:row.svg,x:x*library.unitInPixels,y:row.measure.getVFStave().getYForLine(0)-12};
+  }
   let activeSnap = '1', activeAnchor = '';
   return {
-    clear, clearCursor, paintEntryCursor, paintTransformPreview, entryTargetAt, paintEntryPreview, initialClefBindings,
+    reviewPoint,reviewLocation, reviewSpans, clear, clearCursor, paintEntryCursor, paintTransformPreview, entryTargetAt, paintEntryPreview, initialClefBindings,
     transformTargetAt(ticket: ScoreTransformTicket, binding: ScoreHeadBinding, clientX: number, clientY: number, vertical: boolean): ScoreTransformDrop | undefined {
       activeSnap = ticket.snap; activeAnchor = ticket.anchorNoteId;
       for (const row of rows) {

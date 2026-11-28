@@ -13,6 +13,14 @@ interface WrittenMember {
 export type RetainedNotes = Map<string,{scale: Fraction; pieces: WrittenMember[]}>;
 export type RetainedNotesObserver = (notes: RetainedNotes) => void;
 
+export function retainedMember(rewrite:RetainedNotes,id:string,offset:Fraction) {
+  const retained=rewrite.get(id);
+  if(!retained) return {id,offset};
+  const at=offset.mul(retained.scale);
+  const piece=retained.pieces.find(p=>at.compare(p.offset)>=0 && at.compare(p.offset.add(p.duration))<0);
+  return piece && {id:piece.id,offset:at.sub(piece.offset)};
+}
+
 export function retainWrittenMember(notes: RetainedNotes, originalId: string, piece: WrittenMember, scale: Fraction) {
   const members = notes.get(originalId);
   if (members) members.pieces.push(piece);

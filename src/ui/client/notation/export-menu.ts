@@ -57,7 +57,7 @@ export function createScoreExportMenu<Format extends ScoreFileFormat | OriginalC
     update(busy: boolean, available?: readonly Format[]) {
       const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
       if (available && (available.length !== formats.length || available.some((value, index) => value !== formats[index]))) { formats = [...available]; renderItems(); }
-      items.forEach((item, index) => { const format = formats[index]!; item.textContent = label?.(format) ?? (isOriginalChoice(format) ? t('Original file') : format === 'musicxml' ? 'MusicXML' : format.toUpperCase()); });
+      items.forEach((item, index) => { const format = formats[index]!; if(['musicxml','mxl','full:musicxml','full:mxl'].includes(format)) item.title=t('Full-score MusicXML and MXL include review comments.'); item.textContent = label?.(format) ?? (isOriginalChoice(format) ? t('Original file') : format === 'musicxml' ? 'MusicXML' : format.toUpperCase()); });
       menu.translate(busy ? 'Exporting score…' : 'Export score');
       menu.button.disabled = false; menu.setBusy(busy);
     },

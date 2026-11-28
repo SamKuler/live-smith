@@ -1,8 +1,9 @@
+import { admitReviewReferences,detachReviewComments, mergeSourceComments, reviewProjection, snapshotReviewComments } from './review-comments.js';
 import { readScoreDocumentInfo, scoreDocumentInfoFields, snapshotProjectDocumentInfo } from './document-info.js';
 import { routeProjectEdits } from './project-edits.js';
 import { nativePitchView, projectPitchView } from './layout-pitch.js';
 import { isStaffTuningReset } from './staff-tuning.js';
-import type { ScorePitchView, ScoreProjectionVersion } from './types.js';
+import { isScorePitchView, type ScorePitchView, type ScoreProjectionVersion } from './types.js';
 import type { RestStyleBaseline } from './layout-rests.js';
 import { indexMusicXml } from './index.js';
 import { captureLayoutBaseline, restoreLayoutBaseline, restoreRestStyles } from './layout-interchange.js';
@@ -47,6 +48,7 @@ export interface ScoreProjectOccurrence extends OccurrencePlayback {
   laneId?: string;
 }
 export interface ScoreProjectV3 {
+  reviewComments?: import('./types.js').ReviewComment[];
   /** Standard MusicXML defaults inherited from the document that established the project. */
   layoutDefaultsSourceId?: string;
   layouts?: ScoreLayout[];
@@ -101,13 +103,30 @@ function snapshotOwner(value: unknown, version: ScoreProjectionVersion): ScoreOw
   if (sections && !hasUniqueStorageIds(sections)) invalid();
   const timing=snapshotProjectTiming(value.timing);
   const documentInfo = snapshotProjectDocumentInfo(value.documentInfo);
-  const project:ScoreProjectV3 = { ...(documentInfo ? { documentInfo } : {}), ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  const project:ScoreProjectV3 = { ...snapshotReviewComments(value.reviewComments), ...(documentInfo ? { documentInfo } : {}), ...(layoutDefaultsSourceId ? {layoutDefaultsSourceId} : {}), ...(timing?{timing}:{}), format: 'score-project', version: 3, revision: Number(value.revision), title: value.title, sources, occurrences, ...(sections?.length ? {sections} : {}) };
+  Object.assign(project,projectReviewReferences(project));
   if (value.layouts !== undefined) {
     const projection=projectNotation(project,'stable','native-pitch',undefined,version);
     const layouts=snapshotLayouts(value.layouts,layoutPartMeasures(parseMusicXml(projection.view.xml,true).documentElement!),layoutWordLookup(projection));
     if (layouts.length) project.layouts=layouts;
   }
   return project;
+}
+
+export function projectReviewReferences(project:ScoreProjectV3, prepared?:ReturnType<typeof projectNotation>) {
+  if(!project.reviewComments?.length)return {};
+  const indices=new Map<string,ReturnType<typeof indexMusicXml>>();
+  function native(sourceId?:string) {
+    const source=project.sources.find(s=>s.id===sourceId);
+    if(!source)return;
+    if(prepared)return prepared.sourceNativeIndex(source.id).index;
+    let index=indices.get(source.id);
+    if(!index){index=indexMusicXml(parseMusicXml(source.document.xml,true));indices.set(source.id,index);}
+    return index;
+  }
+  return admitReviewReferences(project.reviewComments,native,
+    (id,sourceId)=>project.occurrences.some(o=>o.id===id&&o.sourceId===sourceId),
+    (id,part)=>{const lane=project.occurrences.find(o=>(o.laneId??o.id)===id);return !!lane&&!!native(lane.sourceId)?.view.parts.some(p=>p.id===part);});
 }
 
 function occurrenceBeat(value: unknown): string {
@@ -118,14 +137,35 @@ function occurrenceBeat(value: unknown): string {
 }
 
 export async function arrangeScore(project: ScoreProjectV3, edits: readonly ScoreArrangementEdit[], signal?:AbortSignal): Promise<ScoreProjectV3> {
-  let timing=project.timing;
-  let occurrences = [...project.occurrences], sections = [...project.sections ?? []];
+  const {timing:initialTiming,sections:initialSections,reviewComments:initialComments,...base}=project;
+  let timing=initialTiming,reviewComments=initialComments;
+  const occurrences = [...project.occurrences], sections = [...initialSections ?? []];
+  function currentProject():ScoreProjectV3 {
+    return {...base,occurrences,...(sections.length?{sections}:{}),...(timing?{timing}:{}),...(reviewComments?{reviewComments}:{})};
+  }
+  function reviewView(current:ScoreProjectV3) {
+    try {
+      const projection=projectNotation(current,'stable','native-pitch');
+      return reviewProjection(current,projection.view.xml,undefined,projection);
+    }catch(error){
+      // An arrangement batch may replace an overlapping placement in its next command.
+      if(error instanceof ScoreError)return null;
+      throw error;
+    }
+  }
+  let lastProjected:ReturnType<typeof reviewView>|undefined;
+  function currentReviewView() {
+    const view=reviewView(currentProject());
+    // The incoming revision is the last displayed arrangement before this batch.
+    if(view)lastProjected=view;
+    else if(lastProjected===undefined)lastProjected=reviewView(project);
+    return lastProjected;
+  }
   for (const edit of edits) {
     if (edit.type==='set-project-meter' || edit.type==='set-project-tempo' || edit.type==='remove-project-timing') {
       const kind=edit.type==='set-project-meter' ? 'meter' : edit.type==='set-project-tempo' ? 'tempo' : undefined;
       if (kind && !timing?.[kind]) {
-        const {timing:_previous,...base}=project;
-        const current={...base,occurrences,sections,...(timing?{timing}:{})};
+        const current=currentProject();
         timing={...timing,...await adoptProjectTiming(current,kind,projectNotation(current,'stable','native-pitch').playbackEnd,signal)};
       }
       timing=editProjectTiming(timing,edit);
@@ -145,6 +185,17 @@ export async function arrangeScore(project: ScoreProjectV3, edits: readonly Scor
     } else {
       const index = occurrences.findIndex(item => item.id === edit.occurrenceId);
       if (index < 0) throw new ScoreError('invalid-edit', 'Choose an occurrence in this score project.');
+      const occurrence=occurrences[index]!, lane=occurrence.laneId??occurrence.id;
+      if(reviewComments && (edit.type==='remove-occurrence'||edit.type==='set-occurrence-window')) {
+        const retiresLane=edit.type==='remove-occurrence' && !occurrences.some(o=>o!==occurrence && (o.laneId??o.id)===lane);
+        let view:ReturnType<typeof currentReviewView>|undefined;
+        reviewComments=reviewComments.map(c=>({...c,anchors:c.anchors.map(a=>{
+          if(a.kind==='detached' || a.occurrenceId!==occurrence.id && !(retiresLane&&a.kind==='staff'&&a.laneId===lane))return a;
+          if(view===undefined)view=currentReviewView();
+          const last=view?.lastLocation(a)??a.last;
+          return edit.type==='remove-occurrence'?{kind:'detached' as const,last}:{...a,last};
+        })}));
+      }
       if (edit.type === 'remove-occurrence') occurrences.splice(index, 1);
       else if (edit.type === 'set-occurrence-window') {
         const { sourceStart: _start, sourceEnd: _end, repeatFrom: _repeat, playLength: _length, sourcePadding: _padding, ...item } = occurrences[index]!;
@@ -157,8 +208,7 @@ export async function arrangeScore(project: ScoreProjectV3, edits: readonly Scor
     }
   }
   if (!occurrences.length) throw new ScoreError('invalid-edit', 'Keep at least one occurrence in the score project.');
-  const { sections: _previous, timing:_oldTiming, ...owner } = project;
-  return { ...owner, ...(timing?{timing}:{}), occurrences, ...(sections.length ? {sections} : {}) };
+  return currentProject();
 }
 
 export interface AppendScoreSourceOptions {
@@ -170,6 +220,7 @@ export interface AppendScoreSourceOptions {
 
 /** A project's source snapshot carries native music. Word visibility belongs to the project layouts. */
 function projectSourceContent(document:ScoreDocumentV2) {
+  delete document.reviewComments;
   for (const layout of document.layouts ?? []) delete layout.hiddenWords;
   return document;
 }
@@ -187,6 +238,7 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
   const { title, ...sourceInfo } = readScoreDocumentInfo(parsed.documentElement!);
   const documentInfo = scoreDocumentInfoFields(sourceInfo);
   const project:ScoreProjectV3 = { format:'score-project',version:3,revision:document.revision,title,
+    ...mergeSourceComments(undefined,document.reviewComments,source.id),
     ...(documentInfo ? { documentInfo } : {}),
     ...(child(parsed.documentElement!,'defaults') ? {layoutDefaultsSourceId:source.id} : {}),
     sources:[source],occurrences:[makeOccurrence(source,options.placement?.shift,options.playback?.current)] };
@@ -208,7 +260,8 @@ export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSou
 }
 export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
   const {originals:originalIds,placement,playback} = options;
-  const added = makeProjectSource(addition, originalIds?.addition ? 'source_' + originalIds.addition + '_added' : undefined, originalIds?.addition);
+  const additionId=originalIds?.addition ? 'source_'+originalIds.addition+'_added' : undefined;
+  const added = makeProjectSource(addition, current.version===3 && current.sources.some(s=>s.id===additionId)?undefined:additionId, originalIds?.addition);
   const placed = makeOccurrence(added, placement?.at, playback?.addition);
   if (current.version === 3) {
     const shift = clipNumberFraction(placement?.shift ?? 0);
@@ -217,14 +270,14 @@ export function appendScoreSource(current: ScoreOwnerDocument, addition: ScoreDo
     }));
     const timing=current.timing;
     const shifted=(at:string)=>rational(at).add(shift).toFraction();
-    return { ...current, ...(timing && !shift.equals(0) ? {timing:{
+    return { ...current, ...mergeSourceComments(current.reviewComments,addition.reviewComments,added.id,shift), ...(timing && !shift.equals(0) ? {timing:{
       ...(timing.meter ? {meter:timing.meter.map(e=>relocateProjectMeter(e,shifted(e.at)))} : {}),
       ...(timing.tempo ? {tempo:timing.tempo.map(e=>({...e,at:shifted(e.at),...(e.ramp?{ramp:{...e.ramp,endAt:shifted(e.ramp.endAt)}}:{})}))} : {}),
     }} : {}), sources: [...current.sources, added], occurrences: [...existing, placed],
       ...(current.sections && !shift.equals(0) ? {sections:current.sections.map(s=>({...s,at:rational(s.at).add(shift).toFraction()}))} : {}) };
   }
   const project = projectFromLeaf(current,options);
-  return { ...project, sources:[...project.sources,added], occurrences:[...project.occurrences,placed] };
+  return { ...project, ...mergeSourceComments(project.reviewComments,addition.reviewComments,added.id), sources:[...project.sources,added], occurrences:[...project.occurrences,placed] };
 }
 
 export function projectSource(project: ScoreProjectV3, id: string): ScoreProjectSource {
@@ -248,6 +301,7 @@ export function scoreLayoutPitchView(owner:ScoreOwnerDocument,layoutId?:string,p
 }
 
 export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchView?:ScorePitchView):ScoreDocumentView & {pitchView:ScorePitchView} {
+  if (sourceId!==undefined && owner.version!==3) throw new ScoreError('invalid-edit','Choose a source in this score project.');
   if (owner.version===3 && sourceId===undefined) return projectNotation(owner,'stable',false,pitchView).view;
   const leaf=owner.version===3?projectSource(owner,sourceId!).document:owner;
   const mode=scoreLayoutPitchView(leaf,undefined,pitchView);
@@ -269,8 +323,10 @@ export function scoreLayoutView(owner:ScoreOwnerDocument,layoutId?:string,pitchV
   return scoreLayoutContext(owner,layoutId,pitchView).view;
 }
 
-export function publishedScoreView(owner: ScoreOwnerDocument): ScoreDocumentView {
-  return scoreDocumentView(scoreLayoutView(owner));
+export function publishedScoreView(owner: ScoreOwnerDocument,sourceId?:string): ScoreDocumentView {
+  const layout=sourceId===undefined?scoreLayoutContext(owner):undefined;
+  const view=layout?.view??scoreOwnerView(owner,sourceId);
+  return {...scoreDocumentView(view),...(owner.reviewComments?{reviewCommentViews:reviewProjection(owner,view.xml,sourceId,layout?.project).list()}:{})};
 }
 
 const maxUnpackedProjectBytes = 128 * 1024 * 1024;
@@ -280,13 +336,13 @@ function portableData(value: ScoreOwnerDocument,pitchView:ScorePitchView): strin
   if (json.length > maxUnpackedProjectBytes) throw new ScoreError('unsupported-musicxml', 'The score project exceeds the portable MusicXML data limit.');
   return 'gzip-base64:' + gzipSync(json).toString('base64');
 }
-function readPortableData(raw: string,pitchView:ScorePitchView) {
+function readPortableData(raw: string) {
   const json = raw.startsWith('gzip-base64:') ? gunzipSync(Buffer.from(raw.slice('gzip-base64:'.length), 'base64'), { maxOutputLength: maxUnpackedProjectBytes }).toString('utf8') : raw;
   const decoded:unknown=JSON.parse(json);
-  if (!isPlainJsonObject(decoded) || decoded.pitchView!==undefined && decoded.pitchView!==pitchView)
-    throw new ScoreError('invalid-musicxml','The portable source does not match the file pitch view.');
+  if (!isPlainJsonObject(decoded) || decoded.pitchView!==undefined && !isScorePitchView(decoded.pitchView))
+    throw new ScoreError('invalid-musicxml','Unknown portable score pitch view.');
   const {projectionVersion, ...owner} = decoded;
-  if (projectionVersion !== undefined && (projectionVersion !== 1 && projectionVersion !== 2 || owner.pitchView !== pitchView))
+  if (projectionVersion !== undefined && (projectionVersion !== 1 && projectionVersion !== 2 || owner.pitchView === undefined))
     throw new ScoreError('invalid-musicxml','Unknown portable score projection.');
   const version: ScoreProjectionVersion = projectionVersion ?? 0;
   return {owner, version};
@@ -299,7 +355,7 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
   const view=scoreLayoutContext(owner,layout.id,pitchView,restBaseline).view;
   const transformed=full && owner.version!==3 && view.pitchView!==nativePitchView(parseMusicXml(owner.xml,true).documentElement!);
   const performance = owner.version !== 3 && full && (owner.version === 2 || owner.midi || owner.clipSource) ? scorePerformanceView(owner) : undefined;
-  if (owner.version!==3 && !owner.layouts?.length && !performance && !transformed) {
+  if (owner.version!==3 && !owner.layouts?.length && !performance && !transformed && !owner.reviewComments?.length) {
     assertScoreXmlExportSize(Buffer.byteLength(view.xml));
     return view.xml;
   }
@@ -313,7 +369,7 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
     const baseline=full && owner.version!==3 ? captureLayoutBaseline(owner.xml,view.layout) : undefined;
     writeScoreField(root,LAYOUT_FIELD,JSON.stringify({layouts,...(baseline ? {baseline} : {}),...(restBaseline.length?{restBaseline}:{})}));
   }
-  if (transformed && !performance) writeScoreField(root, SCORE_NOTATION_FIELD, portableData(owner,view.pitchView));
+  if (full && owner.version!==3 && (transformed || owner.reviewComments?.length) && !performance) writeScoreField(root, SCORE_NOTATION_FIELD, portableData(owner,view.pitchView));
   if (performance) writeScoreField(root, SCORE_PERFORMANCE_FIELD, portableData(performance,view.pitchView));
   const xml = serializeMusicXml(document);
   assertScoreXmlExportSize(Buffer.byteLength(xml));
@@ -323,14 +379,16 @@ export function exportScoreOwnerXml(owner: ScoreOwnerDocument, layoutId?:string,
 export function importPortableScoreWithView(leaf:ScoreDocument) {
   const root=parseMusicXml(leaf.xml,true).documentElement!;
   const openingPitchView=nativePitchView(root);
-  return {document:restorePortableScore(leaf,root,openingPitchView),openingPitchView};
+  const warnings:string[]=[];
+  const document=restorePortableScore(leaf,root,openingPitchView,warnings);
+  return {document,openingPitchView,...(warnings.length?{warnings}:{})};
 }
 
 export function importPortableScore(leaf: ScoreDocument): ScoreOwnerDocument {
   return importPortableScoreWithView(leaf).document;
 }
 
-function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePitchView):ScoreOwnerDocument {
+function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePitchView,warnings:string[]):ScoreOwnerDocument {
   const layoutFields=takeScoreFields(root,LAYOUT_FIELD), fields=takeScoreFields(root,SCORE_PROJECT_FIELD), performanceFields=takeScoreFields(root,SCORE_PERFORMANCE_FIELD);
   const notationFields=takeScoreFields(root,SCORE_NOTATION_FIELD);
   if (!layoutFields.length && !fields.length && !performanceFields.length && !notationFields.length) return leaf;
@@ -370,14 +428,31 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
       if (layouts.length) visible.layouts=layouts;
     } catch { /* External notation stays readable when application metadata is damaged. */ }
   }
+  function readOwner(owner:Record<string,unknown>,version:ScoreProjectionVersion) {
+    const {reviewComments,...music}=owner;
+    let review:ReturnType<typeof snapshotReviewComments>={};
+    try { review=snapshotReviewComments(reviewComments); }
+    catch { warnings.push('The embedded review comments could not be read.'); }
+    return snapshotOwner({...music,...review},version);
+  }
+  function retainText(owner:ScoreOwnerDocument) {
+    const reviewComments=detachReviewComments(owner.reviewComments);
+    return reviewComments ? {...visible,reviewComments} : visible;
+  }
   if (notationFields.length || performanceFields.length) {
     if (notationFields.length + performanceFields.length !== 1 || fields.length) return visible;
     try {
-      const {owner, version} = readPortableData((notationFields[0] ?? performanceFields[0])!, pitchView);
-      const source = snapshotScoreDocument(owner);
+      const {owner, version} = readPortableData((notationFields[0] ?? performanceFields[0])!);
+      const source = readOwner(owner,version);
+      if(source.version===3) return visible;
       if (notationFields.length ? source.version !== 1 || source.midi || source.clipSource : source.version !== 2) return visible;
-      const expected = scoreLayoutContext(source, undefined, pitchView, undefined, version).view;
-      if (notationTree(standard).isEqualNode(notationTree(expected.xml))) return {...source, revision: 0};
+      if(owner.pitchView===undefined||owner.pitchView===pitchView){
+        try {
+          const expected = scoreLayoutContext(source, undefined, pitchView, undefined, version).view;
+          if (notationTree(standard).isEqualNode(notationTree(expected.xml))) return {...source, revision: 0};
+        }catch { /* The verified owner text survives an unrepresentable external body. */ }
+      }
+      return retainText(source);
     } catch { /* Keep external notation when its embedded source cannot reproduce it. */ }
     return visible;
   }
@@ -386,10 +461,11 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
   let project: ScoreProjectV3, version: ScoreProjectionVersion, legacyPitchBody:boolean;
   const missingMarkerIds = new Map<string,Set<string>>();
   try {
-    const envelope = readPortableData(raw, pitchView), decoded = envelope.owner;
+    const envelope = readPortableData(raw), decoded = envelope.owner;
     version = envelope.version;
-    const admitted = snapshotOwner(decoded, version);
+    const admitted = readOwner(decoded, version);
     if (admitted.version !== 3) return visible;
+    if(decoded.pitchView!==undefined && decoded.pitchView!==pitchView)return retainText(admitted);
     legacyPitchBody=version === 0 && decoded.pitchView===undefined;
     if (version === 0) for (const [i,source] of admitted.sources.entries()) {
       // Snapshot admission has validated the original source shape. Keep evidence of absent IDs before normalization.
@@ -402,8 +478,8 @@ function restorePortableScore(leaf:ScoreDocument,root:Element,pitchView:ScorePit
     }
     project = { ...admitted, revision: 0, sources: admitted.sources.map(({ id, document }) => ({ id, document })) };
   } catch { return visible; }
-  try { return reconcilePortableBody(visible, project, standard, missingMarkerIds,pitchView,legacyPitchBody,version); }
-  catch { return visible; }
+  try { const restored=reconcilePortableBody(visible, project, standard, missingMarkerIds,pitchView,legacyPitchBody,version); return restored.version===3?restored:retainText(project); }
+  catch { return retainText(project); }
 }
 
 function editableMarkers(root: Element): Element[] {

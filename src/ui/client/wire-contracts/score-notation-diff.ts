@@ -1,0 +1,151 @@
+import Fraction from "fraction.js";
+import type { ScoreLayoutDiffValue, ScoreNotationDiffNativeAddress, ScoreNotationDiffRow } from "../../../score/notation-version-diff.js";
+import { isScoreDiffTarget } from "../../../score/version-diff-target.js";
+import { DYNAMIC_SYMBOLS } from "../../../score/annotation-types.js";
+import { NOTE_VALUES, type ScorePosition } from "../../../score/types.js";
+import { hasOnlyWireKeys, includes, isFiniteNumber, isSafeInteger, isWireRecord, isWireStorageId } from "./primitives.js";
+
+const natural = (value: unknown): value is number => isSafeInteger(value) && value >= 0;
+const positive = (value: unknown): value is number => isFiniteNumber(value) && value > 0;
+const text = (value: unknown): value is string => typeof value === "string";
+const address = (value: unknown): value is string => text(value) && value.length > 0;
+const optionalText = (value: unknown) => value === null || text(value);
+const fraction = (value: unknown): value is string => text(value) && /^(?:0|-?[1-9]\d*)(?:\/[1-9]\d*)?$/u.test(value);
+const signature = (value: unknown): value is string => text(value) && fraction(value) && !value.startsWith("-");
+const partKeys = ["partId", "partIndex", "partName"] as const;
+const measureKeys = [...partKeys, "measureIndex", "measureNumber", "repeatedMeasureNumber"] as const;
+const addressKeys = [...measureKeys, "sourceId", "sourceIndex", "sourceName", "offset", "at", "staff", "voice"] as const;
+
+function isPart(value: Record<string, unknown>) {
+  return address(value.partId) && natural(value.partIndex) && text(value.partName);
+}
+function isMeasure(value: Record<string, unknown>) {
+  return isPart(value) && natural(value.measureIndex) && text(value.measureNumber) && typeof value.repeatedMeasureNumber === "boolean";
+}
+function isNativeAddress(value: Record<string, unknown>): value is Record<string, unknown> & ScoreNotationDiffNativeAddress {
+  return isMeasure(value) && (value.sourceId === undefined || isWireStorageId(value.sourceId)) && natural(value.sourceIndex) && text(value.sourceName) &&
+    fraction(value.offset) && fraction(value.at) && (value.staff === null || natural(value.staff) && value.staff > 0) && optionalText(value.voice);
+}
+function isContent(value: unknown) {
+  if (!isWireRecord(value)) return false;
+  switch (value.kind) {
+    case "words":
+    case "rehearsal":
+      return hasOnlyWireKeys(value, ["kind", "text"]) && text(value.text);
+    case "dynamics":
+      return hasOnlyWireKeys(value, ["kind", "marks"]) && Array.isArray(value.marks) && value.marks.every(mark =>
+        isWireRecord(mark) && (hasOnlyWireKeys(mark, ["symbol"]) && includes(DYNAMIC_SYMBOLS, mark.symbol) ||
+          hasOnlyWireKeys(mark, ["text"]) && text(mark.text)));
+    case "tempo":
+      return hasOnlyWireKeys(value, ["kind", "beat", "perMinute"]) && isWireRecord(value.beat) && hasOnlyWireKeys(value.beat, ["value", "dots"]) &&
+        includes(NOTE_VALUES, value.beat.value) && natural(value.beat.dots) && value.beat.dots <= 3 &&
+        text(value.perMinute) && /^(?:\d+(?:\.\d*)?|\.\d+)$/u.test(value.perMinute.trim()) && positive(Number(value.perMinute));
+    case "lyric":
+      return hasOnlyWireKeys(value, ["kind", "verse", "name", "contentKind", "runs", "syllabics", "elisions", "extend"]) && text(value.verse) &&
+        optionalText(value.name) && includes(["text", "extend", "humming", "laughing"], value.contentKind) && optionalText(value.extend) &&
+        Array.isArray(value.runs) && value.runs.every((run, index) => isWireRecord(run) && hasOnlyWireKeys(run, ["index", "text", "syllableIndex"]) &&
+          run.index === index && text(run.text) && natural(run.syllableIndex)) &&
+        Array.isArray(value.syllabics) && value.syllabics.every(syllable => isWireRecord(syllable) &&
+          hasOnlyWireKeys(syllable, ["syllableIndex", "value"]) && natural(syllable.syllableIndex) && optionalText(syllable.value)) &&
+        Array.isArray(value.elisions) && value.elisions.every((elision, index) => isWireRecord(elision) &&
+          hasOnlyWireKeys(elision, ["index", "text"]) && elision.index === index && text(elision.text));
+    default: return false;
+  }
+}
+
+function isAnnotation(value: unknown) {
+  if (!isWireRecord(value) || !hasOnlyWireKeys(value, [...addressKeys, "target", "content", "placement", "attachment"]) ||
+      !isNativeAddress(value) || !isScoreDiffTarget(value.target, isWireStorageId) || value.target.kind !== "annotation" ||
+      value.target.sourceId !== value.sourceId || !isWireRecord(value.content) || value.content.kind !== value.target.annotationKind ||
+      !isContent(value.content) || value.placement !== null && !includes(["above", "below"], value.placement) ||
+      !isWireRecord(value.attachment)) return false;
+  const attached = value.attachment;
+  if (attached.kind === "note") return includes(["lyric", "dynamics"], value.content.kind) &&
+    hasOnlyWireKeys(attached, ["kind", "noteId"]) && address(attached.noteId);
+  return attached.kind === "direction" && value.content.kind !== "lyric" && hasOnlyWireKeys(attached, ["kind"]);
+}
+
+function isProjectTempo(value: unknown) {
+  if (!isWireRecord(value) || !hasOnlyWireKeys(value, ["id", "at", "bpm", "ramp"]) ||
+      !isWireStorageId(value.id) || !signature(value.at) || !positive(value.bpm)) return false;
+  return value.ramp === undefined || isWireRecord(value.ramp) && hasOnlyWireKeys(value.ramp, ["endAt", "endBpm"]) &&
+    signature(value.ramp.endAt) && new Fraction(value.ramp.endAt).compare(value.at) > 0 && positive(value.ramp.endBpm);
+}
+
+function isLayoutValue(field: keyof ScoreLayoutDiffValue, value: unknown) {
+  switch (field) {
+    case "layout": return value === null;
+    case "name": return text(value);
+    case "member-mode": return includes(["all", "selected"], value);
+    case "member": return isWireRecord(value) && hasOnlyWireKeys(value, ["part", "included"]) &&
+      isWireRecord(value.part) && hasOnlyWireKeys(value.part, partKeys) && isPart(value.part) &&
+      (value.included === null || typeof value.included === "boolean");
+    case "page":
+    case "multi-measure-rests": return typeof value === "boolean";
+    case "paper": return value === null || includes(["a4", "a3", "letter", "legal"], value);
+    case "orientation": return value === null || includes(["portrait", "landscape"], value);
+    case "staffSize": return value === null || positive(value);
+    case "top":
+    case "right":
+    case "bottom":
+    case "left":
+    case "systemDistance": return value === null || isFiniteNumber(value) && value >= 0;
+    case "break-mode": return includes(["inherited", "custom"], value);
+    case "break":
+    case "rest-split": return isWireRecord(value) && hasOnlyWireKeys(value, field === "break" ? ["measure", "kind"] : ["measure", "split"]) &&
+      isWireRecord(value.measure) && hasOnlyWireKeys(value.measure, measureKeys) && isMeasure(value.measure) &&
+      (field === "break" ? value.kind === null || includes(["system", "page"], value.kind) : typeof value.split === "boolean");
+    case "hidden-word": return value === null || isWireRecord(value) && hasOnlyWireKeys(value, ["address", "text", "hidden"]) &&
+      isWireRecord(value.address) && hasOnlyWireKeys(value.address, addressKeys) && isNativeAddress(value.address) &&
+      text(value.text) && typeof value.hidden === "boolean";
+  }
+}
+
+function isLayout(value: unknown, field: keyof ScoreLayoutDiffValue) {
+  if (!isWireRecord(value) || !hasOnlyWireKeys(value, ["target", "layoutIndex", "name", "repeatedName", "value"]) ||
+      !isScoreDiffTarget(value.target, isWireStorageId) || value.target.kind !== "layout" ||
+      !natural(value.layoutIndex) || typeof value.repeatedName !== "boolean" || !address(value.name) || !isLayoutValue(field, value.value)) return false;
+  const { boundary } = value.target;
+  if ((field !== "break" && field !== "rest-split") || !isWireRecord(value.value) || !isWireRecord(value.value.measure)) return boundary === undefined;
+  const present = field === "break" ? value.value.kind !== null : value.value.split;
+  return present ? boundary?.kind === field && boundary.partId === value.value.measure.partId && boundary.measureIndex === value.value.measure.measureIndex
+    : boundary === undefined;
+}
+
+export function isScoreNotationDiffRow(value: unknown): value is ScoreNotationDiffRow {
+  if (!isWireRecord(value) || !includes(["added", "removed", "modified"], value.kind)) return false;
+  const modified = value.kind === "modified";
+  const keys = modified ? ["category", "kind", "before", "after"] : ["category", "kind", value.kind === "added" ? "after" : "before"];
+  const row = value;
+  function sides(validate: (side: unknown) => boolean) {
+    return (row.kind === "added" || validate(row.before)) && (row.kind === "removed" || validate(row.after));
+  }
+  switch (value.category) {
+    case "annotation":
+      return hasOnlyWireKeys(value, modified ? [...keys, "changed"] : keys) && sides(isAnnotation) && (!modified ||
+        isWireRecord(value.before) && isWireRecord(value.before.target) && isWireRecord(value.after) && isWireRecord(value.after.target) &&
+        value.before.target.annotationKind === value.after.target.annotationKind &&
+        Array.isArray(value.changed) && value.changed.length > 0 && value.changed.length <= 4 && new Set(value.changed).size === value.changed.length &&
+        value.changed.every(field => includes(["content", "position", "attachment", "placement"], field)));
+    case "project-tempo":
+      return hasOnlyWireKeys(value, keys) && sides(isProjectTempo) && (!modified ||
+        isWireRecord(value.before) && isWireRecord(value.after) && value.before.id === value.after.id);
+    case "layout": {
+      if (!includes(["layout", "name", "member-mode", "member", "page", "paper", "orientation", "top", "right", "bottom", "left", "staffSize",
+        "systemDistance", "break-mode", "break", "multi-measure-rests", "rest-split", "hidden-word"] as const, value.field) ||
+        modified === (value.field === "layout") || !hasOnlyWireKeys(value, [...keys, "field"])) return false;
+      const { field } = value;
+      const hidden = (side: Record<string, unknown>) => isWireRecord(side.value) && side.value.hidden === true;
+      return sides(side => isLayout(side, field)) && (!modified ||
+        isWireRecord(value.before) && isWireRecord(value.before.target) && isWireRecord(value.after) && isWireRecord(value.after.target) &&
+        value.before.target.layoutId === value.after.target.layoutId &&
+        (field !== "hidden-word" || hidden(value.before) !== hidden(value.after)));
+    }
+    default: return false;
+  }
+}
+
+export function isScoreNotationDiffPosition(value: unknown): value is ScorePosition {
+  return isWireRecord(value) && hasOnlyWireKeys<ScorePosition>(value, ["partId", "measureIndex", "offset", "staff", "voice"]) &&
+    address(value.partId) && natural(value.measureIndex) && fraction(value.offset) && natural(value.staff) && value.staff > 0 && text(value.voice);
+}

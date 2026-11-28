@@ -80,7 +80,7 @@ export function sourceBackend<Source, Result>(groupId: string, initial: Map<stri
 }
 
 /** Apply each notation edit once and distribute its effects to the owning sources. */
-export function createSourceScoreTransaction<Result extends import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = []) {
+export function createSourceScoreTransaction<Result extends import('./types.js').MidiScoreBacking | import('./types.js').ClipScoreBacking>(backends: SourceBackend<Result>[], defaults: ReadonlyMap<string, string>, meterProjections?:import('./types.js').ScoreDocumentV2['meterProjections'],pitchView?:import('./types.js').ScorePitchView, groups:readonly import('./types.js').ScorePerformanceGroup[] = [], review?:import('./review-comments.js').NativeReviewChange) {
   const byGroup = new Map(backends.map(backend => [backend.groupId, backend]));
   const bindings = new Map(backends.flatMap(backend => [...backend.bindings]));
   const active = new Set(bindings.values());
@@ -260,6 +260,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
       const effect=insertScoreMeasures(document,edit,new Map([...bindings].map(([noteId,source])=>[noteId,ids.get(source)!]))), boundary=new Fraction(effect.boundaryBeat);
       for(const segment of effect.sourceSegments) { const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source); }
       const afterIndex=indexMusicXml(document);
+      review?.time({scope:'score',at:boundary,delta:new Fraction(effect.durationBeats),position:effect.cursor},beforeIndex,afterIndex,effect.sourceSegments);
       finishGeneratedTies(afterIndex,drumTies(afterIndex,effect.sourceSegments),groups);
       const after=sourceSpans(sourceBindings(),afterIndex);
       for(const source of active) {
@@ -291,6 +292,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
       }
       for(const segment of segments){const source=bindings.get(segment.originalId);if(source)bindings.set(segment.noteId,source);}
       const after=reconcile(document);prune();sustainIdentity=undefined;
+      review?.time(change,before,after,segments);
       finishGeneratedTies(after,drumTies(after,segments),groups);
       for(const [source,current] of capture(after,measureTimeline(after))){
         const old=previous.get(source)!;
@@ -302,7 +304,7 @@ export function createSourceScoreTransaction<Result extends import('./types.js')
     },
     apply(document: Document, edit: Exclude<ScoreSourceEdit,ScoreIntervalEdit|{type:'delete-events'}>, onRetained?: RetainedNotesObserver): RhythmEffect {
       if (isRhythmEdit(edit)) {
-        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, groups, onRetained, recordedPlayback,defaults,currentPerformance));
+        return rhythm(document, targetPeers => applyRhythmEdit(document, edit, targetPeers, undefined, pitchView, groups, onRetained ?? review?.retained, recordedPlayback,defaults,currentPerformance));
       }
       const before = indexMusicXml(document), selected = before.notes.get(edit.noteId);
       if (!selected) throw new ScoreError('missing-note', 'The selected note is no longer in this score.');

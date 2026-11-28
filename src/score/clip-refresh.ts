@@ -84,7 +84,7 @@ function matchedSources(before: ClipScoreSource[], notes: readonly ClipSourceNot
   });
 }
 
-export async function refreshClipNotation(document: ScoreDocument, groupId: string, partId: string, before: ClipScoreSource[], notes: readonly ClipSourceNote[]) {
+export async function refreshClipNotation(document: ScoreDocument, groupId: string, partId: string, before: ClipScoreSource[], notes: readonly ClipSourceNote[],review?:import('./review-comments.js').NativeReviewChange) {
   const sources = matchedSources(before, notes);
   const original = await projectLinkedClip(document, groupId, partId);
   const expected = new Map(original.map(source => [source.id, { ...source }]));
@@ -109,11 +109,11 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
     };
     if (changed.includes('pitch') && local.pitch !== host.pitch) {
       const note = root();
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-pitch', noteId: note.view.id, pitch: midiToPitch(host.pitch - note.transpose) }]).document);
+      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-pitch', noteId: note.view.id, pitch: midiToPitch(host.pitch - note.transpose) }],undefined,undefined,review).document);
     }
     if (changed.includes('startTime') && local.startTime !== host.startTime) {
       const note = root(), at = clipNumberFraction(host.startTime).sub(clipNumberFraction(local.startTime)).add(note.view.at);
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'transform-events', mode: 'move', noteIds: [note.view.id], anchorNoteId: note.view.id, target: { partId, sharedAt: at.toFraction() } }]).document);
+      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'transform-events', mode: 'move', noteIds: [note.view.id], anchorNoteId: note.view.id, target: { partId, sharedAt: at.toFraction() } }],undefined,undefined,review).document);
     }
     if (changed.includes('duration') && local.duration !== host.duration) {
       const note = root(), bindings = score.bindings.filter(b => b.source.groupId === groupId && b.source.sourceId === old.id);
@@ -121,7 +121,7 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
       const length = clipNumberFraction(host.duration).sub(clipNumberFraction(local.duration)).add(note.view.duration);
       const duration = NOTE_VALUES.flatMap(value => [0, 1, 2, 3].map(dots => ({ value, dots }))).find(d => durationBeats(d).equals(length));
       if (!duration) return fail();
-      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-duration', noteIds: [note.view.id], duration }]).document);
+      score = scorePerformanceView(applyLeafScoreEdits(score, [{ type: 'set-duration', noteIds: [note.view.id], duration }],undefined,undefined,review).document);
     }
     const updated = group().sources.find(s => s.id === old.id);
     if (!updated) return fail();

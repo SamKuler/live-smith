@@ -26,7 +26,7 @@ export interface ToolScoreEditor {
   getView(expectedRevision: number, options?: { sourceId?: string; layoutId?: string; pitchView?: ScorePitchView }): Promise<ScoreWorkspaceState['document']>;
   getSourceView(sourceId: string, expectedRevision: number): Promise<ScoreWorkspaceState['document']>;
   getStaffTuning(position: ScoreStaffTuningPosition, expectedRevision: number, scope?: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
-  edit(edits: readonly Exclude<ScoreOwnerEdit, InstrumentReference>[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView): Promise<ToolScoreUpdate>;
+  edit(edits: readonly Exclude<ScoreOwnerEdit, InstrumentReference>[], expectedRevision: number, sourceId?: string, pitchView?: ScorePitchView,layoutId?:string): Promise<ToolScoreUpdate>;
   history(direction: 'undo' | 'redo', expectedRevision: number): Promise<ToolScoreState>;
   save(expectedRevision: number): Promise<ToolScoreState>;
   reload(): Promise<ToolScoreState>;

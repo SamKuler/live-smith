@@ -1699,6 +1699,38 @@ test('authored SDK pitch reads stay private and edits use the requested represen
   assert.equal(pitch(sibling.getState().workspace.document), 'D');
 });
 
+test('authored SDK scopes comment creation and reattachment with the fifth edit argument',async t=>{
+  const {fixture,dom}=await setup(t,false,'transform'),{createScoreDraft}=await import('../../../src/storage/score-drafts.js');
+  const project=clarinetLayoutProject();
+  const draft=await createScoreDraft(fixture.directory,fixture.session.id,{id:'review_scope',document:project,projectKey:'fixture'});
+  const {ui,sdk}=await connectAuthoredSdk(t,dom,fixture);await sdk.ready();
+  const handle=sdk.ui.mountScoreEditor(ui.window.document.getElementById('first')!,{source:{kind:'score-draft',draftId:draft.id}});
+  const opened=await handle.ready();t.after(()=>handle.dispose());
+  const revision=opened.workspace.document.revision,doc=await handle.getView(revision,{layoutId:'solo',pitchView:'written'});
+  const visible=inspectScoreDocument(doc).notes.find(n=>n.kind==='pitched')!;
+  const hidden=inspectScoreDocument(opened.workspace.document).notes.find(n=>n.partId!==visible.partId&&n.kind==='pitched')!;
+  const target=(noteId:string)=>[{kind:'note' as const,noteId}];
+  await assert.rejects(handle.edit([{type:'add-review-comment',text:'Hidden',target:target(hidden.id)}],revision,undefined,doc.pitchView,'solo'));
+  await assert.rejects(handle.getView(revision,{layoutId:''}));
+  await assert.rejects(handle.edit([{type:'add-review-comment',text:'Hidden',target:target(hidden.id)}],revision,undefined,undefined,''));
+  const unchanged=await handle.history('undo',revision);
+  assert.equal(unchanged.workspace.document.revision,revision);
+  assert.equal(unchanged.workspace.canUndo,false);
+  assert.equal(unchanged.workspace.canRedo,false);
+  assert.equal(unchanged.workspace.document.reviewCommentViews,undefined);
+  const receipt=await handle.edit([{type:'add-review-comment',text:'Check entrance',target:target(visible.id)}],revision,undefined,doc.pitchView,'solo');
+  const id=receipt.edit!.createdCommentIds![0]!;
+  const view=await handle.getView(revision+1,{layoutId:'solo',pitchView:'written'});
+  assert.equal(view.reviewCommentViews?.find(c=>c.id===id)?.markers[0]?.noteId,visible.id);
+  const update=(noteId:string)=>[{type:'update-review-comment' as const,commentId:id,target:target(noteId)}];
+  await assert.rejects(handle.edit(update(hidden.id),revision+1,undefined,doc.pitchView,'solo'));
+  const point={partId:visible.partId,staff:visible.staff,measureIndex:visible.measureIndex,offset:'0'};
+  const attached=await handle.edit([{type:'update-review-comment',commentId:id,target:[{kind:'point',position:point}]}],revision+1,undefined,doc.pitchView,'solo');
+  assert.equal(attached.workspace.document.revision,revision+2);
+  const full=await handle.edit(update(hidden.id),revision+2,undefined,'concert');
+  assert.equal(full.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.markers[0]?.noteId,hidden.id);
+});
+
 test('authored SDK and embedded score read the named written part without promoting its view to the owner', async t => {
   const { fixture, dom } = await setup(t, false, 'transform');
   const { createScoreDraft } = await import('../../../src/storage/score-drafts.js');

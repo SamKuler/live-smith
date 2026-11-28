@@ -49,6 +49,16 @@ async function setup(t: test.TestContext) {
   const call = (method: string, params: unknown = {}) => state.operate('score', { scope, method, params });
   return { directory, session, tool, midi, bytes, state, scope, call, open, changes, cleanup(action: () => Promise<void>) { cleanups.push(action); }, switchSet() { current = false; } };
 }
+test('an embedded generated editor reads, writes and reopens review comments at its admitted revision',async t=>{
+  const h=await setup(t),opened=await h.call('scoreOpen',{source:{kind:'midi-input',artifactRef:h.midi.id}}) as ToolScoreState;
+  const note=inspectScoreDocument(opened.workspace.document).notes.find(n=>n.kind==='pitched')!;
+  const added=await h.call('scoreEdit',{...selected(opened),edits:[{type:'add-review-comment',text:'Check hand',target:[{kind:'note',noteId:note.id}]}]}) as ToolScoreUpdate;
+  const id=added.edit!.createdCommentIds![0]!;
+  assert.equal(added.workspace.document.reviewCommentViews?.find(c=>c.id===id)?.markers[0]?.noteId,note.id);
+  await assert.rejects(h.call('scoreEdit',{...selected(opened),edits:[{type:'delete-review-comment',commentId:id}]}));
+  const changed=await h.call('scoreEdit',{...selected(added),edits:[{type:'update-review-comment',commentId:id,text:'Ready'}]}) as ToolScoreState;
+  assert.equal(changed.workspace.document.reviewCommentViews?.[0]?.text,'Ready');
+});
 const selected = (state: ToolScoreState) => ({ editorId: state.editorId, draftId: state.draftId, expectedRevision: state.workspace.document.revision });
 const pitch = (state: ToolScoreState, step = 'D') => [{ type: 'set-pitch', noteId: inspectScoreDocument(state.workspace.document).notes.find(note => note.kind === 'pitched')!.id, pitch: { step, octave: 4 } }];
 

@@ -92,6 +92,18 @@ test("actual MCP service lists full schemas and creates MIDI without a configure
   assert.equal((await fetch(h.grant.url, { headers: { Authorization: `Bearer ${h.grant.token}` } })).status, 401);
 });
 
+test('MCP public score commands and the paged inspection share review comment identities',async t=>{
+  const h=await setup(t);
+  const created=await h.result('save_score_artifact',{label:'Review',xml:annotatedScore});
+  const first=(created.result as {artifacts:{artifactRef:string}[]}).artifacts[0]!.artifactRef;
+  const result=await h.result('save_score_artifact',{revisionOf:first,expectedRevision:0,edits:[{type:'add-review-comment',text:'MCP note',target:[{kind:'note',noteId:'chord'}]}]});
+  assert.equal(result.status,'completed',JSON.stringify(result));
+  const data=result.result as {artifacts:{artifactRef:string}[];createdCommentIds:string[]};
+  const page=await h.result('inspect_score_artifact',{artifactRef:data.artifacts[0]!.artifactRef,section:'review-comments'});
+  const comments=(page.result as {reviewComments:{id:string;text:string}[]}).reviewComments;
+  assert.deepEqual(comments.map(c=>[c.id,c.text]),[[data.createdCommentIds[0],'MCP note']]);
+});
+
 test("actual MCP service authors, inspects and revises immutable scores under its client actor", async t => {
   const h = await setup(t);
   const tools = (await h.client.listTools()).tools;

@@ -58,20 +58,20 @@ export function capturedOccurrencePlayback(snapshot: ScoreClipSnapshot, document
 }
 
 /** Visit keys are internal. Stored occurrence IDs contain no colon; all visits keep the owner's staff. */
-export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]): Generator<ScoreProjectOccurrence> {
+export function* occurrenceVisits(occurrences: readonly ScoreProjectOccurrence[]): Generator<ScoreProjectOccurrence & { persistentId:string }> {
   for (const occurrence of occurrences) {
-    if (occurrence.repeatFrom === undefined) { yield occurrence; continue; }
+    if (occurrence.repeatFrom === undefined) { yield {...occurrence, persistentId:occurrence.id}; continue; }
     const { playLength, repeatFrom, ...first } = occurrence;
     const start = rational(first.sourceStart!), end = rational(first.sourceEnd!);
     const restart = rational(repeatFrom), period = end.sub(restart), duration = rational(playLength!);
     const at = rational(first.at ?? '0'), laneId = first.laneId ?? first.id;
     // Direct editor construction and portable snapshot admission share the same expansion bound.
     occurrencePlayback(first.sourceStart, first.sourceEnd, playLength, repeatFrom, first.sourcePadding);
-    yield first;
+    yield {...first, persistentId:first.id};
     let elapsed = end.sub(start), visit = 1;
     while (elapsed.compare(duration) < 0) {
       const remaining = duration.sub(elapsed), span = remaining.compare(period) < 0 ? remaining : period;
-      yield { id: first.id + ':' + visit++, laneId, sourceId: first.sourceId, at: at.add(elapsed).toFraction(),
+      yield { persistentId:first.id, id: first.id + ':' + visit++, laneId, sourceId: first.sourceId, at: at.add(elapsed).toFraction(),
         sourceStart: restart.toFraction(), sourceEnd: restart.add(span).toFraction(), ...(first.sourcePadding ? {sourcePadding:first.sourcePadding} : {}) };
       elapsed = elapsed.add(span);
     }

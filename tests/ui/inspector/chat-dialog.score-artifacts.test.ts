@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
+import { createSession } from '../../../src/storage/sessions.js';
+import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
+import { projectNotation } from '../../../src/score/project-notation.js';
 import { URL } from 'node:url';
 import { strToU8, zipSync } from 'fflate/browser';
 import type { SessionArtifact } from '../../../src/app/session/session-artifacts.js';
@@ -10,11 +16,13 @@ import { importScoreDocument, inspectScoreDocument, scoreDocumentView } from '..
 import type { MaterialSummary } from '../../../src/storage/material-library.js';
 import type { ScoreArtifactSummary } from '../../../src/storage/score-artifacts.js';
 import { importScoreFile } from '../../../src/score/files.js';
-import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../../src/score/project.js';
+import { createScoreOwnerEditor } from '../../../src/score/editor.js';
+import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
+import { appendScoreSource, publishedScoreView, exportScoreOwnerXml, importPortableScore, projectFromLeaf, type ScoreOwnerDocument } from '../../../src/score/project.js';
 import { compareScoreVersions, readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
-import { scoreVersionDiffLeafFixture } from '../../score/support/score-version-diff.js';
-import { scoreOwnerView } from '../../../src/score/project.js';
-import type { ScoreArtifactDiffRequest, ScoreArtifactDiffLocationRequest } from '../../../src/app/score/artifact-diff.js';
+import { scoreNotationDiffProjectFixture, scoreRepeatedTextVersions, scoreVersionDiffLeafFixture } from '../../score/support/score-version-diff.js';
+import { scoreLayoutView, scoreOwnerView } from '../../../src/score/project.js';
+import { readScoreArtifactDiff, readScoreArtifactDiffLocation, type ScoreArtifactDiffRequest, type ScoreArtifactDiffLocationRequest } from '../../../src/app/score/artifact-diff.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { commandCalls, createDialogHarness, stateFixture, waitForCondition } from '../support/chat-dialog.test-harness.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
@@ -438,6 +446,181 @@ async function installScoreDifferences(s: Awaited<ReturnType<typeof setup>>) {
   return { pages, locations, fail(offset: number) { failOffset = offset; } };
 }
 
+for(const duringRead of ['close','move-focus'] as const)test('published comment navigation preserves '+duringRead+' while its source loads',async()=>{
+  const {owner,sourceId}=fragmentTuningProject(),editor=await createScoreOwnerEditor(owner);
+  await editor.apply([{type:'add-review-comment',text:'Outside the crop',target:[{kind:'point',position:{partId:'P',staff:1,measureIndex:0,offset:'0'}}]}],0,{sourceId});
+  const full=publishedScoreView(editor.snapshot()),native=publishedScoreView(editor.snapshot(),sourceId),s=await setup(),{h}=s;
+  const gate=Promise.withResolvers<void>(),started=Promise.withResolvers<void>(),fetch=h.window.fetch;
+  let signal:AbortSignal|null|undefined;
+  Object.defineProperty(h.window,'fetch',{configurable:true,value:async(url:string,init?:RequestInit)=>{
+    const result=await fetch(url,init);
+    if(new URL(String(url)).pathname!=='/session-artifact')return result;
+    const q=JSON.parse(String(init?.body)),data=await result.json();
+    if(q.sourceId){signal=init?.signal;started.resolve();await gate.promise;}
+    data.artifact.score.document=q.sourceId?native:full;data.artifact.score.documentRevision=full.revision;
+    return {ok:true,json:async()=>data};
+  }});
+  const button=(parent:Element,name:string)=>[...parent.querySelectorAll<HTMLButtonElement>('button')].find(b=>(b.getAttribute('aria-label')??b.textContent)===name&&!b.closest('[hidden]'))!;
+  try {
+    s.open();await waitForCondition(()=>Boolean(h.document.querySelector('.artifact-score-preview')),'Expected the cropped score preview');
+    const preview=h.document.querySelector('.artifact-score-preview')!;
+    button(preview,'Review comments…').click();const panel=preview.querySelector<HTMLElement>('.score-review-comments')!;
+    assert.ok(panel.querySelector('textarea')!.closest('[hidden]'));
+    assert.equal(panel.querySelector('.score-review-reading')!.textContent,'Outside the crop');
+    for(const unavailable of ['Save comment','Use current selection','Delete comment'])assert.equal(button(panel,unavailable),undefined);
+    button(panel,'Show location').click();await started.promise;
+    if(duringRead==='close'){
+      button(panel,'Close').click();assert.equal(signal?.aborted,true);gate.resolve();await h.settle();
+      assert.equal(panel.hidden,true);assert.equal(button(preview,'Return to score preview'),undefined);
+    }else{
+      const other=s.button('Open score editor')!;other.focus();gate.resolve();
+      await waitForCondition(()=>!!button(preview,'Return to score preview'),'Expected the selected source');
+      await h.settle();assert.equal(h.document.activeElement,other);
+      assert.match(panel.querySelector('[role=status]')!.textContent!,/Guitar/);
+    }
+  }finally{gate.resolve();h.close();}
+});
+
+for (const language of ['en', 'zh-CN'] as const) test('saved review differences distinguish attachments at the same address and show offsets and ranges in '+language, async t => {
+  const s=await setup(language),{h}=s;
+  t.after(()=>h.close());
+  const storageDirectory=await mkdtemp(join(tmpdir(),'live-smith-review-difference-'));
+  t.after(()=>rm(storageDirectory,{recursive:true,force:true}));
+  const {id:sessionId}=await createSession(storageDirectory,{title:'Guitar',projectKey:'set',scope:{kind:'selection',identity:'set',label:'Set'}});
+  const sourceId='score-source', nativeHead='head-2efa1924', otherHead='head-4bdeda81';
+  const owner=projectFromLeaf(importScoreDocument(annotatedScore.replace('id="melody"','id="'+nativeHead+'"').replace('id="chord"','id="'+otherHead+'"')),{currentSourceId:sourceId});
+  owner.occurrences.push({...owner.occurrences[0]!,id:'second-excerpt',at:'8',sourceStart:'1/2',sourceEnd:'4'});
+  const editor=await createScoreOwnerEditor(owner);
+  const sourceComments=await editor.apply([
+    {type:'add-review-comment',text:'Chord member',target:[{kind:'note',noteId:nativeHead}]},
+    {type:'add-review-comment',text:'Bass attack',target:[{kind:'note',noteId:'bass'}]},
+    {type:'add-review-comment',text:'Softly',target:[{kind:'note',noteId:nativeHead}]},
+  ],0,{sourceId});
+  const [chordId,bassId,textId]=sourceComments.createdCommentIds!;
+  const notation=projectNotation(owner);
+  const old=await editor.apply([
+    {type:'add-review-comment',text:'Downbeat',target:[{kind:'note',noteId:notation.displayId(owner.occurrences[0]!.id,nativeHead)!}]},
+    {type:'add-review-comment',text:'Repeat entry',target:[{kind:'note',noteId:notation.displayId('second-excerpt','bass')!}]},
+  ],sourceComments.document.revision);
+  const [downbeatId,repeatId]=old.createdCommentIds!;
+  const downbeat=publishedScoreView(old.document).reviewCommentViews!.find(c=>c.id===downbeatId)!.markers[0]!.position;
+  const point={partId:'P1',staff:1,measureIndex:0,offset:'0'};
+  await editor.apply([
+    {type:'update-review-comment',commentId:chordId!,target:[{kind:'note',noteId:otherHead}]},
+    {type:'update-review-comment',commentId:textId!,text:'Very softly'},
+    {type:'add-review-comment',text:'Phrase length',target:[{kind:'range',start:point,end:{...point,offset:'3'}}]},
+  ],old.document.revision,{sourceId});
+  const replaced=await editor.apply([
+    {type:'remove-occurrence',occurrenceId:'second-excerpt'},
+    {type:'place-occurrence',sourceId,at:'8',sourceStart:'1/2',sourceEnd:'4'},
+  ],editor.snapshot().revision);
+  assert.equal(replaced.document.version,3);
+  const excerptHead=projectNotation(replaced.document).displayId(replaced.document.occurrences[1]!.id,'bass')!;
+  const current=await editor.apply([
+    {type:'update-review-comment',commentId:downbeatId!,target:[{kind:'point',position:downbeat}]},
+    {type:'update-review-comment',commentId:repeatId!,target:[{kind:'note',noteId:excerptHead}]},
+    {type:'update-review-comment',commentId:bassId!,target:[{kind:'note',noteId:excerptHead}]},
+  ],replaced.document.revision);
+  const before=await saveScoreArtifact(storageDirectory,sessionId,{id:original.ref.id,document:old.document,label:'Original',source:{kind:'editor'}});
+  await saveScoreArtifact(storageDirectory,sessionId,{id:revised.ref.id,revisionOf:before.id,document:current.document,label:'Revision',source:{kind:'editor'}});
+  const fetch=h.window.fetch,locations:{side:string;commentId:string;noteId:string|undefined}[]=[];
+  Object.defineProperty(h.window,'fetch',{configurable:true,value:async(url:string,init?:RequestInit)=>{
+    const path=new URL(String(url)).pathname;
+    const request=JSON.parse(String(init?.body??'{}'));
+    const input:ScoreArtifactDiffRequest & {storageDirectory:string;signal:AbortSignal}={...request,storageDirectory,sessionId,signal:init?.signal??new AbortController().signal};
+    const reply=(data:object)=>({ok:true,json:async()=>({...data,sessionId:'session-1'})});
+    if(path==='/score-artifact-diff')return reply(await readScoreArtifactDiff(input));
+    if(path==='/score-artifact-diff-location'){
+      const target: ScoreArtifactDiffLocationRequest['target'] = request.target;
+      assert.equal(target?.kind, 'review-comment');
+      const result = await readScoreArtifactDiffLocation({ ...input, side: request.side, target });
+      locations.push({side:result.side,commentId:result.comment.id,noteId:result.comment.markers[0]?.noteId});
+      return reply(result);
+    }
+    const result=await fetch(url,init);
+    if(path!=='/session-artifact')return result;
+    const data=await result.json();data.artifact.score.document=publishedScoreView(current.document);
+    data.artifact.score.documentRevision=current.document.revision;
+    return reply(data);
+  }});
+  s.open();await waitForCondition(()=>!!h.document.querySelector('.artifact-score-preview'),'Expected the saved score');
+  h.click('.artifact-diff > summary');h.select('[name=score-difference-scope]','review-comments');
+  const sides=(name:string)=>[...h.document.querySelectorAll('.artifact-diff-content .artifact-score-info-side')].filter(side=>side.querySelector('p')?.textContent===name);
+  await waitForCondition(()=>sides('Bass attack').length===2,'Expected both saved versions');
+  const addresses=(name:string)=>sides(name).map(side=>side.querySelector('li')!.textContent!);
+  const zh=language==='zh-CN', chord=addresses('Chord member'), bass=addresses('Bass attack');
+  assert.equal(chord[1],chord[0]+' · '+(zh?'挂接音符已改变':'Attached note changed'));
+  const beat=addresses('Downbeat'), occurrence=addresses('Repeat entry');
+  assert.equal(beat[1],beat[0]+' · '+(zh?'已改挂至谱表拍位':'Reattached to a staff position'));
+  assert.equal(occurrence[1],occurrence[0]+' · '+(zh?'挂接的出现项已改变':'Attached occurrence changed'));
+  const [sameTarget]=addresses('Softly');
+  assert.ok(sameTarget);
+  assert.deepEqual(addresses('Very softly'),[sameTarget]);
+  for(const label of [...chord,...bass,...beat,...occurrence])assert.doesNotMatch(label,/head-(?:2efa1924|4bdeda81)|second-excerpt|occurrence_|Note offset 0|音头内偏移 0/);
+  assert.match(bass[0]!,zh?/所有出现项/:/All occurrences/);
+  assert.match(bass[1]!,zh?/出现项 2/:/Occurrence 2/);
+  assert.match(bass[1]!,zh?/音头内偏移 1\/2 拍$/:/Note offset 1\/2 \(quarter notes\)$/);
+  assert.match(addresses('Phrase length')[0]!,zh?/时长 3 拍/:/Length 3 beats/);
+  const preview=h.document.querySelector<HTMLElement>('.artifact-score-preview')!;
+  for(const side of sides('Bass attack')){
+    const trigger=side.querySelector('button')!;trigger.focus();trigger.click();
+    const panel=preview.querySelector<HTMLElement>('.score-review-comments')!;
+    await waitForCondition(()=>!panel.hidden&&panel.querySelector('.score-review-reading')?.textContent==='Bass attack','Expected saved comment location');
+    const location=panel.querySelector('[role=status]')!.textContent!;
+    assert.match(location,/Guitar/);assert.doesNotMatch(location,/occurrence_|second-excerpt/);
+    assert.deepEqual([...preview.querySelectorAll('h3')].filter(h=>!h.closest('[hidden]')).map(h=>h.textContent),[zh?'审阅备注':'Review comments']);
+    const back=[...preview.querySelectorAll('button')].find(b=>b.textContent===(zh?'返回乐谱预览':'Return to score preview'))!;
+    back.click();assert.equal(h.document.activeElement,trigger);
+  }
+  assert.deepEqual(locations.map(l=>[l.side,l.commentId]),[['before',bassId],['after',bassId]]);
+  assert.ok(locations[0]!.noteId && locations[1]!.noteId);assert.notEqual(locations[0]!.noteId,locations[1]!.noteId);
+});
+
+test('review comment comparison displays both texts and opens the requested historic position',async()=>{
+  const s=await setup(),{h}=s;
+  const p={partId:'P1',staff:1,measureIndex:0,offset:'0'},last={...p,partName:'Guitar'};
+  const old={id:'comment_1',text:'BEFORE <i>',anchors:[{kind:'note',noteId:'melody',offset:'0',last}]};
+  const current={...old,text:'AFTER <b>'},fetch=h.window.fetch,requests:unknown[]=[];
+  const historical={id:old.id,text:old.text,markers:[{position:p,noteId:'melody'}],segments:1,detached:0,last,sourceIds:[],related:true};
+  const second={...historical,id:'comment_2',text:'Another comment'};
+  const gate=Promise.withResolvers<void>(),started=Promise.withResolvers<void>();
+  let held:RequestInit['signal'];
+  Object.defineProperty(h.window,'fetch',{configurable:true,value:async(url:string,init?:RequestInit)=>{
+    const path=new URL(String(url)).pathname;
+    if(path==='/session-artifact') {
+      const response=await fetch(url,init),data=await response.json();
+      data.artifact.score.document.reviewCommentViews=[{...historical,text:current.text},second];
+      return {ok:true,json:async()=>data};
+    }
+    if(!path.startsWith('/score-artifact-diff'))return fetch(url,init);
+    const req=JSON.parse(String(init!.body));requests.push(req);
+    const pair={sessionId:'session-1',artifactRef:revised.ref.id,baseArtifactRef:original.ref.id,version:2,baseVersion:1};
+    if(path==='/score-artifact-diff-location'){
+      if(!held){held=init?.signal;started.resolve();await gate.promise;}
+      return {ok:true,json:async()=>({...pair,side:'before',target:req.target,comment:historical,document:{...document,reviewCommentViews:[historical]}})};
+    }
+    if(req.scope!=='review-comments')return {ok:true,json:async()=>({...pair,...await compareScoreVersions(document,document,{limit:8})})};
+    return {ok:true,json:async()=>({...pair,scope:'review-comments',offset:0,limit:8,total:1,counts:{added:0,removed:0,modified:1,unchanged:0},rows:[{kind:'modified',before:old,after:current}]})};
+  }});
+  try{
+    s.open();await waitForPreview(h);h.click('.artifact-diff > summary');
+    const scope=h.document.querySelector<HTMLSelectElement>('[name="score-difference-scope"]')!;
+    scope.value='review-comments';scope.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+    await waitForCondition(()=>h.document.querySelector('.artifact-diff-content')?.textContent?.includes(current.text)===true,'Expected changed comment');
+    const b=[...h.document.querySelectorAll<HTMLButtonElement>('.artifact-diff-content button')].find(b=>b.textContent==='Show baseline location')!;b.click();await started.promise;
+    const preview=h.document.querySelector('.artifact-score-preview')!;
+    [...preview.querySelectorAll('button')].find(button=>button.textContent==='Review comments…')!.click();
+    const select=preview.querySelector<HTMLSelectElement>('[name=review-comment]')!;select.value=second.id;select.dispatchEvent(new h.window.Event('change',{bubbles:true}));
+    assert.equal(held?.aborted,true);gate.resolve();await h.settle();
+    assert.equal(preview.querySelector('.score-review-reading')!.textContent,second.text);
+    assert.equal([...preview.querySelectorAll('button')].some(button=>button.textContent==='Return to score preview'&&!button.hidden),false);
+    b.click();
+    await waitForCondition(()=>h.document.querySelector('.artifact-score-preview .score-review-reading')?.textContent===old.text,'Expected the baseline comment');
+    assert.deepEqual(requests.at(-1),{...{sessionId:'session-1',artifactRef:revised.ref.id,baseArtifactRef:original.ref.id},side:'before',target:{kind:'review-comment',commentId:old.id}});
+    assert.equal(h.document.querySelector('.artifact-diff-content i'),null);
+  }finally{h.close();}
+});
+
 test('score differences page exact note fields and retain the last readable page on retry and reverse comparison', async () => {
   const s = await setup(), { h } = s, reads = await installScoreDifferences(s);
   try {
@@ -729,3 +912,494 @@ for (const [locale, title, emptyLabel] of [['en', 'Empty', 'No value'], ['zh-CN'
     } finally { h.close(); }
   });
 }
+
+async function installNotationDifferences(t: test.TestContext, s: Awaited<ReturnType<typeof setup>>,
+  endpoints?: { before: ScoreOwnerDocument; after: ScoreOwnerDocument },
+) {
+  const storageDirectory = await mkdtemp(join(tmpdir(), 'live-smith-dialog-notation-diff-'));
+  const reads: Promise<unknown>[] = [];
+  const release = new Set<() => void>();
+  let disposed = false;
+  t.after(async () => {
+    disposed = true;
+    for (const finish of release) finish();
+    await Promise.allSettled(reads);
+    await rm(storageDirectory, { recursive: true, force: true });
+  });
+  const { id: sessionId } = await createSession(storageDirectory, { title: 'Trio', projectKey: 'set',
+    scope: { kind: 'selection', identity: 'set', label: 'Set' } });
+  const fixture = endpoints ?? await scoreNotationDiffProjectFixture();
+  const save = (document: ScoreOwnerDocument, revisionOf?: string) => saveScoreArtifact(storageDirectory, sessionId,
+    { document, label: 'Trio', source: { kind: 'editor' }, ...(revisionOf ? { revisionOf } : {}) });
+  const before = await save(fixture.before), after = await save(fixture.after, before.id);
+  const alternate = await save(fixture.before, after.id);
+  const alternateRef = 'score-alternate';
+  const artifacts = new Map([[original.ref.id, before], [revised.ref.id, after], [alternateRef, alternate]]);
+  s.catalog[0] = { ...revised, versions: [...versions, { id: alternateRef, label: 'Other revision', number: 3, createdAt }] };
+  const pages: { request: ScoreArtifactDiffRequest; signal: RequestInit['signal'] }[] = [];
+  const locations: { request: ScoreArtifactDiffLocationRequest; signal: RequestInit['signal'];
+    document: ReturnType<typeof scoreDocumentView>; finish(alter?: (result: Awaited<ReturnType<typeof readScoreArtifactDiffLocation>>) => unknown): void }[] = [];
+  let failOffset: number | undefined;
+  let pendingPage: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  const fetch = s.h.window.fetch;
+  Object.defineProperty(s.h.window, 'fetch', { configurable: true, value: (target: string, init?: RequestInit) => {
+    const path = new URL(String(target)).pathname;
+    if (!path.startsWith('/score-artifact-diff')) return fetch(target, init);
+    const pending = respond(path, init);
+    reads.push(pending);
+    return pending;
+  } });
+  async function respond(path: string, init?: RequestInit) {
+    const request = JSON.parse(String(init?.body));
+    const baseArtifactRef = request.baseArtifactRef ?? original.ref.id;
+    const pair = { sessionId: request.sessionId, artifactRef: request.artifactRef, baseArtifactRef };
+    const ids = { storageDirectory, sessionId, artifactRef: artifacts.get(pair.artifactRef)!.id,
+      baseArtifactRef: artifacts.get(pair.baseArtifactRef)!.id, signal: new AbortController().signal };
+    if (path === '/score-artifact-diff') {
+      pages.push({ request, signal: init?.signal });
+      if (failOffset !== undefined && request.offset === failOffset) {
+        failOffset = undefined;
+        return { ok: false, json: async () => ({ error: 'Version differences are unavailable.' }) };
+      }
+      const delay = pendingPage; pendingPage = undefined; if (delay) await delay.promise;
+      const result = await readScoreArtifactDiff({ ...request, ...ids });
+      return { ok: true, json: async () => ({ ...result, ...pair }) };
+    }
+    const result = { ...await readScoreArtifactDiffLocation({ ...request, ...ids }), ...pair };
+    const held = Promise.withResolvers<unknown>();
+    if (disposed) return { ok: true, json: async () => result };
+    release.add(() => held.resolve(result));
+    locations.push({ request, signal: init?.signal, document: result.document,
+      finish(alter) { held.resolve(alter ? alter(result) : result); } });
+    const response = await held.promise;
+    return { ok: true, json: async () => response };
+  }
+  return { alternateRef, pages, locations, fail(offset: number) { failOffset = offset; },
+    holdPage() { const held = Promise.withResolvers<void>(); pendingPage = held; release.add(held.resolve); return held.resolve; } };
+}
+
+const notationScope = '.artifact-diff-scope select';
+
+test('historical comment lists navigate between cropped sources on the selected version side', async t => {
+  const voice = (name: string) => {
+    const { before } = scoreVersionDiffLeafFixture();
+    const xml = before.xml.replace('<part-name>Flute</part-name>', '<part-name>' + name + '</part-name>')
+      .replace('id="melody"', 'id="' + name + 'Entry"')
+      .replace('</measure>', '</measure><measure number="2"><note id="' + name +
+        'End"><pitch><step>D</step><octave>4</octave></pitch><duration>12</duration><voice>1</voice></note></measure>');
+    return importScoreDocument(xml);
+  };
+  const owner = appendScoreSource(voice('Alto'), voice('Bass'));
+  for (const visit of owner.occurrences) Object.assign(visit, { sourceStart: '0', sourceEnd: '1/3' });
+  const editor = await createScoreOwnerEditor(owner), ids: string[] = [];
+  for (const [i, name] of ['Alto', 'Bass'].entries()) {
+    const added = await editor.apply([{ type: 'add-review-comment', text: name + ' baseline', target: [{ kind: 'note', noteId: name + 'End' }] }],
+      editor.snapshot().revision, { sourceId: owner.sources[i]!.id });
+    ids.push(added.createdCommentIds![0]!);
+  }
+  const before = editor.snapshot();
+  await editor.apply(ids.map((commentId, i) => ({ type: 'update-review-comment', commentId, text: ['Alto', 'Bass'][i] + ' current' })), before.revision);
+  const after = editor.snapshot(), s = await setup(), { h } = s;
+  let replyAfterClose: (() => void) | undefined;
+  t.after(async () => {
+    h.close();
+    replyAfterClose?.();
+    await new Promise(resolve => setImmediate(resolve));
+  });
+  const full = publishedScoreView(after), fetch = h.window.fetch;
+  Object.defineProperty(h.window, 'fetch', { configurable: true, value: async (url: string, init?: RequestInit) => {
+    const response = await fetch(url, init);
+    if (new URL(String(url)).pathname !== '/session-artifact') return response;
+    const data = await response.json();
+    return { ok: true, json: async () => ({ ...data, artifact: { ...data.artifact, score: { ...data.artifact.score, document: full, documentRevision: full.revision } } }) };
+  } });
+  const read = await installNotationDifferences(t, s, { before, after });
+  s.open();
+  const cardHead = inspectScoreDocument(full).notes.find(n => n.kind === 'pitched')!.id;
+  const hasHead = (id: string) => !!h.document.querySelector('.artifact-score-preview [data-note-id="' + id + '"]');
+  await waitForCondition(() => hasHead(cardHead), 'Expected the saved project');
+  const scroll = h.document.querySelector('.artifact-score-preview .score-canvas')!.parentElement!;
+  scroll.scrollTop = 41;
+  h.click('.artifact-diff > summary'); h.select(notationScope, 'review-comments');
+  await s.waitButton('Show baseline location');
+  const panel = h.document.querySelector<HTMLElement>('.artifact-score-preview .score-review-comments')!;
+  async function pending(target: string, side: 'before' | 'after', start: () => void) {
+    const index = read.locations.length;
+    start();
+    await waitForCondition(() => read.locations.length > index, 'Expected the selected comment to request its version');
+    const location = read.locations[index]!;
+    assert.deepEqual(location.request, { sessionId: 'session-1', artifactRef: revised.ref.id, baseArtifactRef: original.ref.id,
+      side, target: { kind: 'review-comment', commentId: target } });
+    return location;
+  }
+  for (const [side, exit] of [['before', 'return'], ['after', 'scope'], ['before', 'baseline']] as const) {
+    if (exit === 'baseline') {
+      h.select(notationScope, 'review-comments');
+      await s.waitButton('Show baseline location');
+    }
+    const version = side === 'before' ? 'baseline' : 'current';
+    const row = [...h.document.querySelectorAll('.artifact-score-info-side')].find(n => n.querySelector('p')?.textContent === 'Alto ' + version)!;
+    const trigger = row.querySelector('button')!;
+    trigger.focus();
+    (await pending(ids[0]!, side, () => trigger.click())).finish();
+    await waitForCondition(() => hasHead('AltoEnd') && !panel.hidden, 'Expected the Alto source');
+    const choose = (id: string) => h.select('.score-review-comments [name=review-comment]', id);
+    const bass = await pending(ids[1]!, side, () => choose(ids[1]!));
+    assert.match(panel.querySelector('[role=status]')!.textContent!, /^Bass · /);
+    bass.finish();
+    await waitForCondition(() => hasHead('BassEnd') && !hasHead('AltoEnd'), 'Expected the selected Bass source');
+    assert.equal(panel.querySelector('.score-review-reading')?.textContent, 'Bass ' + version);
+    assert.ok(panel.querySelector('textarea')!.closest('[hidden]'));
+    const late = await pending(ids[0]!, side, () => choose(ids[0]!));
+    if (exit === 'return') {
+      s.click('Return to score preview');
+      assert.equal(h.document.activeElement, trigger);
+    } else if (exit === 'scope') h.select(notationScope, 'notated-notes');
+    else h.select('.artifact-diff-baseline select', read.alternateRef);
+    assert.equal(late.signal?.aborted, true);
+    if (exit === 'baseline') replyAfterClose = () => late.finish();
+    else late.finish();
+    await waitForCondition(() => hasHead(cardHead) && !hasHead('AltoEnd') && scroll.style.visibility === '', 'Expected the saved project to return');
+    assert.equal(scroll.scrollTop, 41);
+    assert.equal(panel.hidden, true);
+  }
+});
+
+const notationSelector = '.artifact-score-change';
+const notationScopeValue = 'markings-tempo-layouts';
+function notationRow(h: Awaited<ReturnType<typeof setup>>['h'], text: RegExp) {
+  return [...h.document.querySelectorAll(notationSelector)].find(row => text.test(row.textContent!));
+}
+
+test('the score comparison scope keeps readable pages, version-specific previews and the original export', async t => {
+  const pair = await scoreNotationDiffProjectFixture();
+  const s = await setup(), { h } = s, read = await installNotationDifferences(t, s, pair);
+  try {
+    s.open(); const canvas = await waitForPreview(h); h.click('.artifact-diff > summary');
+    await waitForCondition(() => h.document.querySelector('.artifact-score-note-page')?.textContent?.includes('No changes in notated pitch') === true,
+      'Expected the initial note scope');
+    assert.equal(h.document.querySelectorAll(notationScope).length, 1);
+    assert.equal(h.document.querySelector<HTMLSelectElement>(notationScope)!.value, 'notated-notes');
+    h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => h.document.querySelectorAll(notationSelector).length === 8, 'Expected first notation page');
+    const info = h.document.querySelector('.artifact-score-info');
+    assert.ok(info?.textContent?.includes('Final Trio'));
+    const words = notationRow(h, /A & <B>/u);
+    assert.ok(words);
+    assert.ok(words.textContent?.includes('  A & <B>   →   C & <D>  '));
+    assert.equal(words.querySelector('b, d'), null);
+    assert.equal(words.querySelector('strong')?.textContent, 'Modified · Text marking');
+    assert.match(words.textContent!, /Source 1 · Trio \/ Part 1 · Flute · m\. A \(#1\) · beat 1 → Source 1 · Source <final> \/ Part 1 · Flute · m\. A \(#2\) · beat 1 1\/3/u);
+    assert.doesNotMatch(words.textContent!, /staff|voice|Source beat/u);
+    assert.match(notationRow(h, /Modified · Lyrics/u)!.textContent!, /staff 1 · voice 1/u);
+    const [before, after] = words.querySelectorAll('button');
+    const scroll = canvas.parentElement!;
+    scroll.scrollTop = 29;
+    for (const [button, side, title, index] of [[before, 'before', 'Trio', 'A (#1)'], [after, 'after', 'Source <final>', 'A (#2)']] as const) {
+      const attempt = read.locations.length + 1;
+      button!.focus(); button!.click();
+      await waitForCondition(() => read.locations.length >= attempt, 'Expected exact source request');
+      const location = read.locations.at(-1)!;
+      assert.deepEqual([location.request.side, location.request.target?.kind, location.request.target?.kind === 'annotation' && location.request.target.sourceId],
+        [side, 'annotation', pair.sourceId]);
+      assert.equal(location.request.baseArtifactRef, original.ref.id);
+      location.finish();
+      await waitForCondition(() => h.document.querySelector('.artifact-score-preview [role=status]:not([hidden])')?.textContent ===
+        'Showing the measure with this marking.', 'Expected native measure-only preview');
+      const heading = h.document.querySelector('.artifact-score-preview-heading')!;
+      assert.equal(heading.querySelector('h3')?.textContent, side === 'before' ? 'Baseline v1 · Text marking' : 'Current v2 · Text marking');
+      const context = heading.querySelector('.field-hint:not([hidden])')!;
+      assert.ok(context.textContent?.includes(title));
+      assert.ok(context.textContent?.includes(index));
+      assert.doesNotMatch(context.textContent!, /staff|voice|Source beat/u);
+      assert.equal(h.document.querySelector<HTMLElement>('.artifact-score-preview .score-export')!.hidden, true);
+      s.click('Return to score preview'); assert.equal(h.document.activeElement, button);
+      await waitForCondition(() => !!canvas.querySelector('[data-note-id="bass"]') && scroll.style.visibility === '', 'Expected the restored score');
+      await waitForPreview(h);
+      assert.equal(scroll.scrollTop, 29);
+    }
+    read.fail(8); s.click('Next page'); await s.waitButton('Retry differences');
+    assert.equal(h.document.querySelectorAll(notationSelector).length, 8);
+    s.click('Retry differences');
+    await waitForCondition(() => h.document.querySelector('.artifact-score-note-page .artifact-page-controls')?.textContent?.includes('9–16') === true, 'Expected page after retry');
+    assert.equal(h.document.querySelector('.artifact-score-info'), info);
+    assert.deepEqual(read.pages.slice(-2).map(({ request }) => [request.scope, request.offset, request.baseArtifactRef]),
+      [[notationScopeValue, 8, original.ref.id], [notationScopeValue, 8, original.ref.id]]);
+    await waitForCondition(() => !!notationRow(h, /Page break →/u), 'Expected the saved break changes on the second page');
+    const breakRow = notationRow(h, /Page break →/u)!;
+    const layoutButton = breakRow.querySelector('button')!;
+    layoutButton.click();
+    await waitForCondition(() => read.locations.length === 3, 'Expected baseline layout request');
+    const layout = read.locations[2]!;
+    assert.deepEqual(layout.request.target, { kind: 'layout', layoutId: 'reading',
+      boundary: { kind: 'break', partId: pair.partId, measureIndex: 1 } });
+    assert.equal(layout.document.xml, scoreLayoutView(pair.before, 'reading').xml);
+    layout.finish();
+    await waitForCondition(() => canvas.classList.contains('score-page-view') && canvas.querySelectorAll('svg').length > 0,
+      'Expected the saved layout to use the pagination path');
+    assert.ok(h.document.querySelector('.artifact-score-preview-heading h3')!.textContent?.includes('Reading & <part>'));
+    h.emitServerEvent({ type: 'global_settings_changed', defaultFollowUpBehavior: s.state.settings.defaultFollowUpBehavior,
+      defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
+      contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1', commandId: 'notation-language' });
+    await s.waitButton('返回乐谱预览');
+    assert.ok(h.document.querySelector('.artifact-score-preview-heading h3')!.textContent?.includes('Reading & <part>'));
+    assert.ok(h.document.querySelector(notationScope)?.textContent?.includes('标注、速度与布局'));
+    s.click('返回乐谱预览');
+    await waitForCondition(() => !!canvas.querySelector('[data-note-id="bass"]') && scroll.style.visibility === '', 'Expected the restored score');
+    await waitForPreview(h);
+    h.click('.artifact-score-preview .score-export > button'); s.click('MusicXML');
+    await waitForCondition(() => s.files.length === 1, 'Expected the original score export');
+    assert.equal(Buffer.from(s.files[0]!.base64, 'base64').toString('utf8'), document.xml);
+    h.select('.artifact-version-select', original.ref.id);
+    await waitForCondition(() => !!h.document.querySelector('.artifact-score-preview') && !h.document.querySelector<HTMLDetailsElement>('.artifact-diff')?.open,
+      'Expected the reversed version');
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /C & <D>.*→.*A & <B>/u), 'Expected reversed marking values');
+    assert.equal(notationRow(h, /C & <D>.*→.*A & <B>/u)?.querySelector('b, d'), null);
+    s.catalog[0] = original;
+    h.setServerState({ ...s.state, deletedArtifacts: [revised.ref] });
+    h.emitServerEvent({ type: 'session_state_invalidated', sessionId: s.state.activeSessionId });
+    await waitForCondition(() => h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')?.selectedOptions[0]?.disabled === true,
+      'Expected the removed baseline to stay selected and unavailable');
+    assert.equal(h.document.querySelector(notationSelector), null);
+    assert.deepEqual(s.scoreCommands(), []); assert.deepEqual(h.calls.filter(call => call.path === '/send'), []); assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+for (const change of ['scope', 'baseline', 'collapse', 'version'] as const) {
+  test(`changing comparison ${change} discards a late notation preview`, async t => {
+    const s = await setup(), { h } = s, read = await installNotationDifferences(t, s);
+    let releasePage: (() => void) | undefined;
+    try {
+      s.open(); await waitForPreview(h); h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+      await waitForCondition(() => !!notationRow(h, /A & <B>/u), 'Expected a notation location');
+      const button = notationRow(h, /A & <B>/u)!.querySelector('button')!;
+      if (change === 'scope') {
+        button.click();
+        await waitForCondition(() => read.locations.length === 1, 'Expected a native location read');
+        read.locations[0]!.finish(result => {
+          assert.ok('target' in result && result.target.kind === 'annotation');
+          return { ...result, target: { ...result.target, ordinal: result.target.ordinal + 1 } };
+        });
+        await waitForCondition(() => h.document.querySelector('.artifact-score-note-page [role=status]')?.textContent ===
+          'This location is unavailable in the selected score version.', 'Expected the location for a different annotation to be rejected');
+        assert.equal(s.button('Return to score preview'), undefined);
+      }
+      const nextLocation = read.locations.length;
+      button.click();
+      await waitForCondition(() => read.locations.length === nextLocation + 1, 'Expected a pending notation location');
+      const location = read.locations[nextLocation]!;
+      releasePage = read.holdPage(); s.click('Next page');
+      await waitForCondition(() => read.pages.some(({ request }) => request.offset === 8), 'Expected a pending notation page');
+      // The last readable page remains interactive while the next page is pending.
+      button.click();
+      await waitForCondition(() => read.locations.length === nextLocation + 2, 'Expected another pending notation location');
+      assert.equal(location.signal?.aborted, true);
+      const active = read.locations[nextLocation + 1]!;
+      if (change === 'scope') h.select(notationScope, 'notated-notes');
+      else if (change === 'baseline') h.select('.artifact-diff-baseline select', read.alternateRef);
+      else if (change === 'collapse') h.click('.artifact-diff > summary');
+      else h.select('.artifact-version-select', original.ref.id);
+      await waitForCondition(() => active.signal?.aborted === true && read.pages.find(({ request }) => request.offset === 8)?.signal?.aborted === true,
+        'Expected the pending location and page to be cancelled');
+      location.finish(); active.finish(); releasePage(); await h.settle();
+      assert.equal(s.button('Return to score preview'), undefined);
+      assert.equal(h.document.querySelector('.artifact-score-note-page .artifact-page-controls')?.textContent?.includes('9–16') === true, false);
+      if (change === 'baseline') assert.equal(h.document.querySelector<HTMLSelectElement>(notationScope)!.value, notationScopeValue);
+      assert.deepEqual(s.scoreCommands(), []); assert.deepEqual(h.calls.filter(call => call.path === '/send'), []); assert.deepEqual(h.errors, []);
+    } finally { releasePage?.(); read.locations.forEach(location => location.finish()); h.close(); }
+  });
+}
+
+test('a deleted hidden marking shows the missing text on that side and still opens its saved layout', async t => {
+  const versions = await scoreRepeatedTextVersions();
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before: versions.edited, after: versions.deleted });
+  try {
+    s.open();
+    const canvas = await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Text visibility/u), 'Expected the layout visibility row for the deleted marking');
+    const row = notationRow(h, /Text visibility/u)!;
+    assert.match(row.textContent!, /Dolente · Hidden → This version has no matching text\./u);
+    assert.equal(row.textContent!.match(/Dolente/gu)?.length, 1);
+    const current = row.querySelector<HTMLButtonElement>('button[aria-label="View current version v2"]')!;
+    current.focus(); current.click();
+    await waitForCondition(() => read.locations.length === 1, 'Expected a saved layout request on the side with no matching text');
+    const location = read.locations[0]!;
+    assert.deepEqual([location.request.side, location.request.target], ['after', { kind: 'layout', layoutId: versions.layoutId }]);
+    assert.equal(location.document.xml, scoreLayoutView(versions.deleted, versions.layoutId).xml);
+    location.finish();
+    await waitForCondition(() => canvas.classList.contains('score-page-view'), 'Expected paginated display of the current layout');
+    h.emitServerEvent({ type: 'global_settings_changed', defaultFollowUpBehavior: s.state.settings.defaultFollowUpBehavior,
+      defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
+      contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1', commandId: 'missing-text-language' });
+    await s.waitButton('返回乐谱预览');
+    assert.match(row.textContent!, /Dolente · 隐藏 → 此版本无此文字。/u);
+    s.click('返回乐谱预览');
+    assert.equal(h.document.activeElement, current);
+    assert.deepEqual(s.scoreCommands(), []); assert.deepEqual(h.calls.filter(call => call.path === '/send'), []); assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+test('notation comparison and preview distinguish same-name parts and explicit scope during language refresh', async t => {
+  const leaf = scoreVersionDiffLeafFixture().before;
+  const xml = leaf.xml.replace('</divisions>', '</divisions><staves>2</staves>')
+    .replace('<note id="melody">', '<direction><direction-type><words id="cue">Cue</words></direction-type>' +
+      '<voice>2</voice><staff>2</staff></direction><note id="melody">');
+  const pair = { before: importScoreDocument(xml),
+    after: importScoreDocument(xml.replaceAll('id="P1"', 'id="P2"').replace('<voice>2</voice><staff>2</staff>', '<voice>3</voice>')) };
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, pair);
+  try {
+    s.open(); await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Flute \(P2\)/u), 'Expected the same-name part to be distinguished');
+    const row = notationRow(h, /Flute \(P2\)/u)!;
+    assert.match(row.textContent!, /Flute \(P1\).*beat 1 · staff 2 · voice 2 →.*Flute \(P2\).*beat 1 · voice 3/u);
+    assert.doesNotMatch(row.textContent!, /Unspecified|Source beat/u);
+    const current = row.querySelectorAll('button')[1]!;
+    current.focus(); current.click();
+    await waitForCondition(() => read.locations.length === 1, 'Expected the current annotation location request');
+    assert.equal(read.locations[0]!.request.side, 'after');
+    assert.deepEqual(inspectScoreDocument(read.locations[0]!.document).parts.map(part => part.id), ['P2']);
+    read.locations[0]!.finish();
+    await waitForCondition(() => h.document.querySelector('.artifact-score-preview-heading .field-hint:not([hidden])')?.textContent?.includes('Flute (P2)') === true,
+      'Expected the current annotation context');
+    const heading = h.document.querySelector('.artifact-score-preview-heading')!;
+    const context = heading.querySelector('.field-hint')!;
+    assert.match(context.textContent!, /Flute \(P2\).*voice 3/u);
+    assert.doesNotMatch(context.textContent!, /staff |Unspecified|Source beat/u);
+    h.emitServerEvent({ type: 'global_settings_changed', defaultFollowUpBehavior: s.state.settings.defaultFollowUpBehavior,
+      defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
+      contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1', commandId: 'notation-scope-language' });
+    await s.waitButton('返回乐谱预览');
+    assert.equal(heading.querySelector('h3')?.textContent, '当前 v2 · 文字标注');
+    assert.match(context.textContent!, /Flute \(P2\).*小节 A · 第 1 拍 · 声部 3/u);
+    assert.match(row.textContent!, /Flute \(P1\).*谱表 2 · 声部 2 →.*Flute \(P2\).*声部 3/u);
+    assert.doesNotMatch(context.textContent!, /未指定|来源第/u);
+    s.click('返回乐谱预览');
+    assert.equal(h.document.activeElement, current);
+    assert.equal(heading.querySelector('h3')?.textContent, '乐谱预览');
+    assert.equal(heading.querySelector('.field-hint:not([hidden])'), null);
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+test('notation comparison retains exact source beats when the local measure and beat stay the same', async t => {
+  const leaf = scoreVersionDiffLeafFixture().before;
+  const xml = leaf.xml.replace('</measure>', '</measure><measure number="A"><direction><direction-type>' +
+    '<words id="cue">Entrance</words></direction-type></direction><note id="next"><rest/><duration>1</duration></note></measure>');
+  const pair = { before: importScoreDocument(xml), after: importScoreDocument(xml.replace('<duration>1</duration>', '<duration>2</duration>')) };
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, pair);
+  try {
+    s.open(); await waitForPreview(h);
+    h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Source beat 1 2\/3/u), 'Expected the absolute source beat change');
+    assert.match(notationRow(h, /Source beat 1 2\/3/u)!.textContent!,
+      /m\. A \(#2\) · beat 1 · Source beat 1 1\/3 →.*m\. A \(#2\) · beat 1 · Source beat 1 2\/3/u);
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+test('an inserted measure distinguishes unchanged printed labels in both directions and both saved previews', async t => {
+  const { before: seed } = scoreVersionDiffLeafFixture();
+  const before = importScoreDocument(seed.xml.replace('<note id="melody">',
+    '<direction><direction-type><words id="entrance">Enter</words></direction-type></direction><note id="melody">'));
+  const editor = await createScoreOwnerEditor(before);
+  const { document: after } = await editor.apply([
+    { type: 'insert-measures', partId: 'P1', staff: 1, beforeMeasureIndex: 0, count: 1, durationBeats: '1' },
+  ], before.revision);
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after });
+  try {
+    s.open();
+    let canvas = await waitForPreview(h);
+    for (const reverse of [false, true]) {
+      if (reverse) {
+        h.select('.artifact-version-select', original.ref.id);
+        await waitForCondition(() => !canvas.isConnected &&
+          h.document.querySelector<HTMLSelectElement>('.artifact-diff-baseline select')?.value === revised.ref.id,
+        'Expected the reversed saved pair');
+        canvas = await waitForPreview(h);
+      }
+      h.click('.artifact-diff > summary'); h.select(notationScope, notationScopeValue);
+      await waitForCondition(() => !!notationRow(h, /Modified · Text marking/u), 'Expected the saved marking change');
+      const row = notationRow(h, /Modified · Text marking/u)!;
+      const indices = reverse ? [1, 0] : [0, 1];
+      const labels = indices.map(index => 'Part 1 · Flute · m. A (#' + (index + 1) + ') · beat 1');
+      assert.equal(row.querySelector('span')?.textContent, 'Position · ' + labels.join(' → '));
+      const buttons = row.querySelectorAll('button');
+      for (const [buttonIndex, side] of ['before', 'after'].entries()) {
+        const button = buttons[buttonIndex]!, next = read.locations.length + 1;
+        button.focus(); button.click();
+        await waitForCondition(() => read.locations.length === next, 'Expected the saved marking location');
+        const location = read.locations.at(-1)!;
+        assert.equal(location.request.side, side);
+        const mark = inspectScoreDocument(location.document).annotations.find(mark => mark.id === 'entrance');
+        assert.deepEqual([mark?.position.measureIndex, mark?.at], [indices[buttonIndex], String(indices[buttonIndex])]);
+        location.finish(result => {
+          assert.ok('position' in result);
+          assert.deepEqual([result.position?.measureIndex, result.position?.offset], [indices[buttonIndex], '0']);
+          return result;
+        });
+        const context = () => h.document.querySelector('.artifact-score-preview-heading .field-hint:not([hidden])')?.textContent;
+        await waitForCondition(() => context() === 'Trio · ' + labels[buttonIndex], 'Expected the printed label and actual ordinal');
+        let back = 'Return to score preview';
+        if (reverse && side === 'after') {
+          h.emitServerEvent({ type: 'global_settings_changed', defaultFollowUpBehavior: s.state.settings.defaultFollowUpBehavior,
+            defaultFollowUpBehaviorRevision: s.state.settings.defaultFollowUpBehaviorRevision, showContextUsage: s.state.settings.showContextUsage,
+            contextUsageVisibilityRevision: s.state.settings.contextUsageVisibilityRevision, uiLanguage: 'zh-CN', uiLanguageRevision: '1',
+            commandId: 'notation-ordinal-language' });
+          back = '返回乐谱预览';
+          await s.waitButton(back);
+          assert.match(row.textContent!, /小节 A \(#2\) · 第 1 拍 →.*小节 A \(#1\) · 第 1 拍/u);
+          assert.match(context()!, /小节 A \(#1\) · 第 1 拍/u);
+        }
+        s.click(back);
+        assert.equal(h.document.activeElement, button);
+        await waitForCondition(() => !!canvas.querySelector('[data-note-id="bass"]'), 'Expected the canonical preview to be restored');
+        await waitForPreview(h);
+      }
+    }
+    assert.deepEqual(h.errors, []);
+  } finally { read.locations.forEach(location => location.finish()); h.close(); }
+});
+
+test('changing from markings to review comments keeps the chosen version and cancels the old location', async t => {
+  const { before, edited } = await scoreRepeatedTextVersions();
+  const editor = await createScoreOwnerEditor(edited);
+  const { document: after } = await editor.apply([
+    { type: 'add-review-comment', text: 'Check the phrasing', target: [{ kind: 'note', noteId: 'melody' }] },
+  ], edited.revision);
+  const s = await setup(), { h } = s;
+  const read = await installNotationDifferences(t, s, { before, after });
+  try {
+    s.open(); await waitForPreview(h); h.click('.artifact-diff > summary');
+    h.select(notationScope, notationScopeValue);
+    await waitForCondition(() => !!notationRow(h, /Modified · Text marking/u), 'Expected the changed marking');
+    notationRow(h, /Modified · Text marking/u)!.querySelector('button')!.click();
+    await waitForCondition(() => read.locations.length === 1, 'Expected the marking location');
+    const marking = read.locations[0]!;
+    h.select(notationScope, 'review-comments');
+    await s.waitButton('Show current location');
+    const current = s.button('Show current location')!;
+    current.focus(); current.click();
+    await waitForCondition(() => read.locations.length === 2, 'Expected the review location');
+    const comment = read.locations[1]!;
+    assert.equal(marking.signal?.aborted, true);
+    assert.deepEqual([comment.request.side, comment.request.baseArtifactRef, comment.request.target?.kind],
+      ['after', original.ref.id, 'review-comment']);
+    comment.finish();
+    const text = () => h.document.querySelector('.artifact-score-preview .score-review-reading')?.textContent;
+    await waitForCondition(() => text() === 'Check the phrasing', 'Expected the selected review');
+    marking.finish(); await h.settle();
+    assert.equal(text(), 'Check the phrasing');
+    s.click('Return to score preview');
+    assert.equal(h.document.activeElement, current);
+    h.select(notationScope, 'notated-notes');
+    await waitForCondition(() => !!h.document.querySelector('.artifact-score-note-page')?.textContent?.includes('No changes in notated pitch'),
+      'Expected the unchanged notes from the same versions');
+  } finally { h.close(); }
+});

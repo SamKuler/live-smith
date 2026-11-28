@@ -2,7 +2,7 @@ import Fraction from 'fraction.js';
 import { staffTuningSlot } from './staff-tuning-slot.js';
 import { claimField, mergeFieldClaims, type FieldClaims } from './project-field-claims.js';
 import type { indexMusicXml } from './index.js';
-import type { RetainedNotes } from './retained-note-segments.js';
+import { retainedMember, type RetainedNotes } from './retained-note-segments.js';
 import type { ProjectNode } from './project-notation.js';
 import type { RoutedPitchEdit } from './layout-pitch-edits.js';
 import { beginLeafScoreEdits } from './leaf-transaction.js';
@@ -12,13 +12,13 @@ import { measureKey, measureTimeline, type MeasureTimeline } from './measure-tim
 import { writtenNoteBeat } from './section-note-beats.js';
 import { ScoreError, type ScoreDocumentV2, type ScorePitchView, type ScoreEdit, type ScoreNoteInput, type WrittenPitch } from './types.js';
 
-export function projectEditSource(document: ScoreDocumentV2, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>) {
+export function projectEditSource(document: ScoreDocumentV2, pitchView: ScorePitchView, originalNotation: () => ReturnType<typeof indexMusicXml>, review?:import('./review-comments.js').NativeReviewChange) {
   const zero = new Fraction(0), rewrites: RetainedNotes[] = [];
   let rebarred = false;
   const leaf = beginLeafScoreEdits(document,pitchView,{
     retained: notes => { rewrites.push(notes); },
     rebar() { rebarred = true; rebarTuningSlots(); },
-  });
+  },undefined,review);
   let clockIndex: ReturnType<typeof leaf.readNotation>['index'] | undefined;
   let original: MeasureTimeline | undefined;
   const originalClock = () => original ??= measureTimeline(originalNotation());
@@ -32,13 +32,9 @@ export function projectEditSource(document: ScoreDocumentV2, pitchView: ScorePit
   function noteMember(node: ProjectNode) {
     let id = node.localId, offset = node.cropOffset ?? zero;
     for (const rewrite of rewrites) {
-      const retained = rewrite.get(id);
-      if (!retained) continue;
-      const at = offset.mul(retained.scale);
-      const piece = retained.pieces.find(p => at.compare(p.offset) >= 0 && at.compare(p.offset.add(p.duration)) < 0);
+      const piece=retainedMember(rewrite,id,offset);
       if (!piece) return;
-      id = piece.id;
-      offset = at.sub(piece.offset);
+      id=piece.id; offset=piece.offset;
     }
     return {id,offset};
   }

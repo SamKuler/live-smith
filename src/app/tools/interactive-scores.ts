@@ -181,7 +181,7 @@ export function createInteractiveScores(options: {
         const keys = method === 'scoreState' || method === 'scoreDetach' ? ['editorId'] : method === 'scoreReload' ? ['editorId', 'draftId']
           : ['editorId', 'draftId', 'expectedRevision', ...(staffTuning ? ['position'] : method === 'scoreEdit' ? ['edits'] : method === 'scoreHistory' ? ['direction'] : [])];
         const optional = readView ? ['sourceId', 'pitchView', 'layoutId']
-          : method === 'scoreEdit' ? ['sourceId', 'pitchView'] : method === 'scoreHistory' ? ['sourceId'] : [];
+          : method === 'scoreEdit' ? ['sourceId', 'pitchView','layoutId'] : method === 'scoreHistory' ? ['sourceId'] : [];
         const p = record(params, keys, optional), owner = bound(scope, p.editorId, incarnation);
         const assertBound = () => { if (bound(scope, p.editorId, incarnation) !== owner) throw invalid(); };
         if (method === 'scoreDetach') { bindings.delete(owner.id); return null; }

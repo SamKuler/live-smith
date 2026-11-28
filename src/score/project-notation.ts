@@ -599,7 +599,7 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
     const placements=visits.filter(visit=>visit.sourceId===sourceId);
     return placements.length===1 && !visitSourceWindow(placements[0]!) && !placements[0]!.playLength;
   }
-  return { view, pitchContext, sources, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, writtenNavigationIds, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
+  return { view, pitchContext, sources, visits, wholeSourceVisit, displayNoteAt, visibleSustainStart(node:ProjectNode) {return visibleStarts.get(visitSustain(node));}, timing:owner.timing, timingGlyphs, entrySpan, writtenNavigationIds, sourceNativeIndex(sourceId:string) { return inputs.get(sourceId)!.nativeIndex(); }, sourceClock(sourceId:string) { return inputs.get(sourceId)!.clock; }, sourceDeclarations(sourceId:string,mode?:ScorePitchView,id?:string) {
     const source=inputs.get(sourceId)!;
     if (!mode || mode===nativePitchView(source.root)) return source.index.declarations;
     return indexMusicXml(projectDeclarationDocument(source.document.xml,mode,id)).declarations;

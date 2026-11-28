@@ -291,7 +291,7 @@ function apply(next: ScoreWindowSnapshot) {
           const result = await request('staff_tuning', { ...scope, draftId: next.draft.id, expectedRevision, position });
           return result.staffTuning!;
         },
-        async edit(edits, expectedRevision, pitchView) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView }); },
+        async edit(edits, expectedRevision, pitchView,layoutId) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView,...(layoutId?{layoutId}:{}) }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
         passages: {
           async save({revision:expectedRevision,...selection}, label) {

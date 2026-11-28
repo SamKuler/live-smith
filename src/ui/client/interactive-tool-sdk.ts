@@ -110,7 +110,7 @@ function mountScoreEditor(target: HTMLElement, options: ToolScoreMountOptions): 
     getView,
     getSourceView: (sourceId, expectedRevision) => getView(expectedRevision, { sourceId }),
     getStaffTuning: (position, expectedRevision, scope) => callBound('scoreStaffTuning', { ...scope, position, expectedRevision }) as ReturnType<ToolScoreEditor['getStaffTuning']>,
-    edit: (edits, expectedRevision, sourceId, pitchView) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}) }),
+    edit: (edits, expectedRevision, sourceId, pitchView, layoutId) => command('scoreEdit', { edits, expectedRevision, ...(sourceId !== undefined ? { sourceId } : {}), ...(pitchView !== undefined ? { pitchView } : {}), ...(layoutId !== undefined ? { layoutId } : {}) }),
     history: (direction, expectedRevision) => command('scoreHistory', { direction, expectedRevision }),
     save: expectedRevision => command('scoreSave', { expectedRevision }), async reload() { await ready; if (view) await call('scoreComponentCancelDraft', { view }); return command('scoreReload', {}); },
     async saveVersion(expectedRevision) { const result = await command('scoreSaveVersion', { expectedRevision }); if (!result.published) throw new Error('The score version could not be saved.'); return result.published; },
