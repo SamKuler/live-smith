@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { IndexedScoreMeasure } from './index.js';
-import { readClefNotation, scoreClefFor } from './clefs.js';
+import { readClefNotation, scoreClefFor, scoreClefOctaveFor } from './clefs.js';
 import type { ScoreDeclaration, ScoreDeclarationPosition } from './declaration-types.js';
 import type { ScoreMeter } from './types.js';
 import { child, childElements, directText } from './xml.js';
@@ -39,8 +39,8 @@ function declaration(element: Element, position: ScoreDeclarationPosition, ordin
   const base = { ...position, id: id ?? '#' + JSON.stringify([position.partId,position.measureIndex,ordinal]), ...(id ? {} : { generated: true as const }) };
   switch (element.localName) {
     case 'clef': {
-      const clef = scoreClefFor(readClefNotation(element)), octaveChange = whole(field(element, 'clef-octave-change') ?? '0');
-      const value = clef && octaveChange !== undefined && Math.abs(octaveChange) <= 2 && element.getAttribute('additional') !== 'yes' ? { clef, octaveChange } : null;
+      const notation = readClefNotation(element), clef = scoreClefFor(notation), octaveChange = scoreClefOctaveFor(notation);
+      const value = clef && octaveChange !== undefined && element.getAttribute('additional') !== 'yes' ? { clef, octaveChange } : null;
       return { ...base, kind: 'clef', value, ...(element.getAttribute('additional') === 'yes' ? { additional: true } : {}) };
     }
     case 'key': {

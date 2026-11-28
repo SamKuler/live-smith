@@ -124,3 +124,25 @@ test('ordinary and cue paste preserve concert spelling between two enharmonic tr
     }
   }
 });
+
+
+test('per-staff preset clefs carry display octaves through create, add and MXL while instrument transposition owns sounding pitch', async () => {
+  const definition: InstrumentDefinition = {kind:'pitched',name:'Two voices',clefs:[{clef:'G3',octaveChange:2},{clef:'F2',octaveChange:-2}],transpose:{diatonic:-1,chromatic:-2}};
+  validateInstrumentDefinition(definition);
+  const ref = {instrumentId:'score-instrument_clefs',instrumentRevision:1};
+  const definitions = new Map([[ref.instrumentId,{revision:1,definition}]]);
+  const initial = createWindowScoreDocument({title:'Clefs',measures:1,meter:{beats:4,beatType:4},parts:[ref]},'en',definitions);
+  const values = (document: {xml:string},partId:string) => inspectScoreDocument(document).declarations.filter(d=>d.kind==='clef' && d.partId===partId).map(d=>[d.staff,d.value]);
+  assert.deepEqual(values(initial,'P1'),[[1,{clef:'G3',octaveChange:2}],[2,{clef:'F2',octaveChange:-2}]]);
+  const editor = await createScoreEditor(initial);
+  await editor.apply([{type:'add-part',partId:'added',referencePartId:'P1',referenceStaff:1,...ref}],0,{instrumentDefinitions:definitions});
+  assert.deepEqual(values(editor.snapshot(),'added'),values(initial,'P1'));
+  await editor.apply([{type:'insert-event',placement:'overwrite',position:target,duration:quarter,content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}}],1);
+  const exported = await exportScoreMidi(editor.snapshot());
+  assert.deepEqual(parseMidi(exported).tracks.flat().flatMap(e=>e.type==='noteOn'?[e.noteNumber]:[]),[58]);
+  const reopened = importScoreFile(compressMusicXml(Buffer.from(editor.snapshot().xml)),'Preset.mxl');
+  assert.deepEqual(values(reopened,'P1'),values(initial,'P1'));
+  assert.deepEqual(values(reopened,'added'),values(initial,'P1'));
+  assert.deepEqual(await exportScoreMidi(reopened),exported);
+  for (const value of [{clef:'F2',octaveChange:3},{clef:'G6'},{clef:'G3',octaveChange:0.5}]) assert.throws(()=>validateInstrumentDefinition({...definition,clefs:[value]}));
+});

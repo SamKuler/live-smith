@@ -7,7 +7,7 @@ import { ANNOTATION_EDIT_SCHEMAS } from './annotation-schema.js';
 import type { AnnotationEdit } from './annotation-types.js';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import { cloneJsonValue } from '../model/json-clone.js';
-import { SCORE_CLEFS } from './clefs.js';
+import { scoreClefSettingProperties } from './clefs.js';
 import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATIONS, WRITTEN_PITCH_STEPS, ScoreError, isReviewCommentEdit, isLayoutEdit, isArrangementEdit, type ScoreEdit, type ScoreOwnerEdit } from './types.js';
 
 export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
@@ -79,7 +79,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'set-part-range': { partId: noteId, range: { anyOf: [instrumentRangeSchema, { type: 'null' }] } },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
-  'set-clef': { ...declarationPosition, staff: string, clef: { enum: [...SCORE_CLEFS] }, octaveChange: { type: 'integer', minimum: -2, maximum: 2 }, declarationId: noteId },
+  'set-clef': { ...declarationPosition, staff: string, ...scoreClefSettingProperties, declarationId: noteId },
   'set-time-signature': { partId:noteId, measureIndex:declarationPosition.measureIndex, offset:rational, scope:{enum:['part','score']},
     groups:meterGroups,
     symbol:{enum:['normal','common','cut']},pickup:{anyOf:[rational,{type:'null'}]},declarationId:noteId },

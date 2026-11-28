@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { writeMidi } from 'midi-file';
+import Fraction from 'fraction.js';
+import { writeMidi, parseMidi } from 'midi-file';
+import { Buffer } from 'node:buffer';
+import { importScoreFile } from '../../src/score/files.js';
+import { compressMusicXml } from '../../src/score/mxl-export.js';
 import { readClefNotation, scoreClefFor } from '../../src/score/clefs.js';
 import { parseScoreEdits } from '../../src/score/commands.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
@@ -8,7 +12,7 @@ import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/edito
 import { exportScoreMidi } from '../../src/score/midi-export.js';
 import { importMidiScore } from '../../src/score/midi.js';
 import { scorePerformanceView } from '../../src/score/performance-groups.js';
-import { appendScoreSource, exportScoreOwnerXml, importPortableScore } from '../../src/score/project.js';
+import { appendScoreSource, exportScoreOwnerXml, importPortableScore, projectFromLeaf } from '../../src/score/project.js';
 import type { ScoreClef, ScoreDocument } from '../../src/score/types.js';
 import { child, childElements, childText, parseMusicXml } from '../../src/score/xml.js';
 
@@ -143,4 +147,81 @@ test('set-clef admission accepts only a part, positive staff and supported clef'
     { ...command, staff: 0 }, { ...command, staff: 1.5 }, { ...command, staff: '1' },
     { ...command, clef: 'tab' }, { ...command, partId: '' }, { ...command, measureIndex: 0 },
   ]) assert.throws(() => parseScoreEdits([input]), /valid score edit/);
+});
+
+
+test('all G, F and C staff lines author five display octaves without changing identity, payload or performance', async () => {
+  const initial = score(`<measure number="1"><attributes><divisions>2</divisions><staves>2</staves>
+    <clef id="upper" number="1"><sign>G</sign><line>2</line></clef>
+    <clef id="lower" number="2" x:color="blue"><sign>G</sign><line> +03 </line>
+      <clef-octave-change x:keep="yes">-1<!--origin--><x:value/></clef-octave-change><x:payload/></clef>
+    </attributes>${note('upper-note',1,4)}<backup><duration>1</duration></backup>${note('lower-note',2,3)}</measure>`);
+  const editor = await createScoreEditor(initial), notes = inspectScoreDocument(initial).notes;
+  const upper = clefNodes(initial)[0]!.toString();
+  assert.deepEqual(inspectScoreDocument(initial).declarations.find(d => d.id === 'lower')?.value,{clef:'G3',octaveChange:-1});
+  const aliases: Record<string,string> = {G2:'treble',F4:'bass',C3:'alto',C4:'tenor'};
+  for (const sign of ['G','F','C']) for (let line = 1; line <= 5; line++) for (const octaveChange of [-2,-1,0,1,2]) {
+    const clef = aliases[sign+line] ?? sign+line;
+    const edits = parseScoreEdits([{type:'set-clef',partId:'P',staff:2,measureIndex:0,offset:'0',declarationId:'lower',clef,octaveChange}]);
+    const {document} = await editor.apply(edits,editor.snapshot().revision);
+    const [untouched,changed] = clefNodes(document);
+    assert.equal(untouched!.toString(),upper);
+    assert.equal(changed!.getAttribute('id'),'lower');
+    assert.equal(changed!.getAttributeNS('urn:test','color'),'blue');
+    assert.equal(changed!.getElementsByTagNameNS('urn:test','payload').length,1);
+    const shift = child(changed!,'clef-octave-change')!;
+    assert.equal(shift.getAttributeNS('urn:test','keep'),'yes');
+    assert.equal(shift.getElementsByTagNameNS('urn:test','value').length,1);
+    assert.equal(shift.childNodes[1]!.nodeType,8);
+    assert.deepEqual([childText(changed!,'sign'),childText(changed!,'line'),Number(childText(changed!,'clef-octave-change'))],[sign,String(line),octaveChange]);
+    assert.deepEqual(inspectScoreDocument(document).declarations.find(d=>d.id==='lower')?.value,{clef,octaveChange});
+    assert.deepEqual(inspectScoreDocument(document).notes,notes);
+  }
+  const final = editor.snapshot();
+  assert.deepEqual(parseMidi(await exportScoreMidi(final)),parseMidi(await exportScoreMidi(initial)));
+  for (const reopened of [importScoreDocument(final.xml),importScoreFile(compressMusicXml(Buffer.from(final.xml)),'Staff.mxl')]) {
+    assert.deepEqual(inspectScoreDocument(reopened).declarations,inspectScoreDocument(final).declarations);
+    assert.deepEqual(inspectScoreDocument(reopened).notes,notes);
+  }
+  const revision = final.revision;
+  await editor.undo(revision);
+  assert.equal((await editor.redo(revision+1)).xml,final.xml);
+  for (const clef of ['G0','G6','G2','F4','C3','C4','g3','TAB']) assert.throws(()=>parseScoreEdits([{type:'set-clef',partId:'P',staff:2,clef}]));
+});
+
+
+test('cropped repeated parts and a named layout author one exact source clef and reject octave conflicts atomically',async()=>{
+  const initial=createScoreDocument({title:'Visits',parts:[{id:'P',name:'Piano',clef:'grand'}],measures:3,meter:{beats:4,beatType:4}});
+  const leaf=await createScoreEditor(initial);
+  await leaf.apply([{type:'insert-event',placement:'overwrite',position:{partId:'P',staff:2,voice:'2',measureIndex:1,offset:'0'},duration:{value:'quarter',dots:0},content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:3}}]}}],0);
+  const project=projectFromLeaf(leaf.snapshot());project.occurrences[0]!.sourceStart='1';project.occurrences[0]!.sourceEnd='7';
+  project.occurrences.push({...project.occurrences[0]!,id:'again',at:'8'});
+  const editor=await createScoreOwnerEditor(project);
+  const parts=inspectScoreDocument(editor.documentView()).parts;
+  assert.equal(parts.length,2);
+  project.layouts=[{id:'desk',name:'Reprise desk',partIds:[parts[1]!.id]}];
+  const owner=await createScoreOwnerEditor(project), original=owner.snapshot(), midi=await exportScoreMidi(original);
+  const layout=owner.documentView(undefined,undefined,'desk');
+  const target=inspectScoreDocument(layout).parts[0]!;
+  const displayed=inspectScoreDocument(owner.documentView());
+  const edit=(partId:string,octaveChange:number)=>{
+    const note=displayed.notes.find(n=>n.partId===partId && n.kind==='pitched')!;
+    const part=displayed.parts.find(p=>p.id===partId)!;
+    return {type:'set-clef' as const,partId,staff:2,measureIndex:note.measureIndex,offset:new Fraction(note.at).sub(part.measures[note.measureIndex]!.at).add('3/2').toFraction(),clef:'G3' as const,octaveChange};
+  };
+  assert.ok(layout.pitchView);
+  await assert.rejects(owner.apply([edit(parts[0]!.id,2),edit(target.id,-2)],original.revision,{pitchView:layout.pitchView}),/same source item/);
+  assert.deepEqual(owner.snapshot(),original);
+  const changed=await owner.apply([edit(parts[0]!.id,-2),edit(target.id,-2)],original.revision,{pitchView:layout.pitchView});
+  const source=owner.leaf(project.sources[0]!.id), native=inspectScoreDocument(source).declarations.find(d=>d.kind==='clef' && d.measureIndex===1)!;
+  assert.deepEqual([native.staff,native.offset,native.value],[2,'3/2',{clef:'G3',octaveChange:-2}]);
+  const projected=inspectScoreDocument(owner.documentView()).declarations.filter(d=>d.kind==='clef' && d.value?.clef==='G3');
+  assert.equal(projected.length,2);assert.ok(projected.every(d=>d.kind==='clef' && d.value?.octaveChange===-2));
+  assert.deepEqual(inspectScoreDocument(owner.documentView(undefined,undefined,'desk')).declarations.find(d=>d.id===changed.declarationSelection)?.value,native.value);
+  assert.deepEqual(await exportScoreMidi(changed.document),midi);
+  const reopened=importPortableScore(importScoreFile(compressMusicXml(Buffer.from(exportScoreOwnerXml(changed.document))),'Visits.mxl'));
+  assert.deepEqual({...reopened,revision:changed.document.revision},changed.document);
+  assert.deepEqual(await exportScoreMidi(reopened),midi);
+  await owner.undo(changed.document.revision);assert.deepEqual({...owner.snapshot(),revision:original.revision},original);
+  await owner.redo(owner.snapshot().revision);assert.deepEqual({...owner.snapshot(),revision:changed.document.revision},changed.document);
 });

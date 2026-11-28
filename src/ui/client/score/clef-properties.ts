@@ -1,11 +1,7 @@
-import { SCORE_CLEFS, scoreClefFor, type ClefNotation, type ScoreClef } from '../../../score/clefs.js';
+import { SCORE_CLEFS, scoreClefFor, scoreClefOctaveFor, type ClefNotation, type ScoreClef } from '../../../score/clefs.js';
 
-const labelsByClef: Record<ScoreClef, string> = {
-  treble: 'Treble clef',
-  bass: 'Bass clef',
-  alto: 'Alto clef',
-  tenor: 'Tenor clef',
-};
+import { clefChoices, CLEF_OCTAVE_CHOICES } from './clef-labels.js';
+import { setScoreFieldChoices } from './property-fields.js';
 
 export function createClefProperties(options: {
   current: ClefNotation | undefined;
@@ -14,7 +10,7 @@ export function createClefProperties(options: {
     field(label: string, input: HTMLElement): HTMLLabelElement;
     button(label: string): HTMLButtonElement;
   };
-  onSubmit(clef: ScoreClef): void;
+  onSubmit(clef: ScoreClef, octaveChange?: number): void;
   onCancel(): void;
 }) {
   const { current, labels } = options;
@@ -22,7 +18,15 @@ export function createClefProperties(options: {
   element.className = 'score-note-properties score-clef-properties';
   const select = document.createElement('select');
   select.name = 'clef';
-  const original = scoreClefFor(current);
+  const original = scoreClefFor(current), originalOctave = scoreClefOctaveFor(current);
+  const octave = document.createElement('select'); octave.name = 'clef-octave';
+  if (originalOctave === undefined) {
+    const keep = document.createElement('option'); keep.value = ''; octave.append(keep);
+  }
+  for (const [value, text] of CLEF_OCTAVE_CHOICES) {
+    const option = document.createElement('option'); option.value = value; option.dataset.label = text; option.textContent = labels.t(text); octave.append(option);
+  }
+  octave.value = originalOctave === undefined ? '' : String(originalOctave);
   let originalOption: HTMLOptionElement | undefined;
   let busy = false;
 
@@ -31,11 +35,10 @@ export function createClefProperties(options: {
     originalOption.value = '';
     select.append(originalOption);
   }
-  for (const clef of SCORE_CLEFS) {
+  for (const [clef, text] of clefChoices()) {
     const option = document.createElement('option');
     option.value = clef;
-    option.dataset.label = labelsByClef[clef];
-    option.textContent = labels.t(labelsByClef[clef]);
+    option.textContent = text;
     select.append(option);
   }
   select.value = original ?? '';
@@ -43,28 +46,32 @@ export function createClefProperties(options: {
   const apply = labels.button('Apply');
   apply.type = 'submit';
   const cancel = labels.button('Cancel');
-  element.append(labels.field('Initial clef', select), apply, cancel);
+  element.append(labels.field('Initial clef', select), labels.field('Octave', octave), apply, cancel);
 
   function chosenClef() {
-    return SCORE_CLEFS.find(clef => clef === select.value && clef !== original);
+    return SCORE_CLEFS.find(clef => clef === select.value && (clef !== original || octave.value !== '' && Number(octave.value) !== originalOctave));
   }
   function refresh() {
-    select.disabled = cancel.disabled = busy;
+    select.disabled = octave.disabled = cancel.disabled = busy;
     apply.disabled = busy || !chosenClef();
   }
   function translate() {
+    setScoreFieldChoices(select, [...(originalOption ? [['', originalOption.textContent ?? ''] as const] : []), ...clefChoices()]);
+    if (originalOctave === undefined) octave.options[0]!.textContent = labels.t('Current octave ({value})', { value: current?.octaveChange ?? '' });
     if (!originalOption) return;
+    originalOption = select.options[0]!;
     const clef = (current?.sign ?? '') + (current?.line ?? '');
     originalOption.textContent = clef
       ? labels.t('Current clef ({clef})', { clef })
       : labels.t('Keep original clef');
   }
   select.addEventListener('change', refresh);
+  octave.addEventListener('change', refresh);
   cancel.addEventListener('click', options.onCancel);
   element.addEventListener('submit', event => {
     event.preventDefault();
     const clef = chosenClef();
-    if (!busy && clef) options.onSubmit(clef);
+    if (!busy && clef) options.onSubmit(clef, octave.value === '' || Number(octave.value) === originalOctave ? undefined : Number(octave.value));
   });
 
   translate();

@@ -1,9 +1,11 @@
+import { formatUiMessage, type UiMessage } from '../../../i18n/ui-message.js';
+import { formatScoreMessage } from './labels.js';
 import { normalizeScoreSearchText as fold } from './search-text.js';
 
 export interface ScoreSymbolChoice {
   id: string;
   category: string;
-  label: string;
+  label: UiMessage;
   keywords?: readonly string[];
 }
 
@@ -17,6 +19,7 @@ export function createScoreSymbolPalette(options: {
   onChoose(choice: ScoreSymbolChoice, preview: HTMLElement): void;
 }) {
   const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
+  const choiceLabel = (choice: ScoreSymbolChoice) => typeof choice.label === 'string' ? t(choice.label) : formatScoreMessage(choice.label);
   const element = document.createElement('section'); element.className = 'score-symbol-palette';
   const search = document.createElement('input'); search.type = 'search'; search.name = 'score-symbol-search';
   const categories = document.createElement('div'); categories.className = 'score-symbol-categories';
@@ -43,12 +46,12 @@ export function createScoreSymbolPalette(options: {
 
   function tile(choice: ScoreSymbolChoice) {
     const previous = tiles.get(choice.id);
-    if (previous) return previous;
+    if (previous) { previous.querySelector<HTMLElement>('.score-symbol-label')!.textContent = choiceLabel(choice); return previous; }
     const button = document.createElement('button'); button.type = 'button'; button.className = 'score-symbol-choice';
     button.dataset.symbolId = choice.id;
     const preview = options.preview(choice); previews.set(choice.id, preview);
     preview.element.classList.add('score-symbol-preview'); preview.element.setAttribute('aria-hidden', 'true'); preview.element.setAttribute('inert', '');
-    const label = document.createElement('span'); label.className = 'score-symbol-label'; label.dataset.label = choice.label; label.textContent = t(choice.label);
+    const label = document.createElement('span'); label.className = 'score-symbol-label'; label.textContent = choiceLabel(choice);
     button.append(preview.element, label);
     button.addEventListener('click', () => {
       if (disposed || !enabled || !choices.includes(choice)) return;
@@ -72,7 +75,7 @@ export function createScoreSymbolPalette(options: {
     }
     const shown = query ? choices.filter(choice => {
       const group = options.categories.find(group => group.id === choice.category);
-      return [choice.label, t(choice.label), ...(choice.keywords ?? []), ...(group ? [group.label, t(group.label)] : [])].some(text => fold(text).includes(query));
+      return [formatUiMessage(choice.label), choiceLabel(choice), ...(choice.keywords ?? []), ...(group ? [group.label, t(group.label)] : [])].some(text => fold(text).includes(query));
     }) : category === 'recent' ? recentChoices : choices.filter(choice => choice.category === category);
     for (const [id, button] of filters) {
       button.hidden = id === 'recent' ? !recentChoices.length : !activeCategories.has(id);
@@ -93,11 +96,6 @@ export function createScoreSymbolPalette(options: {
     results.setAttribute('aria-label', t('Symbols'));
     empty.textContent = t('No matching symbols.');
     for (const label of element.querySelectorAll<HTMLElement>('[data-label]')) label.textContent = t(label.dataset.label!);
-    // Cached previews and tiles may currently be outside the rendered category.
-    for (const button of tiles.values()) {
-      const label = button.querySelector<HTMLElement>('[data-label]')!;
-      label.textContent = t(label.dataset.label!);
-    }
     render();
   }
   search.addEventListener('input', render);

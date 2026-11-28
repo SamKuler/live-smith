@@ -59,6 +59,7 @@ export function createScoreInstrumentPicker(options: { name: string; presets?: N
     const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
     manage.textContent = t(manage.dataset.label!); customGroup.label = t('My notation presets');
     for (const translated of Array.from(container.querySelectorAll<HTMLElement>('[data-label]'))) translated.textContent=t(translated.dataset.label!);
+    browser?.translate();
     for (const [label, group] of groups) group.label = t(label);
     for (const preset of SCORE_INSTRUMENT_PRESETS) choices.get(preset.id)!.textContent = t(preset.name);
   }

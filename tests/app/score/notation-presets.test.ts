@@ -96,3 +96,25 @@ test('overlapping SQLite compare-and-swap writers keep one definition for the ac
   await changeInstrument(directory,id,2,null,()=>{});
   await assert.rejects(changeInstrument(directory,id,0,def,()=>{}),/changed/i);
 });
+
+
+test('private staff clef settings persist across window owners and materialize on new and added parts',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'clef-presets-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const session=await createSession(directory,{title:'Clef presets',projectKey:'set',scope:{kind:'selection',identity:'set',label:'Set'}});
+  const options={storageDirectory:directory,sessionId:session.id,projectKey:'set'};
+  const writer=await createScoreWindowState(options);
+  const definition={kind:'pitched',name:'Historical staves',clefs:[{clef:'G3',octaveChange:2},{clef:'F2',octaveChange:-2}],transpose:{diatonic:-1,chromatic:-2}};
+  const ref=(await writer.notationPresets({action:'save',id:'score-instrument_staff_clefs',expectedRevision:0,definition})).instrumentReference!;
+  await writer.close();
+  const reader=await createScoreWindowState(options);t.after(()=>reader.close());
+  assert.deepEqual((await reader.notationPresets({action:'read',choice:ref})).instrumentDefinition,definition);
+  const created=await reader.trustedOperate('create',{...basics,parts:[ref]});
+  const clefs=(document:{xml:string})=>inspectScoreDocument(document).declarations.filter(d=>d.kind==='clef').map(d=>[d.partId,d.staff,d.value]);
+  assert.deepEqual(clefs(created.workspace.document),[['P1',1,{clef:'G3',octaveChange:2}],['P1',2,{clef:'F2',octaveChange:-2}]]);
+  const added=await reader.trustedOperate('edit',{draftId:created.draft.id,expectedRevision:0,edits:[{type:'add-part',partId:'added',referencePartId:'P1',referenceStaff:2,...ref}]});
+  assert.deepEqual(clefs(added.workspace.document).slice(2),[['added',1,{clef:'G3',octaveChange:2}],['added',2,{clef:'F2',octaveChange:-2}]]);
+  const revision=(await reader.notationPresets({action:'save',id:ref.instrumentId,expectedRevision:1,definition:{...definition,clefs:[{clef:'C5'},'bass']}})).instrumentReference!;
+  assert.deepEqual(await readInstrument(directory,revision),{...definition,clefs:[{clef:'C5'},'bass']});
+  const next=await reader.trustedOperate('create',{...basics,parts:[revision]});
+  assert.deepEqual(clefs(next.workspace.document).map(d=>d[2]),[{clef:'C5',octaveChange:0},{clef:'bass',octaveChange:0}]);
+});

@@ -1,3 +1,5 @@
+import { clefSpacingAnchors } from './clef-anchors.js';
+import { addScoreSpacingAnchors } from './spacing-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -42,6 +44,7 @@ export interface ScoreEngravingSource {
   measureNumbers: Map<string, string>;
   measureColumns: Map<string, { left: number; right: number }>;
   timeSignatures: Map<string, EngravingTimeSignature | null>;
+  clefVisibility: Map<string, boolean>;
   internalTimeColumns: Set<number>;
   sliced: boolean;
   separateNumbers: boolean;
@@ -339,8 +342,13 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
     }
   }
   materializeSilentBars(rendered);
+  const engravingDocument = document.cloneNode(true) as typeof document;
+  const spacingIndex = indexMusicXml(engravingDocument);
+  const clefVisibility = new Map(spacingIndex.declarations.flatMap(({ element, view }) =>
+    view.kind === 'clef' && !view.additional ? [[JSON.stringify([view.partId, view.staff, view.measureIndex, view.offset]), element.getAttribute('print-object') !== 'no'] as const] : []));
+  addScoreSpacingAnchors(engravingDocument, spacingIndex, clefSpacingAnchors(spacingIndex));
   const documentInfo = readScoreDocumentInfo(document.documentElement!);
-  return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, internalTimeColumns, sliced, separateNumbers, timeline };
+  return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(engravingDocument), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }
 
 export function writtenCueClass(source: ScoreEngravingSource, note: Note): boolean {

@@ -1,5 +1,5 @@
 import { applyWrittenBeamLevels, beamMarkAddress, includeMeasuredCueBeamNotes, installWrittenCrossStaffBeams, type WrittenBeamStems } from './beam-engraving.js';
-import { clefEngraver } from '../notation/clef-engraving.js';
+import { applyClefVisibility, clefEngraver } from '../notation/clef-engraving.js';
 import { identifyEngravedWords, type EngravedWordOwners } from './word-engraving.js';
 import { installLyricExtends } from './lyric-engraving.js';
 import { placeRehearsals } from './rehearsal-engraving.js';
@@ -59,7 +59,8 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
     [library.TieTypes.SIMPLE, 'tie'], [library.TieTypes.HAMMERON, 'hammer-on'],
     [library.TieTypes.PULLOFF, 'pull-off'], [library.TieTypes.SLIDE, 'slide'],
   ]);
-  return class extends clefEngraver(library) {
+  const endClefVisibility = new WeakMap<object, boolean>();
+  return class extends clefEngraver(library, endClefVisibility) {
     private bindWords: ReturnType<typeof identifyEngravedWords>;
     private writtenBeamLevels: WrittenBeamStems = new WeakMap();
     private manualBeamStems = new WeakSet<GraphicalVoiceEntry>();
@@ -85,6 +86,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       this.bindWords?.(this.Sheet);
       this.bindWords = undefined;
       const source = getSource?.();
+      if (source) applyClefVisibility(library, this.Sheet, source.clefVisibility);
       const small = source?.crossStaffBeams.size
         ? installWrittenCrossStaffBeams(this.Sheet, source.crossStaffBeams, library.Beam, note => {
           const part = note.ParentStaff.ParentInstrument.IdString, entry = note.ParentVoiceEntry;
@@ -323,7 +325,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             const declarationKinds: Record<string, DrawnDeclaration['kind']> = { clefs: 'clef', keysignatures: 'key-signature', timesignatures: 'time-signature' };
             for (const position of [library.StavePositionEnum.BEGIN, library.StavePositionEnum.END]) {
               for (const modifier of stave.getModifiers(position)) {
-                const kind = declarationKinds[modifier.getCategory()]; if (!kind) continue;
+                const kind = declarationKinds[modifier.getCategory()]; if (!kind || kind === 'clef' && endClefVisibility.get(modifier) === false) continue;
                 captureDeclaration(modifier as unknown as StaveModifier, { ...owner, kind, offset: position === library.StavePositionEnum.END ? 'end' : '0', inherited: position === library.StavePositionEnum.BEGIN }, () => stave.getContext() as ReturnType<Drawable['getContext']>);
               }
             }

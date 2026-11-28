@@ -1,3 +1,4 @@
+import { exportScoreMidi } from '../../src/score/midi-export.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { importScoreDocument, indexScoreView } from '../../src/score/document.js';
@@ -86,13 +87,20 @@ test('written editing of a concert bass clarinet addresses the declared alternat
   const { createScoreEditor } = await import('../../src/score/editor.js');
   const source = score([{ id: 'Bass', setup: key(0) + '<clef>' + clef('F') + '</clef><for-part><part-clef>' + clef('G') + '</part-clef><part-transpose>' + interval(-1, -2, -1) + '</part-transpose></for-part>', step: 'C', octave: 3 }], true);
   const editor = await createScoreEditor(source);
+  const before = parseMusicXml(source.xml), midi = await exportScoreMidi(source);
   const target = indexScoreView(editor.documentView(undefined, 'written'), true).view.declarations.find(d => d.kind === 'clef')!;
-  await editor.apply([{ type: 'set-clef', partId: 'Bass', measureIndex: 0, staff: 1, offset: '0', clef: 'alto', octaveChange: 1, declarationId: target.id }], 0, { pitchView: 'written' });
+  await editor.apply([{ type: 'set-clef', partId: 'Bass', measureIndex: 0, staff: 1, offset: '0', clef: 'C5', octaveChange: -2, declarationId: target.id }], 0, { pitchView: 'written' });
   const result = parseMusicXml(editor.snapshot().xml);
   assert.equal(childText(result.getElementsByTagName('clef')[0]!, 'sign'), 'F');
   assert.equal(childText(result.getElementsByTagName('part-clef')[0]!, 'sign'), 'C');
-  assert.equal(childText(result.getElementsByTagName('part-clef')[0]!, 'clef-octave-change'), '1');
+  assert.equal(childText(result.getElementsByTagName('part-clef')[0]!, 'clef-octave-change'), '-2');
+  assert.equal(childText(result.getElementsByTagName('part-clef')[0]!, 'line'), '5');
+  assert.equal(result.getElementsByTagName('clef')[0]!.toString(),before.getElementsByTagName('clef')[0]!.toString());
+  assert.equal(result.getElementsByTagName('part-transpose')[0]!.toString(),before.getElementsByTagName('part-transpose')[0]!.toString());
+  assert.deepEqual(await exportScoreMidi(editor.snapshot()),midi);
+  const edited=editor.snapshot();
   assert.equal((await editor.undo(1)).xml, source.xml);
+  assert.equal((await editor.redo(2)).xml,edited.xml);
 });
 
 test('concert note, chord, grace, harmony and key edits resolve at the actual staff and beat', async () => {

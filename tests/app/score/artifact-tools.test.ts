@@ -871,3 +871,23 @@ test('the model revises a selected phrase into a new immutable score version wit
   assert.equal((await notes(changed.artifacts![0]!.id)).find(n=>n.id==='first')!.at,'1');
   assert.equal((await notes(id)).find(n=>n.id==='first')!.at,'0');
 });
+
+
+test('model save and inspect round-trip authored staff lines and independent display octaves by exact declaration identity',async t=>{
+  const h=await setup(t);
+  const xml='<score-partwise><part-list><score-part id="P"><part-name>Two staves</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions><staves>2</staves><clef number="1" id="upper"><sign>G</sign><line>2</line></clef><clef number="2" id="lower"><sign>C</sign><line>5</line><clef-octave-change>-1</clef-octave-change></clef></attributes><note id="n"><pitch><step>C</step><octave>3</octave></pitch><duration>8</duration><type>whole</type><staff>2</staff></note></measure></part></score-partwise>';
+  let ref=(await h.save({label:'Clefs',xml})).artifacts![0]!.id;
+  for (const [clef,octaveChange] of [['G3',2],['F2',undefined],['C1',0]] as const) {
+    const inspected=JSON.parse((await h.inspect(ref,'declarations')).content);
+    const lower=inspected.declarations.find((d:{id:string})=>d.id==='lower');
+    assert.ok(lower.value);
+    const edit={type:'set-clef',partId:lower.partId,staff:lower.staff,measureIndex:lower.measureIndex,offset:lower.offset,declarationId:lower.id,clef,...(octaveChange===undefined?{}:{octaveChange})};
+    const changed=await h.save({revisionOf:ref,expectedRevision:inspected.documentRevision,pitchView:inspected.pitchView,edits:[edit]});
+    assert.equal(changed.failed,undefined,changed.content);ref=changed.artifacts![0]!.id;
+    const page=JSON.parse((await h.inspect(ref,'declarations')).content);
+    assert.deepEqual(page.declarations.find((d:{id:string})=>d.id==='lower').value,{clef,octaveChange:octaveChange??2});
+    assert.deepEqual(page.declarations.find((d:{id:string})=>d.id==='upper').value,{clef:'treble',octaveChange:0});
+  }
+  const saved=await readScoreArtifact(h.input.storageDirectory,h.input.sessionId,ref);
+  assert.equal(inspectScoreDocument(saved.document).notes.find(n=>n.id==='n')?.midiPitch,48);
+});

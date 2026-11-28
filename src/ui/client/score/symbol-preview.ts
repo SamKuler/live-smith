@@ -47,8 +47,23 @@ export function createScoreSymbolPreview(xml: string, focus?: string | { modifie
         point.x = box.left; point.y = box.top; const start = point.matrixTransform(matrix.inverse());
         point.x = box.right; point.y = box.bottom; const end = point.matrixTransform(matrix.inverse());
         bounds = { x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y };
+        const staffLines = focus === '.vf-clef'
+          ? Array.from(target.closest('.vf-measure')?.querySelector('.vf-stave')?.children ?? []).filter((shape): shape is SVGGraphicsElement => {
+            if (!(shape instanceof SVGGraphicsElement)) return false;
+            const box = shape.getBBox();
+            return box.width > 0 && box.height === 0;
+          }) : [];
+        // Keep the engraved staff as a line-position reference; the viewBox clips its length.
+        for (const line of staffLines) {
+          const box = line.getBoundingClientRect(); point.x = box.left; point.y = box.top;
+          const top = point.matrixTransform(matrix.inverse()).y;
+          const bottom = Math.max(bounds.y + bounds.height, top);
+          bounds.y = Math.min(bounds.y, top); bounds.height = bottom - bounds.y;
+        }
+        if (staffLines.length) { bounds.x -= 4; bounds.width += 8; }
+        const retained = [target, ...staffLines];
         for (const shape of svg.querySelectorAll<SVGElement>('*')) {
-          if (shape !== target && !shape.contains(target) && !target.contains(shape) && !shape.closest('defs')) shape.remove();
+          if (!retained.some(keep => shape === keep || shape.contains(keep) || keep.contains(shape)) && !shape.closest('defs')) shape.remove();
         }
       }
       if (bounds.width > 0 && bounds.height > 0) svg.setAttribute('viewBox', `${bounds.x - 2} ${bounds.y - 2} ${bounds.width + 4} ${bounds.height + 4}`);

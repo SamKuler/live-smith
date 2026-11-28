@@ -1,5 +1,5 @@
 import { Validator, type Schema } from '@cfworker/json-schema';
-import type { ScoreClef } from './clefs.js';
+import { scoreClefSettingProperties, type ScoreClef, type ScoreClefSetting } from './clefs.js';
 import { SCORE_INSTRUMENT_PRESETS, type ScoreInstrumentPresetId } from './instrument-presets.js';
 import { midiToPitch, pitchToMidi } from './pitch-arithmetic.js';
 import { instrumentRangeSchema, validateInstrumentRange, type InstrumentRange } from './instrument-range.js';
@@ -11,7 +11,7 @@ export type InstrumentReference = { instrumentId: string; instrumentRevision: nu
 export type InstrumentChoice = ScoreInstrumentPresetId | InstrumentReference;
 type PitchedInstrumentProperties = { range?: InstrumentRange; midiProgram?: number; midiBank?: number; sound?: string };
 export type InstrumentDefinition = { name: string; abbreviation?: string } & (
-  | ({ kind: 'pitched'; clefs: readonly ScoreClef[]; transpose?: { diatonic: number; chromatic: number } } & PitchedInstrumentProperties)
+  | ({ kind: 'pitched'; clefs: readonly (ScoreClef | ScoreClefSetting)[]; transpose?: { diatonic: number; chromatic: number } } & PitchedInstrumentProperties)
   | ({ kind: 'tab'; tuning: readonly WrittenPitch[]; capo?: number } & PitchedInstrumentProperties)
   | { kind: 'percussion'; drums: readonly ({ name: string; key: number } & DrumAppearance)[] }
 );
@@ -29,7 +29,7 @@ export const drumAppearanceProperties = { displayStep:{enum:[...WRITTEN_PITCH_ST
 const common = {name:string,abbreviation:string};
 const playback = {range:instrumentRangeSchema, midiProgram:integer(0,127), midiBank:integer(0,16383), sound:string};
 export const instrumentDefinitionSchema: Schema = {oneOf:[
-  object({...common,...playback,kind:{const:'pitched'},clefs:{type:'array',minItems:1,maxItems:2,items:{enum:['treble','bass','alto','tenor']}},
+  object({...common,...playback,kind:{const:'pitched'},clefs:{type:'array',minItems:1,maxItems:2,items:{oneOf:[scoreClefSettingProperties.clef,object(scoreClefSettingProperties,['clef'])]}},
     transpose:object({diatonic:integer(-70,70),chromatic:integer(-120,120)})},['kind','name','clefs']),
   object({...common,...playback,kind:{const:'tab'},capo:integer(0,24),tuning:{type:'array',minItems:4,maxItems:8,
     items:object({step:{enum:[...WRITTEN_PITCH_STEPS]},alter:integer(-2,2),octave:integer(0,9)},['step','octave'])}},['kind','name','tuning']),
@@ -58,4 +58,9 @@ export function presetDefinition(id: ScoreInstrumentPresetId): InstrumentDefinit
   const playback = 'sound' in preset ? {sound:preset.sound,midiProgram:preset.midiProgram} : {};
   if (preset.id === 'guitar-tab') return {...common,...playback,kind:'tab',tuning:standardGuitarStrings};
   return {...common,...playback,kind:'pitched',clefs:preset.clefs,...('transpose' in preset ? {transpose:preset.transpose} : {})};
+}
+
+/** Historical preset strings carry the same zero-octave staff setting as an omitted octave. */
+export function readInstrumentClef(value: ScoreClef | ScoreClefSetting): Required<ScoreClefSetting> {
+  return typeof value === 'string' ? { clef: value, octaveChange: 0 } : { clef: value.clef, octaveChange: value.octaveChange ?? 0 };
 }

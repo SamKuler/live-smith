@@ -1,12 +1,12 @@
-import { standardGuitarStrings, presetDefinition, type InstrumentDefinition } from '../../../score/instrument-definition.js';
+import { readInstrumentClef, standardGuitarStrings, presetDefinition, type InstrumentDefinition } from '../../../score/instrument-definition.js';
 import { createInstrumentRangeFields } from './instrument-range-fields.js';
-import { CLEF_LABELS } from './declaration-properties.js';
+import { clefChoices, CLEF_OCTAVE_CHOICES } from './clef-labels.js';
+import type { ScoreClef } from '../../../score/clefs.js';
 import { SCORE_NOTEHEADS, WRITTEN_PITCH_STEPS } from '../../../score/types.js';
 import { parseWrittenPitchLabel, writtenPitchLabel } from './labels.js';
-import { createScorePropertyFields } from './property-fields.js';
+import { createScorePropertyFields, setScoreFieldChoices } from './property-fields.js';
 
 const choices = (values:readonly string[]) => values.map(value => [value,value] as const);
-const clefs = Object.entries(CLEF_LABELS);
 const t = (key:string) => window.LiveSmithI18n?.t(key) ?? key;
 
 export function createNotationPresetFields(initial:InstrumentDefinition) {
@@ -24,8 +24,9 @@ export function createNotationPresetFields(initial:InstrumentDefinition) {
     field.required = true; field.min = String(min); field.max = String(max); field.step = '1';
     return field;
   }
+  let translateClefs = () => {};
   function render(def:InstrumentDefinition):()=>InstrumentDefinition {
-    body.replaceChildren();
+    body.replaceChildren(); translateClefs = () => {};
     const base = () => ({name:name.value.trim(),...(abbreviation.value.trim() ? {abbreviation:abbreviation.value.trim()} : {})});
     // Built-in MusicXML instrument declarations travel with copies of their original notation.
     const playback = def.kind === 'percussion' ? {} : {
@@ -38,12 +39,18 @@ export function createNotationPresetFields(initial:InstrumentDefinition) {
       return value ? {range: value} : {};
     };
     if (def.kind === 'pitched') {
-      const top = fields.select('first-clef',clefs,def.clefs[0]!,'First staff',body);
-      const lower = fields.select('second-clef',[['','None'],...clefs],def.clefs[1] ?? '','Second staff',body);
+      const [first, second] = def.clefs.map(readInstrumentClef);
+      const top = fields.select('first-clef',clefChoices(),first!.clef,'First staff',body,false);
+      const topOctave = fields.select('first-clef-octave',CLEF_OCTAVE_CHOICES,String(first!.octaveChange),'First staff display octave',body);
+      const lower = fields.select('second-clef',[['',t('None')],...clefChoices()],second?.clef ?? '','Second staff',body,false);
+      const lowerOctave = fields.select('second-clef-octave',CLEF_OCTAVE_CHOICES,String(second?.octaveChange ?? 0),'Second staff display octave',body);
+      const syncOctave = () => { lowerOctave.disabled = !lower.value; };
+      lower.addEventListener('change',syncOctave); syncOctave();
+      translateClefs = () => { setScoreFieldChoices(top,clefChoices()); setScoreFieldChoices(lower,[['',t('None')],...clefChoices()]); };
       const steps = number(body,'diatonic','Written to sounding · scale steps',def.transpose?.diatonic ?? 0,-70,70);
       const semitones = number(body,'chromatic','Written to sounding · semitones',def.transpose?.chromatic ?? 0,-120,120);
       body.append(range!.element);
-      return () => ({...base(),...playback,...rangeValue(),kind:'pitched',clefs:[top.value,...(lower.value ? [lower.value] : [])] as typeof def.clefs,
+      return () => ({...base(),...playback,...rangeValue(),kind:'pitched',clefs:[{clef:top.value as ScoreClef,octaveChange:Number(topOctave.value)},...(lower.value ? [{clef:lower.value as ScoreClef,octaveChange:Number(lowerOctave.value)}] : [])],
         ...(steps.valueAsNumber || semitones.valueAsNumber ? {transpose:{diatonic:steps.valueAsNumber,chromatic:semitones.valueAsNumber}} : {})});
     }
     if (def.kind === 'tab') {
@@ -90,7 +97,7 @@ export function createNotationPresetFields(initial:InstrumentDefinition) {
     read = render(next === initial.kind ? initial : next === 'pitched' ? presetDefinition('treble-staff') :
       next === 'tab' ? {kind:'tab',name:'',tuning:standardGuitarStrings} : {kind:'percussion',name:'',drums:[]});
   });
-  return {element,focus:() => name.focus(),read() {
+  return {element,translate:() => translateClefs(),focus:() => name.focus(),read() {
     for (const node of Array.from(element.elements)) if (node instanceof HTMLInputElement && !node.reportValidity()) return;
     return read();
   }};

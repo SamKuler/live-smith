@@ -1,4 +1,4 @@
-import type { ScoreClef } from './clefs.js';
+import type { ScoreClefSetting } from './clefs.js';
 import type { ScoreMeter } from './types.js';
 
 export interface ScoreDeclarationPosition {
@@ -9,7 +9,7 @@ export interface ScoreDeclarationPosition {
 }
 
 export type ScoreDeclaration = ScoreDeclarationPosition & { id: string; generated?: true } & (
-  | { kind: 'clef'; additional?: true; value: { clef: ScoreClef; octaveChange: number } | null }
+  | { kind: 'clef'; additional?: true; value: Required<ScoreClefSetting> | null }
   | { kind: 'key-signature'; value: { fifths: number; mode: 'major' | 'minor' | null } | null }
   | { kind: 'time-signature'; value: { groups: ScoreMeter[]; symbol?: 'normal' | 'common' | 'cut'; pickup?: string } | null }
 );
@@ -28,7 +28,7 @@ export interface ScoreTimeEdit {
 
 export type ScoreDeclarationEdit =
   | ScoreTimeEdit
-  | { type: 'set-clef'; partId: string; staff: number; clef: ScoreClef; octaveChange?: number; measureIndex?: number; offset?: string; declarationId?: string }
+  | ({ type: 'set-clef'; partId: string; staff: number; measureIndex?: number; offset?: string; declarationId?: string } & ScoreClefSetting)
   | ({ type: 'set-key-signature'; fifths: number; mode: 'major' | 'minor'; declarationId?: string } & ScoreDeclarationPosition)
   | { type: 'delete-declaration'; declarationId: string }
   | { type: 'move-declaration'; declarationId: string; position: ScoreDeclarationPosition };

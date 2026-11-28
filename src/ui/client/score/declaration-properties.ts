@@ -1,20 +1,19 @@
 import type { indexMusicXml } from '../../../score/index.js';
-import { scorePartLabel, scorePositionLabel } from './labels.js';
+import { formatScoreMessage, scorePartLabel, scorePositionLabel } from './labels.js';
 import { nativeDeclarationSummary } from './native-declaration-summary.js';
 import Fraction from 'fraction.js';
-import { SCORE_CLEFS, type ScoreClef } from '../../../score/clefs.js';
+import { type ScoreClef, type ScoreClefSetting } from '../../../score/clefs.js';
 import type { ScoreDeclaration, ScoreDeclarationPosition } from '../../../score/declaration-types.js';
 import type { ScoreMeter, ScoreOwnerEdit, ScorePosition } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
-import { createScorePropertyFields, scoreMeasureChoices } from './property-fields.js';
+import { createScorePropertyFields, scoreMeasureChoices, setScoreFieldChoices } from './property-fields.js';
 import { createMeterFields } from './meter-fields.js';
+import { clefChoices, clefLabel, CLEF_OCTAVE_CHOICES } from './clef-labels.js';
+import { uiMessage } from '../../../i18n/ui-message.js';
 
 export type DeclarationCategory = ScoreDeclaration['kind'];
 export const DECLARATION_LABELS: Record<DeclarationCategory, string> = {
   clef: 'Clef', 'key-signature': 'Key signature', 'time-signature': 'Time signature',
-};
-export const CLEF_LABELS: Record<ScoreClef, string> = {
-  treble: 'Treble clef', bass: 'Bass clef', alto: 'Alto clef', tenor: 'Tenor clef',
 };
 const majorKeys = ['C♭', 'G♭', 'D♭', 'A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯'];
 const minorKeys = ['A♭', 'E♭', 'B♭', 'F', 'C', 'G', 'D', 'A', 'E', 'B', 'F♯', 'C♯', 'G♯', 'D♯', 'A♯'];
@@ -25,7 +24,7 @@ export function isStaffSpecificTimeSignature(target: ScoreDeclaration): boolean 
 }
 
 export function declarationLabel(target: ScoreDeclaration, index: ReturnType<typeof indexMusicXml>): string {
-  const value = target.kind === 'clef' ? target.value && t(CLEF_LABELS[target.value.clef])
+  const value = target.kind === 'clef' ? target.value && [formatScoreMessage(clefLabel(target.value.clef)), ...(target.value.octaveChange ? [formatScoreMessage(uiMessage('Octave shift {value}', { value: target.value.octaveChange }))] : [])].join(' · ')
     : target.kind === 'key-signature' ? target.value && `${(target.value.mode === 'minor' ? minorKeys : majorKeys)[target.value.fifths + 7]} ${t(target.value.mode === 'minor' ? 'Minor key' : 'Major key')}`
     : target.value?.groups.map(group => `${group.beats}/${group.beatType}`).join(' + ');
   const native = target.value === null && index.declarations.find(entry => entry.view === target);
@@ -34,7 +33,7 @@ export function declarationLabel(target: ScoreDeclaration, index: ReturnType<typ
 }
 
 export type DeclarationPreset =
-  | { kind: 'clef'; clef: ScoreClef; octaveChange?: number }
+  | ({ kind: 'clef' } & ScoreClefSetting)
   | { kind: 'key-signature'; fifths: number; mode: 'major' | 'minor' }
   | { kind: 'time-signature'; groups: ScoreMeter[]; symbol?: 'normal' | 'common' | 'cut' };
 
@@ -93,8 +92,9 @@ export function createDeclarationProperties(options: {
   } else if (kind === 'clef') {
     const preset = draftPreset?.kind === kind ? draftPreset : undefined;
     const value = target?.kind === kind ? target.value : undefined;
-    const clef = select('clef', SCORE_CLEFS.map(value => [value, CLEF_LABELS[value]]), preset?.clef ?? value?.clef ?? 'treble', 'Clef');
-    const octave = select('octave', [['-2', 'Two octaves down'], ['-1', 'One octave down'], ['0', 'As written'], ['1', 'One octave up'], ['2', 'Two octaves up']], String(preset?.octaveChange ?? value?.octaveChange ?? 0), 'Octave');
+    const clef = select('clef', clefChoices(), preset?.clef ?? value?.clef ?? 'treble', 'Clef', group, false);
+    const octave = select('octave', CLEF_OCTAVE_CHOICES, String(preset?.octaveChange ?? value?.octaveChange ?? 0), 'Octave');
+    translations.push(() => setScoreFieldChoices(clef, clefChoices()));
     read = () => value?.clef === clef.value && value.octaveChange === Number(octave.value) ? [] : [{ type: 'set-clef', ...position(), staff: Number(staff.value), clef: clef.value as ScoreClef, octaveChange: Number(octave.value), ...(target ? { declarationId: target.id } : {}) }];
   } else if (kind === 'key-signature') {
     const preset = draftPreset?.kind === kind ? draftPreset : undefined;

@@ -5,6 +5,7 @@ import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import { serializeUiI18nData, uiCatalogs } from '../../../src/ui/i18n/messages.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import Fraction from 'fraction.js';
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { build } from 'esbuild';
@@ -25,7 +26,7 @@ import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspac
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
-const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
+const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export * as TestLib from 'opensheetmusicdisplay'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'score-engine', namespace: 'controlled-score' }));
     build.onLoad({ filter: /.*/, namespace: 'controlled-score' }, () => ({ contents: `
@@ -70,7 +71,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createSavedScorePreview: typeof createSavedScorePreview; createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createSavedScorePreview: typeof createSavedScorePreview; createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestLib: typeof import('opensheetmusicdisplay'); TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -2611,4 +2612,168 @@ test('hiding the first word retains its language and leaves each repeated occurr
   assert.deepEqual(new Set(runs.map(([,id])=>id)),selectedIds);
   assert.ok(runs.every(ids=>ids.length===2));
   assert.equal(editor.documentView(first.sourceId).xml,source.xml);
+});
+
+
+for (const offset of ['3/2','1/3']) for (const kind of ['rest','sustain'] as const) for (const staff of [1,2]) test(`mid-bar clefs inside a ${kind} on staff ${staff} at ${offset} retain their exact authored identity in real OSMD`,async t=>{
+  const h=harness(t);
+  const event=(id:string,lane:number)=>kind==='rest' ? `<note id="${id}"><rest measure="yes"/><duration>16</duration><voice>${lane}</voice><staff>${lane}</staff></note>`
+    : note(id,'C',{staff:lane,voice:String(lane),duration:16,type:'whole',octave:lane===1?4:3});
+  const initial=score(event('upper',1)+'<backup><duration>16</duration></backup>'+event('lower',2));
+  const editor=await createScoreEditor(initial);
+  const result=await editor.apply([{type:'set-clef',partId:'P1',staff,measureIndex:0,offset,clef:staff===1?'C5':'G3',octaveChange:staff===1?-2:2}],0);
+  const source=result.document, unchanged=source.xml, id=result.declarationSelection!;
+  await h.canvas.update(source,[],{declarationId:id});
+  const drawn=h.canvas.declarationBindings().glyphs.find(g=>g.ids.includes(id));
+  assert.ok(drawn,'The printed interior clef owns its original declaration');
+  drawn.element.querySelector('path')!.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+  assert.deepEqual(h.selections.at(-1),{declarationIds:[id]});
+  assert.equal(h.canvas.unresolvedNotes().length,0);
+  const prepared=prepareScoreEngraving(source.xml);
+  const anchor=h.notes().find(head=>!head.sourceNote.isVisible())!, tickable=anchor.vfnote![0];
+  let tickOffset=new Fraction(0);
+  const tickables=tickable.getVoice().getTickables();
+  for(const preceding of tickables.slice(0,tickables.indexOf(tickable))) if(!preceding.shouldIgnoreTicks()) {
+    const ticks=preceding.getTicks();tickOffset=tickOffset.add(new Fraction(ticks.numerator,ticks.denominator));
+  }
+  assert.equal(tickOffset.toFraction(),new Fraction(offset).mul(4096).toFraction(),'The native formatter advances the hidden voice to the authored beat');
+  const visible=h.notes().filter(head=>head.sourceNote.isVisible());
+  assert.deepEqual(Array.from(visible,head=>[head.sourceNote.Length.RealValue*4,head.vfnote?.[0]?.getDuration(),modifiers(head).filter(modifier=>modifier.getCategory()==='dots').length]),[[4,'w',0],[4,'w',0]]);
+  if (kind==='rest') for(const head of visible) assert.equal(head.vfnote![0].isCenterAligned(),head.sourceNote.ParentStaff.Id!==staff,'A mid-bar clef leaves room beside the complete measure rest');
+  assert.deepEqual(prepared.renderIndex.notes,prepared.index.notes);
+  assert.deepEqual(prepared.intervals.map(i=>[i.start.toFraction(),i.end.toFraction()]),[['0','4']]);
+  h.click('lower');assert.deepEqual(h.selections.at(-1),{noteId:'lower',additive:false,range:false});
+  assert.deepEqual(inspectScoreDocument(source).notes,inspectScoreDocument(initial).notes);
+  assert.equal(source.xml,unchanged);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');
+  assert.deepEqual(await exportScoreMidi(source),await exportScoreMidi(initial));
+  assert.deepEqual(await exportScoreMidi({...source,xml:prepared.xml}),await exportScoreMidi(initial));
+});
+
+
+test('interior clef glyphs in repeated crops route the selected occurrence back to the exact native declaration',async t=>{
+  const initial=score(note('upper','C',{duration:16,type:'whole'})+'<backup><duration>16</duration></backup>'+note('lower','C',{duration:16,type:'whole',staff:2,voice:'2',octave:3}));
+  const leaf=await createScoreEditor(initial);
+  const inserted=await leaf.apply([{type:'set-clef',partId:'P1',staff:2,measureIndex:0,offset:'3/2',clef:'G3',octaveChange:2}],0);
+  const id=inserted.declarationSelection!,project=projectFromLeaf(inserted.document);
+  project.occurrences[0]!.sourceStart='1';project.occurrences[0]!.sourceEnd='3';project.occurrences.push({...project.occurrences[0]!,id:'again',at:'4'});
+  const editor=await createScoreOwnerEditor(project), view=editor.documentView(), declarations=inspectScoreDocument(view).declarations.filter(d=>d.kind==='clef' && d.value?.clef==='G3');
+  assert.equal(declarations.length,2);
+  const h=harness(t);await h.canvas.update(view,[]);
+  for(const declaration of declarations){
+    const glyph=h.canvas.declarationBindings().glyphs.find(g=>g.ids.includes(declaration.id));assert.ok(glyph);
+    glyph.element.querySelector('path')!.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));assert.deepEqual(h.selections.at(-1),{declarationIds:[declaration.id]});
+  }
+  const chosen=declarations[1]!;assert.ok(view.pitchView);
+  await editor.apply([{type:'set-clef',partId:chosen.partId,measureIndex:chosen.measureIndex,offset:chosen.offset,staff:2,declarationId:chosen.id,clef:'F2',octaveChange:-2}],editor.snapshot().revision,{pitchView:view.pitchView});
+  const source=editor.leaf(project.sources[0]!.id), native=inspectScoreDocument(source).declarations.find(d=>d.id===id)!;
+  assert.deepEqual([native.measureIndex,native.offset,native.staff,native.value],[0,'3/2',2,{clef:'F2',octaveChange:-2}]);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');assert.deepEqual(await exportScoreMidi(editor.snapshot()),await exportScoreMidi(project));
+});
+
+
+test('multiple clef spacing anchors keep tuplet voices, visible notes and timed playback intact',async t=>{
+  const h=harness(t);
+  const ratio='<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>';
+  const document=score(note('tuplet-held','C',{duration:4,type:'half',extra:ratio+'<notations><tuplet type="start" number="1" bracket="yes"><tuplet-actual><tuplet-number>3</tuplet-number><tuplet-type>quarter</tuplet-type></tuplet-actual><tuplet-normal><tuplet-number>2</tuplet-number><tuplet-type>quarter</tuplet-type></tuplet-normal></tuplet></notations>'})+
+    note('tuplet-end','D',{duration:2,extra:ratio+'<notations><tuplet type="stop" number="1"/></notations>'})+
+    '<note id="silence"><rest/><duration>6</duration><voice>1</voice><type>half</type><staff>1</staff></note><backup><duration>12</duration></backup>'+note('lower-held','C',{duration:12,type:'whole',staff:2,voice:'2',octave:3}),'',
+    attributes.replace('<divisions>4</divisions>','<divisions>3</divisions>')+'<direction><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>90</per-minute></metronome></direction-type><offset>5</offset><voice>1</voice><sound tempo="90"/></direction>');
+  const appearance=()=>Array.from(h.notes().filter(n=>n.sourceNote.isVisible()),n=>[n.sourceNote.Length.RealValue,n.sourceNote.TypeLength.RealValue,n.vfnote?.[0]?.getDuration(),modifiers(n).filter(m=>m.getCategory()==='dots').length]);
+  await h.canvas.update(document,[]);const original=appearance();
+  const editor=await createScoreEditor(document), ids:string[]=[];
+  for(const [staff,offset,clef]of [[1,'1/3','G3'],[1,'2/3','F2'],[2,'5/3','C5']]as const){
+    const result=await editor.apply([{type:'set-clef',partId:'P1',staff,measureIndex:0,offset,clef,octaveChange:-2}],editor.snapshot().revision);ids.push(result.declarationSelection!);
+  }
+  const current=editor.snapshot(), prepared=prepareScoreEngraving(current.xml);await h.canvas.update(current,[]);
+  assert.deepEqual(appearance(),original);
+  for(const id of ids){const glyph=h.canvas.declarationBindings().glyphs.find(g=>g.ids.includes(id));assert.ok(glyph,id);glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));assert.deepEqual(h.selections.at(-1),{declarationIds:[id]});}
+  assert.deepEqual(prepared.renderIndex.notes,prepared.index.notes);assert.equal(h.canvas.unresolvedNotes().length,0);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');
+  assert.deepEqual(await exportScoreMidi(current),await exportScoreMidi(document));
+  assert.deepEqual(await exportScoreMidi({...current,xml:prepared.xml}),await exportScoreMidi(document));
+});
+
+
+for(const graceKind of ['pitched','rest']) test(`a ${graceKind} grace-only onset retains the authored clef in an exact formatter context`,async t=>{
+  const ornament=`<note id="ornament"><grace make-time="1"/>${graceKind==='pitched'?'<pitch><step>D</step><octave>4</octave></pitch>':'<rest/>'}<voice>2</voice><type>eighth</type><staff>1</staff></note>`;
+  const h=harness(t),document=score(note('held','C',{duration:16,type:'whole'})+
+    '<backup><duration>16</duration></backup><forward><duration>6</duration></forward>'+ornament+
+    '<forward><duration>2</duration></forward>'+note('following','E',{voice:'2',duration:8,type:'half'}),'',
+    '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>');
+  const editor=await createScoreEditor(document),result=await editor.apply([{type:'set-clef',partId:'P1',staff:1,measureIndex:0,offset:'3/2',clef:'F2'}],0);
+  await h.canvas.update(result.document,[]);
+  const glyph=h.canvas.declarationBindings().glyphs.find(g=>g.ids.includes(result.declarationSelection!));
+  assert.ok(glyph,'The clef remains at its authored beat beside a grace-only onset');
+  glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));assert.deepEqual(h.selections.at(-1),{declarationIds:[result.declarationSelection!]});
+  const prepared=prepareScoreEngraving(result.document.xml);
+  assert.deepEqual(prepared.renderIndex.notes,prepared.index.notes);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');assert.deepEqual(await exportScoreMidi({...result.document,xml:prepared.xml}),await exportScoreMidi(document));
+});
+
+
+test('a grace-only entry before a cursor rewind preserves the exact clef position',async t=>{
+  const h=harness(t),document=score('<forward><duration>6</duration></forward><note id="ornament" print-object="no"><grace make-time="1"/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type><staff>1</staff></note><backup><duration>6</duration></backup>'+note('held','C',{duration:16,type:'whole'}),'',
+    '<attributes><divisions>4</divisions><time><beats>4</beats><beat-type>4</beat-type></time><clef><sign>G</sign><line>2</line></clef></attributes>');
+  const editor=await createScoreEditor(document),result=await editor.apply([{type:'set-clef',partId:'P1',staff:1,measureIndex:0,offset:'3/2',clef:'F2'}],0);
+  await h.canvas.update(result.document,[]);
+  const glyph=h.canvas.declarationBindings().glyphs.find(g=>g.ids.includes(result.declarationSelection!));assert.ok(glyph,'A rewound grace entry supplies no measured clef anchor');
+  glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));assert.deepEqual(h.selections.at(-1),{declarationIds:[result.declarationSelection!]});
+  const prepared=prepareScoreEngraving(result.document.xml);assert.deepEqual(prepared.renderIndex.notes,prepared.index.notes);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');assert.deepEqual(await exportScoreMidi({...result.document,xml:prepared.xml}),await exportScoreMidi(document));
+});
+
+for (const measured of [false, true]) for (const staff of [1, 2]) test(`hidden clefs preserve context without a glyph or click target on staff ${staff}${measured ? ' at an existing onset' : ' inside a complete rest'}`, async t => {
+  const h = harness(t), lane = String(staff), octave = staff === 1 ? 4 : 3;
+  const change = `<attributes><clef id="visibility" number="${staff}"><sign>C</sign><line>5</line></clef></attributes>`;
+  const rest = `<note id="rest"><rest measure="yes"/><duration>16</duration><voice>${lane}</voice><staff>${staff}</staff></note>`;
+  const content = measured ? note('before','D',{voice:lane,staff,octave}) + change + note('after','E',{voice:lane,staff,octave,duration:12,type:'half',extra:'<dot/>'})
+    : '<forward><duration>4</duration></forward>' + change + '<backup><duration>4</duration></backup>' + rest;
+  const visible = score(content);
+  visible.xml = visible.xml.replace('</measure></part>', `</measure><measure number="2">${note('next','C',{voice:lane,staff,octave,duration:16,type:'whole'})}</measure></part>`);
+  const hidden = { ...visible, xml: visible.xml.replace('id="visibility"', 'id="visibility" print-object="no"') };
+  const nextLine = () => {
+    const head = h.notes().find(head => head.sourceNote.SourceMeasure.measureListIndex === 1 && head.sourceNote.ParentStaff.Id === staff)!;
+    return (head.vfnote![0] as typeof head.vfnote[0] & { getKeyProps(): { line: number }[] }).getKeyProps()[head.vfnote![1]]!.line;
+  };
+  await h.canvas.update(visible, []);
+  const glyph = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes('visibility')); assert.ok(glyph);
+  glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true}));
+  assert.deepEqual(h.selections.at(-1), {declarationIds:['visibility']});
+  const visibleLine = nextLine();
+  await h.canvas.update(hidden, []);
+  assert.equal(nextLine(), visibleLine, 'The hidden clef still controls subsequent note placement');
+  assert.equal(h.canvas.declarationBindings().glyphs.some(glyph => glyph.ids.includes('visibility')), false);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  assert.equal(engine.GraphicSheet.MeasureList[0]![staff-1]!.staffEntries.some(entry => !!(entry as import('opensheetmusicdisplay').VexFlowStaffEntry).vfClefBefore), false, 'The hidden instruction produces no native clef drawable');
+  if (!measured) {
+    const restHead = h.notes().find(head => head.sourceNote.SourceMeasure.measureListIndex === 0 && head.sourceNote.ParentStaff.Id === staff && head.sourceNote.isVisible())!;
+    assert.equal(restHead.vfnote![0].isCenterAligned(), true);
+  }
+  h.click(measured ? 'after' : 'rest'); assert.deepEqual(h.selections.at(-1), {noteId:measured ? 'after' : 'rest', additive:false, range:false});
+  assert.equal(h.canvas.unresolvedNotes().length,0);
+  const {exportScoreMidi}=await import('../../../src/score/midi-export.js');
+  assert.deepEqual(await exportScoreMidi({...hidden,xml:prepareScoreEngraving(hidden.xml).xml}), await exportScoreMidi(visible));
+});
+
+for (const hidden of [[true,false], [false,true], [true,true], [false,false]] as const) test(`aligned end-clef placeholders preserve spacing and only printed declarations own targets (${hidden.join(',')})`, async t => {
+  const h = harness(t), lib = h.globals.ScoreCanvas.TestLib;
+  const bar = (suffix: string) => note('upper'+suffix,'C',{duration:16,type:'whole'}) + '<backup><duration>16</duration></backup>' + note('lower'+suffix,'C',{duration:16,type:'whole',staff:2,voice:'2',octave:3});
+  const clefs = `<attributes><clef id="upper-change" number="1"${hidden[0]?' print-object="no"':''}><sign>F</sign><line>2</line></clef><clef id="lower-change" number="2"${hidden[1]?' print-object="no"':''}><sign>C</sign><line>3</line></clef></attributes>`;
+  const document = score(bar('first')+'</measure><measure number="2">'+clefs+bar('next'));
+  await h.canvas.update(document, []);
+  const engine = h.globals.scoreEngines.at(-1)!;
+  for (const [staff, id] of ['upper-change','lower-change'].entries()) {
+    const glyph = h.canvas.declarationBindings().glyphs.find(glyph => glyph.ids.includes(id));
+    assert.equal(!!glyph, !hidden[staff], 'Only printed clefs own a declaration target');
+    if (glyph) { glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click',{bubbles:true})); assert.deepEqual(h.selections.at(-1),{declarationIds:[id]}); }
+    const end = (engine.GraphicSheet.MeasureList[0]![staff]! as import('opensheetmusicdisplay').VexFlowMeasure).getVFStave().getModifiers(lib.StavePositionEnum.END, 'clefs');
+    assert.equal(end.length, hidden.every(Boolean) ? 0 : 1, 'Native alignment modifiers remain on both staves');
+    if (end.length) assert.ok(end[0]!.getWidth() > 0);
+  }
+  const lines = () => Array.from(h.notes().filter(head => head.sourceNote.SourceMeasure.measureListIndex === 1), head => [head.sourceNote.ParentStaff.Id, (head.vfnote![0] as typeof head.vfnote[0] & {getKeyProps():{line:number}[]}).getKeyProps()[head.vfnote![1]]!.line]);
+  const following = lines();
+  await h.canvas.update({...document,xml:document.xml.replaceAll(' print-object="no"','')}, []);
+  assert.deepEqual(lines(), following, 'Visibility leaves subsequent pitch geometry unchanged');
+  assert.equal(h.canvas.unresolvedNotes().length,0);
 });

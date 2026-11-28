@@ -1,4 +1,5 @@
-import type { ClefInstruction, KeyInstruction, OpenSheetMusicDisplay, VexFlowMeasure, VexFlowStaffEntry } from 'opensheetmusicdisplay';
+import Fraction from 'fraction.js';
+import type { ClefInstruction, KeyInstruction, MusicSheet, OpenSheetMusicDisplay, SourceStaffEntry, VexFlowMeasure, VexFlowStaffEntry } from 'opensheetmusicdisplay';
 
 type Library = typeof import('opensheetmusicdisplay');
 type Stave = ReturnType<VexFlowMeasure['getVFStave']>;
@@ -65,7 +66,27 @@ function partialCancellation(current: KeyInstruction, previous: KeyInstruction |
   return previous && current.Key * previous.Key > 0 && Math.abs(current.Key) < Math.abs(previous.Key);
 }
 
-export function clefEngraver(library: Library): typeof OpenSheetMusicDisplay {
+/** OSMD retains clef context but omits its MusicXML print-object flag while reading. */
+export function applyClefVisibility(library: Library, sheet: MusicSheet, visibility: ReadonlyMap<string, boolean>): void {
+  const beats = (value: import('opensheetmusicdisplay').Fraction) => new Fraction(value.GetExpandedNumerator(), value.Denominator).mul(4).toFraction();
+  for (const [column, measure] of sheet.SourceMeasures.entries()) {
+    const apply = (entries: readonly SourceStaffEntry[], offset: string, end = false) => {
+      for (const [staffIndex, staff] of sheet.Staves.entries()) {
+        const entry = entries[staffIndex]; if (!entry) continue;
+        const key = (at: number, beat: string) => JSON.stringify([staff.ParentInstrument.IdString, staff.Id, at, beat]);
+        // OSMD can carry a following measure's initial clef into this end slot.
+        const visible = (end ? visibility.get(key(column + 1, '0')) : undefined) ?? visibility.get(key(column, offset));
+        if (visible !== undefined) for (const instruction of entry.Instructions)
+          if (instruction instanceof library.ClefInstruction) instruction.PrintObject = visible;
+      }
+    };
+    apply(measure.FirstInstructionsStaffEntries, '0');
+    for (const container of measure.VerticalSourceStaffEntryContainers) apply(container.StaffEntries, beats(container.Timestamp));
+    apply(measure.LastInstructionsStaffEntries, beats(measure.Duration), true);
+  }
+}
+
+export function clefEngraver(library: Library, endClefVisibility?: WeakMap<object, boolean>): typeof OpenSheetMusicDisplay {
   const { G, F, C, TAB } = library.ClefEnum;
   const cClefs = ['soprano', 'mezzo-soprano', 'alto', 'tenor', 'baritone-c'] as const;
   const neutral = new library.ClefInstruction();
@@ -101,7 +122,7 @@ export function clefEngraver(library: Library): typeof OpenSheetMusicDisplay {
   function layout(run: () => void) {
     const converter = library.VexFlowConverter, measure = library.VexFlowMeasure.prototype;
     const factory = library.VexFlowGraphicalSymbolFactory.prototype;
-    const convert = converter.Clef, begin = measure.addClefAtBegin, end = measure.addClefAtEnd, inline = factory.createInStaffClef;
+    const convert = converter.Clef, makeNote = converter.StaveNote, begin = measure.addClefAtBegin, end = measure.addClefAtEnd, inline = factory.createInStaffClef;
     const keyAtBegin = measure.addKeyAtBegin, keyInside = factory.createInStaffKey;
     converter.Clef = function(clef, size) {
       const mapped = equivalent(clef);
@@ -110,7 +131,18 @@ export function clefEngraver(library: Library): typeof OpenSheetMusicDisplay {
       if (needsNumber(clef)) result.annotation = unannotated;
       return result;
     };
+    converter.StaveNote = function(entry) {
+      const note = makeNote(entry);
+      // Centered measure rests can cover an inline clef. Let the formatter use
+      // their onset, as it already does for measure rests beside inline keys.
+      if (note.isCenterAligned() && entry.parentStaffEntry.parentMeasure.staffEntries.some(staffEntry =>
+        staffEntry.relInMeasureTimestamp.RealValue > 0 && staffEntry.sourceStaffEntry?.Instructions.some(value => value instanceof library.ClefInstruction && value.PrintObject))) {
+        note.setCenterAlignment(false); note.setXShift(0);
+      }
+      return note;
+    };
     measure.addClefAtBegin = function(clef) {
+      if (!clef.PrintObject) { this.octaveOffset = clef.OctaveOffset; return; }
       begin.call(this, clef);
       if (this.rules.RenderClefsAtBeginningOfStaffline) {
         const modifier = this.getVFStave().getModifiers(library.StavePositionEnum.BEGIN, 'clefs').at(-1)!;
@@ -118,13 +150,18 @@ export function clefEngraver(library: Library): typeof OpenSheetMusicDisplay {
       }
     };
     measure.addClefAtEnd = function(clef, visible = true) {
+      if (!clef.PrintObject) return;
+      const previous = this.getVFStave().getModifiers(library.StavePositionEnum.END, 'clefs')[0];
       end.call(this, clef, visible);
-      if (visible && !this.isTabMeasure) {
+      if (!this.isTabMeasure) {
         const modifier = this.getVFStave().getModifiers(library.StavePositionEnum.END, 'clefs')[0]!;
-        placeGlyph(modifier as unknown as ClefGlyph, clef, 'small');
+        // An invisible alignment request leaves an existing end clef unchanged.
+        if (visible || !previous) endClefVisibility?.set(modifier, visible);
+        if (visible) placeGlyph(modifier as unknown as ClefGlyph, clef, 'small');
       }
     };
     factory.createInStaffClef = function(entry, clef) {
+      if (!clef.PrintObject) return;
       inline.call(this, entry, clef);
       placeGlyph((entry as VexFlowStaffEntry).vfClefBefore as unknown as ClefGlyph, clef, 'small');
     };
@@ -146,6 +183,7 @@ export function clefEngraver(library: Library): typeof OpenSheetMusicDisplay {
     try { run(); }
     finally {
       converter.Clef = convert;
+      converter.StaveNote = makeNote;
       measure.addClefAtBegin = begin;
       measure.addClefAtEnd = end;
       factory.createInStaffClef = inline;

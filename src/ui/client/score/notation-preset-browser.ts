@@ -33,7 +33,7 @@ export function createNotationPresetBrowser(api:NotationPresetActions,onChoose:(
   const save = fields.button('Save and use',() => { void persist(); },element);
   const compare = fields.button('Compare saved revision',() => { void review(); },element);
   const asCopy = fields.button('Save changes as a new preset',() => { void persist(true); },element);
-  let conflict = false, comparison:HTMLElement | undefined;
+  let conflict = false, comparison:HTMLElement | undefined, comparisonFields:ReturnType<typeof createNotationPresetFields> | undefined;
   const back = fields.button('Back to presets',reset,element);
   fields.button('Close',onClose,element); element.append(status);
 
@@ -48,7 +48,7 @@ export function createNotationPresetBrowser(api:NotationPresetActions,onChoose:(
   function error(reason:unknown) { if (open) status.textContent = reason instanceof Error ? reason.message : t('Choose a valid instrument definition.'); }
   function reset() {
     form?.element.remove(); form = undefined; target = copyTarget = undefined; deleting = false;
-    comparison?.remove(); comparison = undefined; conflict = false;
+    comparison?.remove(); comparison = undefined; comparisonFields = undefined; conflict = false;
     sync(); search.focus(); void load(offset);
   }
   function newReference():InstrumentReference {
@@ -84,7 +84,7 @@ export function createNotationPresetBrowser(api:NotationPresetActions,onChoose:(
       comparison?.remove();
       const details = document.createElement('details'); details.open = true;
       const summary = document.createElement('summary'); summary.textContent = t('Saved revision') + ' ' + current.instrumentRevision;
-      const shown = createNotationPresetFields(saved); shown.element.disabled = true;
+      const shown = createNotationPresetFields(saved); comparisonFields = shown; shown.element.disabled = true;
       details.append(summary,shown.element); element.insertBefore(details,compare); comparison = details;
       target = current; status.textContent = t('Review both versions before saving your changes.');
     } catch (reason) { error(reason); }
@@ -132,6 +132,6 @@ export function createNotationPresetBrowser(api:NotationPresetActions,onChoose:(
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!busy) { if (form || deleting) reset(); else onClose(); } }
   });
   sync(); void load(0);
-  return {element,focus:()=>search.focus(),setBusy(value:boolean) { locked=value; sync(); },
+  return {element,translate() { form?.translate(); comparisonFields?.translate(); },focus:()=>search.focus(),setBusy(value:boolean) { locked=value; sync(); },
     dispose() { open=false; serial++; element.remove(); }};
 }

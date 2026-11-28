@@ -241,7 +241,7 @@ export function createScoreWorkspace(options: {
     transform: { begin: beginDrag, preview: previewDrag, commit: commitDrag, cancel: cancelDrag },
     entry: { active: () => (entering || !!pendingSymbol) && !hasContextDraft(), current: () => pendingSymbol ? {
       snap: snapValue, input: { kind: 'rest' },
-      symbol: { label: t(pendingSymbol.label), noteOwned: isNoteOwnedSymbol(pendingSymbol.kind), artwork: pendingSymbolPreview?.querySelector('svg') ?? undefined },
+      symbol: { label: typeof pendingSymbol.label === 'string' ? t(pendingSymbol.label) : formatScoreMessage(pendingSymbol.label), noteOwned: isNoteOwnedSymbol(pendingSymbol.kind), artwork: pendingSymbolPreview?.querySelector('svg') ?? undefined },
       voiceAt: target => inputVoice(index, target, cursor),
     } : entryControls(), commit: target => pendingSymbol ? placeSymbol(target) : enterAt(target) },
     clef: openClef, restDisplayChanged:render,
@@ -2628,10 +2628,10 @@ export function createScoreWorkspace(options: {
         render();
         canvas.element.focus({ preventScroll: true });
       },
-      onSubmit(clef) {
+      onSubmit(clef, octaveChange) {
         if (clefDraft !== form || state.document.revision !== revision) return;
         canvas.element.focus({ preventScroll: true });
-        void run(() => submitEdits([{ type: 'set-clef', ...target, clef }], revision))
+        void run(() => submitEdits([{ type: 'set-clef', ...target, clef, ...(octaveChange === undefined ? {} : { octaveChange }) }], revision))
           .then(accepted => {
             if (!accepted || disposed) return;
             if (clefDraft === form) closeClef();

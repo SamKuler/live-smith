@@ -2,7 +2,7 @@ import { DYNAMIC_SYMBOLS } from '../../../score/annotation-types.js';
 import { SCORE_CLEFS, SCORE_CLEF_NOTATION } from '../../../score/clefs.js';
 import { BAR_STYLES, FERMATA_SHAPES, NAVIGATION_SYMBOLS, ORNAMENT_SYMBOLS, TECHNICAL_SYMBOLS, type NoteMark } from '../../../score/symbol-types.js';
 import { SCORE_ARTICULATIONS } from '../../../score/types.js';
-import { CLEF_LABELS } from './declaration-properties.js';
+import { clefLabel } from './clef-labels.js';
 import { NOTATION_SYMBOL_LABELS, noteMarkLabel, SYMBOL_VALUE_LABELS } from './notation-symbol-labels.js';
 import type { ScoreSymbolCategory as Category, ScoreSymbolChoice } from './symbol-palette.js';
 import type { ScoreSymbolCategory, ScoreSymbolPreset } from './symbol-properties.js';
@@ -41,7 +41,7 @@ function mark(category: string, id: string, mark: NoteMark, label = noteMarkLabe
 }
 for (const clef of SCORE_CLEFS) {
   const notation = SCORE_CLEF_NOTATION[clef];
-  choice({ id: `clef-${clef}`, category: 'clefs', label: CLEF_LABELS[clef], kind: 'clef', preset: { kind: 'clef', clef, octaveChange: 0 },
+  choice({ id: `clef-${clef}`, category: 'clefs', label: clefLabel(clef), keywords: [`${notation.sign}${notation.line}`], kind: 'clef', preset: { kind: 'clef', clef, octaveChange: 0 },
     xml: symbolScore(symbolNote(), `<clef><sign>${notation.sign}</sign><line>${notation.line}</line></clef>`), focus: '.vf-clef' });
 }
 for (const [id, label, clef, octaveChange] of [['treble-up', 'Treble clef, octave up', 'treble', 1], ['treble-down', 'Treble clef, octave down', 'treble', -1], ['bass-up', 'Bass clef, octave up', 'bass', 1], ['bass-down', 'Bass clef, octave down', 'bass', -1]] as const) {

@@ -800,7 +800,7 @@ test('Chinese preset duplication localizes a built-in name and retains a user-de
     await waitForScore(()=>!!form.querySelector('[name=notation-preset-name]'));
     assert.equal(field<HTMLInputElement>('notation-preset-name').value,name+' 副本');
     const clef = field<HTMLSelectElement>('notation-preset-first-clef');
-    assert.equal([...clef.options].find(option=>option.value==='bass')?.textContent,'低音谱号');
+    assert.equal([...clef.options].find(option=>option.value==='bass')?.textContent,'低音谱号（F4）');
     action('Back to presets').click();
   }
 });
