@@ -122,7 +122,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
       symbols = symbols.filter(id => ids.has(id));
     }
   }
-  return {...fields, xml, ...(symbols?.length ? {generatedSymbolIds:[...symbols]} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
+  return cloneJsonValue({...fields, xml, ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
 }
 
 function* measurePrints(parts:readonly Element[]) {

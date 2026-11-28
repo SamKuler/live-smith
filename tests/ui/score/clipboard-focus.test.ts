@@ -11,6 +11,7 @@ import type { ScoreDocument } from '../../../src/score/types.js';
 import type { ScoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
+import { workspaceWire } from './support/workspace-wire.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
 const one = importScoreDocument('<score-partwise><part-list><score-part id="S"><part-name>Source</part-name></score-part></part-list><part id="S"><measure><attributes><divisions>1</divisions></attributes><note id="a"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><voice>1</voice></note></measure></part></score-partwise>');
@@ -28,7 +29,7 @@ async function harness(t: test.TestContext, multi = false, annotated = false, de
     return add.call(this, type, wrapped, options);
   };
   win.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
-  const create = (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
+  const create = workspaceWire(win, (win as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
   const document = destination ?? (annotated ? importScoreDocument(annotatedScore) : createScoreDocument({ title: 'Destination', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }], measures: 1, meter: { beats: 4, beatType: 4 } }));
   const editor = await createScoreEditor(document), source = await createScoreEditor(multi ? two : sourceDocument);
   let text = source.prepareClipboard(multi ? ['a', 'b'] : ['a'], multi ? 'b' : 'a', 0).text;

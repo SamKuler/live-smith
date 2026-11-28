@@ -150,8 +150,7 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       if (!pitchView) throw prepared.pitchError;
       return scoreOwnerView(score,undefined,pitchView);
     }
-    if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return {...prepared.view,
-      ...(prepared.view.generatedSymbolIds ? {generatedSymbolIds:[...prepared.view.generatedSymbolIds]} : {})};
+    if (sourceId===undefined && (!pitchView || pitchView===prepared.view.pitchView)) return prepared.view;
     return scoreOwnerView(score,sourceId,pitchView);
   }
   const playbackSources: NonNullable<Parameters<typeof scoreNotePlaybackView>[4]> = new WeakMap();
@@ -170,17 +169,13 @@ export async function createScoreOwnerEditor(initial: ScoreOwnerDocument, work: 
       }, playbackSources);
       playbackViews.set(key, values);
     }
-    const { noteVelocities, soundTieSources } = playbackViews.get(key)!;
-    return {
-      ...(noteVelocities ? { noteVelocities: { ...noteVelocities } } : {}),
-      ...(soundTieSources ? { soundTieSources: { ...soundTieSources } } : {}),
-    };
+    return playbackViews.get(key)!;
   }
   function documentView(sourceId?:string,pitchView?:ScorePitchView,layoutId?:string):ScoreDocumentView {
     const notation=notationView(sourceId,pitchView,layoutId);
     const view={...notation,...viewPlayback(notation,sourceId,layoutId)};
-    if (!score.reviewComments?.length) return view;
-    return {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined).list()};
+    return cloneJsonValue(!score.reviewComments?.length ? view :
+      {...view,reviewCommentViews:reviewProjection(score,view.xml,sourceId,!sourceId && 'resolve' in prepared?prepared:undefined).list()});
   }
   function publish(candidate: ScoreOwnerDocument, view: ReturnType<typeof prepare>, work: ScoreEditorWork, documentInfoOnly?: true) {
     const previous = score;

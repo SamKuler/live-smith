@@ -17,6 +17,30 @@ import { withProjectClipLedger } from '../../../src/storage/score-live-project.j
 import { score, playedNote } from '../../live/support/score-publication-host.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { publicationWindow as fixture, publicationScore as xml } from './support/publication-window.js';
+import { indexScoreView, soundingPitchInView } from '../../../src/score/index.js';
+
+for(const project of [false,true]) test('published readback rejects exact local pitch divergence hidden by MIDI rounding in '+(project?'project':'leaf'),async t=>{
+  const input=score(playedNote('attack',4).replace('<type>','<tie type="start"/><type>')+
+    playedNote('tail',4).replace('<type>','<tie type="stop"/><type>'));
+  const h=await fixture(t,input);
+  if(project)await h.call('edit',{edits:[{type:'set-project-meter',at:'0',groups:[{beats:1,beatType:4}]}]});
+  const sourceId=h.window.snapshot().workspace.sources?.[0]?.id;
+  const partId=indexScoreView(h.window.snapshot().workspace.document,true).view.parts[1]!.id;
+  const target=await publishForReadback(h,partId);
+  await h.call('edit',{...(sourceId?{sourceId}:{}),edits:[{type:'set-pitch',noteId:'tail',pitch:{step:'C',octave:4,alter:-1e-17}}]});
+  const prior=await readScoreDraft(h.dir,h.session.id,h.params().draftId),ledger=await h.ledger(),original=await readScoreOriginal(h.dir,h.session.id,h.params().draftId),writes={...h.writes};
+  const leaf=prior.document.version===3?prior.document.sources[0]!.document:prior.document;
+  const exact=indexScoreView(leaf);assert.equal(soundingPitchInView(exact.notes.get('attack')!)!.toFraction(),'5999999999999999999/100000000000000000');
+  const history=[h.window.snapshot().workspace.canUndo,h.window.snapshot().workspace.canRedo];
+  h.created[0]!.notes[0]!.pitch=62;
+  await assert.rejects(h.call('live_reload',{targetId:target.targetId}),/changed the pitch/);
+  assert.deepEqual(await readScoreDraft(h.dir,h.session.id,h.params().draftId),prior);
+  assert.deepEqual(await h.ledger(),ledger);assert.deepEqual(h.writes,writes);
+  assert.deepEqual(await readScoreOriginal(h.dir,h.session.id,h.params().draftId),original);
+  assert.deepEqual([h.window.snapshot().workspace.canUndo,h.window.snapshot().workspace.canRedo],history);
+  assert.equal(h.window.snapshot().live?.linked,false);assert.equal(h.window.snapshot().live?.preview,undefined);
+  assert.equal(h.created[0]!.notes[0]!.pitch,62);
+});
 
 const readbackScore = score(playedNote('attack',4).replace('</note>','<lyric><text>Home</text></lyric></note>') +
   playedNote('second',5)).replace('<part id="P2"><measure><attributes><divisions>1</divisions>',

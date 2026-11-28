@@ -25,6 +25,7 @@ import type { createScoreWorkspace } from '../../../src/ui/client/score/workspac
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
+import { workspaceWire } from './support/workspace-wire.js';
 
 const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export * as TestLib from 'opensheetmusicdisplay'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
@@ -79,6 +80,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   dom.window.requestAnimationFrame = callback => { const id = ++frame; frames.set(id, callback); return id; };
   dom.window.cancelAnimationFrame = id => { frames.delete(id); };
   dom.window.eval(`${bundle}\nglobalThis.ScoreCanvas = ScoreCanvas;`);
+  globals.ScoreCanvas = { ...globals.ScoreCanvas, createScoreWorkspace: workspaceWire(dom.window, globals.ScoreCanvas.createScoreWorkspace) };
   const selections: ScoreCanvasSelection[] = [], fallbacks: ScoreNote[][] = [];
   let selectionHandler: ((selection: ScoreCanvasSelection) => void) | undefined;
   const canvas = globals.ScoreCanvas.createScoreCanvas(selection => { selections.push(JSON.parse(JSON.stringify(selection))); selectionHandler?.(selection); }, { ...options,

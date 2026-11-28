@@ -4,7 +4,7 @@ import { indexMusicXml } from './index.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import type { PerformanceOrigin } from './note-performance.js';
 import { scorePerformanceView } from './performance-groups.js';
-import { pitchFraction } from './pitch-arithmetic.js';
+import { pitchFraction, soundingPitchFraction } from './pitch-arithmetic.js';
 import type { NativeReviewChange } from './review-comments.js';
 import { rational } from './rhythm-time.js';
 import { assertCompleteSourceTies, scoreSustainKeys } from './ties.js';
@@ -49,6 +49,9 @@ export function applyPublishedPitches(leaf: ScoreDocument, changes: readonly Pub
     const peers = sustains.get(keys.get(head.view.id)!);
     if (!peers || !isDeepStrictEqual([...peers].sort(), origin.members)) incomplete();
     assertCompleteSourceTies(members);
+    if (localPitch !== baselinePitch && localPitch !== observedPitch ||
+      members.some(note => !soundingPitchFraction(note.view.pitch!, note.transpose).equals(localPitch)))
+      throw new ScoreError('invalid-edit', 'Live and the score changed the pitch of the same note. Capture the Clip as a new score.');
     for (const id of origin.members) {
       if (touched.has(id)) sharedPublishedNote();
       touched.add(id);

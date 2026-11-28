@@ -66,7 +66,6 @@ export async function preparePublishedClipRefresh(owner: ScoreOwnerDocument, led
     const origin=origins.get(row.id), current=expected.get(row.id);
     if (!current || !origin || origin.sourceId!==first.sourceId || origin.partId!==first.partId ||
         row.originHash!==current.originHash) changedOwner();
-    if (current.pitch!==old.pitch && current.pitch!==row.pitch) fail('Live and the score changed the pitch of the same note. Capture the Clip as a new score.');
     changes.push({origin, ...(row.pressureKeys ? {baselinePressureKeys:row.pressureKeys} : {}), baselinePitch:old.pitch, localPitch:current.pitch, observedPitch:row.pitch});
     current.pitch=row.pitch;
     if (current.originHash) row.originHash=current.originHash;

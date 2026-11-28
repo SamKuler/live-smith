@@ -6,6 +6,33 @@ import { projectFromLeaf } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
+import { importClipScore } from '../../../src/score/clip-source.js';
+
+test('find omits independent unprinted heads and keeps visible cue, grace and muted notes selectable',async t=>{
+  const note=(id:string,mark='',attributes='')=>`<note id="${id}"${attributes}>${mark}<pitch><step>C</step><octave>4</octave></pitch>${mark==='<grace/>'?'':'<duration>1</duration>'}<voice>1</voice><type>quarter</type></note>`;
+  const input=importScoreDocument(`<score-partwise><part-list><score-part id="P"><part-name>Piano</part-name></score-part></part-list><part id="P"><measure><attributes><divisions>1</divisions></attributes>${note('shown')}${note('hidden','',' print-object="no"')}${note('cue','<cue/>')}${note('grace','<grace/>')}</measure></part></score-partwise>`);
+  const h=await scoreWorkspaceHarness(t,input),c=controls(h);await h.view.whenIdle();c.open();
+  for(const mode of ['score','sounding']) {
+    c.set('pitch-mode',mode);
+    if(mode==='score')c.set('pitch',JSON.stringify(['C',0,4]));else {c.setBound('minimum','C4');c.setBound('maximum','C4');}
+    assert.match(c.status()!,/^Matches: 3(?:$| \/)/);c.action('select').click();await h.view.whenIdle();
+    assert.deepEqual(c.selected(),['shown','cue','grace']);
+    c.action('next').click();await h.view.whenIdle();assert.equal(c.focusedNote(),mode==='score'?'cue':'grace');
+  }
+  assert.deepEqual(h.editor.snapshot(),input);assert.deepEqual(h.calls,[]);
+  const clip=await importClipScore([{pitch:60,startTime:0,duration:1,velocity:80,muted:true}],{title:'Muted note'});
+  const muted=await scoreWorkspaceHarness(t,clip.document),m=controls(muted);await muted.view.whenIdle();m.open();
+  m.set('pitch-mode','sounding');m.setBound('minimum','C4');m.setBound('maximum','C4');m.action('select').click();await muted.view.whenIdle();
+  assert.equal(m.selected().length,1);assert.deepEqual(muted.calls,[]);
+});
+
+test('a visible tie head still selects its unprinted continuation while the query counts printed heads',async t=>{
+  const original=score(),input={...original,xml:original.xml.replace('<note id="tail">','<note id="tail" print-object="no">')};
+  const h=await scoreWorkspaceHarness(t,input),c=controls(h);await h.view.whenIdle();c.open();
+  c.set('pitch-mode','sounding');c.setBound('minimum','C4');c.setBound('maximum','C4');
+  assert.equal(c.status(),'Matches: 1');c.action('select').click();await h.view.whenIdle();
+  assert.deepEqual(c.selected(),['head','tail']);assert.deepEqual(h.calls,[]);
+});
 
 function score() {
   return importScoreDocument(`<score-partwise><part-list>

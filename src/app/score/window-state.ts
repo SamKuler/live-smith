@@ -1,7 +1,7 @@
 import { readScoreShortcutPreferences, saveScoreShortcutPreferences, subscribeScoreShortcutPreferences } from '../../storage/score-shortcuts.js';
 import { DEFAULT_SCORE_SHORTCUTS, type ScoreShortcutPreferences } from '../../score/shortcuts.js';
 import { child, childElements, parseMusicXml } from '../../score/xml.js';
-import { namedScoreLayout } from '../../score/layouts.js';
+import { FULL_SCORE_LAYOUT_ID, namedScoreLayout } from '../../score/layouts.js';
 import { projectNotation } from '../../score/project-notation.js';
 import { activeProjectClipTargets, sourcePartAddress, checkScorePartCreation, preparePartTrackCleanup, readProjectClipLedgerInTransaction, projectTargetId } from '../../storage/score-live-project.js';
 import { Validator } from '@cfworker/json-schema';
@@ -31,7 +31,7 @@ import { combineHostAbortSignals, createHostAbortController, throwIfAborted, wai
 import { inspectScoreDocument } from '../../score/document.js';
 import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
-import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
+import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreOwnerStructure, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
 import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
 import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
@@ -1005,12 +1005,10 @@ export async function createScoreWindowState(options: {
           return state;
         }
         if (!portable && input.layoutId === undefined && input.pitchView === undefined && !state.workspace.layouts?.length) return state;
-        const owner = editor.snapshot();
-        const { xml, pitchView } = portable ? {
-          xml: exportScoreOwnerXml(owner, input.layoutId, input.pitchView),
-          pitchView: scoreLayoutPitchView(owner, input.layoutId, input.pitchView),
-        } : scoreLayoutView(owner, input.layoutId, input.pitchView);
-        state.workspace.document = { ...state.workspace.document, pitchView, xml };
+        const view = editor.documentView(undefined, input.pitchView, input.layoutId ?? FULL_SCORE_LAYOUT_ID);
+        state.workspace.document = portable ? {
+          ...view, xml: exportScoreOwnerXml(editor.snapshot(), input.layoutId, input.pitchView),
+        } : view;
         return state;
       }, callerSignal, assertConnection);
     },

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { createSession } from '../../../src/storage/sessions.js';
 import { changeInstrument } from '../../../src/storage/score-instruments.js';
 import { saveToolArtifact } from '../../../src/storage/tool-artifacts.js';
-import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft } from '../../../src/storage/score-drafts.js';
+import { createScoreDraft, listScoreDrafts, readScoreOriginal, openToolMidiScoreDraft, readScoreDraft as readScoreOwnerDraft } from '../../../src/storage/score-drafts.js';
 import { createInteractiveWindowState } from '../../../src/app/tools/interactive-window-state.js';
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
@@ -28,6 +28,8 @@ import type { InteractiveAlgorithmRunner } from '../../../src/app/tools/interact
 import { clarinetLayoutProject, clarinetScore } from '../score/support/transposing-score.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
 import type { ScoreStaffTuningInspection } from '../../../src/score/staff-tuning-types.js';
+import { indexScoreView } from '../../../src/score/index.js';
+import { parseMusicXml } from '../../../src/score/xml.js';
 
 async function setup(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'tool-score-'));
@@ -198,6 +200,73 @@ test('SDK score reads select a named layout without changing the base score stat
   assert.equal(h.changes.length, 0);
   assert.equal(opened.workspace.document.pitchView, 'concert');
   assert.deepEqual(await h.call('scoreSourceView', selected(opened)), opened);
+});
+
+test('SDK layout exports retain only their visible generated relations and playback metadata',async t=>{
+  const h=await setup(t),opened=await h.call('scoreOpen',{source:{kind:'midi-input',artifactRef:h.midi.id}}) as ToolScoreState;
+  const native=inspectScoreDocument(opened.workspace.document).notes.filter(n=>n.kind==='pitched');
+  const project=await h.call('scoreEdit',{...selected(opened),edits:[{type:'set-project-meter',at:'0',groups:[{beats:1,beatType:8}]}]}) as ToolScoreState;
+  const sourceId=project.workspace.sources![0]!.id;
+  let current=await h.call('scoreEdit',{...selected(project),sourceId,edits:native.map((note,i)=>({type:'set-note-velocity',noteId:note.id,velocity:i===0?111:73}))}) as ToolScoreState;
+  current=await h.call('scoreSourceView',selected(current)) as ToolScoreState;
+  const exportView=(state:ToolScoreState,extra={})=>h.state.operate('scoreExportState',{scope:h.scope,params:{...selected(state),...extra}}) as Promise<ToolScoreState>;
+  assert.deepEqual((await exportView(current)).workspace.document,current.workspace.document);
+  const partId=inspectScoreDocument(current.workspace.document).parts[0]!.id;
+  current=await h.call('scoreEdit',{...selected(current),edits:[{type:'set-layout',layout:{id:'one',name:'One',partIds:[partId]}}]}) as ToolScoreState;
+  const before=await readScoreOwnerDraft(h.directory,h.session.id,current.draftId),original=await readScoreOriginal(h.directory,h.session.id,current.draftId),changes=structuredClone(h.changes);
+  const target={...selected(current),layoutId:'one'};
+  const canonical=await h.call('scoreSourceView',target) as ToolScoreState;
+  for(const portable of [false,true]) {
+    const result=await exportView(current,{layoutId:'one',...(portable?{portable:true}:{})});
+    const xml=parseMusicXml(result.workspace.document.xml,true),index=indexScoreView(result.workspace.document,true);
+    assert.deepEqual(index.view.parts.map(p=>p.id),[partId]);
+    assert.ok(result.workspace.document.generatedSymbolIds!.length>0);
+    assert.ok(result.workspace.document.generatedSymbolIds!.every(id=>xml.getElementById(id)));
+    const ties=index.view.annotations.filter(a=>a.kind==='tie');assert.equal(ties.length,1);assert.equal(ties[0]!.generated,true);
+    const ids=index.view.notes.filter(n=>n.kind==='pitched').map(n=>n.id).sort();assert.equal(ids.length,2);
+    assert.deepEqual(Object.keys(result.workspace.document.noteVelocities!).sort(),ids);
+    assert.deepEqual(Object.values(result.workspace.document.noteVelocities!),[111,111]);
+    assert.deepEqual(Object.keys(result.workspace.document.soundTieSources!).sort(),ids);
+    const {xml:_xml,...metadata}=result.workspace.document,{xml:_canonicalXml,...expected}=canonical.workspace.document;
+    assert.deepEqual(metadata,expected);
+    (result.workspace.document.generatedSymbolIds as string[]).length=0;Object.assign(result.workspace.document.noteVelocities!,{[ids[0]!]:1});
+    assert.deepEqual((await h.call('scoreSourceView',target) as ToolScoreState).workspace.document,canonical.workspace.document);
+  }
+  const full=await exportView(current,{layoutId:'full-score'});
+  const canonicalFull=await h.call('scoreSourceView',{...selected(current),layoutId:'full-score'}) as ToolScoreState;
+  assert.deepEqual(full.workspace.document,canonicalFull.workspace.document);
+  assert.ok(full.workspace.document.generatedSymbolIds!.length>canonical.workspace.document.generatedSymbolIds!.length);
+  const source=await h.call('scoreSourceView',{...selected(current),sourceId}) as ToolScoreState;
+  assert.equal(source.workspace.document.generatedSymbolIds,undefined);
+  assert.deepEqual(inspectScoreDocument(source.workspace.document).notes.filter(n=>n.kind==='pitched').map(n=>n.id),native.map(n=>n.id));
+  assert.deepEqual(await readScoreOwnerDraft(h.directory,h.session.id,current.draftId),before);
+  assert.deepEqual(await readScoreOriginal(h.directory,h.session.id,current.draftId),original);assert.deepEqual(h.changes,changes);
+  assert.deepEqual((await h.call('scoreState',{editorId:current.editorId}) as ToolScoreState).workspace,current.workspace);
+});
+
+test('SDK layout exports isolate visible source fingering addresses from sibling parts',async t=>{
+  const h=await setup(t),{owner,sourceId,displayId}=fragmentTuningProject();
+  const document=appendScoreSource(owner,importScoreDocument(twoNotePhrase));
+  const parts=scoreOwnerStructure(document).parts;
+  document.layouts=[{id:'guitar',name:'Guitar',partIds:[parts[0]!.id]},{id:'other',name:'Other',partIds:[parts[1]!.id]}];
+  const draft=await createScoreDraft(h.directory,h.session.id,{id:'sdk-fingering-layout',document});
+  const opened=await h.call('scoreOpen',{source:{kind:'score-draft',draftId:draft.id}}) as ToolScoreState;
+  const before=await readScoreOwnerDraft(h.directory,h.session.id,draft.id);
+  for(const layoutId of ['guitar','other']) {
+    const input={...selected(opened),layoutId};
+    const canonical=await h.call('scoreSourceView',input) as ToolScoreState;
+    const read=()=>h.state.operate('scoreExportState',{scope:h.scope,params:input}) as Promise<ToolScoreState>;
+    const output=await read();assert.deepEqual(output.workspace.document,canonical.workspace.document);
+    if(layoutId==='guitar') {
+      assert.equal(output.workspace.document.sourceFingerings![displayId]!.sourceId,sourceId);
+      output.workspace.document.sourceFingerings![displayId]!.localNoteId='unrelated';
+      assert.deepEqual((await read()).workspace.document,canonical.workspace.document);
+    } else assert.equal(output.workspace.document.sourceFingerings,undefined);
+  }
+  const source=await h.call('scoreSourceView',{...selected(opened),sourceId}) as ToolScoreState;
+  assert.equal(source.workspace.document.sourceFingerings,undefined);
+  assert.deepEqual(await readScoreOwnerDraft(h.directory,h.session.id,draft.id),before);assert.equal(h.changes.length,0);
+  assert.deepEqual((await h.call('scoreState',{editorId:opened.editorId}) as ToolScoreState).workspace,opened.workspace);
 });
 
 test('MIDI capture preserves complete bytes, shares owner, persists edits and reopens after successful close', async t => {

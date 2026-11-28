@@ -30,7 +30,7 @@ export interface ScoreNoteFindEntry {
 export function indexScoreNoteFind(index: ReturnType<typeof indexScoreView>, overrides?: ScoreDocumentView['soundingPitchOverrides']): ScoreNoteFindEntry[] {
   const partOrder = new Map(index.view.parts.map((part, ordinal) => [part.id, ordinal]));
   const writtenValues = new Set<string>(NOTE_VALUES);
-  const entries = [...index.notes.values()].map((indexed, ordinal) => {
+  const entries = [...index.notes.values()].filter(note => note.element.getAttribute('print-object') !== 'no').map((indexed, ordinal) => {
     const { view: note, element } = indexed;
     const position = notePosition(index, note);
     const pitch = note.pitch && displayedScorePitch(index.view, position, note.pitch);

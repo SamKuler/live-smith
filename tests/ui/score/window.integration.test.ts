@@ -870,7 +870,8 @@ test('published source readback refreshes sounding-range selection in a named pr
   assert.deepEqual(host.writes,writes);
   assert.equal((await readProjectClipLedger(h.directory,h.session.id,params().draftId,{projectKey:'score-fixture'}))!.targets[0]!.baseline.sources[0]!.velocity,80);
   button('Live').click();button('Linked editing').click();
-  await waitForScore(()=>h.state.snapshot().live?.status==='review');
+  await waitForScore(()=>h.state.snapshot().live?.status==='review'
+    &&!button('Sync current changes').closest('[hidden]')&&!button('Sync current changes').disabled);
   const preview=h.state.snapshot().live!.preview!;
   assert.equal(preview.purpose,'notes');assert.equal(preview.revision,merged.document.revision);
   assert.deepEqual(host.writes,writes);

@@ -10,6 +10,7 @@ import type { createScoreWorkspace, ScoreWorkspaceActions, ScoreCanvasDecoration
 import { annotatedScore } from '../../../score/support/musicxml.js';
 import { serializeUiI18nData, uiCatalogs } from '../../../../src/ui/i18n/messages.js';
 import { UiMessageError } from '../../../../src/i18n/ui-message.js';
+import { workspaceWire } from './workspace-wire.js';
 
 const bundle = (await build({ entryPoints: ['src/ui/client/score/workspace.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreWorkspace', write: false })).outputFiles[0]!.text;
 export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreDocument = importScoreDocument(annotatedScore), existingEditor?: Awaited<ReturnType<typeof createScoreEditor>>, options?: { locale: 'en' | 'zh-CN' } | { workspace: ScoreWorkspaceState; actions: ScoreWorkspaceActions; pitchPreferences?: ScoreWorkspacePitchPreferences }) {
@@ -19,24 +20,23 @@ export async function scoreWorkspaceHarness(t: test.TestContext, initial: ScoreD
     dom.window.eval(`${script}\nwindow.LiveSmithI18n.configure(${JSON.stringify(options.locale)});`);
   } else Object.defineProperty(dom.window, 'LiveSmithI18n', { value: { t: (text: string, values: Record<string, string> = {}) => Object.entries(values).reduce((result, [key, value]) => result.replaceAll(`{${key}}`, value), dom.window.document.documentElement.lang === 'zh-CN' ? uiCatalogs['zh-CN'][text] ?? text : text) } });
   const editor = existingEditor ?? await createScoreEditor(initial), calls: { edits: readonly ScoreOwnerEdit[]; revision: number }[] = [];
-  const wireState = (value: ScoreWorkspaceState): ScoreWorkspaceState => dom.window.JSON.parse(JSON.stringify(value));
   function wireError(reason: unknown) {
     const error = new dom.window.Error((reason as Error).message);
     if (reason instanceof UiMessageError) Object.assign(error, { displayMessage: reason.displayMessage });
     return error;
   }
-  const snapshot = (): ScoreWorkspaceState => wireState(scoreWorkspaceState(editor));
+  const snapshot = (): ScoreWorkspaceState => scoreWorkspaceState(editor);
   let decoration: ScoreCanvasDecoration = {}, interactions: ScoreCanvasInteractions | undefined;
   let gate: Promise<void> | undefined, replyGate: Promise<void> | undefined, renderGate: Promise<void> | undefined, failure = false, unresolved: string[] = [], pushBeforeReply = false, failureAfterCommit = false;
   let unfoldGate: Promise<void> | undefined, onUnfold: (() => void) | undefined;
   const reveals: ScorePosition[] = [];
   let previewRefreshes = 0;
   dom.window.eval(bundle + '\nglobalThis.createWorkspace = ScoreWorkspace.createScoreWorkspace;');
-  const factory = (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace;
+  const factory = workspaceWire(dom.window, (dom.window as unknown as { createWorkspace: typeof createScoreWorkspace }).createWorkspace);
   const workspace = options && 'workspace' in options ? options : undefined;
-  const view = factory({ initial: workspace ? wireState(workspace.workspace) : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), actions: workspace?.actions ?? {
+  const view = factory({ initial: workspace ? workspace.workspace : snapshot(), ...(workspace?.pitchPreferences ? {pitchPreferences:workspace.pitchPreferences} : {}), actions: workspace?.actions ?? {
     async sourceView(id, _revision, pitchView, layoutId) {
-      try { return wireState(scoreWorkspaceState(editor, id, pitchView, layoutId)); }
+      try { return scoreWorkspaceState(editor, id, pitchView, layoutId); }
       catch (reason) { throw wireError(reason); }
     },
     async edit(edits, revision, pitchView,layoutId) {
