@@ -1,3 +1,6 @@
+import assert from 'node:assert/strict';
+import { StatementSync } from 'node:sqlite';
+import { interceptStoredWrites } from '../../../storage/support/sqlite-fault-test-helpers.js';
 import { build } from 'esbuild';
 import { createRequire } from 'node:module';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -86,4 +89,19 @@ export async function connectScoreWindow(url: string, instanceId: string) {
 export async function waitForScore(condition: () => boolean, message = 'Score state did not settle') {
   const deadline = Date.now() + 7000;
   while (!condition()) { if (Date.now() > deadline) throw new Error(message); await new Promise(resolve => setTimeout(resolve, 5)); }
+}
+
+export function loseStructuralSaveAndRead(t: TestContext) {
+  let lost = false, failedRead = false;
+  const restoreWrite = interceptStoredWrites(t, {afterCommit(writes) {
+    if (!lost && writes.some(w => w.key.includes('/drafts/'))) {lost = true; throw Error('lost structural save reply');}
+  }});
+  const get = StatementSync.prototype.get;
+  const read = t.mock.method(StatementSync.prototype, 'get', function(this: StatementSync, ...args: Parameters<typeof get>) {
+    if (lost && !failedRead && this.sourceSQL.startsWith('SELECT * FROM entries WHERE path=') && String(args[0]).includes('/drafts/')) {
+      failedRead = true; throw Error('temporary confirmation read failure');
+    }
+    return Reflect.apply(get, this, args);
+  });
+  return () => { restoreWrite(); read.mock.restore(); assert.equal(lost && failedRead, true); };
 }

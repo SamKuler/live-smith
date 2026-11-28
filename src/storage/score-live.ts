@@ -4,9 +4,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { Validator, type Schema } from '@cfworker/json-schema';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 import type { ScoreOwnerDocument } from '../score/project.js';
-import type { ClipScoreSource, ScoreDocument } from '../score/types.js';
+import { ScoreError, type ClipScoreSource, type ScoreDocument } from '../score/types.js';
 import { captureClipNote } from '../score/clip-validation.js';
-import { projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
+import { linkedPartCandidates, projectLinkedClip, resolveLinkedPart } from '../score/linked-clip-projection.js';
 import { requireSafeStorageId } from './id.js';
 import { readScoreDraftInTransaction, SCORE_DRAFT_ROOT, ScoreDraftRevisionError, type ScoreDraftMutation } from './score-drafts.js';
 import { requireActiveStorageTransaction, withStorageTransaction, type StorageTransactionContext } from './persistence.js';
@@ -46,7 +46,7 @@ export interface ScoreLiveRecord {
 }
 interface ScoreLiveDraftMutation extends ScoreDraftMutation {
   /** A window-owned snapshot captured after save, with evidence for later saves by the same owner. */
-  acceptedDraft?: { document: ScoreDocument; ownsHead(document: ScoreDocument): boolean };
+  acceptedDraft?: { document: ScoreDocument; ownsHead(document: ScoreDocument, tx: StorageTransactionContext): Promise<boolean> | boolean };
 }
 const integer: Schema = { type: 'integer', minimum: 0 };
 const identitySchema: Schema = { type: 'object', additionalProperties: false, required: ['song', 'track', 'parent', 'clip'],
@@ -105,6 +105,24 @@ export function readScoreLiveRecordInDraft(transaction: StorageTransactionContex
   requireActiveStorageTransaction(transaction, directory);
   return read(directory, sessionId, draftId);
 }
+/** Retain the original native target before a structural edit removes a legacy capture's routing evidence. */
+export async function prepareRemovedClipRoute(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string,
+  before: ScoreOwnerDocument, after: ScoreOwnerDocument) {
+  if (before.version === 3 || after.version === 3) return;
+  const record = await readScoreLiveRecordInDraft(transaction, directory, sessionId, draftId);
+  if (!record || record.targetPartId) return;
+  const group = record.targetGroupId ?? 'legacy-clip';
+  const original = linkedPartCandidates(before, group), remaining = new Set(linkedPartCandidates(after, group));
+  if (original.every(id => remaining.has(id))) return;
+  if (original.length === 1) {
+    const targetPartId = resolveLinkedPart(before, group);
+    return {key: key(sessionId, draftId), bytes: Buffer.from(JSON.stringify({...record, targetPartId})),
+      matches: (saved: ScoreLiveRecord | undefined) => saved?.targetPartId === targetPartId &&
+        (saved.targetGroupId ?? 'legacy-clip') === group && isDeepStrictEqual(saved.baseline.identity, record.baseline.identity)};
+  }
+  if (remaining.size === 1) throw new ScoreError('invalid-edit', 'The original Clip part is ambiguous. Capture the Clip in a new draft to change these parts.');
+}
+
 export async function prepareLeafClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
   const record = await readScoreLiveRecordInDraft(transaction,directory,sessionId,draftId);
   if (!record || record.pending || record.receipts.some(r=>!r.eventRecorded) || !isDeepStrictEqual(record.baseline,before)) throw new ScoreDraftRevisionError();
@@ -115,12 +133,12 @@ async function write(directory: string, sessionId: string, draftId: string, reco
   await writeStoredBytes(directory, key(sessionId, draftId), bytes, { storage: 'file', ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
   return validateScoreLiveRecord(JSON.parse(bytes.toString()));
 }
-function assertAcceptedDraft(head: ScoreOwnerDocument, accepted?: ScoreLiveDraftMutation['acceptedDraft']) {
+async function assertAcceptedDraft(transaction: StorageTransactionContext, head: ScoreOwnerDocument, accepted?: ScoreLiveDraftMutation['acceptedDraft']) {
   if (!accepted) return;
   if (head.version === 3) throw new ScoreDraftRevisionError();
   const { document } = accepted;
   const owned = head.revision === document.revision ? isDeepStrictEqual(head, document)
-    : head.revision > document.revision && accepted.ownsHead(head);
+    : head.revision > document.revision && await accepted.ownsHead(head, transaction);
   if (!owned) throw new ScoreDraftRevisionError();
 }
 /** Inspect the accepted draft and its Live record while storage writes are serialized. */
@@ -128,7 +146,7 @@ export function withScoreLiveRecord<T>(directory: string, sessionId: string, dra
   inspect: (record: ScoreLiveRecord | undefined, document: ScoreOwnerDocument, transaction: StorageTransactionContext) => T | Promise<T>): Promise<T> {
   return withStorageTransaction(directory, async transaction => {
     const draft = await readScoreDraftInTransaction(transaction, directory, sessionId, draftId, options);
-    assertAcceptedDraft(draft.document, options.acceptedDraft);
+    await assertAcceptedDraft(transaction, draft.document, options.acceptedDraft);
     const document = options.acceptedDraft?.document ?? draft.document;
     return inspect(await read(directory, sessionId, draftId), document, transaction);
   });
@@ -161,7 +179,7 @@ export async function beginScoreLiveIntent(directory: string, sessionId: string,
       if (previous.digest !== intent.digest) throw new ScoreDraftRevisionError();
       return record;
     }
-    assertAcceptedDraft(draft.document, options.acceptedDraft);
+    await assertAcceptedDraft(transaction, draft.document, options.acceptedDraft);
     const document = options.acceptedDraft?.document ?? draft.document;
     if (record.pending || record.receipts.some(receipt => !receipt.eventRecorded) || !isDeepStrictEqual(record.baseline, intent.baseline) ||
       intent.documentRevision < record.baseline.documentRevision || document.revision !== intent.documentRevision) throw new ScoreDraftRevisionError();

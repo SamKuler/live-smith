@@ -30,8 +30,7 @@ export async function projectLiveTarget(owner:ScoreOwnerDocument,target:ProjectC
     if(document.version===3)throw new ScoreError('invalid-edit','The linked score source is unavailable.');
     return projectLinkedClip(document,target.groupId!,target.partId,signal);
   }
-  const result=await projectScoreNotes(document,signal?{signal}:{});
-  const notes = result.notes.filter(note => note.partId === target.partId);
+  const {notes}=await projectScoreNotes(document,{...(signal?{signal}:{}),parts:new Set([target.partId])});
   const snapshot = target.baseline.snapshot;
   const endMarker = snapshot.location.kind === 'session' && snapshot.looping ? snapshot.loopEnd : snapshot.endMarker;
   if (notes.some(note => clipFractionNumber(note.start) < snapshot.startMarker || clipFractionNumber(note.end) > endMarker))

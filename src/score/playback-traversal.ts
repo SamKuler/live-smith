@@ -148,9 +148,9 @@ export function* playbackItinerarySteps(timeline: MeasureTimeline, signal?: Abor
       const direction = element.localName === 'direction' ? element : undefined, sound = direction ? child(direction, 'sound') : element;
       if (!sound) continue;
       const at = point(measure, timeline.at(measure, performancePosition(sound, measure.start.add(entry.before), entry.divisions, direction)), element);
-      const passes = playbackPasses(sound.getAttribute('time-only'));
       for (const [attribute, kind] of [['forward-repeat', 'forward'], ['segno', 'segno'], ['coda', 'coda'], ['dacapo', 'dc'], ['dalsegno', 'ds'], ['tocoda', 'tocoda'], ['fine', 'fine']] as const) {
         if (!sound.hasAttribute(attribute) || ['forward-repeat', 'dacapo'].includes(attribute) && sound.getAttribute(attribute) !== 'yes') continue;
+        const passes = playbackPasses(sound.getAttribute('time-only'));
         // Labels and forward-repeat include controls on the same sound at their entry.
         const position = { ...at, order: at.order + (['segno', 'coda', 'forward'].includes(kind) ? -1 : 1) };
         const value = token(sound.getAttribute(attribute)!);

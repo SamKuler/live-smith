@@ -26,11 +26,14 @@ export function performanceTempoBpm(period: number): number {
 
 export interface GlobalControl { part: string; measure: number; at: Fraction; anchor: Fraction; key: 'tempo' | 'meter'; event: MidiEvent; pass?: number[]; element: Element; owner: Element }
 const fail = (message: string | UiMessageDescriptor): never => { throw new ScoreError('unsupported-musicxml', message); };
-export function playbackPasses(value: string | null): number[] | undefined {
+export function playbackPasses(value: string | null, strict = true): number[] | undefined {
   if (value === null) return undefined;
-  const result = value.split(',').map(value => { const parsed = Number(value.trim()); if (!Number.isFinite(parsed)) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('repeat pass') })); return parsed; });
-  if (result.some(value => !Number.isSafeInteger(value) || value < 1)) fail('MIDI export requires positive numeric playback passes.');
-  return result;
+  const result = value.split(',').map(item => Number(item.trim()));
+  if (result.every(pass => Number.isSafeInteger(pass) && pass > 0)) return result;
+  // An unreadable condition establishes no performed visit for a hidden local event.
+  if (!strict) return [];
+  if (result.some(pass => !Number.isFinite(pass))) fail(uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('repeat pass') }));
+  return fail('MIDI export requires positive numeric playback passes.');
 }
 /** Read global controls at an indexed XML entry without assigning instruments. */
 export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStreamAnchor, includeMeter = true, includeTempo = true): GlobalControl[] {

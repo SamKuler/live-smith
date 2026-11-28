@@ -264,6 +264,28 @@ for(const fault of ['partial','applied'] as const)test(`an exact returned Clip r
   assert.deepEqual(h.writes,written);
 });
 
+test('Session publication and target recalculation use a selected part with the score-wide repeat and rest tail', async t => {
+  const unsupported = playedNote('bass').replace('</note>', '<play><other-play type="bow">custom</other-play></play></note>');
+  const input = score('<barline location="left"><repeat direction="forward"/></barline>' + unsupported +
+    '<note><rest/><duration>3</duration><type>half</type><dot/></note><barline location="right"><repeat direction="backward"/></barline>');
+  const h = await fixture(t, input);
+  await assert.rejects(h.publish(), /explicit note playback techniques/);
+  assert.deepEqual(h.writes.create, []);
+  await h.prepare(await h.token(), {partIds: ['P1']});
+  await h.confirm();
+  assert.deepEqual(h.writes.create, [8]);
+  const contents = () => h.initial.notes.map(n => [n.pitch, n.startTime, n.duration]);
+  assert.deepEqual(contents(), [[60, 0, 1], [60, 4, 1]]);
+  const target = (await h.ledger())!.targets[0]!;
+  assert.equal(target.partId, 'P1');
+  await h.call('live_enable');
+  await h.call('edit', {edits: [{type: 'set-pitch', noteId: 'other', pitch: {step: 'D', octave: 4}}]});
+  await waitForScore(() => h.window.snapshot().live?.status === 'synced');
+  assert.deepEqual(contents(), [[62, 0, 1], [62, 4, 1]]);
+  assert.deepEqual(h.writes, {create: [8], name: 1, notes: 2});
+  assert.equal((await readScoreOriginal(h.dir, h.session.id, h.params().draftId))!.bytes.toString(), input);
+});
+
 test('a part with only measured rests keeps its original empty name and publishes one named Session Clip',async t=>{
   const xml=score('<note><rest/><duration>4</duration><type>whole</type></note>','');
   const h=await fixture(t,xml);const preview=(await h.publish()).live!.preview!;

@@ -777,3 +777,17 @@ test('model XML pages return the portable score for the requested layout', async
   assert.equal((await h.inspect(version, 'xml', { layoutId: 'missing' })).invalidArguments, true);
   assert.equal((await h.inspect(version, 'xml', { layoutId: 'solo', sourceId: 'source' })).invalidArguments, true);
 });
+
+test('model revisions reject replacing a native part in one batch before publishing a new immutable artifact', async t => {
+  const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
+  const source = await readOwnerArtifact(h.input.storageDirectory, h.input.sessionId, id);
+  const part = inspectScoreDocument(source.document.version === 3 ? source.document.sources[0]!.document : source.document).parts[0]!.id;
+  const add = (partId: string, referencePartId: string) => ({type: 'add-part', partId, name: partId, clef: 'treble', referencePartId});
+  const result = await h.save({revisionOf: id, expectedRevision: source.document.revision, edits: [
+    add('spare', part), {type: 'delete-part', partId: part}, add(part, 'spare'),
+  ]});
+  assert.equal(result.invalidArguments, true);
+  assert.match(result.content, /part ID/i);
+  assert.deepEqual((await listScoreArtifacts(h.input.storageDirectory, h.input.sessionId)).artifacts.map(artifact => artifact.id), [id]);
+  assert.deepEqual((await readOwnerArtifact(h.input.storageDirectory, h.input.sessionId, id)).document, source.document);
+});

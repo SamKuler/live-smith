@@ -1,6 +1,7 @@
 import Fraction from 'fraction.js';
 import { ScoreError } from './types.js';
 import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi-limits.js';
+import { child } from './xml.js';
 import { playbackPasses } from './global-controls.js';
 import type { IndexedScoreNote,indexMusicXml } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
@@ -48,14 +49,21 @@ export function restoredPlaybackMaps<T extends { at: Fraction; key: string; pass
   }
   return [...restored.values()].flatMap(value => value.values);
 }
+export function notePlaybackPasses(note: IndexedScoreNote, selectedParts?: ReadonlySet<string>) {
+  const condition = note.element.getAttribute('time-only');
+  if (condition === null) return undefined;
+  const strict = !selectedParts || selectedParts.has(note.view.partId) || !!child(note.element, 'grace')?.hasAttribute('make-time');
+  return playbackPasses(condition, strict);
+}
+
 /** Each source event keeps an ordinal independent of its written tie fragments. */
-export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: PlaybackItinerary, notes:readonly IndexedScoreNote[]=[...index.notes.values()]) {
+export function playbackNoteOccurrences(index: ReturnType<typeof indexMusicXml>, clock: MeasureTimeline, itinerary: PlaybackItinerary, notes:readonly IndexedScoreNote[]=[...index.notes.values()], selectedParts?: ReadonlySet<string>) {
   const ordinals = new Map<string, number>(); let count = 0;
   return playbackRuns(itinerary).flatMap((run, runIndex) => notes.flatMap(source => {
     const measure = clock.measureMap.get(JSON.stringify([source.view.partId, source.view.measureIndex]))!;
     const at = clock.at(measure, new Fraction(source.view.at)), end = at.add(source.view.duration), point = itinerary.point(measure, at, source.element);
     const context = playbackContext(run, point), pass = itinerary.pass(point, context);
-    if (!itinerary.applies(playbackPasses(source.element.getAttribute('time-only')), point, context)) return [];
+    if (!itinerary.applies(notePlaybackPasses(source, selectedParts), point, context)) return [];
     if (source.view.grace ? !playbackContains(run, point) : end.compare(run.start) <= 0 || at.compare(run.end) >= 0) return [];
     if (++count > MAX_STANDARD_MIDI_EVENTS) throw new ScoreError('unsupported-musicxml', 'Expanded score exceeds the MIDI event processing budget.');
     const ordinal = ordinals.get(source.view.id) ?? 0; ordinals.set(source.view.id, ordinal + 1);
@@ -71,10 +79,20 @@ export function offsetPlaybackNote(note: {start: Fraction; end: Fraction}, timin
 }
 
 /** Source offsets and ties at entry/exit are clipped to the performed run. */
-export function occurrenceEdges(source:IndexedScoreNote,start:Fraction,run:PlaybackRun,runIndex:number,final:boolean) {
+export function occurrenceEdges(source:IndexedScoreNote,start:Fraction,run:PlaybackRun,runIndex:number,final:boolean, strict = true) {
   const end=start.add(source.view.duration);
-  const attack=new Fraction(source.element.getAttribute('attack')??'0').div(source.divisions);
-  const release=new Fraction(source.element.getAttribute('release')??'0').div(source.divisions);
+  function offset(name: 'attack' | 'release') {
+    const raw = source.element.getAttribute(name);
+    if (raw === null) return new Fraction(0);
+    let amount: Fraction;
+    try { amount = new Fraction(raw); }
+    catch (error) {
+      if (strict || !(error instanceof Error) || error.constructor !== Error) throw error;
+      return new Fraction(0);
+    }
+    return amount.div(source.divisions);
+  }
+  const attack = offset('attack'), release = offset('release');
   const shiftedStart=start.add(attack), shiftedEnd=end.add(release);
   return {
     ...(runIndex>0 && start.compare(run.start)<=0 ? {tieStop:false as const}:{}),

@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import type Fraction from 'fraction.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { performanceTempoBpm, projectProjectPerformance, projectScorePerformance } from './midi-export-mixed.js';
+import type { ScorePlaybackOptions } from './midi-export.js';
 import { laneDisplayPrefix } from './project-notation.js';
 import type { ScoreOwnerDocument } from './project.js';
 import { comparePlaybackEvents } from './source-playback.js';
@@ -19,8 +20,8 @@ export interface ScorePerformanceNote {
 }
 export interface ScoreNotePerformance { notes: ScorePerformanceNote[]; end: Fraction; initialTempo?: number }
 
-/** Source identities and per-source visits remain stable through pitch, timing and unrelated staff edits. */
-export async function projectScoreNotes(document: ScoreOwnerDocument, options: { signal?: AbortSignal } = {}): Promise<ScoreNotePerformance> {
+/** Projects selected part IDs (visible IDs in V3) on the whole score's clock. */
+export async function projectScoreNotes(document: ScoreOwnerDocument, options: Pick<ScorePlaybackOptions, 'signal' | 'parts'> = {}): Promise<ScoreNotePerformance> {
   throwIfAborted(options.signal);
   const performance = document.version===3 ? await projectProjectPerformance(document,options,true) : await projectScorePerformance(document,options,'notes');
   const lanes = document.version===3 ? new Map(Array.from(occurrenceVisits(document.occurrences),visit=>[visit.id,laneDisplayPrefix(visit.laneId??visit.id)])) : undefined;

@@ -57,16 +57,20 @@ export function sourceStateCursor(events: SourceEvent[], declarations: Instrumen
       if (++work % 256 === 0) yield;
     }
   }
+  function dynamicForStaff(staff: number) {
+    const local = staffDynamics.get(staff);
+    return local && local.sequence > globalDynamic.sequence ? local : globalDynamic;
+  }
   function forNote(note:IndexedScoreNote): SourceNoteState {
     const id = !note.view.cue && child(note.element, 'instrument')?.getAttribute('id');
     if (!id && !note.view.cue && note.view.kind !== 'rest' && current.size > 1) fail('A part with multiple playback instruments requires explicit note instrument IDs.');
     const value = id ? current.get(id) : current.values().next().value;
     if (!value) fail('A note references an unknown playback instrument.');
-    const local = staffDynamics.get(note.view.staff), dynamic = local && local.sequence > globalDynamic.sequence ? local : globalDynamic;
+    const dynamic = dynamicForStaff(note.view.staff);
     const routeOrigin = routeOrigins.get(value!.id);
     return { instrument: value!, velocity: dynamic.value, explicitVelocity: dynamic.sequence >= 0, ...(routeOrigin ? {routeOrigin} : {}) };
   }
-  return {advance, forNote, instruments:current, controls};
+  return {advance, forNote, dynamicForStaff, instruments:current, controls};
 }
 
 /** Each effective condition set walks the sorted source once. Notes, emitted controls and

@@ -1,4 +1,5 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
+import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import { projectLinkedClip } from '../../../src/score/linked-clip-projection.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { StatementSync, DatabaseSync } from 'node:sqlite';
@@ -17,7 +18,7 @@ import { publishSessionEditScopesChange } from '../../../src/app/session/session
 import { createSession, updateSession } from '../../../src/storage/sessions.js';
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
-import { writeStoredBytes } from '../../../src/storage/sqlite.js';
+import { readStoredBytes, writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
 import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
@@ -25,7 +26,7 @@ import { createScoreEditor } from '../../../src/score/editor.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml, setChildText } from '../../../src/score/xml.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
-import { waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
+import { loseStructuralSaveAndRead, waitForScore, scoreDocumentFixture, connectScoreWindow } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 
 async function fixture(t: test.TestContext, kind: 'arrangement' | 'session' | 'take-lane' = 'arrangement', changed?: () => void,
@@ -133,7 +134,7 @@ test('deleting the linked part revokes Link after save and undo requires explici
 test('deleting another part keeps Link and deleting the target cancels queued candidates', async t => {
   const h = await fixture(t); await addOtherPart(h); await h.enable();
   await deletePart(h, 'other'); await h.synced(); assert.equal(h.state.snapshot().live?.linked, true);
-  await addOtherPart(h); await h.synced();
+  await h.state.trustedOperate('history', {...h.input(), direction: 'undo'}); await h.synced();
   let release!: () => void; const held = h.queue.run(new AbortController().signal, () => new Promise<void>(resolve => { release = resolve; }));
   await waitForScore(() => Boolean(release)); await h.edit('D'); await deletePart(h, h.options.initialClip.targetPartId);
   release(); await held; await h.state.close(); assert.equal(h.writes(), 0);
@@ -188,6 +189,7 @@ test('legacy target identity is retained across deletion and is not guessed afte
   await state.trustedOperate('live_enable', input());
   await state.trustedOperate('edit', { ...input(), edits: [{ type: 'delete-part', partId: h.options.initialClip.targetPartId }] });
   assert.equal(state.snapshot().live?.canLink, false); assert.equal(state.snapshot().live?.linked, false);
+  assert.deepEqual(await h.liveRecord(), {...legacy, targetPartId: h.options.initialClip.targetPartId});
   await state.trustedOperate('history', { ...input(), direction: 'undo' }); assert.equal(state.snapshot().live?.canLink, true);
   await state.trustedOperate('history', { ...input(), direction: 'redo' }); await state.close();
   const reopened = await createScoreWindowState({ ...h.options, initialClip: await captureWindowScoreClip(h.context, h.clip) }); t.after(() => reopened.close());
@@ -196,6 +198,12 @@ test('legacy target identity is retained across deletion and is not guessed afte
   await reopened.trustedOperate('live_import', { token: list.liveClips![0]!.token });
   assert.equal(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canReadSource, true); assert.equal(reopened.snapshot().live?.canLink, false);
   await assert.rejects(reopened.trustedOperate('live_enable', { draftId: id, expectedRevision: reopened.snapshot().workspace.document.revision }));
+  const before = reopened.snapshot();
+  await assert.rejects(reopened.operate('edit', {draftId: id, expectedRevision: before.draft.revision,
+    edits: [{type: 'add-part', partId: h.options.initialClip.targetPartId, referencePartId: 'other', clef: 'bass', name: 'New bass'}]}), /part ID.*Live Clip/i);
+  assert.equal(reopened.snapshot().draft.revision, before.draft.revision);
+  assert.equal(reopened.snapshot().workspace.canUndo, false);
+  assert.equal(h.writes(), 0); assert.equal(h.setters(), 0);
   await reopened.trustedOperate('live_capture_new', {draftId:id,expectedRevision:reopened.snapshot().draft.revision});
   assert.notEqual(reopened.snapshot().draft.id, id); assert.equal(reopened.snapshot().live?.canLink, true);
 });
@@ -931,4 +939,172 @@ test('pitch views leave linked clip state intact before, during and after a queu
   await h.synced();
   assert.deepEqual(h.clipData.notes, [{ ...h.notes[0], pitch: 62 }]);
   await checkView('E', 'D', 62, 1);
+});
+
+test('deleting one possible target of an ambiguous legacy capture leaves the local and saved draft intact', async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.state.close();
+  const id = h.input().draftId, saved = await readScoreDraft(h.directory, h.session.id, id);
+  const document = scorePerformanceView(saved.document);
+  document.defaults.push({groupId: 'legacy-clip', partId: 'other'});
+  document.revision++;
+  await saveScoreDraft(h.directory, h.session.id, id, {document, projectKey: 'score', expectedRevision: saved.summary.revision});
+  const record = (await h.liveRecord())!; delete record.targetPartId;
+  await writeStoredBytes(h.directory, `live-smith-score-drafts/${h.session.id}/live/${id}.json`, Buffer.from(JSON.stringify(record)), {storage: 'file'});
+  const {initialClip, ...options} = h.options;
+  const window = await createScoreWindowState({...options, source: {kind: 'draft', id}}); t.after(() => window.close());
+  const before = window.snapshot();
+  await assert.rejects(window.trustedOperate('edit', {draftId: id, expectedRevision: document.revision,
+    edits: [{type: 'delete-part', partId: initialClip.targetPartId}]}), /original Clip part is ambiguous/i);
+  assert.deepEqual(window.snapshot().workspace, before.workspace);
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, id)).document, document);
+  assert.deepEqual(await h.liveRecord(), record);
+  assert.equal(window.snapshot().live?.preview, undefined);
+  assert.equal(h.writes(), 0); assert.equal(h.setters(), 0);
+  const spare = await window.operate('edit', {draftId: id, expectedRevision: document.revision,
+    edits: [{type: 'add-part', partId: 'spare', referencePartId: 'other', name: 'Spare', clef: 'treble'}]});
+  const removed = await window.operate('edit', {draftId: id, expectedRevision: spare.draft.revision,
+    edits: [{type: 'delete-part', partId: 'spare'}]});
+  assert.deepEqual(inspectScoreDocument(removed.workspace.document).parts.map(part => part.id), [initialClip.targetPartId, 'other']);
+  assert.deepEqual(await h.liveRecord(), record);
+});
+
+test('new-part save acknowledgement recovery accepts its linked edit once and preserves one undo step', async t => {
+  const h = await fixture(t); await h.enable();
+  const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n => n.kind === 'pitched')!.id;
+  let lost = false;
+  const restore = interceptStoredWrites(t, {afterCommit(writes) {
+    if (!lost && writes.some(write => write.key.includes('/drafts/'))) {lost = true; throw Error('lost draft acknowledgement');}
+  }});
+  const applied = await h.state.trustedOperate('edit', {...h.input(), edits: [
+    {type: 'add-part', partId: 'bass', name: 'Bass', clef: 'bass', referencePartId: h.options.initialClip.targetPartId},
+    {type: 'set-pitch', noteId, pitch: {step: 'D', octave: 4}},
+  ]});
+  restore(); assert.equal(lost, true); await h.synced();
+  assert.equal(applied.saveState, 'saved');
+  assert.equal(h.clipData.notes[0]!.pitch, 62);
+  assert.equal(h.writes(), 1);
+  assert.equal((await h.liveRecord())!.receipts.length, 1);
+  const undone = await h.state.trustedOperate('history', {...h.input(), direction: 'undo'}); await h.synced();
+  assert.equal(undone.workspace.canUndo, false);
+  assert.equal(h.clipData.notes[0]!.pitch, 60);
+});
+
+function addBassWithPitch(h: Awaited<ReturnType<typeof fixture>>, step: 'D' | 'E') {
+  const noteId = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n => n.kind === 'pitched')!.id;
+  return {...h.input(), edits: [
+    {type: 'add-part', partId: 'bass', name: 'Bass', clef: 'bass', referencePartId: h.options.initialClip.targetPartId},
+    {type: 'set-pitch', noteId, pitch: {step, octave: 4}},
+  ]};
+}
+
+for (const lost of [false, true]) test(`a queued earlier gesture owns the structural head at COMMIT with lost acknowledgement ${lost}`, async t => {
+  const h = await fixture(t); await h.enable();
+  const key = sessionMutationFenceKey(h.directory, h.session.id);
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const held = sessionMutationFence.run(key, () => {entered.resolve(); return release.promise;}); await entered.promise;
+  const pitches: number[] = []; h.setWrite(notes => {h.clipData.notes = notes; pitches.push(notes[0]!.pitch);});
+  try {
+    await h.edit('D');
+    const restore = interceptStoredWrites(t, {afterCommit(writes) {
+      if (writes.some(w => w.key.includes('/drafts/'))) {
+        release.resolve();
+        if (lost) throw Error('lost structural save reply');
+      }
+    }});
+    await h.state.trustedOperate('edit', addBassWithPitch(h, 'E')); restore();
+  } finally { release.resolve(); await held; }
+  await waitForScore(() => !sessionMutationFence.hasQueuedOrActive(key, 'score-live'));
+  assert.deepEqual(pitches, [62, 64]);
+  assert.equal(h.state.snapshot().live?.status, 'synced');
+  assert.deepEqual((await h.liveRecord())!.receipts.map(r => r.documentRevision), [1, 2]);
+});
+
+for (const retry of ['save', 'same request', 'after Link off'] as const) test(`recovering the exact structural candidate after a temporary read failure via ${retry}`, async t => {
+  const h = await fixture(t); await h.enable();
+  const input = addBassWithPitch(h, 'E'), restore = loseStructuralSaveAndRead(t);
+  await assert.rejects(h.state.trustedOperate('edit', input)); restore();
+  const disk = (await readScoreDraft(h.directory, h.session.id, input.draftId)).document;
+  const before = h.state.snapshot();
+  assert.equal(disk.revision, 1); assert.equal(before.saveState, 'unsaved');
+  assert.equal(before.workspace.canUndo, false); assert.equal(h.writes(), 0);
+  await assert.rejects(h.edit('F'), /pending save/i);
+  assert.equal(h.state.snapshot().draft.revision, 0); assert.equal(h.writes(), 0);
+  if (retry === 'after Link off') await h.state.trustedOperate('live_off', {draftId: input.draftId});
+  const result = retry === 'same request' ? await h.state.trustedOperate('edit', input) : await h.state.trustedOperate('save', h.input());
+  assert.equal(result.saveState, 'saved'); assert.equal(result.workspace.canUndo, true);
+  assert.equal(result.workspace.document.xml, disk.xml);
+  if (retry === 'same request') assert.ok(result.edit);
+  if (retry !== 'after Link off') await h.synced();
+  assert.equal(h.writes(), retry === 'after Link off' ? 0 : 1);
+  const undone = await h.state.trustedOperate('history', {...h.input(), direction: 'undo'});
+  assert.equal(undone.workspace.canUndo, false); assert.equal(undone.workspace.canRedo, true);
+});
+
+for (const mismatch of ['external score', 'migrated Clip target'] as const) test(`structural confirmation and an older gesture reject a mismatching ${mismatch}`, async t => {
+  const h = await fixture(t); await addOtherPart(h); await h.enable();
+  const {draftId} = h.input();
+  const draftPath = `live-smith-score-drafts/${h.session.id}/drafts/${draftId}.jsonl`;
+  const livePath = `live-smith-score-drafts/${h.session.id}/live/${draftId}.json`;
+  if (mismatch === 'migrated Clip target') {
+    const legacy = (await h.liveRecord())!; delete legacy.targetPartId;
+    await writeStoredBytes(h.directory, livePath, Buffer.from(JSON.stringify(legacy)), {storage: 'file'});
+  }
+  const key = sessionMutationFenceKey(h.directory, h.session.id);
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const held = sessionMutationFence.run(key, () => { entered.resolve(); return release.promise; }); await entered.promise;
+  try {
+    await h.edit('D');
+    const base = await readScoreDraft(h.directory, h.session.id, draftId), bytes = await readStoredBytes(h.directory, draftPath);
+    const input = mismatch === 'external score' ? addBassWithPitch(h, 'E') : {...h.input(), edits: [
+      {type: 'delete-part', partId: h.options.initialClip.targetPartId},
+      {type: 'add-part', partId: 'new-bass', name: 'New Bass', clef: 'bass', referencePartId: 'other'},
+    ]};
+    const restore = loseStructuralSaveAndRead(t);
+    await assert.rejects(h.state.trustedOperate('edit', input)); restore();
+    if (mismatch === 'external score') {
+      // Install the alternative writer's successful CAS from the same base revision.
+      await writeStoredBytes(h.directory, draftPath, bytes, {storage: 'file'});
+      const external = await createScoreEditor(base.document);
+      const noteId = inspectScoreDocument(external.documentView()).notes.find(n => n.kind === 'pitched')!.id;
+      const {document} = await external.apply([{type: 'set-pitch', noteId, pitch: {step: 'F', octave: 4}}], base.document.revision);
+      await saveScoreDraft(h.directory, h.session.id, draftId, {expectedRevision: base.document.revision, document, projectKey: 'score'});
+    } else {
+      const wrong = (await h.liveRecord())!; assert.equal(wrong.targetPartId, h.options.initialClip.targetPartId);
+      wrong.targetPartId = 'other';
+      await writeStoredBytes(h.directory, livePath, Buffer.from(JSON.stringify(wrong)), {storage: 'file'});
+    }
+    assert.equal((await readScoreDraft(h.directory, h.session.id, draftId)).document.revision, base.document.revision + 1);
+    await assert.rejects(h.state.trustedOperate('save', h.input()));
+    assert.equal(h.state.snapshot().draft.revision, base.document.revision);
+    assert.equal(h.state.snapshot().saveState, 'unsaved');
+  } finally { release.resolve(); await held; }
+  await waitForScore(() => !sessionMutationFence.hasQueuedOrActive(key, 'score-live'));
+  assert.equal(h.writes(), 0); assert.equal(h.state.snapshot().live?.linked, false);
+  const reloaded = await h.state.trustedOperate('reload', {draftId});
+  assert.equal(reloaded.saveState, 'saved'); assert.equal(reloaded.workspace.canUndo, false);
+});
+
+test('confirmation that the structural write did not commit retries the reserved document and its original identities', async t => {
+  const h = await fixture(t); await h.enable();
+  const input = addBassWithPitch(h, 'E'), path = `live-smith-score-drafts/${h.session.id}/drafts/${input.draftId}.jsonl`;
+  const original = await readStoredBytes(h.directory, path);
+  const restore = loseStructuralSaveAndRead(t);
+  await assert.rejects(h.state.trustedOperate('edit', input)); restore();
+  const reserved = (await readScoreDraft(h.directory, h.session.id, input.draftId)).document;
+  await writeStoredBytes(h.directory, path, original, {storage: 'file'});
+  const retried = await h.state.trustedOperate('save', h.input()); await h.synced();
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, input.draftId)).document, reserved);
+  assert.equal(retried.workspace.canUndo, true); assert.equal(h.writes(), 1);
+});
+
+for (const method of ['live_reload', 'live_capture_new'] as const) test(`stale ${method} retains the saved structural gesture and its Clip authorization`, async t => {
+  const h = await fixture(t); await h.enable();
+  const old = h.input(), restore = loseStructuralSaveAndRead(t);
+  await assert.rejects(h.state.trustedOperate('edit', addBassWithPitch(h, 'E'))); restore();
+  await assert.rejects(h.state.trustedOperate(method, old), /score revision changed/i);
+  assert.equal(h.state.snapshot().draft.id, old.draftId); assert.equal(h.state.snapshot().draft.revision, 1);
+  await h.synced();
+  assert.equal(h.state.snapshot().live?.linked, true); assert.equal(h.writes(), 1);
+  assert.equal(h.clipData.notes[0]!.pitch, 64);
+  assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => receipt.documentRevision), [1]);
 });

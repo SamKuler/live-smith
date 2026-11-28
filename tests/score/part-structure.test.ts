@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createScoreEditor } from '../../src/score/editor.js';
+import { createScoreEditor, createScoreOwnerEditor } from '../../src/score/editor.js';
 import { importScoreDocument, inspectScoreDocument } from '../../src/score/document.js';
 import { child, childElements, parseMusicXml } from '../../src/score/xml.js';
 import { XMLSerializer } from '@xmldom/xmldom';
@@ -105,4 +105,42 @@ test('reorder matches MusicXML group token identities with XML whitespace collap
   const result = await (await createScoreEditor(source)).apply([{ type: 'reorder-parts', partIds: ['F', 'E', 'D', 'C', 'B', 'A'] }], 0);
   assert.deepEqual(inspectScoreDocument(result.document).parts.map(part => part.id), ['F', 'E', 'D', 'C', 'B', 'A']);
   assert.deepEqual(new Map(readMarkers(result.document.xml)), before);
+});
+
+const newPart = (partId: string) => ({type: 'add-part', partId, name: 'New part', clef: 'treble', referencePartId: 'B'} as const);
+const deleteA = {type: 'delete-part', partId: 'A'} as const;
+
+test('explicit part creation preserves batch-start, undo and redo identities until those branches are discarded', async () => {
+  const original = make(declaration('A') + declaration('B'), ['A', 'B']);
+  const editor = await createScoreOwnerEditor(original);
+  await assert.rejects(editor.apply([deleteA, newPart('A')], 0), /part ID/i);
+  assert.deepEqual(editor.snapshot(), original);
+  assert.deepEqual([editor.canUndo, editor.canRedo], [false, false]);
+  await editor.apply([deleteA], 0);
+  const deleted = editor.snapshot();
+  await assert.rejects(editor.apply([newPart('A')], 1), /part ID/i);
+  assert.deepEqual(editor.snapshot(), deleted);
+  await editor.apply([newPart('fresh')], 1);
+  await editor.undo(2);
+  await assert.rejects(editor.apply([newPart('fresh')], 3), /part ID/i);
+  assert.deepEqual(editor.snapshot(), {...deleted, revision: 3});
+  assert.deepEqual([editor.canUndo, editor.canRedo], [true, true]);
+  await editor.redo(3);
+  await editor.undo(4);
+  assert.deepEqual(await editor.undo(5), {...original, revision: 6});
+  await editor.apply([newPart('other')], 6);
+  assert.equal(editor.canRedo, false);
+  await editor.apply([newPart('fresh')], 7);
+});
+
+test('leaf history follows the first project source while identically named parts in another source remain independent', async () => {
+  const original = make(declaration('A') + declaration('B'), ['A', 'B']);
+  const editor = await createScoreOwnerEditor(original);
+  await editor.apply([deleteA], 0);
+  await editor.append(make(declaration('B'), ['B']), 1, async () => {});
+  const [first, second] = editor.projectSources!;
+  await assert.rejects(editor.apply([newPart('A')], 2, {sourceId: first!.id}), /part ID/i);
+  await editor.apply([newPart('A')], 2, {sourceId: second!.id});
+  assert.deepEqual(inspectScoreDocument(editor.documentView(first!.id)).parts.map(p => p.id), ['B']);
+  assert.deepEqual(inspectScoreDocument(editor.documentView(second!.id)).parts.map(p => p.id), ['B', 'A']);
 });

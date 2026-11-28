@@ -20,12 +20,12 @@ export interface ResolvedPlaybackNote extends PlaybackNoteContext {
 export const DEFAULT_SCORE_VELOCITY = 80;
 const dynamicsScale = 0.9;
 export const velocityToSoundDynamics = (velocity: number) => String(velocity / dynamicsScale);
-function dynamicValue(value: string): number | undefined {
+export function playbackDynamicValue(value: string): number | undefined {
   const parsed = Number(value);
   return Number.isFinite(parsed) ? Math.max(0, Math.min(127, Math.round(parsed * dynamicsScale))) : undefined;
 }
 export function playbackDynamics(value: string): number {
-  const parsed = dynamicValue(value);
+  const parsed = playbackDynamicValue(value);
   if (parsed === undefined) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export requires a finite {label}.', { label: uiMessage('dynamic') }));
   return parsed;
 }
@@ -36,7 +36,7 @@ export function hasPlaybackPitch(source: IndexedScoreNote): boolean {
 export function playbackNoteContext(source: IndexedScoreNote, state: SourceNoteState): PlaybackNoteContext {
   const instrument = state.instrument, element = source.element;
   const pitch = hasPlaybackPitch(source) ? source.view.kind === 'unpitched' ? instrument.unpitched : source.view.midiPitch : undefined;
-  const authoredVelocity = element.hasAttribute('dynamics') ? dynamicValue(element.getAttribute('dynamics')!) : state.explicitVelocity ? state.velocity : undefined;
+  const authoredVelocity = element.hasAttribute('dynamics') ? playbackDynamicValue(element.getAttribute('dynamics')!) : state.explicitVelocity ? state.velocity : undefined;
   const velocity = element.hasAttribute('dynamics') ? authoredVelocity : state.velocity;
   return { source, instrument, pitch, port: instrument.port, channel: instrument.channel, velocity,
     ...(authoredVelocity === undefined ? {} : { authoredVelocity }) };

@@ -71,12 +71,16 @@ export async function projectLinkedClip(document: ScoreDocument, groupId: string
   return result;
 }
 
+export function linkedPartCandidates(document: ScoreDocument, groupId: string): string[] {
+  if (document.version === 1 && groupId === 'legacy-clip' && document.clipSource) return [document.clipSource.partId];
+  const routes = document.version === 2 ? document.defaults : scorePerformanceView(document).defaults;
+  return routes.filter(route => route.groupId === groupId).map(route => route.partId);
+}
+
 export function resolveLinkedPart(document: ScoreDocument, groupId: string, recorded?: string): string {
-  const score = scorePerformanceView(document);
-  const candidates = recorded ? [recorded] : document.version === 1 && groupId === 'legacy-clip' && document.clipSource
-    ? [document.clipSource.partId] : score.defaults.filter(value => value.groupId === groupId).map(value => value.partId);
+  const candidates = recorded ? [recorded] : linkedPartCandidates(document, groupId);
   const parts = [...new Set(candidates)];
-  if (parts.length !== 1 || !indexMusicXml(parseMusicXml(score.xml)).view.parts.some(part => part.id === parts[0])) {
+  if (parts.length !== 1 || !indexMusicXml(parseMusicXml(document.xml)).view.parts.some(part => part.id === parts[0])) {
     return fail('The linked score part cannot be identified. Capture the Clip again.');
   }
   return parts[0]!;

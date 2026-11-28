@@ -1,11 +1,11 @@
 import { readScoreShortcutPreferences, saveScoreShortcutPreferences, subscribeScoreShortcutPreferences } from '../../storage/score-shortcuts.js';
 import { DEFAULT_SCORE_SHORTCUTS, type ScoreShortcutPreferences } from '../../score/shortcuts.js';
-import { activeProjectClipTargets, projectTargetId } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, checkScorePartCreation, projectTargetId } from '../../storage/score-live-project.js';
 import { Validator } from '@cfworker/json-schema';
 import { parseScoreInsertion, SCORE_STAFF_TUNING_POSITION_SCHEMA } from '../../score/commands.js';
 import { capturedOccurrencePlayback } from '../../score/occurrence-playback.js';
 import { createHash } from 'node:crypto';
-import { isStorageCommitOutcomeUnknownError, withStorageTransaction } from '../../storage/persistence.js';
+import { isStorageCommitOutcomeUnknownError, withStorageTransaction, type StorageTransactionContext } from '../../storage/persistence.js';
 import { materialIdentity } from '../../storage/material-reference.js';
 import { isDeepStrictEqual } from 'node:util';
 import { isUint8Array } from 'node:util/types';
@@ -15,7 +15,7 @@ import { withProjectClipLedger, prepareProjectClipRefresh, prepareProjectClipCap
 import { readBoundScoreClip } from '../../live/score-binding.js';
 import { refreshClipNotation } from '../../score/clip-refresh.js';
 import { scoreClipGeometryMatches, scoreClipSnapshotMatches } from '../../live/score-edit.js';
-import { prepareLeafClipRefresh, captureScoreLiveBaseline, readScoreLiveRecord } from '../../storage/score-live.js';
+import { prepareLeafClipRefresh, prepareRemovedClipRoute, captureScoreLiveBaseline, readScoreLiveRecord, readScoreLiveRecordInDraft } from '../../storage/score-live.js';
 import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { mutateMaterialLibrary } from '../session/material-library-events.js';
 import { Buffer } from 'node:buffer';
@@ -28,7 +28,7 @@ import { inspectScoreDocument } from '../../score/document.js';
 import { parsePasteCue } from '../../score/clipboard-cue.js';
 import type { ClipboardLaneMapping } from '../../score/clipboard-paste.js';
 import { exportScoreOwnerXml, importPortableScoreWithView, scoreLayoutPitchView, scoreLayoutView, type ScoreProjectV3, type ScoreOwnerDocument } from '../../score/project.js';
-import type { ScorePasteTarget } from '../../score/types.js';
+import type { ScoreEditFeedback, ScorePasteTarget } from '../../score/types.js';
 import type { ScoreStaffTuningPosition } from '../../score/staff-tuning-types.js';
 import { createScoreOwnerEditor, type ScoreEditorWork } from '../../score/editor.js';
 import { importScoreFile, MAX_SCORE_FILE_BYTES } from '../../score/files.js';
@@ -41,7 +41,7 @@ import { isScorePitchView, ScoreError, type ScorePitchView } from '../../score/t
 import { createStorageId, isSafeStorageId } from '../../storage/id.js';
 import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
-import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
+import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
 import { listPassages } from './passage-library.js';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
@@ -100,6 +100,11 @@ function clipboardTarget(value: unknown, laneValues: unknown) {
     }
   }
 }
+function editResponse({selection, projectTimingSelection, declarationSelection, annotationSelection, tupletSelection, cursor}: Partial<ScoreEditFeedback>): ScoreWindowCommandResult['edit'] {
+  return selection === undefined ? undefined : { selection, ...(projectTimingSelection ? {projectTimingSelection} : {}),
+    ...(declarationSelection ? {declarationSelection} : {}), ...(annotationSelection ? {annotationSelection} : {}),
+    ...(tupletSelection ? {tupletSelection} : {}), ...(cursor ? {cursor} : {}) };
+}
 function draftView(summary: ScoreDraftSummary): ScoreWindowDraft {
   const { id, sessionId, title, revision, updatedAt, original, lastPublished } = summary;
   return { id, sessionId, title, revision, updatedAt, ...(original ? { original: { ...original } } : {}),
@@ -149,7 +154,15 @@ export async function createScoreWindowState(options: {
   let unconfirmedNewScore: { id: string; previousDraftId: string; input: NewScoreOptions; ready: typeof editor } | undefined;
   type PreparedGesture = ReturnType<ScoreLiveWindow['prepareGesture']>;
   let unsavedGesture: PreparedGesture | undefined;
-  let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number; gesture?: PreparedGesture } | undefined;
+  type PartSave = {
+    request: unknown;
+    feedback: ScoreWindowCommandResult['edit'];
+    accept(): void;
+    write(): Promise<ScoreDraftSummary>;
+    verifyCompanion(tx: StorageTransactionContext): Promise<boolean>;
+  };
+  let pendingSave: { document: ScoreOwnerDocument; expectedRevision: number; gesture?: PreparedGesture; part?: PartSave } | undefined;
+  const isSaved = () => !pendingSave?.part && savedRevision === editor.documentView().revision;
 
   function editorWork(assertConnection?: () => void, sourceEdited?: () => void): ScoreEditorWork {
     return {
@@ -175,7 +188,7 @@ export async function createScoreWindowState(options: {
     const workspace = scoreWorkspaceState(editor, sourceId, pitchView, layoutId);
     if (opening?.draftId === summary.id) workspace.openingPitchView = opening.pitchView;
     return { sequence, sessionId, draft: { ...draftView(summary), ...(summary.originalManifest ? { originals: files } : {}), revision: workspace.document.revision }, drafts: drafts.map(draftView), workspace,
-      saveState: savedRevision === workspace.document.revision ? 'saved' : 'unsaved', uiLanguage: language, shortcutPreferences, ...(live ? { live: live.view() } : {}) };
+      saveState: isSaved() ? 'saved' : 'unsaved', uiLanguage: language, shortcutPreferences, ...(live ? { live: live.view() } : {}) };
   }
   function remember(value: ScoreDraftSummary) {
     summary = value; savedRevision = value.revision;
@@ -191,20 +204,39 @@ export async function createScoreWindowState(options: {
     rememberPublication(recovered.summary);
     if (recovered.status !== 'not-published') invalidateSessionState(storageDirectory!, { sessionId, source: publicationSource });
   }
-  async function persistPendingSave() {
-    const { document, expectedRevision, gesture } = pendingSave!;
-    const persist = () => saveScoreDraft(storageDirectory, sessionId, summary.id, { document, expectedRevision, projectKey,
-      ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
-    try { remember(await persist()); }
-    catch (error) {
-      if (!(error instanceof ScoreDraftPublicationPendingError)) throw error;
-      await reconcilePublication(); remember(await persist());
+  async function persistPendingSave(retry = true) {
+    const { document, expectedRevision, gesture, part } = pendingSave!;
+    if (part) {
+      const confirm = () => withStorageTransaction(storageDirectory, async tx => {
+        const stored = await readScoreDraftInTransaction(tx, storageDirectory, sessionId, summary.id, {projectKey});
+        if (stored.summary.revision === expectedRevision && isDeepStrictEqual(stored.document, editor.snapshot())) return;
+        if (!isDeepStrictEqual(stored.document, document) || !await part.verifyCompanion(tx)) throw new ScoreDraftRevisionError();
+        return stored.summary;
+      });
+      let saved = retry ? await confirm() : undefined;
+      if (!saved) {
+        try { saved = await part.write(); }
+        catch (error) {
+          if (isStorageCommitOutcomeUnknownError(error)) saved = await confirm();
+          if (!saved) { pendingSave = undefined; throw error; }
+        }
+      }
+      remember(saved);
+      part.accept();
+    } else {
+      const persist = () => saveScoreDraft(storageDirectory, sessionId, summary.id, { document, expectedRevision, projectKey,
+        ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) });
+      try { remember(await persist()); }
+      catch (error) {
+        if (!(error instanceof ScoreDraftPublicationPendingError)) throw error;
+        await reconcilePublication(); remember(await persist());
+      }
     }
     pendingSave = undefined;
     gesture?.accept(document);
     invalidateSessionState(storageDirectory, { sessionId, source: publicationSource });
   }
-  async function save() {
+  async function save(expected?: Record<string, unknown>) {
     await ensureOwner();
     if (pendingCreation) {
       remember(await createScoreDraft(storageDirectory, sessionId, { id: summary.id, ...pendingCreation, projectKey, ...(options.assertCurrent ? { assertCurrent: options.assertCurrent } : {}) }));
@@ -220,6 +252,7 @@ export async function createScoreWindowState(options: {
       unsavedGesture = undefined;
       await persistPendingSave();
     }
+    if (expected) selected(expected);
   }
   function selected(params: Record<string, unknown>, revision = true) {
     if (params.draftId !== summary.id || revision && params.expectedRevision !== editor.documentView().revision) {
@@ -378,13 +411,14 @@ export async function createScoreWindowState(options: {
       let clipboard: ScoreWindowCommandResult['clipboard'];
       let responseSource: string | undefined;
       let responsePitchView: ScorePitchView | undefined;
-      if (!authority && (method === 'edit' || method === 'history' || method === 'clipboard_paste' || method === 'passage_paste' || method === 'clipboard_cut')) live?.stop();
+      const editing = ['edit', 'history', 'clipboard_paste', 'passage_paste', 'clipboard_cut'].includes(method);
+      if (!authority && editing) live?.stop();
       try { params = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       return run(async () => {
         await ensureOwner();
         assertConnection?.();
         let gesture: PreparedGesture | undefined;
-        const work = editorWork(assertConnection, () => { gesture = live?.prepareGesture(authority); });
+        const work = editorWork(assertConnection, () => { gesture ??= live?.prepareGesture(authority); });
         const saveEdits = () => {
           if (gesture) unsavedGesture = gesture;
           return save();
@@ -394,6 +428,15 @@ export async function createScoreWindowState(options: {
           const id = (params as Record<string, unknown>).sourceId;
           if (typeof id !== 'string') throw invalid();
           work.sourceId = id; responseSource = id;
+        }
+        if (pendingSave?.part && editing) {
+          const pending = pendingSave.part;
+          if (method !== 'edit' || !isDeepStrictEqual(params, pending.request))
+            throw new ScoreError('revision-conflict', 'Retry the pending save or reload the score before editing.');
+          await persistPendingSave();
+          const {pitchView} = params as Record<string, unknown>;
+          if (isScorePitchView(pitchView)) responsePitchView = pitchView;
+          edit = pending.feedback; return;
         }
         if (method.startsWith('clipboard_') || method.startsWith('passage_')) authority?.();
         switch (method) {
@@ -409,15 +452,46 @@ export async function createScoreWindowState(options: {
             const projectTimingOrSections = input.edits.every(edit=>['add-section','update-section','remove-section','set-project-tempo','set-project-meter','remove-project-timing'].includes(edit?.type));
             const converting = projectTimingOrSections && !editor.isProject && work.sourceId === undefined;
             if (converting) {
-              await save(); await live?.drain();
+              await save(input); await live?.drain();
               work.promotion = await promotionOptions();
               work.savePromotion = doc=>storeSectionProject(doc,input.expectedRevision as number,()=>{work.assertCurrent?.(); selected(input);});
             }
+            let partEditSaved = false;
+            work.preparePartEdit = async (added, removesParts) => {
+              if (!added.size) {
+                if (editor.isProject) return;
+                const legacy = await readScoreLiveRecord(storageDirectory, sessionId, summary.id, {projectKey});
+                if (!legacy || legacy.targetPartId) return;
+              }
+              await save(input);
+              const check = (tx: StorageTransactionContext, previous: ScoreOwnerDocument) =>
+                checkScorePartCreation(tx, storageDirectory, sessionId, summary.id, previous, work.sourceId, added);
+              if (added.size) await withStorageTransaction(storageDirectory, tx => check(tx, editor.snapshot()));
+              return async (candidate, accept, feedback) => {
+                const current = () => { work.assertCurrent?.(); throwIfAborted(work.signal); selected(input); };
+                let companion: Awaited<ReturnType<typeof prepareRemovedClipRoute>>;
+                gesture = live?.prepareGesture(authority);
+                const expectedRevision = Number(input.expectedRevision);
+                const part: PartSave = {
+                  request: input, accept, feedback: editResponse(feedback),
+                  write: () => saveScoreDraft(storageDirectory, sessionId, summary.id, {document: candidate, expectedRevision, projectKey, assertCurrent: current,
+                    liveCapture: async (tx, previous) => {
+                      if (added.size) await check(tx, previous);
+                      if (removesParts) companion = await prepareRemovedClipRoute(tx, storageDirectory, sessionId, summary.id, previous, candidate);
+                      return companion;
+                    }}),
+                  verifyCompanion: async tx => !companion || companion.matches(await readScoreLiveRecordInDraft(tx, storageDirectory, sessionId, summary.id)),
+                };
+                pendingSave = {document: candidate, expectedRevision, part, ...(gesture ? {gesture} : {})};
+                await persistPendingSave(false);
+                partEditSaved = true;
+              };
+            };
             work.instrumentDefinitions = await resolveEditInstruments(storageDirectory,input.edits,!!authority);
             const result = await editor.apply(input.edits, input.expectedRevision as number, work);
-            if (result.selection !== undefined) edit = { selection: result.selection, ...(result.projectTimingSelection ? {projectTimingSelection:result.projectTimingSelection}:{}), ...(result.declarationSelection ? { declarationSelection: result.declarationSelection } : {}), ...(result.annotationSelection ? { annotationSelection: result.annotationSelection } : {}), ...(result.tupletSelection ? { tupletSelection:result.tupletSelection } : {}), ...(result.cursor ? { cursor: result.cursor } : {}) };
+            edit = editResponse(result);
             if (converting) { await attachDraft(); invalidateSessionState(storageDirectory,{sessionId,source:publicationSource}); }
-            else await saveEdits();
+            else if (!partEditSaved) await saveEdits();
             return;
           }
           case 'passage_save': {
@@ -425,7 +499,7 @@ export async function createScoreWindowState(options: {
             selected(input);
             const { label, noteIds, anchorNoteId } = input;
             if (typeof label !== 'string' || !Array.isArray(noteIds) || !noteIds.every(id => typeof id === 'string') || typeof anchorNoteId !== 'string') throw invalid();
-            await save();
+            await save(input);
             const entry = await mutateMaterialLibrary(storageDirectory, () => saveLibraryPassage(storageDirectory, {
               sessionId, projectKey, owner: { kind: 'draft', id: summary.id }, expectedRevision: Number(input.expectedRevision),
               ...(work.sourceId ? { sourceId: work.sourceId } : {}), label, noteIds, anchorNoteId, signal: preparation.signal,
@@ -469,11 +543,11 @@ export async function createScoreWindowState(options: {
           }
           case 'save': {
             const input = record(params, ['draftId', 'expectedRevision']); selected(input);
-            if (!authority && savedRevision !== editor.documentView().revision) live?.stop();
+            if (!authority && !isSaved()) live?.stop();
             await save(); return;
           }
           case 'publish': case 'favorite': {
-            const input = record(params, ['draftId', 'expectedRevision']); selected(input); await save();
+            const input = record(params, ['draftId', 'expectedRevision']); selected(input); await save(input);
             let label = '';
             for (const character of summary.title || (language === 'zh-CN' ? '未命名乐谱' : 'Untitled score')) {
               if (label.length + character.length > 120) break; label += character;
@@ -481,7 +555,7 @@ export async function createScoreWindowState(options: {
             const assertCurrent = () => { throwIfAborted(preparation.signal); options.assertCurrent?.(); };
             let artifact;
             try {
-              artifact = await publishScoreDraftVersion(storageDirectory, sessionId, summary.id, { expectedRevision: editor.documentView().revision,
+              artifact = await publishScoreDraftVersion(storageDirectory, sessionId, summary.id, { expectedRevision: Number(input.expectedRevision),
                 label, projectKey, signal: preparation.signal, assertCurrent });
             } finally {
               // A failed publication may have reserved or completed its exact identity.
@@ -518,7 +592,7 @@ export async function createScoreWindowState(options: {
           case 'create': {
             await createNewDraft(parseNewScoreOptions(params), work, !!authority); return;
           }
-          case 'live_enable': { const input = record(params, ['draftId', 'expectedRevision']); selected(input); if (!authority || !live) throw invalid(); authority(); await save(); await live.enable(authority); return; }
+          case 'live_enable': { const input = record(params, ['draftId', 'expectedRevision']); selected(input); if (!authority || !live) throw invalid(); authority(); await save(input); await live.enable(authority); return; }
           case 'live_confirm': { const input = record(params, ['draftId', 'expectedRevision', 'token']); selected(input); if (!authority || !live || typeof input.token !== 'string') throw invalid(); authority(); live.confirm(input.token, authority); return; }
           default: throw invalid();
         }
@@ -561,12 +635,12 @@ export async function createScoreWindowState(options: {
   if (options.initialClip && !initial) await captureScoreLiveBaseline(storageDirectory, sessionId, summary.id, options.initialClip.baseline, { projectKey, targetGroupId: options.initialClip.targetGroupId, targetPartId: options.initialClip.targetPartId });
   if (options.live) {
     live = createScoreLiveWindow({ ...options.live, storageDirectory, sessionId, projectKey,
-      current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.leaf(), saved: savedRevision === editor.documentView().revision }),
+      current: () => ({ draftId: summary.id, revision: editor.documentView().revision, document: () => editor.leaf(), saved: isSaved() }),
       ownerDocument: () => editor.snapshot(),
-      ownsPendingSave: document => {
+      ownsPendingSave: async (document, tx) => {
         const pending = pendingSave;
-        // An exact on-disk match identifies a reserved save even before its acknowledgement.
-        return pending?.gesture?.isAuthorized() === true && isDeepStrictEqual(pending.document, document);
+        return pending?.gesture?.isAuthorized() === true && isDeepStrictEqual(pending.document, document) &&
+          (!pending.part || await pending.part.verifyCompanion(tx));
       },
       changed: () => { sequence++; options.changed?.(); } });
     await attachDraft(options.initialClip);
@@ -635,7 +709,7 @@ export async function createScoreWindowState(options: {
           const tempo=method==='live_set_tempo', review=method==='live_confirm_project' || method==='live_cancel_project';
           const input=record(value,['draftId','expectedRevision',...(tempo ? ['bpm'] : review ? ['token'] : [])]); selected(input);
           if (tempo && typeof input.bpm!=='number' || review && typeof input.token!=='string') throw invalid();
-          await save(); authority();
+          await save(input); authority();
           if (method==='live_cancel_project') live!.cancelSet(input.token as string,authority);
           else if (review) await live!.confirmSet(input.token as string,authority);
           else await live!.prepareSet(tempo?'tempo':'locators',input.bpm as number | undefined,authority);
@@ -647,12 +721,12 @@ export async function createScoreWindowState(options: {
         }
         if (method === 'live_publish_prepare') {
           const input = publicationInput(value);
-          selected(input); await save(); authority();
+          selected(input); await save(input); authority();
           await live!.preparePublication(input, authority); return;
         }
         if (method === 'live_import_locators') {
           const input = record(value,['draftId','expectedRevision']); selected(input);
-          await save(); authority();
+          await save(input); authority();
           const cues = live!.readLocators(), converting = !editor.isProject;
           const check = () => {
             authority(); selected(input);
@@ -684,7 +758,7 @@ export async function createScoreWindowState(options: {
           const input = record(value, ['draftId', 'expectedRevision', 'token', ...(Object.hasOwn(value as object, 'projectBeat') ? ['projectBeat'] : [])]);
           selected(input);
           if (typeof input.token !== 'string' || input.projectBeat !== undefined && (typeof input.projectBeat !== 'number' || !Number.isFinite(input.projectBeat) || input.projectBeat < 0)) throw invalid();
-          await save(); authority();
+          await save(input); authority();
           const capture = await live!.select(input.token), revision = input.expectedRevision as number;
           if (capture.baseline.snapshot.location.kind === 'session' && input.projectBeat === undefined) throw invalid();
           await live!.drain();
@@ -719,7 +793,9 @@ export async function createScoreWindowState(options: {
           const input = record(value, ['draftId','expectedRevision',...(Object.hasOwn(value as object,'sourceId') ? ['sourceId'] : []),...(Object.hasOwn(value as object,'targetId')?['targetId']:[])]);
           selected(input);
           if (input.sourceId !== undefined && !isSafeStorageId(input.sourceId) || input.targetId!==undefined&&!isSafeStorageId(input.targetId)) throw invalid();
-          await live!.drain(); await save(); authority();
+          // Resolving a structural save can advance the visible revision and deliver its authorized gesture.
+          if (pendingSave?.part) await save(input);
+          await live!.drain(); await save(input); authority();
           const target = await live!.sourceTarget(input.sourceId as string | undefined,input.targetId as string|undefined);
           const context = options.live!.context, revision = input.expectedRevision as number;
           const observed = readBoundScoreClip(context,target.binding);
@@ -812,8 +888,9 @@ export async function createScoreWindowState(options: {
       if (typeof name !== 'string' || !name || !isUint8Array(input) || !input.byteLength || input.byteLength > MAX_SCORE_FILE_BYTES) return Promise.reject(invalid());
       const bytes = Buffer.from(input);
       return run(async () => {
-        await ensureOwner(); await save();
+        await ensureOwner();
         if (appendTo) selected(appendTo);
+        await save(appendTo);
         const work = editorWork(assertConnection); work.assertCurrent?.();
         const extension = extname(name).toLowerCase(), midi = extension === '.mid' || extension === '.midi';
         const imported: { document: ScoreOwnerDocument; openingPitchView?: ScorePitchView } = midi
@@ -860,7 +937,7 @@ export async function createScoreWindowState(options: {
       const liveClosed = live?.close();
       closeWork = (async () => {
         await tail; await liveClosed;
-        if (savedRevision !== editor.documentView().revision) await save();
+        if (!isSaved()) await save();
         stopShortcutUpdates?.();
       })().catch(error => {
         live?.reopen(); closing = false; preparation = createHostAbortController(); sequence++; options.changed?.(); throw error;

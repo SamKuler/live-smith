@@ -5,6 +5,8 @@ import { importScoreDocument } from '../../src/score/document.js';
 import { scorePerformanceView } from '../../src/score/performance-groups.js';
 import { projectFromLeaf, appendScoreSource, scoreOwnerView } from '../../src/score/project.js';
 import { exportScoreMidi, projectXmlPlayback } from '../../src/score/midi-export.js';
+import { parseMidiPerformance } from '../../src/score/midi-performance.js';
+import { applyLeafScoreEdits } from '../../src/score/leaf-transaction.js';
 import { projectScorePerformance } from '../../src/score/midi-export-mixed.js';
 import { createPlaybackWindowProjector } from '../../src/score/project-midi-window.js';
 import { importMidiScore } from '../../src/score/midi.js';
@@ -72,6 +74,221 @@ test('project notes use visible part IDs and stable visit identities across plac
   first.at='9';const moved=await projectScoreNotes(project);
   assert.deepEqual(moved.notes.map(n=>n.id),result.notes.map(n=>n.id));
   assert.deepEqual(moved.notes.map(n=>n.start.toFraction()),['9','11','13']);
+});
+
+test('selected project parts retain lane-specific visits and the complete project duration', async () => {
+  const source = score(note('a', 'C', 4)), project = projectFromLeaf(source);
+  const first = project.occurrences[0]!;
+  Object.assign(first, {at: '2', sourceStart: '1', sourceEnd: '3', playLength: '5', repeatFrom: '1'});
+  project.occurrences.push({id: 'second-lane', sourceId: first.sourceId, at: '9'});
+  const full = await projectScoreNotes(project);
+  const [firstPart, secondPart] = indexMusicXml(parseMusicXml(scoreOwnerView(project).xml)).view.parts;
+  assert.ok(firstPart && secondPart);
+  const selected = await projectScoreNotes(project, {parts: new Set([firstPart.id])});
+  assert.deepEqual(values(selected), [[60, '2', '4', 80, 64], [60, '4', '6', 80, 64], [60, '6', '7', 80, 64]]);
+  assert.deepEqual(selected.notes, full.notes.filter(n => n.partId === firstPart.id));
+  assert.equal(selected.end.toFraction(), '13');
+  assert.deepEqual(await projectScoreNotes(project, {parts: new Set([firstPart.id, secondPart.id])}), full);
+});
+
+test('recorded part selection keeps exact endpoints, tempo and the original backing', async () => {
+  const bytes = Uint8Array.from(writeMidi({header: {format: 1, numTracks: 3, ticksPerBeat: 480}, tracks: [
+    [{type: 'setTempo', deltaTime: 0, microsecondsPerBeat: 625000}, {type: 'endOfTrack', deltaTime: 0}],
+    [{type: 'noteOn', deltaTime: 13, channel: 0, noteNumber: 60, velocity: 91},
+      {type: 'noteOff', deltaTime: 311, channel: 0, noteNumber: 60, velocity: 37}, {type: 'endOfTrack', deltaTime: 0}],
+    [{type: 'noteOn', deltaTime: 480, channel: 1, noteNumber: 67, velocity: 80},
+      {type: 'noteOff', deltaTime: 480, channel: 1, noteNumber: 67, velocity: 64}, {type: 'endOfTrack', deltaTime: 960}],
+  ]}));
+  const source = (await importMidiScore(bytes, {title: 'Two recorded parts'})).document;
+  const grouped = scorePerformanceView(source), project = projectFromLeaf(source);
+  for (const document of [source, grouped, project]) {
+    const before = JSON.stringify(document);
+    const [first, second] = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
+    assert.ok(first && second);
+    const full = await projectScoreNotes(document);
+    const selected = await projectScoreNotes(document, {parts: new Set([first.id])});
+    assert.deepEqual(values(selected), [[60, '13/480', '27/40', 91, 37]]);
+    assert.equal(selected.initialTempo, 96);
+    assert.equal(selected.end.toFraction(), full.end.toFraction());
+    assert.deepEqual(await projectScoreNotes(document, {parts: new Set([first.id, second.id])}), full);
+    assert.equal(JSON.stringify(document), before);
+  }
+});
+
+test('selecting notes preserves written time without extending a short source to its engraved padding', async () => {
+  const bytes = Uint8Array.from(writeMidi({header: {format: 0, numTracks: 1, ticksPerBeat: 480}, tracks: [[
+    {type: 'noteOn', deltaTime: 0, channel: 0, noteNumber: 60, velocity: 87},
+    {type: 'noteOff', deltaTime: 480, channel: 0, noteNumber: 60, velocity: 35},
+    {type: 'endOfTrack', deltaTime: 0},
+  ]]}));
+  const recorded = (await importMidiScore(bytes, {title: 'Short take'})).document;
+  const blank = applyLeafScoreEdits(recorded, [
+    {type: 'add-part', partId: 'P2', name: 'Written', clef: 'treble', referencePartId: 'P1'},
+  ]).document;
+  const mixed = applyLeafScoreEdits(blank, [{
+    type: 'insert-event', position: {partId: 'P2', measureIndex: 0, offset: '0', voice: '1', staff: 1},
+    duration: {value: 'quarter', dots: 0}, content: {kind: 'chord', notes: [{kind: 'pitched', pitch: {step: 'G', octave: 4}}]},
+  }]).document;
+  for (const [source, end] of [[recorded, '1'], [blank, '1'], [mixed, '4']] as const) {
+    for (const document of [source, scorePerformanceView(source), projectFromLeaf(source)]) {
+      const parts = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
+      const full = await projectScoreNotes(document);
+      assert.equal(full.end.toFraction(), end);
+      assert.deepEqual(await projectScoreNotes(document, {parts: new Set(parts.map(part => part.id))}), full);
+      const selected = await projectScoreNotes(document, {parts: new Set([parts[0]!.id])});
+      assert.equal(selected.end.toFraction(), end);
+      assert.deepEqual(values(selected), [[60, '0', '1', 87, 35]]);
+    }
+  }
+  const xml = parseMusicXml(mixed.xml);
+  const hidden = [...indexMusicXml(xml).notes.values()].find(note => note.view.partId === 'P2' && note.view.kind === 'pitched')!;
+  hidden.element.setAttribute('dynamics', 'Infinity');
+  const invalid = {...mixed, xml: serializeMusicXml(xml)};
+  const selected = await projectScoreNotes(invalid, {parts: new Set(['P1'])});
+  assert.equal(selected.end.toFraction(), '4');
+  assert.deepEqual(values(selected), [[60, '0', '1', 87, 35]]);
+  await assert.rejects(projectScoreNotes(invalid, {parts: new Set(['P2'])}), /requires a finite dynamic/);
+});
+
+test('late written pedal stays in the SMF clock and the note projection uses the score clock', async () => {
+  const pedal = '<direction><direction-type><words>Lift</words></direction-type><offset sound="yes">2</offset><sound damper-pedal="no"/></direction>';
+  const source = importScoreDocument('<score-partwise><part-list>' + declaration('P1') + declaration('P2').replace('<midi-channel>1', '<midi-channel>2') + '</part-list>' +
+    part('P1', note('a', 'C', 4)) + part('P2', '<sound tempo="96"/>' + note('b', 'E', 4) + pedal) + '</score-partwise>');
+  for (const document of [source, scorePerformanceView(source), projectFromLeaf(source)]) {
+    const [first, second] = indexMusicXml(parseMusicXml(scoreOwnerView(document).xml)).view.parts;
+    const full = await projectScoreNotes(document);
+    assert.deepEqual(await projectScoreNotes(document, {parts: new Set([first!.id, second!.id])}), full);
+    for (const [partId, pitch] of [[first!.id, 60], [second!.id, 64]] as const) {
+      const selected = await projectScoreNotes(document, {parts: new Set([partId])});
+      assert.deepEqual(values(selected), [[pitch, '0', '4', 80, 64]]);
+      assert.equal(selected.end.toFraction(), '4');
+      assert.equal(selected.initialTempo, 96);
+    }
+    const midi = parseMidiPerformance(await exportScoreMidi(document));
+    const controls = midi.tracks.flatMap(track => track.events.filter(event => event.kind === 'channel' && (event.status & 0xf0) === 0xb0 && event.data[0] === 64));
+    assert.ok(controls.some(event => event.kind === 'channel' && event.tick === 6 * midi.ticksPerQuarterNote && event.data[1] === 0));
+    assert.equal(Math.max(...midi.tracks.flatMap(track => track.events.map(event => event.tick))), 6 * midi.ticksPerQuarterNote);
+  }
+});
+
+test('an omitted local grace cannot fail or shorten its donor, and a later valid grace shapes the hidden release', async () => {
+  const grace = (id: string, percent: number) => `<note id="${id}"><grace steal-time-previous="${percent}"/><pitch><step>A</step><octave>4</octave></pitch><type>eighth</type></note>`;
+  const donor = note('donor', 'G', 4).replace('id="donor"', 'id="donor" release="3"');
+  const document = (body: string) => importScoreDocument('<score-partwise><part-list>' +
+    declaration('P1') + declaration('P2') + '</part-list>' + part('P1', note('lead', 'C', 4)) + part('P2', body) + '</score-partwise>');
+  const rest = '<note><rest/><duration>1</duration><type>quarter</type></note>';
+  const valid = document(donor + grace('tail', 25) + rest);
+  const validFull = await projectScoreNotes(valid);
+  assert.deepEqual(values(validFull).filter(row => row[0] === 67), [[67, '0', '6', 80, 64]]);
+  assert.equal(validFull.end.toFraction(), '6');
+
+  for (const [body, end, diagnostic] of [
+    [grace('orphan', 25) + donor + grace('tail', 25) + rest, '6', /no adjacent note/],
+    [donor + grace('consumes-donor', 100) + rest, '7', /without positive duration/],
+  ] as const) {
+    const owner = document(body);
+    const isolated = await projectScoreNotes(owner, {parts: new Set(['P1'])});
+    assert.equal(isolated.end.toFraction(), end);
+    assert.deepEqual(values(isolated), [[60, '0', '4', 80, 64]]);
+    await assert.rejects(projectScoreNotes(owner, {parts: new Set(['P2'])}), diagnostic);
+  }
+});
+
+test('an invalid local grace group preserves its donor and the next group’s hidden release', async () => {
+  const pitch = '<pitch><step>A</step><octave>4</octave></pitch>';
+  const grace = (timing: string, dots = '', release = '') =>
+    `<note${release}><grace ${timing}/>${pitch}<type>eighth</type>${dots}</note>`;
+  const document = (leading: string) => importScoreDocument('<score-partwise><part-list>' +
+    declaration('P1') + declaration('P2') + '</part-list>' + part('P1', note('lead', 'C', 4)) +
+    part('P2', leading + note('donor', 'G', 4).replace('<note ', '<note release="3" ') +
+      grace('steal-time-previous="25"') + '<note><rest/><duration>1</duration></note>') + '</score-partwise>');
+  const selected = {parts: new Set(['P1'])};
+  const control = await projectScoreNotes(document(''));
+  assert.equal(control.end.toFraction(), '6');
+  assert.deepEqual(values(control).filter(row => row[0] === 67), [[67, '0', '6', 80, 64]]);
+
+  const unweighted = grace('', '<dot/>'.repeat(4));
+  const first = grace('steal-time-following="25"', '', ' release="12"');
+  for (const [leading, diagnostic] of [
+    [first + unweighted, {name: 'ScoreError', code: 'invalid-edit', message: /zero to three dots/}],
+    [grace('steal-time-following="bad"'), {name: 'ScoreError', code: 'unsupported-musicxml', message: /Invalid argument/}],
+  ] as const) {
+    const doc = document(leading);
+    await assert.rejects(projectScoreNotes(doc, {parts: new Set(['P2'])}), diagnostic);
+    const isolated = await projectScoreNotes(doc, selected);
+    assert.equal(isolated.end.toFraction(), control.end.toFraction());
+    assert.deepEqual(values(isolated), [[60, '0', '4', 80, 64]]);
+  }
+});
+
+test('a grace group with shared make-time reports its weight diagnostic to every selection', async () => {
+  const grace = (timing: string, dots: number) => `<note><grace ${timing}/><pitch><step>A</step><octave>4</octave></pitch><type>eighth</type>${'<dot/>'.repeat(dots)}</note>`;
+  const document = (dots: number) => importScoreDocument('<score-partwise><part-list>' +
+    declaration('P1') + declaration('P2') + '</part-list>' + part('P1', note('lead', 'C', 4)) +
+    part('P2', grace('', dots) + grace('make-time="1"', 0) + note('donor', 'G', 4)) + '</score-partwise>');
+  const selected = {parts: new Set(['P1'])};
+  const control = await projectScoreNotes(document(3), selected);
+  assert.equal(control.end.toFraction(), '5');
+  assert.deepEqual(values(control), [[60, '1', '5', 80, 64]]);
+  const invalid = document(4);
+  for (const options of [selected, {parts: new Set(['P2'])}, {}]) {
+    await assert.rejects(projectScoreNotes(invalid, options),
+      {name: 'ScoreError', code: 'invalid-edit', message: /zero to three dots/});
+  }
+});
+
+test('make-time in a hidden part shifts the selected clock and conflicting insertions remain diagnostics', async () => {
+  const grace = (id: string, make: number) => `<note id="${id}"><grace make-time="${make}"/><pitch><step>A</step><octave>4</octave></pitch><type>eighth</type></note>`;
+  const document = (other: string) => importScoreDocument('<score-partwise><part-list>' +
+    declaration('P1') + declaration('P2') + declaration('P3') + '</part-list>' +
+    part('P1', note('lead', 'C', 4)) + part('P2', grace('inserted', 1) + note('donor', 'G', 4)) +
+    part('P3', other + note('another', 'E', 4)) + '</score-partwise>');
+  const selected = {parts: new Set(['P1'])};
+  const result = await projectScoreNotes(document(''), selected);
+  assert.deepEqual(values(result), [[60, '1', '5', 80, 64]]);
+  assert.equal(result.end.toFraction(), '5');
+  await assert.rejects(projectScoreNotes(document(grace('conflict', 2)), selected), /conflicting make-time durations/);
+});
+
+test('hidden dynamics distinguishes staff and repeat-pass conditions when measuring the performed release', async () => {
+  const repeat = (body: string) => '<barline location="left"><repeat direction="forward"/></barline>' + body +
+    '<barline location="right"><repeat direction="backward" times="2"/></barline>';
+  const tailored = '<attributes><staves>2</staves></attributes><sound dynamics="90"/>' +
+    '<direction><direction-type><words>Silence on second pass</words></direction-type><staff>1</staff><sound dynamics="0" time-only="2"/></direction>' +
+    note('first', 'G', 4).replace('id="first"', 'id="first" release="2"').replace('</voice>', '</voice><staff>1</staff>') +
+    '<backup><duration>4</duration></backup>' +
+    note('second', 'E', 4, 2).replace('id="second"', 'id="second" release="1"').replace('</voice>', '</voice><staff>2</staff>');
+  const document = importScoreDocument('<score-partwise><part-list>' + declaration('P1') + declaration('P2') + '</part-list>' +
+    part('P1', repeat(note('lead', 'C', 4))) + part('P2', repeat(tailored)) + '</score-partwise>');
+  const full = await projectScoreNotes(document);
+  assert.deepEqual(full.notes.filter(note => note.partId === 'P2').map(note => [note.pitch, note.start.toFraction(), note.end.toFraction()]),
+    [[67, '0', '4'], [64, '0', '4'], [64, '4', '9']]);
+  const selected = await projectScoreNotes(document, {parts: new Set(['P1'])});
+  assert.deepEqual(selected.notes, full.notes.filter(note => note.partId === 'P1'));
+  assert.equal(selected.end.toFraction(), '9');
+  assert.equal(full.end.toFraction(), '9');
+});
+
+test('equivalent repeated pickups share hidden dynamics state across a long final run', async () => {
+  const track = (id: string, lead: boolean) => {
+    const pickup = '<measure number="1"><attributes><divisions>1</divisions></attributes>' +
+      '<barline location="left"><repeat direction="forward"/></barline>' + (lead ? '' : '<sound dynamics="90"/>') +
+      note(id + '-pickup', lead ? 'C' : 'D') + '<barline location="right"><repeat direction="backward" times="160"/></barline></measure>';
+    const coda = Array.from({length: 160}, (_, index) => `<measure number="${index + 2}">` +
+      (index === 0 ? '<attributes><divisions>4</divisions></attributes>' : '') +
+      (lead ? '<note><rest/><duration>16</duration><type>whole</type></note>' :
+        Array.from({length: 16}, (_, i) => note(`coda-${index}-${i}`, 'G')).join('')) + '</measure>').join('');
+    return `<part id="${id}">` + pickup + coda + '</part>';
+  };
+  const source = importScoreDocument('<score-partwise><part-list>' + declaration('P1') + declaration('P2') + '</part-list>' +
+    track('P1', true) + track('P2', false) + '</score-partwise>');
+  const full = await projectScoreNotes(source);
+  assert.equal(full.notes.length, 2880);
+  assert.equal(full.end.toFraction(), '800');
+  const selected = await projectScoreNotes(source, {parts: new Set(['P1'])});
+  assert.equal(selected.end.toFraction(), '800');
+  assert.equal(selected.notes.length, 160);
+  assert.deepEqual(selected.notes, full.notes.filter(note => note.partId === 'P1'));
 });
 
 test('MIDI windows project note endpoints independently of pedal, opaque state and patch restoration',async()=>{
@@ -250,4 +467,87 @@ test('an in-flight source window scan yields for host cancellation', async () =>
   const crop = createPlaybackWindowProjector(true, cancel.signal);
   setImmediate(() => cancel.abort());
   await assert.rejects(crop(performance.tracks, start, performance.end, 'phrase'), { name: 'AbortError' });
+});
+
+const localExpressionScore = (other: string, lead = note('lead', 'C', 4)) =>
+  importScoreDocument('<score-partwise><part-list>' + declaration('P1') + declaration('P2') + '</part-list>' +
+    part('P1', lead) + part('P2', other) + '</score-partwise>');
+
+test('a hidden local expression retains its usable timing and subsequent audible releases', async () => {
+  const hidden = (attrs: string) => note('other', 'G', 4).replace('id="other"', attrs);
+  const rest = '<note time-only="invalid"><rest measure="yes"/><duration>4</duration></note>';
+  for (const [body, end, diagnostic] of [
+    [hidden('attack="invalid" release="3"'), '7', /Invalid argument/],
+    [hidden('attack="1" release="invalid"'), '4', /Invalid argument/],
+    ['<sound dynamics="0"/><sound dynamics="invalid"/>' + hidden('release="3"'), '4', /finite dynamic/],
+    ['<sound dynamics="0"/>' + hidden('dynamics="invalid" release="3"'), '4', /finite dynamic/],
+    ['<sound dynamics="invalid"/><sound dynamics="95"/>' + hidden('release="3"'), '7', /finite dynamic/],
+    ['<sound dynamics="0" time-only="invalid"/>' + hidden('release="3"'), '7', /finite repeat pass/],
+    [hidden('time-only="invalid" release="3"'), '4', /finite repeat pass/],
+    [rest, '4', /finite repeat pass/],
+  ] as const) {
+    const document = localExpressionScore(body);
+    const selected = await projectScoreNotes(document, {parts: new Set(['P1'])});
+    assert.equal(selected.end.toFraction(), end, body);
+    assert.deepEqual(values(selected), [[60, '0', '4', 80, 64]]);
+    for (const parts of [new Set(['P2']), new Set(['P1', 'P2'])]) {
+      await assert.rejects(projectScoreNotes(document, {parts}), diagnostic, body);
+    }
+  }
+});
+
+test('repeat conditions remain strict for a global instruction and numeric Fine uses its own final event', async () => {
+  const rest = '<note time-only="invalid"><rest/><duration>4</duration></note>';
+  const validFine = localExpressionScore(rest, note('lead', 'C', 4) + '<sound fine="6"/>');
+  const selected = await projectScoreNotes(validFine, {parts: new Set(['P1'])});
+  assert.equal(selected.end.toFraction(), '6');
+  assert.deepEqual(values(selected), [[60, '0', '6', 80, 64]]);
+  for (const body of [
+    '<sound tempo="96" time-only="invalid"/>' + note('other', 'G', 4),
+    '<sound segno="A" time-only="invalid"/>' + note('other', 'G', 4),
+    '<note time-only="invalid"><grace make-time="1"/><pitch><step>G</step><octave>4</octave></pitch><type>eighth</type></note>' + note('other', 'G', 4),
+    rest + '<sound fine="6"/>',
+  ]) {
+    for (const parts of [new Set(['P1']), new Set(['P2'])]) {
+      await assert.rejects(projectScoreNotes(localExpressionScore(body), {parts}), /finite repeat pass/, body);
+    }
+  }
+});
+
+test('a hidden recorded note uses the same repeat condition as its written occurrence', async () => {
+  const input = Uint8Array.from(writeMidi({header: {format: 1, numTracks: 2, ticksPerBeat: 480},
+    tracks: [60, 67].map((noteNumber, channel) => [
+      {type: 'noteOn', deltaTime: 13, channel, noteNumber, velocity: 90},
+      {type: 'noteOff', deltaTime: 311, channel, noteNumber, velocity: 35},
+      {type: 'endOfTrack', deltaTime: 0},
+    ])}));
+  const owner = (await importMidiScore(input, {title: 'Two sources'})).document;
+  const xml = parseMusicXml(owner.xml);
+  const hidden = [...indexMusicXml(xml).notes.values()].find(n => n.view.midiPitch === 67)!;
+  const firstPart = indexMusicXml(xml).view.parts[0]!.id;
+  hidden.element.setAttribute('time-only', '2');
+  const options = {parts: new Set([firstPart])};
+  const control = await projectScoreNotes({...owner, xml: serializeMusicXml(xml)}, options);
+  hidden.element.setAttribute('time-only', 'invalid');
+  const document = {...owner, xml: serializeMusicXml(xml)};
+  const selected = await projectScoreNotes(document, options);
+  assert.deepEqual(values(selected), [[60, '13/480', '27/40', 90, 35]]);
+  assert.equal(selected.end.toFraction(), control.end.toFraction());
+  await assert.rejects(projectScoreNotes(document, {parts: new Set([hidden.view.partId])}), /finite repeat pass/);
+});
+
+test('a retained tempo source reads the visits of shared insertions independently of its hidden notes', async () => {
+  const project = projectFromLeaf(score(note('placeholder', 'C', 4)));
+  project.sources.push({id: 'visible', document: scorePerformanceView(score(note('lead', 'C', 4)))});
+  project.occurrences = [{id: 'take', sourceId: 'visible'}];
+  const grace = '<note><grace make-time="1"/><pitch><step>A</step><octave>4</octave></pitch><type>eighth</type></note>';
+  const authority = (insertion: string) => scorePerformanceView(localExpressionScore(
+    note('hidden', 'G', 4).replace('id="hidden"', 'time-only="invalid"'),
+    '<sound tempo="96"/>' + insertion + note('donor', 'E', 4)));
+  project.sources[0]!.document = authority(grace);
+  const selected = await projectScoreNotes(project);
+  assert.equal(selected.initialTempo, 96);
+  assert.deepEqual(values(selected), [[60, '0', '4', 80, 64]]);
+  project.sources[0]!.document = authority(grace.replace('<note>', '<note time-only="invalid">'));
+  await assert.rejects(projectScoreNotes(project), /finite repeat pass/);
 });

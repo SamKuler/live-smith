@@ -200,7 +200,7 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
     return ledger;
   },true);
   await recoveryAvailable();assertCurrent();
-  const performance=await projectScoreNotes(selected,{signal});
+  const performance=await projectScoreNotes(selected,{signal,parts:new Set(request.partIds)});
   const durationBeats=clipFractionNumber(performance.end);
   if(!(durationBeats>0))throw new UiMessageError(uiMessage('Add music or a measured rest before creating a Live Clip.'));
   const sourceId=request.sourceId??(document.version!==3?saved.leafSourceId??createStorageId('score-source'):undefined);

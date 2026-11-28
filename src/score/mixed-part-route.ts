@@ -9,12 +9,20 @@ import { child } from './xml.js';
 
 export interface PlaybackRoute { owner: string; track: string; port: number; channel: number }
 
-export function midiPartRoute(group: Extract<ScorePerformanceGroup, { kind: 'midi' }>, partId: string, at: Fraction, instrument?: Instrument): PlaybackRoute | undefined {
+type MidiGroup = Extract<ScorePerformanceGroup, {kind: 'midi'}>;
+type MidiPart = MidiGroup['parts'][number];
+const nativeTrack = (group: MidiGroup, part: MidiPart) => group.id + ':' + part.trackId;
+const writtenTrack = (partId: string) => 'xml:' + partId;
+
+export function midiPartRoute(group: MidiGroup, partId: string, at: Fraction, instrument?: Instrument): PlaybackRoute | undefined {
   const part = group.parts.find(item => item.partId === partId);
-  if (!part) return;
+  return part && midiRoute(group, part, at, instrument);
+}
+
+function midiRoute(group: MidiGroup, part: MidiPart, at: Fraction, instrument?: Instrument): PlaybackRoute {
   const track = group.performance.tracks.find(item => item.id === part.trackId)!;
   const port = midiTrackPortAt(track.events, at.mul(group.performance.ticksPerQuarterNote).floor().valueOf());
-  return { owner: group.id, track: group.id + ':' + part.trackId, port, channel: instrument?.explicit ? instrument.channel : part.channel - 1 };
+  return { owner: group.id, track: nativeTrack(group, part), port, channel: instrument?.explicit ? instrument.channel : part.channel - 1 };
 }
 
 /** Allocate automatic destinations in the same order as the mixed SMF writer. */
@@ -36,7 +44,7 @@ export function mixedRouteAllocation(groups: readonly ScorePerformanceGroup[], d
     const key = JSON.stringify([partId, instrument.id, instrument.port, instrument.channel]);
     let route = derived.get(key);
     if (!route) {
-      route = { port: instrument.port, channel: allocate(instrument.port, instrument.channel, instrument.explicit || instrument.channel === 9), track: 'xml:' + partId, owner: 'xml:' + partId };
+      route = { port: instrument.port, channel: allocate(instrument.port, instrument.channel, instrument.explicit || instrument.channel === 9), track: writtenTrack(partId), owner: writtenTrack(partId) };
       derived.set(key, route);
     }
     return route;
@@ -66,17 +74,23 @@ export function mixedPartRoutes(groups: readonly ScorePerformanceGroup[], defaul
   clipRoute: (groupId: string) => PlaybackRoute | undefined,
   xmlRoute: (partId: string, instrumentId?: string, resolved?: Instrument) => PlaybackRoute) {
   const byId = new Map(groups.map(group => [group.id, group]));
-  function partRoute(partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument) {
+  function partDestination(partId: string) {
     const id = defaults.get(partId), owner = id && byId.get(id);
     if (owner && !owner.routing) {
       if (owner.kind === 'midi') {
-        const route = midiPartRoute(owner, partId, at, resolved);
-        if (route) return route;
+        const part = owner.parts.find(item => item.partId === partId);
+        if (part) return {kind: 'midi' as const, track: nativeTrack(owner, part), group: owner, part};
       } else {
         const route = clipRoute(owner.id);
-        if (route) return resolved?.explicit ? { ...route, channel: resolved.channel } : route;
+        if (route) return {kind: 'clip' as const, track: route.track, route};
       }
     }
+    return {kind: 'xml' as const, track: writtenTrack(partId)};
+  }
+  function partRoute(partId: string, at: Fraction, instrumentId?: string, resolved?: Instrument) {
+    const destination = partDestination(partId);
+    if (destination.kind === 'midi') return midiRoute(destination.group, destination.part, at, resolved);
+    if (destination.kind === 'clip') return resolved?.explicit ? {...destination.route, channel: resolved.channel} : destination.route;
     return xmlRoute(partId, instrumentId, resolved);
   }
   function boundPartRoute(notes: readonly IndexedScoreNote[], at: Fraction) {
@@ -85,5 +99,5 @@ export function mixedPartRoutes(groups: readonly ScorePerformanceGroup[], defaul
       v.port !== values[0]!.port || v.channel !== values[0]!.channel)) throw new ScoreError('unsupported-musicxml', 'A sustained note needs one destination instrument.');
     return { route: values[0]!, partId: notes[0]!.view.partId };
   }
-  return { partRoute, boundPartRoute };
+  return {partRoute, boundPartRoute, partTrack: (partId: string) => partDestination(partId).track};
 }

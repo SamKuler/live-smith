@@ -13,8 +13,9 @@ import { requireActiveStorageTransaction, withStorageTransaction, type StorageTr
 import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 import { clipNumberFraction, clipFractionNumber } from '../score/clip-time.js';
 import { resolveLinkedPart, projectLinkedClip } from '../score/linked-clip-projection.js';
-import { scoreOwnerStructure, type ScoreOwnerDocument, type ScoreProjectV3 } from '../score/project.js';
-import type { ClipScoreSource } from '../score/types.js';
+import { laneDisplayPrefix } from '../score/project-notation.js';
+import { initialSourceOccurrenceId, scoreOwnerStructure, type ScoreOwnerDocument, type ScoreProjectV3 } from '../score/project.js';
+import { ScoreError, type ClipScoreSource } from '../score/types.js';
 import type { ScoreClipSnapshot } from '../live/score-binding.js';
 
 export interface ProjectClipTarget {
@@ -245,6 +246,31 @@ export function withProjectClipLedger<T>(directory: string, sessionId: string, d
     return inspect(ledger, document, tx, persist);
   });
 }
+/** Explicit creation must also respect targets hidden by a part deletion or a project undo. */
+export async function checkScorePartCreation(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string,
+  owner: ScoreOwnerDocument, sourceId: string | undefined, partIds: ReadonlySet<string>) {
+  requireActiveStorageTransaction(transaction, directory);
+  const ledger = await read(directory, sessionId, draftId);
+  const nativeSource = owner.version === 3 ? sourceId : ledger?.leafSourceId;
+  const occupied = () => new ScoreError('invalid-edit', 'This part ID is linked to a Live Clip. Choose a new part ID.');
+  if (ledger) {
+    const lanes = owner.version === 3 ? owner.occurrences.filter(item => item.sourceId === nativeSource).map(item => item.laneId ?? item.id)
+      : nativeSource ? [initialSourceOccurrenceId(nativeSource)] : [];
+    const prefixes = Array.from(new Set(lanes), lane => laneDisplayPrefix(lane));
+    const matches = (targetSource: string | undefined, id: string) => targetSource === undefined
+      ? prefixes.some(prefix => id.startsWith(prefix) && partIds.has(id.slice(prefix.length)))
+      : targetSource === nativeSource && partIds.has(id);
+    const publication = ledger.publication;
+    if (ledger.targets.some(target => !target.retired && matches(target.sourceId, target.partId)) ||
+      publication?.parts.some(part => matches(publication.sourceId, part.partId))) throw occupied();
+  }
+  if (owner.version !== 3 && !ledger?.leafSourceId) {
+    const legacy = await readScoreLiveRecordInDraft(transaction, directory, sessionId, draftId);
+    if (legacy?.targetPartId && partIds.has(legacy.targetPartId)) throw occupied();
+    // An unrecorded target can only resolve to an existing native part, already protected by the editor.
+  }
+}
+
 export async function prepareProjectClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, targetId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
   requireActiveStorageTransaction(transaction,directory);
   const ledger = await read(directory, sessionId, draftId);

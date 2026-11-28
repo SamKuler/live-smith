@@ -9,8 +9,8 @@ import type { IndexedScoreNote } from './index.js';
 import type { deriveXmlPlayback } from './midi-export.js';
 import { playbackBindingKey, type PlaybackBinding } from './playback-bindings.js';
 import type { PlayedNote } from './midi-export-grace.js';
-import { playbackContext, playbackHasTail } from './playback-clock.js';
-import { DEFAULT_PLAYBACK_TEMPO, playbackPasses } from './global-controls.js';
+import { notePlaybackPasses, playbackContext, playbackHasTail } from './playback-clock.js';
+import { DEFAULT_PLAYBACK_TEMPO } from './global-controls.js';
 import { ScoreError } from './types.js';
 
 export type XmlPlayback = Awaited<ReturnType<typeof deriveXmlPlayback>>;
@@ -78,7 +78,7 @@ export function initialPlaybackState(value: PlaybackEvent): PlaybackEvent | unde
 type SourcePlaybackContext = Pick<XmlPlayback, 'bindings' | 'clock' | 'runs' | 'itinerary' | 'expressions' | 'mapTime'>;
 
 /** Resolve a bound source note against the same traversal and expression as its emitted endpoints. */
-export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>) {
+export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>, selectedParts?: ReadonlySet<string>) {
   const expressions = new Map(xml.expressions.map(value => [JSON.stringify([value.note.view.id, value.traversal]), value]));
   const identity = xml.runs.length === 1 && xml.runs[0]!.start.equals(0) && xml.runs[0]!.end.equals(xml.clock.scoreEnd) && xml.itinerary.terminal.reason === 'end';
   function sourcePosition(note: IndexedScoreNote) {
@@ -94,7 +94,7 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>)
     if (binding?.alternate || binding?.cue) return;
     const active = (binding?.notes ?? []).flatMap(note => {
       const point = sourcePosition(note);
-      return xml.itinerary.applies(playbackPasses(note.element.getAttribute('time-only')),point,playbackContext(run,point))
+      return xml.itinerary.applies(notePlaybackPasses(note, selectedParts),point,playbackContext(run,point))
         ? [{at:point.at, expression:expressions.get(JSON.stringify([note.view.id,traversal]))}] : [];
     });
     if (binding?.notes.length && !active.length) return;

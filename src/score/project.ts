@@ -176,8 +176,9 @@ function projectSourceContent(document:ScoreDocumentV2) {
 function makeProjectSource(document: ScoreDocument, id = createStorageId('source'), originalId?: string): ScoreProjectSource {
   return {id, document:projectSourceContent(scorePerformanceView(document)), ...(originalId ? {originalId} : {})};
 }
+export const initialSourceOccurrenceId = (sourceId: string) => 'occurrence_' + sourceId;
 function makeOccurrence(item: ScoreProjectSource, beat = 0, window?: OccurrencePlayback): ScoreProjectOccurrence {
-  return {...window, id:'occurrence_' + item.id, sourceId:item.id, ...(beat ? {at:clipNumberFraction(beat).toFraction()} : {})};
+  return {...window, id:initialSourceOccurrenceId(item.id), sourceId:item.id, ...(beat ? {at:clipNumberFraction(beat).toFraction()} : {})};
 }
 export function projectFromLeaf(document: ScoreDocument, options: AppendScoreSourceOptions = {}): ScoreProjectV3 {
   const key = options.currentSourceId ?? (options.originals?.addition ? 'source_' + options.originals.addition + '_base' : undefined);

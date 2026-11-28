@@ -32,9 +32,8 @@ function conductorControls(index: Index, local: Clock, type: MapType) {
 function* conductorTracks(document:ScoreDocumentV2, index:Index, clock:Clock, itinerary:PlaybackItinerary,
   maps: SourceEvent[], type:MapType, signal?:AbortSignal) {
   const runs = playbackRuns(itinerary);
-  const notes = [...index.notes.values()].filter(note => !note.alternate);
-  const hasInsertions = notes.some(note => !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'));
-  const mapTime = makeTimeClock(hasInsertions ? makeTimeInsertions(playbackNoteOccurrences(index, clock, itinerary, notes), signal) : []);
+  const insertions = [...index.notes.values()].filter(note => !note.alternate && !note.view.cue && child(note.element, 'grace')?.hasAttribute('make-time'));
+  const mapTime = makeTimeClock(insertions.length ? makeTimeInsertions(playbackNoteOccurrences(index, clock, itinerary, insertions), signal) : []);
   const authored: PlaybackEvent[] = [], xmlEvents: TimedEvent[] = [];
   for (const [traversal, run] of runs.entries()) {
     const present = maps.filter(map => {
@@ -53,7 +52,7 @@ function* conductorTracks(document:ScoreDocumentV2, index:Index, clock:Clock, it
     for (const map of present) emit(map, run.cursor.add(map.at.sub(run.start)));
   }
   yield* playbackMapChecks(xmlEvents, signal, clock);
-  const fine = playbackFine(index,clock,itinerary,runs.at(-1));
+  const fine = playbackFine(index,clock,itinerary,runs.at(-1),new Set());
   let end = mapTime(fine?.terminal ?? itinerary.terminal.cursor,true);
   if (fine) for(let i=authored.length-1;i>=0;i--) if (authored[i]!.at.compare(end)>0) authored.splice(i,1);
   const tracks: PlaybackTrack[] = [{ id: 'conductor', events: authored, notes: [] }];

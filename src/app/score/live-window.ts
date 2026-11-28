@@ -19,6 +19,7 @@ import { clipNumberFraction, clipFractionNumber } from '../../score/clip-time.js
 import { importClipScore } from '../../score/clip-source.js';
 import { captureLiveActionPreflightObservation } from '../../live/preflight.js';
 import { prepareProjectClipPlan, applyProjectClipGesture, recheckProjectClipOperation } from './project-live-operation.js';
+import type { StorageTransactionContext } from '../../storage/persistence.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
 import { activeProjectClipTargets, capturedClipPlacement, projectFrontExtension, readProjectClipLedger, projectTargetId, unresolvedProjectOperation, type ProjectClipLedger } from '../../storage/score-live-project.js';
 import type { ScoreDocument } from '../../score/types.js';
@@ -65,7 +66,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   storageDirectory: string; sessionId: string; projectKey: string;
   current(): { draftId: string; revision: number; document(): ScoreDocument; saved: boolean };
   ownerDocument?(): ScoreOwnerDocument;
-  ownsPendingSave?(document: ScoreOwnerDocument): boolean;
+  ownsPendingSave?(document: ScoreOwnerDocument, tx: StorageTransactionContext): Promise<boolean>;
   changed(): void;
 }) {
   const { context, storageDirectory, sessionId, projectKey } = input;
@@ -386,8 +387,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     };
     // The saved head can advance while this candidate waits. Its exact contents must
     // still belong to this editor, while projection uses the candidate's own snapshot.
-    const ownsHead = (document: ScoreOwnerDocument) => {
-      if (isDeepStrictEqual(queued.at(-1)?.document, document) || input.ownsPendingSave?.(document)) return true;
+    const ownsHead = async (document: ScoreOwnerDocument, tx: StorageTransactionContext) => {
+      if (isDeepStrictEqual(queued.at(-1)?.document, document) || await input.ownsPendingSave?.(document, tx)) return true;
       const current = input.current();
       return current.draftId === candidate.draftId && current.saved && current.revision === document.revision
         && isDeepStrictEqual(document.version === 3 ? input.ownerDocument?.() : current.document(), document);

@@ -7,6 +7,7 @@ import type { LiveInteractionContext } from '../../live/context.js';
 import { readBoundScoreClip, type ScoreClipBinding } from '../../live/score-binding.js';
 import { deriveScoreClipEditAction, executeScoreClipEdit, scoreClipSnapshotMatches, ScoreClipEditError, type ScoreClipEditContext } from '../../live/score-edit.js';
 import { projectLiveTarget, liveTargetAvailable } from './live-target.js';
+import type { StorageTransactionContext } from '../../storage/persistence.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
 import { createStorageId } from '../../storage/id.js';
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
@@ -92,20 +93,20 @@ export async function recheckProjectClipOperation(owner: Owner, context: Api, bi
 
 export async function applyProjectClipGesture(owner: Owner, input: { context: Api; interaction: LiveInteractionContext; mutationQueue: LiveMutationQueue },
   document: ScoreOwnerDocument, bindings: ProjectBindings, session: AgentSession, job: { controller: AbortController; started: boolean; uncertain: boolean },
-  assertCurrent: () => void, ownsHead: (head: ScoreOwnerDocument) => boolean) {
+  assertCurrent: () => void, ownsHead: (head: ScoreOwnerDocument, tx: StorageTransactionContext) => Promise<boolean> | boolean) {
   const { storageDirectory: dir, sessionId, projectKey, draftId } = owner, { context } = input;
   const signal = job.controller.signal, options = { projectKey, signal, assertCurrent };
   const saved = await readProjectClipLedger(dir, sessionId, draftId, options);
   if (!saved) throw new ScoreDraftRevisionError();
   const batch = await prepareProjectClipPlan(context, document, saved, bindings, assertCurrent, signal);
-  function check(head: ScoreOwnerDocument, ledger: ProjectClipLedger) {
-    if (head.revision === document.revision ? !isDeepStrictEqual(head, document) : head.revision < document.revision || !ownsHead(head)) throw new ScoreDraftRevisionError();
+  async function check(head: ScoreOwnerDocument, ledger: ProjectClipLedger, tx: StorageTransactionContext) {
+    if (head.revision === document.revision ? !isDeepStrictEqual(head, document) : head.revision < document.revision || !await ownsHead(head, tx)) throw new ScoreDraftRevisionError();
     if (!isDeepStrictEqual(ledger.targets, saved!.targets)) throw new ScoreDraftRevisionError();
   }
   const plan = batch.plan;
   if (!plan) {
-    await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head) => {
-      check(head, ledger); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError(); batch.assertBaselines();
+    await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, tx) => {
+      await check(head, ledger, tx); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError(); batch.assertBaselines();
     }); return;
   }
   const scope = createToolScope({ storageDirectory: dir, projectKey, session, signal }); scope.subscribe();
@@ -120,8 +121,8 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
         changes: batch.actions.map(action => ({ targetId: action.bindingId, write: 'unknown' as const, before: saved.targets.find(t => projectTargetId(t) === action.bindingId)!.baseline,
           after: [...batch.resolver(action.bindingId)!.candidateSources] })) };
       const operation: ProjectClipIntent = { ...request, digest: projectIntentDigest(request), status: 'pending', eventRecorded: false };
-      await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, _tx, persist) => {
-        check(head, ledger); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
+      await withProjectClipLedger(dir, sessionId, draftId, options, async (ledger, head, tx, persist) => {
+        await check(head, ledger, tx); if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
         batch.assertBaselines(); ledger.operations.push(operation); job.uncertain = true; await persist();
       });
       await appendSessionEvent(dir, sessionId, { kind: 'apply_requested', content: 'Sync score notes to Live.', applyOperation: { id: operation.id, status: 'proposed' } });
@@ -133,7 +134,7 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
         // which setters were reached when its observations commit.
         for (const change of op.changes) change.write = 'unattempted';
         try {
-          check(head, ledger); await scope.readEditScopes(tx); batch.assertBaselines();
+          await check(head, ledger, tx); await scope.readEditScopes(tx); batch.assertBaselines();
           assertEditScopesAllow(requiredEditScopesForPlan(context, plan, locked), scope.currentEditScopes());
           context.withinTransaction(() => {
             for (const [index, action] of batch.actions.entries()) {
