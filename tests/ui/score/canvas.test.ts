@@ -14,11 +14,11 @@ import Fraction from 'fraction.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import type { ScoreDocument, ScoreNote, ScoreEdit } from '../../../src/score/types.js';
 import { prepareScoreEngraving } from '../../../src/ui/client/score/binding.js';
-import { parseMusicXml } from '../../../src/score/xml.js';
+import { parseMusicXml, serializeMusicXml } from '../../../src/score/xml.js';
 import type { createScoreCanvas, ScoreCanvasOptions } from '../../../src/ui/client/score/canvas.js';
 import type { createSavedScorePreview } from '../../../src/ui/client/score/preview.js';
 import { readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
-import { projectFromLeaf, scoreOwnerView } from '../../../src/score/project.js';
+import { projectFromLeaf, scoreLayoutView, scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { prepareScoreClipboard } from '../../../src/score/clipboard-fragment.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
@@ -659,10 +659,74 @@ test('real annotation glyphs retain canonical candidates for merged words, numer
   assert.deepEqual(Array.from(glyph('a-words').ids), ['a-words', 'b-words']);
   glyph('a-words').element.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['a-words', 'b-words']);
-  const engine = h.globals.scoreEngines[0]!, calculator = engine.GraphicSheet.GetCalculator as unknown as { createMetronomeMark: unknown }; const method = calculator.createMetronomeMark;
+  const engine = h.globals.scoreEngines[0]!, calculator = engine.GraphicSheet.GetCalculator as unknown as { prepareMetronomePlacement: unknown }; const method = calculator.prepareMetronomePlacement;
   h.resize(800); h.flushFrames(); await h.canvas.update(document, [], { annotationId: 'tempo' });
-  assert.equal(calculator.createMetronomeMark, method);
+  assert.equal(calculator.prepareMetronomePlacement, method);
   assert.equal(glyph('tempo').element.getAttribute('aria-pressed'), 'true'); assert.equal(h.head('n1').getAttribute('aria-pressed'), 'false');
+});
+
+test('carried tempo glyphs select the visible mark and keep hidden marks in the annotation picker', async t => {
+  const h = harness(t), window = h.dom.window;
+  const runtime = readFileSync('src/ui/client/i18n.script.html', 'utf8').replace('__UI_I18N__', serializeUiI18nData());
+  window.eval(runtime + '\nwindow.LiveSmithI18n.configure("en");');
+  const tempo = (id: string, hidden = false) =>
+    '<direction-type><metronome id="' + id + '"' + (hidden ? ' print-object="no"' : '') + '><beat-unit>quarter</beat-unit><per-minute>137</per-minute></metronome></direction-type>';
+  const native = score(
+    '<direction placement="above"><direction-type><words id="tempo-sibling">Sul pont.</words></direction-type>' + tempo('hidden-tempo', true) + '</direction>' + note('first'),
+    '<direction placement="above">' + tempo('visible-tempo') + '</direction>' + note('second'),
+    attributes.replace('<staves>2</staves>', '<staves>1</staves>').replace('<clef number="2"><sign>F</sign><line>4</line></clef>', ''),
+  );
+  const owner = { ...native, layouts: [{ id: 'first', name: 'First', partIds: ['P1'] }] };
+  const document = importScoreDocument(scoreLayoutView(owner, 'first').xml);
+  const initial = { document, canUndo: false, canRedo: false };
+  const workspace = h.globals.ScoreCanvas.createScoreWorkspace({
+    initial, canvas(select) { h.routeSelection(select); return h.canvas; },
+    actions: {
+      async edit() { assert.fail('Selecting a tempo must not edit it.'); },
+      async history() { assert.fail('Selecting a tempo must not change history.'); },
+    },
+  });
+  window.document.body.append(workspace.element);
+  h.beforeClose(() => workspace.dispose());
+  await workspace.whenIdle();
+  const glyph = (id: string) => h.canvas.annotationBindings().glyphs.find(item => item.ids.includes(id))!.element;
+  function clickGlyph(id: string) {
+    glyph(id).dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+  }
+  clickGlyph('visible-tempo');
+  assert.deepEqual(h.selections.at(-1), { annotationIds: ['visible-tempo'] });
+  clickGlyph('tempo-sibling');
+  assert.deepEqual(h.selections.at(-1), { annotationIds: ['tempo-sibling'] });
+
+  workspace.element.querySelector<HTMLButtonElement>('[data-label="Select annotation…"]')!.click();
+  const picker = workspace.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+  const tempoOptions = () => [...picker.options].filter(option => option.textContent!.includes('= 137'));
+  assert.equal(tempoOptions().length, 2);
+  assert.equal(tempoOptions().filter(option => option.textContent!.endsWith('Not displayed')).length, 1);
+  window.eval('window.LiveSmithI18n.configure("zh-CN");');
+  workspace.translate();
+  await workspace.whenIdle();
+  const hidden = tempoOptions().find(option => option.textContent!.endsWith('未显示'))!;
+  assert.ok(hidden);
+  picker.value = hidden.value;
+  picker.dispatchEvent(new window.Event('change', { bubbles: true }));
+  await workspace.whenIdle();
+  assert.equal(glyph('visible-tempo').getAttribute('aria-pressed'), 'false');
+
+  h.resize(840);
+  h.flushFrames();
+  await workspace.whenIdle();
+  clickGlyph('visible-tempo');
+  assert.deepEqual(h.selections.at(-1), { annotationIds: ['visible-tempo'] });
+
+  await workspace.whenIdle();
+  h.routeSelection(() => {});
+  const bothVisible = parseMusicXml(document.xml);
+  bothVisible.getElementById('hidden-tempo')!.removeAttribute('print-object');
+  await h.canvas.update({ ...document, revision: 1, xml: serializeMusicXml(bothVisible) }, []);
+  clickGlyph('visible-tempo');
+  const selected = h.selections.at(-1)! as { annotationIds: string[] };
+  assert.deepEqual(selected.annotationIds.sort(), ['hidden-tempo', 'visible-tempo']);
 });
 
 test('cross-system slur and wedge glyphs select a complete span without painting endpoint notes', async t => {
@@ -723,13 +787,31 @@ test('lossy wedge end timing keeps both XML-ordered spans as candidates even whe
   for (const glyph of spans) { assert.deepEqual(Array.from(glyph.ids), ['short', 'long']); glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true })); assert.deepEqual(Array.from((h.selections.at(-1)! as { annotationIds: string[] }).annotationIds), ['short', 'long']); }
 });
 
-test('failed metronome creation restores its instance hook and a following render rebuilds annotation ownership', async t => {
+test('metronomes drawn on either side of their source measure select their original ID', async t => {
+  const h = harness(t);
+  const tempo = (id: string, offset: number, hidden = false) =>
+    '<direction><direction-type><metronome id="' + id + '"' + (hidden ? ' print-object="no"' : '') +
+    '><beat-unit>quarter</beat-unit><per-minute>109</per-minute></metronome></direction-type><offset sound="no">' +
+    offset + '</offset><sound tempo="87"/></direction>';
+  const document = score(tempo('forward', 20) + note('first', 'C', { duration: 16, type: 'whole' }) +
+    '</measure><measure number="2">' + tempo('backward', -4) + tempo('hidden', -4, true) + note('second', 'D', { duration: 16, type: 'whole' }));
+  await h.canvas.update(document, []);
+  for (const id of ['forward', 'backward']) {
+    const glyph = h.canvas.annotationBindings().glyphs.find(item => item.ids.includes(id));
+    assert.ok(glyph, id);
+    glyph.element.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(h.selections.at(-1), { annotationIds: [id] });
+  }
+  assert.ok(h.canvas.annotationBindings().unrendered.includes('hidden'));
+});
+
+test('failed metronome placement restores its instance hook and a following render rebuilds annotation ownership', async t => {
   const h = harness(t), document = score('<direction><direction-type><metronome id="tempo"><beat-unit>quarter</beat-unit><per-minute>96</per-minute></metronome></direction-type></direction>' + note('first'));
   await h.canvas.update(document, []);
-  const calculator = h.globals.scoreEngines[0]!.GraphicSheet.GetCalculator as unknown as { createMetronomeMark(...args: unknown[]): unknown };
-  const original = calculator.createMetronomeMark; const failure = () => { throw new Error('Metronome layout failed'); }; calculator.createMetronomeMark = failure;
-  h.resize(700); await assert.rejects(h.canvas.update(document, []), /Metronome layout failed/); assert.equal(calculator.createMetronomeMark, failure);
-  assert.equal(h.canvas.annotationBindings().glyphs.length, 0); calculator.createMetronomeMark = original;
+  const calculator = h.globals.scoreEngines[0]!.GraphicSheet.GetCalculator as unknown as { prepareMetronomePlacement(...args: unknown[]): unknown };
+  const original = calculator.prepareMetronomePlacement; const failure = () => { throw new Error('Metronome layout failed'); }; calculator.prepareMetronomePlacement = failure;
+  h.resize(700); await assert.rejects(h.canvas.update(document, []), /Metronome layout failed/); assert.equal(calculator.prepareMetronomePlacement, failure);
+  assert.equal(h.canvas.annotationBindings().glyphs.length, 0); calculator.prepareMetronomePlacement = original;
   await h.canvas.update(document, []); assert.ok(h.canvas.annotationBindings().glyphs.some(value => value.ids.includes('tempo')));
 });
 

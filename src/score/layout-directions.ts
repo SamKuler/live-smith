@@ -54,6 +54,7 @@ function globalDirection(element: Element): Element | undefined {
 }
 
 const directionOrder = ['direction-type','offset','footnote','level','voice','staff','sound','listening'];
+const hasMetronome = (direction: Element) => childElements(direction, 'direction-type').some(type => child(type, 'metronome'));
 
 function writeOffset(node: Element, offset: Fraction, divisions: Fraction, sounding?: boolean) {
   if (offset.equals(0) && !child(node,'offset')) return;
@@ -96,8 +97,9 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
     const element = entry.node as Element;
     if (element.namespaceURI !== root.namespaceURI || element.localName !== 'direction' && element.localName !== 'sound') continue;
     const {written,played} = times(element,clock.start(source).add(entry.before),entry.divisions);
-    const phase=phaseAt(source,played);
-    inventory.include(element,written,played,phase);
+    const interval = clock.intervalAt(source, played);
+    const phase = clock.controlPhase(played, interval ?? 0);
+    inventory.include(element,written,played,phase,interval);
     for(const {key} of navigationFacts(element,played,phase)) if (!navigationOwners.has(key)) navigationOwners.set(key,{
       before:{measure:source,before:element,cursor:entry.before},
       after:{measure:source,before:element.nextSibling,cursor:entry.after},
@@ -132,18 +134,45 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
   for (const source of index.measures) for (const entry of source.entries) {
     const original = entry.node as Element, candidate = transfers.get(original);
     if (!candidate) continue;
-    const {written,played} = times(original,clock.start(source).add(entry.before),entry.divisions);
-    const phase=phaseAt(source,played), anchor=relativeTo.get(original);
-    for (const copy of inventory.missing(candidate,written,played,phase)) {
-      const metronome = !child(copy,'sound') && copy.getElementsByTagName('metronome').length > 0;
-      const beat = copy.localName === 'sound' || metronome ? played : written;
-      const atEnd = beat.equals(clock.scoreEnd) || beat.equals(clock.rightBoundary(source)) && !beat.equals(clock.start(source));
-      const measure=anchor?.measure ?? destinations.map(id=>clock.locate(id,beat,atEnd?'end':'start',phaseAt(source,beat))).find(location=>location.kind==='measure')?.measure;
+    const origin = clock.start(source).add(entry.before);
+    const {written,played} = times(original,origin,entry.divisions);
+    const interval = clock.intervalAt(source, played);
+    const phase = clock.controlPhase(played, interval ?? 0);
+    const relative = relativeTo.get(original);
+    for (const copy of inventory.missing(candidate,written,played,phase,interval)) {
+      const standalone = copy.localName === 'sound';
+      const sound = standalone ? copy : child(copy, 'sound');
+      const metronome = hasMetronome(copy);
+      const tempo = metronome || sound?.hasAttribute('tempo');
+      const beat = standalone ? played : written;
+      // The same beat and phase can fall on opposite sides of a repeat.
+      const preservesPlayback = (measure: IndexedScoreMeasure) => !tempo || clock.intervalAt(measure, played) === interval;
+      function locate(at: Fraction) {
+        const atPlayback = tempo && at.equals(played);
+        const atEnd = atPlayback
+          ? interval !== undefined && clock.intervals[interval]!.end.equals(at)
+          : at.equals(clock.scoreEnd) || at.equals(clock.rightBoundary(source)) && !at.equals(clock.start(source));
+        const positionPhase = atPlayback ? phase : phaseAt(source, at);
+        for (const id of destinations) {
+          const match = clock.locate(id, at, atEnd ? 'end' : 'start', positionPhase);
+          if (match.kind === 'measure' && preservesPlayback(match.measure)) return match.measure;
+        }
+      }
+      const jumps = navigationFacts(copy, played, phase);
+      // A retained compound sound follows its shared navigation order as one event.
+      const anchor = relative && (jumps.length || preservesPlayback(relative.measure)) ? relative : undefined;
+      const measure = anchor?.measure ?? locate(beat) ??
+        (tempo && !beat.equals(played) ? locate(played) : undefined) ??
+        (tempo ? locate(origin) : undefined);
       if (!measure) continue;
-      inventory.include(copy,written,played,phase);
-      const marks = byMeasure.get(measure) ?? [], start = clock.start(measure);
+      const start = clock.start(measure);
+      // A sound offset preserves displaced playback without moving the cursor outside the written measure.
+      if (metronome && !sound && !played.equals(written) && (played.compare(start) < 0 || played.compare(start.add(measure.span)) > 0))
+        orderedChild(copy, 'sound', directionOrder);
+      inventory.include(copy,written,played,phase,clock.intervalAt(measure,played));
+      const marks = byMeasure.get(measure) ?? [];
       // Carried navigation follows local controls at its beat; shared marks retain their authored order.
-      const localControl = !anchor && navigationFacts(copy,played,phase).length ? measure.entries.findLast(entry => {
+      const localControl = !anchor && jumps.length ? measure.entries.findLast(entry => {
         const element = entry.node as Element;
         return entry.before.equals(beat.sub(start)) && entry.after.equals(entry.before) &&
           (element.localName==='direction' || element.localName==='sound') && !globalDirection(element);
@@ -165,7 +194,7 @@ export function carryLayoutDirections(document: Document, visible: ReadonlySet<s
       const before = placement ? placement.before : head, cursor=placement?.cursor??new Fraction(0);
       const sound = child(element, 'sound');
       // A printed metronome without a sound element can use a different playback anchor.
-      const implicitTempo = !sound && element.getElementsByTagName('metronome').length > 0;
+      const implicitTempo = !sound && hasMetronome(element);
       const anchor = implicitTempo && !played.equals(written) ? played : cursor;
       if (element.localName === 'sound') writeOffset(element,played.sub(anchor),divisions);
       else {

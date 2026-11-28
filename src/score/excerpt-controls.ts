@@ -10,7 +10,7 @@ import { playbackMapConflicts } from './playback-map-conflicts.js';
 import { measureTimeline } from './measure-timeline.js';
 import { playbackPasses, writtenTemposAt } from './global-controls.js';
 import { readTempo } from './annotation-index.js';
-import { decimalText,durationBeats } from './rhythm-time.js';
+import { decimalText, metronomeRates } from './rhythm-time.js';
 import { prepareWrittenWindowControls, writtenControls, type ControlPosition } from './written-window-state.js';
 import { ScoreError } from './types.js';
 import { uiMessage } from '../i18n/ui-message.js';
@@ -33,7 +33,7 @@ function exactTempo(mark:WrittenTempo):string {
     return decimalText(new Fraction(raw));
   }
   const tempo=readTempo(mark.element); if (!tempo) throw unknown();
-  return decimalText(new Fraction(tempo.perMinute).mul(durationBeats(tempo.beat)));
+  return decimalText(metronomeRates(tempo.beat, tempo.perMinute).quartersPerMinute);
 }
 
 function tempoConflict(mark:WrittenTempo):never {

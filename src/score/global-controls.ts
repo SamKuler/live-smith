@@ -6,7 +6,7 @@ import type { MidiEvent } from 'midi-file';
 import { performancePosition } from './annotation-time.js';
 import type { IndexedScoreMeasure, ScoreStreamAnchor } from './index.js';
 import { scoreMeterEvent } from './meter-projection.js';
-import { durationBeats } from './rhythm-time.js';
+import { metronomeRates } from './rhythm-time.js';
 import { child, childElements, childText } from './xml.js';
 import { ScoreError, type NoteValue } from './types.js';
 
@@ -75,9 +75,9 @@ export function globalControlsAt(measure: IndexedScoreMeasure, entry: ScoreStrea
       if (bpm<=0) fail('MIDI export requires a positive explicit tempo.');
     } else {
       const unit=childText(element,'beat-unit'), rate=childText(element,'per-minute');
-      if (!unit||!rate) fail('MIDI export requires a numeric metronome beat and rate.');
+      if (!unit||!rate) return fail('MIDI export requires a numeric metronome beat and rate.');
       try {
-        bpm=new Fraction(rate!).mul(durationBeats({value:unit as NoteValue,dots:childElements(element,'beat-unit-dot').length})).valueOf();
+        bpm=metronomeRates({value:unit as NoteValue,dots:childElements(element,'beat-unit-dot').length}, rate).quartersPerMinute.valueOf();
       } catch { return fail('MIDI export requires a numeric metronome beat and rate.'); }
     }
     const microsecondsPerBeat=midiTempoPeriod(bpm)??fail(explicit?'MIDI export cannot represent this MIDI tempo.':'MIDI export cannot represent this metronome tempo.');

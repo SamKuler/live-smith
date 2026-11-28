@@ -109,11 +109,11 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
       this.harmonyWidth = 0;
       const calculator = this.GraphicSheet.GetCalculator as unknown as {
         calculateRehearsalMark(measure: SourceMeasure): void;
-        createMetronomeMark(expression: InstantaneousTempoExpression): void;
+        prepareMetronomePlacement(measure: VexFlowMeasure, expression: InstantaneousTempoExpression, modifier: StaveModifier, index: number, x: number, y: number): void;
         calculateMeasureNumberPlacement(system: MusicSystem): void;
         calculateMeasureNumberSkyline(system: MusicSystem): void;
       };
-      const create = calculator.createMetronomeMark, engine = this, restore: (() => void)[] = [];
+      const engine = this, restore: (() => void)[] = [];
       expressions.length = 0;
       const source = getSource?.();
       if (source?.renderIndex.annotations.some(mark => mark.kind === 'harmony')) restore.push(installHarmonySpacing(this, library.unitInPixels));
@@ -211,12 +211,12 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
         };
         restore.push(() => { calculator.calculateMeasureNumberPlacement = placement; calculator.calculateMeasureNumberSkyline = skyline; });
       }
-      if (captureGlyphs) calculator.createMetronomeMark = function(expression) {
-        const index = expression.ParentMultiTempoExpression.SourceMeasureParent.measureListIndex;
-        const modifiers = () => (engine.GraphicSheet.MeasureList[index] ?? []).flatMap(measure => (measure as VexFlowMeasure).getVFStave().getModifiers() as unknown as StaveModifier[]);
-        const before = new Set(modifiers());
-        create.call(this, expression);
-        for (const modifier of modifiers().filter(value => !before.has(value) && value.getCategory() === 'stavetempo')) {
+      if (captureGlyphs) {
+        // OSMD installs the modifier in the measure containing the printed beat.
+        // Its tempo expression still belongs to the source direction.
+        const prepare = calculator.prepareMetronomePlacement;
+        calculator.prepareMetronomePlacement = function(measure, expression, modifier, index, x, y) {
+          prepare.call(this, measure, expression, modifier, index, x, y);
           const draw = modifier.draw;
           modifier.draw = function(stave, ...args) {
             const context = stave.getContext(), group = context.openGroup('score-tempo');
@@ -224,8 +224,9 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
             finally { context.closeGroup(); }
           };
           restore.push(() => { modifier.draw = draw; });
-        }
-      };
+        };
+        restore.push(() => { calculator.prepareMetronomePlacement = prepare; });
+      }
       if (source?.rehearsalMarks.size) {
         const place = calculator.calculateRehearsalMark;
         calculator.calculateRehearsalMark = function(measure) {
@@ -245,7 +246,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           if (minimum > super.getContainerContentWidth()) { this.harmonyWidth = minimum; expressions.length = 0; super.render(); }
         }
       } catch (error) { expressions.length = 0; throw error; }
-      finally { calculator.createMetronomeMark = create; for (const reset of restore) reset(); }
+      finally { for (const reset of restore) reset(); }
     }
     protected override createOrRefreshRenderBackend(pageWidth?: number) {
       super.createOrRefreshRenderBackend(pageWidth);

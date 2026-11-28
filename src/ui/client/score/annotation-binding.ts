@@ -39,6 +39,10 @@ function matchesNoteMark(mark: NoteMark, glyph: EngravingGlyph, category: string
 /** OSMD source objects establish location; ambiguous source merges retain every canonical candidate. */
 export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: ScoreEngravingSource, heads: readonly ScoreHeadBinding[], expressions: readonly DrawnExpression[], container: HTMLElement, library: typeof import('opensheetmusicdisplay'), wordOwners: EngravedWordOwners, drawn: readonly EngravingGlyph[] = []): AnnotationBindings {
   const annotations = source.index.annotations.filter(hasAnnotationContent), glyphs = new Map<Element, Set<string>>();
+  const hiddenTempos = new Set<ScoreAnnotation>();
+  for (const { view, element } of source.canonical.annotations.annotations) {
+    if (view.kind === 'tempo' && element.getAttribute('print-object') === 'no') hiddenTempos.add(view);
+  }
   const noteIds = new Map<Note, string>(heads.map(head => [head.sourceNote, head.note.id]));
   function add(element: Node | undefined, candidates: readonly ScoreAnnotation[]) {
     if (!(element instanceof Element) || !container.contains(element) || !candidates.length) return;
@@ -59,7 +63,8 @@ export function bindScoreAnnotations(engine: OpenSheetMusicDisplay, source: Scor
   }
   function tempoCandidates(expression: InstantaneousTempoExpression, part?: string) {
     const candidates = expressionAt(expression.ParentMultiTempoExpression, part, expression.StaffNumber);
-    return candidates.filter(value => value.kind === 'tempo' && (!value.value || value.value.beat.value === expression.beatUnit && value.value.beat.dots === expression.dotCount && Number(value.value.perMinute) === expression.TempoInBpm) );
+    return candidates.filter(value => value.kind === 'tempo' && !hiddenTempos.has(value) &&
+      (!value.value || value.value.beat.value === expression.beatUnit && value.value.beat.dots === expression.dotCount && Number(value.value.perMinute) === expression.TempoInBpm));
   }
   const byId = new Map(annotations.map(value => [value.id, value]));
   for (const glyph of expressions) {
