@@ -151,3 +151,32 @@ test('an existing Arrangement destination pins the original project, track and s
     await assert.rejects(h.read(), ScoreDraftRevisionError);
   }
 });
+
+test('Take Lane publication pins its parent and reviewed row without changing historical Arrangement digests', async t => {
+  const h = await fixture(t);
+  const takeLane = {laneId: '42', takeLaneIndex: 1, laneName: 'Alternate'};
+  const part = {...h.output, startBeat: 32, existingArrangement: {projectKey: 'score', trackId: '12', takeLane}};
+  const intent = {...h.identity, parts: [part]};
+  const publication = {...intent, digest: scorePublicationDigest(intent)};
+  await h.write(publication);
+  assert.deepEqual((await h.read())?.publication, publication);
+  for (const change of [{laneId: '43'}, {takeLaneIndex: 2}, {laneName: 'Renamed'}]) {
+    await h.write({...publication, parts: [{...part, existingArrangement: {...part.existingArrangement, takeLane: {...takeLane, ...change}}}]});
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+  for (const invalid of [{laneId: 'name'}, {takeLaneIndex: -1}, {takeLaneIndex: 0.5}, {laneName: 7}]) {
+    const parts = [{...part, existingArrangement: {...part.existingArrangement, takeLane: {...takeLane, ...invalid}}}];
+    await h.write({...intent, parts, digest: scorePublicationDigest({...intent, parts} as never)});
+    await assert.rejects(h.read());
+  }
+  const snapshot = {...h.createdSnapshot, location: {kind: 'take-lane' as const, trackIndex: 0, laneIndex: 1, laneName: 'Alternate', clipIndex: 0}, startTime: 32, endTime: 36};
+  for (const progress of [{clipStarted: true}, {clipStarted: true, clipId: '45'}, {clipStarted: true, clipId: '45', createdSnapshot: snapshot}]) {
+    await h.write({...publication, parts: [{...part, ...progress}]});
+    assert.equal((await h.read())?.publication?.digest, publication.digest);
+  }
+  const legacy = {...part, existingArrangement: {projectKey: 'score', trackId: '12'}};
+  const legacyDigest = createHash('sha256').update(JSON.stringify([intent.id, intent.revision, intent.songId, null, intent.projectBeat,
+    [['arrangement-track', legacy.targetId, legacy.partId, legacy.name, 'score', '12', 32, legacy.durationBeats, legacy.sources]], null])).digest('hex');
+  await h.write({...intent, parts: [legacy], digest: legacyDigest});
+  assert.equal((await h.read())?.publication?.digest, legacyDigest);
+});

@@ -1,9 +1,9 @@
-import { publicationTrack, emptyPublicationSlot, prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
+import { publicationTrack, publicationTakeLane, emptyPublicationSlot, prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
 import { ArrangementRangeOccupiedError } from '../../live/resolve.js';
 import { ScoreTrackRetryError } from '../../ui/score-state.js';
 import { liveTargetAvailable } from './live-target.js';
 import { prepareScoreSet, recheckScoreSet } from './set-operation.js';
-import type { ScoreCueBinding, ScoreSetLedger, ScorePublicationSessionSlot } from '../../storage/score-live-project.js';
+import type { ScoreCueBinding, ScoreSetLedger, ScorePublicationSessionSlot, ScorePublicationTakeLane } from '../../storage/score-live-project.js';
 import { cloneJsonValue } from '../../model/json-clone.js';
 import { materialIdentity } from '../../storage/material-reference.js';
 import { MidiClip, MidiTrack, type ExtensionContext } from '@ableton-extensions/sdk';
@@ -32,7 +32,7 @@ import { appendSessionEvent, loadLatestApplyResultOperationId, loadSessionRecove
 import { listSessions } from '../../storage/sessions.js';
 import { matchesCapturedScoreClip, readScoreLiveRecord, withScoreLiveRecord, beginScoreLiveIntent, withPendingScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
   type ScoreLiveBaseline, type ScoreLiveRecord, type ScoreLiveIntent } from '../../storage/score-live.js';
-import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublicationTrackForm, ScorePublishTracks, ScorePublishSlotChoice } from '../../ui/score-state.js';
+import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublicationTrackForm, ScorePublishTracks, ScorePublishSlotChoice, ScorePublishLaneChoice } from '../../ui/score-state.js';
 import { activeRecoveryLedgerFromEvents } from '../context/session-context.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import { sessionMutationFence } from '../session/session-fences.js';
@@ -97,7 +97,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   let active: { controller: AbortController; started: boolean; work: Promise<void> } | undefined;
   type TrackForm = { input: ScorePublicationTrackForm; address: ScorePartAddress; before: ReturnType<typeof readPartTrackBinding> };
   type TrackChoice = { kind: 'track'; form: TrackForm; trackId: string } | { kind: 'clear'; form: TrackForm };
-  const choices = new Map<string, TrackChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
+  type LaneChoice = {kind: 'take-lane'; input: ScorePublicationTrackForm; trackId: string; lane: ScorePublicationTakeLane};
+  const choices = new Map<string, TrackChoice | LaneChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
   const targets = new Map<string, string | null>();
   let targetPartId: string | undefined;
@@ -357,15 +358,40 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (choice?.kind === 'track' || choice?.kind === 'clear') for (const [key, item] of choices) {
       if (item.kind === 'track' && item.form === choice.form && key !== token) previous.set(item.trackId, key);
     }
-    return publishTrackChoices({ input: form, address, before }, previous);
+    // Saving a preference keeps the current Lane observation; reading new tracks replaces it.
+    const lanes = choice ? [...choices].filter((entry): entry is [string, LaneChoice] =>
+      entry[1].kind === 'take-lane' && isDeepStrictEqual(entry[1].input, form)) : [];
+    const result = publishTrackChoices({ input: form, address, before }, previous);
+    for (const [key, lane] of lanes) choices.set(key, lane);
+    return result;
+  }
+  function publicationLanes(form: ScorePublicationTrackForm, token: string, authority: () => void): ScorePublishLaneChoice[] {
+    authority(); assertSet();
+    const choice = choices.get(token);
+    if (choice?.kind !== 'track' || !isDeepStrictEqual(choice.form.input, form)) throw problem('Choose a current MIDI track.');
+    for (const [key, entry] of choices) if (entry.kind === 'take-lane') choices.delete(key);
+    const {track} = publicationTrack(context, choice.trackId);
+    return track.takeLanes.map((lane, takeLaneIndex) => {
+      if (lane.parent?.handle.id !== track.handle.id) throw problem('Choose a current Take Lane.');
+      const destination = {laneId: String(lane.handle.id), takeLaneIndex, laneName: lane.name};
+      const token = createStorageId('lane-choice');
+      choices.set(token, {kind: 'take-lane', input: form, trackId: choice.trackId, lane: destination});
+      return {token, takeLaneIndex, laneName: destination.laneName};
+    });
   }
   function publicationRequest(input: ScorePublicationInput): { request: ScorePublicationRequest; trackChoice?: Extract<TrackChoice, {kind:'track'}> } {
     if (!input.destination) return { request: input };
     const choice = choices.get(input.destination.token);
     choices.clear();
-    if (input.destination.kind === 'arrangement-track') {
+    if (input.destination.kind === 'arrangement-track' || input.destination.kind === 'take-lane') {
       const { draftId, expectedRevision, sourceId } = input, layoutId = 'layoutId' in input ? input.layoutId : undefined;
       const form = { draftId, expectedRevision, partId: input.partIds[0], ...(sourceId ? { sourceId } : { layoutId }) };
+      if (input.destination.kind === 'take-lane') {
+        if (choice?.kind !== 'take-lane' || !isDeepStrictEqual(choice.input, form)) throw problem('Choose a current Take Lane.');
+        publicationTakeLane(context, choice.trackId, choice.lane);
+        return {request: {partIds: [form.partId], ...(sourceId ? {sourceId} : {}), startBeat: input.startBeat!,
+          destination: {kind: 'take-lane', trackId: choice.trackId, lane: choice.lane}}};
+      }
       if (choice?.kind !== 'track' || !isDeepStrictEqual(choice.form.input, form)) throw problem('Choose a current MIDI track.');
       publicationTrack(context, choice.trackId);
       return { trackChoice: choice, request: { partIds: [form.partId], ...(sourceId ? { sourceId } : {}), startBeat: input.startBeat!,
@@ -809,7 +835,8 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,()=>prepared.execute(confirmed));
         error=undefined;
       } catch(reason) {
-        error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage(request.destination?.kind === 'arrangement-track'
+        error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage(request.destination?.kind === 'take-lane'
+          ? 'The Take Lane Clip could not be confirmed. Check the Live result before publishing again.' : request.destination?.kind === 'arrangement-track'
           ? 'The Arrangement Clip could not be confirmed. Check the Live result before publishing again.'
           : request.destination ? 'The Session Clip could not be confirmed. Check the Live result before publishing again.'
           : 'The score could not be confirmed in Live. Check the created MIDI tracks before continuing.');
@@ -823,7 +850,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         invalidateSessionState(storageDirectory,{sessionId,source:eventSource});notify();
       }
     }
-    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,...(prepared.arrangementDestination ? {arrangementDestination:prepared.arrangementDestination} : {}),...(prepared.sessionDestination ? {sessionDestination:prepared.sessionDestination} : {}),token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
+    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,...(prepared.arrangementDestination ? {arrangementDestination:prepared.arrangementDestination} : {}),...(prepared.takeLaneDestination ? {takeLaneDestination:prepared.takeLaneDestination} : {}),...(prepared.sessionDestination ? {sessionDestination:prepared.sessionDestination} : {}),token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
     else await apply(false);
   }
   function reviewedSet(token:string,authority:()=>void) {
@@ -851,7 +878,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     throw problem('Choose a current Live Clip.');
   }
-  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, publicationTracks, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, publicationTracks, publicationLanes, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
       return capturedClipPlacement(targets, snapshot, projectKey, projectBeat);

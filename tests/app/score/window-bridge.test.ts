@@ -1,6 +1,6 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
-import { scorePublicationHost } from '../../live/support/score-publication-host.js';
+import { scorePublicationHost, takeLanePublicationHost, score, playedNote } from '../../live/support/score-publication-host.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
@@ -871,6 +871,59 @@ test('track form replies carry only the draft revision and track choices over th
   const stale=await channel.request('live_publish_tracks',{...form,expectedRevision:form.expectedRevision+1});
   assert.ok(stale.error);assert.equal(stale.state?.draft.id,state.draft.id);
   t.diagnostic('32 measures, 256 notes, 1 track. WebSocket bytes: read '+list.bytes+', save '+saved.bytes);
+});
+
+test('Lane form errors stay compact while current-editor revision conflicts refresh the actual snapshot', async t => {
+  const host = await takeLanePublicationHost();
+  const h = await scoreWindowFixture(t, {live: {context: host.context, mutationQueue: new LiveMutationQueue(), interaction: {target: {}} as never}});
+  await h.state.importFile('Larger.musicxml', Buffer.from(score(Array.from({length: 128}, (_, i) => playedNote('bass-' + i)).join(''))));
+  const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); t.after(() => channel.socket.terminate());
+  await channel.call('state'); await h.bridge.ready;
+  const initial = h.state.snapshot(), form = {...selected(initial), partId: 'P2', layoutId: 'full-score'};
+  const tracks = (await channel.request('live_publish_tracks', form)).result as unknown as import('../../../src/ui/score-state.js').ScoreTrackFormReply;
+  const token = tracks.publicationTracks.choices[0]!.token;
+  const ok = await channel.request('live_publish_lanes', {...form, token});
+  assert.deepEqual(Object.keys(ok.result!).sort(), ['draftId','expectedRevision','publicationLanes']);
+  await channel.call('live_publish_tracks', form);
+  const expired = await channel.request('live_publish_lanes', {...form, token});
+  const binding = await channel.request('live_publish_binding', {...form, token});
+  assert.ok(expired.error); assert.ok(binding.error);
+  assert.equal(expired.state, undefined); assert.equal(binding.state, undefined);
+  assert.deepEqual(Object.keys(expired).sort(), ['error','id']);
+  assert.deepEqual(expired.error, binding.error);
+  const changed = await channel.call('edit', {...selected(initial), edits: [{type: 'set-pitch', noteId: 'bass-0', pitch: {step: 'G', octave: 4}}]});
+  const conflict = await channel.request('live_publish_lanes', {...form, token});
+  assert.ok(conflict.error); assert.equal(conflict.state?.draft.revision, changed.draft.revision);
+  assert.equal(conflict.state?.workspace.document.xml, changed.workspace.document.xml);
+  assert.notEqual(conflict.state?.workspace.document.xml, initial.workspace.document.xml);
+  assert.deepEqual(host.writes, {create: 0, name: 0, notes: 0});
+  t.diagnostic(JSON.stringify({successBytes: Buffer.byteLength(JSON.stringify(ok)), expiredBytes: Buffer.byteLength(JSON.stringify(expired)),
+    storedRevision: changed.draft.revision, refreshedRevision: conflict.state?.draft.revision}));
+});
+
+test('a peer revision conflict reports a reload without labeling the old window snapshot as current', async t => {
+  const host = await takeLanePublicationHost();
+  const h = await scoreWindowFixture(t, {live: {context: host.context, mutationQueue: new LiveMutationQueue(), interaction: {target: {}} as never}});
+  await h.state.importFile('Duo.musicxml', Buffer.from(score(playedNote('bass'))));
+  const channel = await connectScoreWindow(h.bridge.url, h.configuration.instanceId); t.after(() => channel.socket.terminate());
+  await channel.call('state'); await h.bridge.ready;
+  const initial = h.state.snapshot(), form = {...selected(initial), partId: 'P2', layoutId: 'full-score'};
+  const tracks = (await channel.request('live_publish_tracks', form)).result as unknown as import('../../../src/ui/score-state.js').ScoreTrackFormReply;
+  const {changed: _changed, ...peerOptions} = h.options;
+  const peer = await createScoreWindowState({...peerOptions, source: {kind: 'draft', id: initial.draft.id}});
+  t.after(() => peer.close());
+  await peer.operate('edit', {...selected(initial), edits: [{type: 'set-pitch', noteId: 'bass', pitch: {step: 'G', octave: 4}}]});
+  assert.equal((await readStoredScoreDraft(h.directory, h.session.id, initial.draft.id)).document.revision, 1);
+  const rejected = await channel.request('live_publish_lanes', {...form, token: tracks.publicationTracks.choices[0]!.token});
+  assert.ok(rejected.error); assert.equal(rejected.result, undefined); assert.equal(rejected.state, undefined);
+  assert.equal(h.state.snapshot().draft.revision, 0);
+  const reloaded = await channel.call('reload', {draftId: initial.draft.id});
+  assert.equal(reloaded.draft.revision, 1);
+  const currentForm = {...form, ...selected(reloaded)};
+  const current = (await channel.request('live_publish_tracks', currentForm)).result as unknown as import('../../../src/ui/score-state.js').ScoreTrackFormReply;
+  const lanes = (await channel.request('live_publish_lanes', {...currentForm, token: current.publicationTracks.choices[0]!.token})).result as unknown as import('../../../src/ui/score-state.js').ScoreLaneFormReply;
+  assert.equal(lanes.expectedRevision, 1); assert.equal(lanes.publicationLanes.length, 2);
+  assert.deepEqual(host.writes, {create: 0, name: 0, notes: 0});
 });
 
 test('an occupied Arrangement range returns its user diagnostic through the socket and retry choices preserve the exact track', async t => {

@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { WebSocket } from 'ws';
-import { scorePublicationHost } from '../../live/support/score-publication-host.js';
+import { scorePublicationHost, takeLanePublicationHost, score, playedNote } from '../../live/support/score-publication-host.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
@@ -1141,4 +1141,36 @@ test('leaving the new score panel disposes its preset browser and reopening star
   form.querySelector<HTMLButtonElement>('button[data-text="Cancel"]')!.click();
   assert.equal(form.querySelector('[name=notation-preset-search]'),null);
   assert.equal(doc.activeElement,button('File'));
+});
+
+test('the connected score form publishes a chosen Take Lane and remembers only the track', async t => {
+  const host = await takeLanePublicationHost();
+  const {h, dom, doc, button, field} = await renderedScoreWindow(t, ['en'], {live: {
+    context: host.context, interaction: {target: {}} as never, mutationQueue: new LiveMutationQueue(),
+  }});
+  await h.state.importFile('Duo.musicxml', Buffer.from(score(playedNote('bass'))));
+  await waitForScore(() => !!doc.querySelector('[data-note-id=bass]'));
+  const destination = field<HTMLSelectElement>('publish-destination'), track = field<HTMLSelectElement>('publish-track');
+  const part = field<HTMLSelectElement>('publish-session-part'), lane = field<HTMLSelectElement>('publish-lane');
+  const change = (control: HTMLSelectElement, value: string) => {control.value = value; control.dispatchEvent(new dom.window.Event('change', {bubbles: true}));};
+  const open = async () => {
+    button('Live').click(); button('Send to Live…').click(); await waitForScore(() => !destination.closest('[hidden]'));
+    change(destination, 'take-lane'); await waitForScore(() => !track.disabled);
+    change(part, 'P2'); await waitForScore(() => !track.disabled);
+  };
+  await open(); change(track, track.options[1]!.value);
+  await waitForScore(() => !lane.disabled && lane.options.length === 3);
+  change(lane, lane.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
+  field<HTMLInputElement>('publish-start-beat').value = '9.5'; button('Create Take Lane Clip').click();
+  await waitForScore(() => !!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
+  assert.deepEqual(h.state.snapshot().live!.preview!.takeLaneDestination, {trackIndex: 0, trackName: 'Lead', takeLaneIndex: 1, laneName: 'Alternate'});
+  assert.deepEqual(host.writes, {create: 0, name: 0, notes: 0});
+  button('Apply to Live').click();
+  await waitForScore(() => h.state.snapshot().live?.lastResult?.status === 'applied' && !button('Live').disabled);
+  const clip = host.laneClips[0]!.clip;
+  assert.equal(clip.parent, host.other.lane); assert.equal(clip.startTime, 9.5); assert.deepEqual(clip.notes.map(n => n.pitch), [48]);
+  assert.equal(host.selected.lane.clips.length, 0); assert.equal(host.selectedTrack.arrangementClips.length, 0);
+  await open(); await waitForScore(() => !lane.disabled);
+  assert.equal(track.selectedIndex, 1); assert.equal(lane.value, ''); assert.equal(button('Create Take Lane Clip').disabled, true);
+  assert.deepEqual(host.writes, {create: 1, name: 1, notes: 1});
 });

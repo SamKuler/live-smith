@@ -76,6 +76,8 @@ export interface ScorePublishSlotChoice {
   slotIndex: number;
   sceneName: string;
 }
+export interface ScorePublishLaneChoice { token: string; takeLaneIndex: number; laneName: string }
+export interface ScoreLaneFormReply { draftId: string; expectedRevision: number; publicationLanes: ScorePublishLaneChoice[] }
 export type ScoreTrackFormMethod = 'live_publish_tracks' | 'live_publish_binding';
 export interface ScoreTrackFormReply { draftId: string; expectedRevision: number; publicationTracks: ScorePublishTracks }
 export interface ScoreTrackRetry { tracks: ScorePublishTracks; selectedToken: string }
@@ -94,7 +96,7 @@ export type ScorePublicationInput = {
   sourceId?: string;
 } & (
   | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
-  | { partIds: [string]; layoutId?: string; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track'; token: string } }
+  | { partIds: [string]; layoutId?: string; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track' | 'take-lane'; token: string } }
   | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
 );
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
@@ -123,6 +125,7 @@ export interface ScoreLiveView {
     purpose?: 'tempo' | 'locators' | 'notes' | 'publish';
     actions?: ScoreLivePlanAction[];
     arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
+    takeLaneDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'> & Pick<ScorePublishLaneChoice, 'takeLaneIndex' | 'laneName'>;
     sessionDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName' | 'sceneName'>;
     token: string;
     revision: number;

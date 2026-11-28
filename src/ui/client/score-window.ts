@@ -1,7 +1,7 @@
 import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { NewScoreOptions, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
@@ -10,6 +10,7 @@ import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
 import { createPublicationTrackPicker } from './score/publication-tracks.js';
+import { createPublicationLanePicker } from './score/publication-lanes.js';
 import { createScoreLiveContext, liveClipStatus } from './score/live-context.js';
 import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
@@ -41,7 +42,7 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply): void; reject(reason: Error): void }>();
+const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -116,7 +117,7 @@ const sourceChoice = document.createElement('select'); sourceChoice.name = 'live
 const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
 const publishForm = document.createElement('form'); publishForm.className = 'score-new-form score-live-publish'; publishForm.hidden = true;
 const publishDestination = document.createElement('select'); publishDestination.name = 'publish-destination';
-for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['arrangement-track', 'Existing Arrangement track'], ['session', 'Empty Session slot']] as const) {
+for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['arrangement-track', 'Existing Arrangement track'], ['take-lane', 'Existing Take Lane'], ['session', 'Empty Session slot']] as const) {
   const choice = option(value, t(label)); choice.dataset.text = label; publishDestination.append(choice);
 }
 const publishParts = document.createElement('fieldset'), publishLegend = document.createElement('legend'); publishLegend.dataset.text = 'Visible parts'; publishParts.append(publishLegend);
@@ -130,8 +131,10 @@ const publishTempo = document.createElement('input'); publishTempo.type = 'check
 const publishTempoField = field('Sync starting tempo', publishTempo);
 const createPublication = button('Create MIDI tracks'); createPublication.type = 'submit'; createPublication.className = 'primary';
 const trackPicker = createPublicationTrackPicker({ t, format: message => localization.format(message), field, request,
-  changed: updatePublishControls, report: showError });
-publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, publishStartField, publishTempoField, createPublication);
+  changed: publicationTrackChanged, report: showError });
+const lanePicker = createPublicationLanePicker({t, format: message => localization.format(message), field, request,
+  changed: updatePublishControls, report: showError});
+publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, lanePicker.element, publishStartField, publishTempoField, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
 type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string };
 let publishTarget: PublishTarget | undefined;
@@ -278,6 +281,13 @@ function renderSetPreview() {
         sceneNumber: action.slotIndex + 1, sceneName: destination.sceneName, noteCount: action.notes.length, durationBeats: action.durationBeats },
     });
     list.append(item);
+  } else if (action?.type === 'create_midi_clip' && preview?.takeLaneDestination) {
+    const {trackIndex, trackName, takeLaneIndex, laneName} = preview.takeLaneDestination;
+    const item = document.createElement('li');
+    item.textContent = localization.format({source: 'Create "{clip}" on track {trackIndex} {trackName}, Take Lane {laneIndex} {laneName}, beats {start}–{end} ({duration} beats, {count} notes). Uses this track’s instrument and routing.',
+      values: {clip: action.name ?? '', trackIndex: trackIndex + 1, trackName, laneIndex: takeLaneIndex + 1, laneName,
+        start: action.startBeat, end: action.startBeat + action.durationBeats, duration: action.durationBeats, count: action.notes.length}});
+    list.append(item);
   } else if (action?.type === 'create_midi_clip' && preview?.arrangementDestination) {
     const { trackIndex, trackName } = preview.arrangementDestination;
     const item = document.createElement('li');
@@ -302,7 +312,7 @@ function apply(next: ScoreWindowSnapshot) {
   const sameDraft = next.draft.id === snapshot?.draft.id;
   const rebuild = !workspace || !sameDraft || next.workspace.document.revision < (snapshot?.workspace.document.revision ?? 0);
   snapshot = next;
-  if (localization.configure(next.uiLanguage) && panelMode === 'publish') { renderPublishSlots(); trackPicker.render(); }
+  if (localization.configure(next.uiLanguage) && panelMode === 'publish') { renderPublishSlots(); trackPicker.render(); lanePicker.render(); }
   browser.LiveSmithHostAdapter?.refreshLocale();
   const title = scoreTitle(next.draft.title);
   document.title = `${title} — Live Smith`; browser.LiveSmithHostAdapter?.updateDocumentTitle(title);
@@ -368,8 +378,9 @@ function apply(next: ScoreWindowSnapshot) {
   translate(); updateControls();
 }
 function request(method: ScoreTrackFormMethod, params: unknown): Promise<ScoreTrackFormReply>;
+function request(method: 'live_publish_lanes', params: unknown): Promise<ScoreLaneFormReply>;
 function request(method: string, params?: unknown): Promise<ScoreWindowCommandResult>;
-function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply> {
+function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply> {
   if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
@@ -407,7 +418,7 @@ function closePanel(focus = false) {
   const anchor = usesFileMenu(panelMode) ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = draftField.hidden = saveTemplateForm.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
   tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
-  publishTarget = publishSlots = undefined; trackPicker.reset(); updateReviewControls();
+  publishTarget = publishSlots = undefined; trackPicker.reset(); lanePicker.reset(); updateReviewControls();
   if (focus) anchor.focus();
 }
 function openPanel(mode: FilePanelMode, conflict?:{templateId:string; message:string}) {
@@ -418,7 +429,7 @@ function openPanel(mode: FilePanelMode, conflict?:{templateId:string; message:st
   const enteringNew = mode === 'new' && panelMode !== 'new' && panelMode !== 'choose-template';
   saveTemplateForm.hidden = mode !== 'save-template';
   templateTarget = undefined;
-  if (mode !== 'publish') { publishTarget = publishSlots = undefined; trackPicker.reset(); }
+  if (mode !== 'publish') { publishTarget = publishSlots = undefined; trackPicker.reset(); lanePicker.reset(); }
   panelMode = mode; panel.hidden = false; draftField.hidden = mode !== 'saved';
   newScore.setVisible(mode === 'new');
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips';
@@ -621,7 +632,8 @@ function ownsPublishTarget(target: PublishTarget | undefined): boolean {
 }
 function updatePublishControls() {
   const session = publishDestination.value === 'session', arrangement = publishDestination.value === 'arrangement-track';
-  const single = session || arrangement;
+  const takeLane = publishDestination.value === 'take-lane', existingTrack = arrangement || takeLane;
+  const single = session || existingTrack;
   const inactive = panelMode !== 'publish' || fileBusy || closing || !connected;
   publishDestination.disabled = inactive;
   publishParts.hidden = publishTempoField.hidden = single;
@@ -630,10 +642,10 @@ function updatePublishControls() {
   publishSessionPartField.hidden = !single; publishSlotField.hidden = !session;
   publishSessionPart.disabled = !single || inactive;
   publishSlot.disabled = !session || inactive || !Array.isArray(publishSlots) || !publishSlots.length;
-  const hasTrack = trackPicker.update(arrangement, inactive);
-  createPublication.dataset.text = arrangement ? 'Create Arrangement Clip' : session ? 'Create Session Clip' : 'Create MIDI tracks';
+  const hasTrack = trackPicker.update(existingTrack, inactive), hasLane = lanePicker.update(takeLane, inactive);
+  createPublication.dataset.text = takeLane ? 'Create Take Lane Clip' : arrangement ? 'Create Arrangement Clip' : session ? 'Create Session Clip' : 'Create MIDI tracks';
   createPublication.textContent = t(createPublication.dataset.text);
-  createPublication.disabled = inactive || (single ? !publishSessionPart.value || (arrangement ? !hasTrack : publishSlot.disabled || !publishSlot.value)
+  createPublication.disabled = inactive || (single ? !publishSessionPart.value || (existingTrack ? !hasTrack || takeLane && !hasLane : publishSlot.disabled || !publishSlot.value)
     : !publishParts.querySelector('input:checked'));
 }
 function renderPublishSlots() {
@@ -672,9 +684,19 @@ function trackView(target: PublishTarget) {
 }
 function loadPublishTracks(target: PublishTarget) {
   const partId = publishSessionPart.value;
-  trackPicker.reset();
+  trackPicker.reset(); lanePicker.reset();
+  const destination = publishDestination.value;
   if (partId) trackPicker.load({ ...trackView(target), partId }, () => ownsPublishTarget(target) &&
-    publishDestination.value === 'arrangement-track' && publishSessionPart.value === partId);
+    publishDestination.value === destination && publishSessionPart.value === partId);
+  updatePublishControls();
+}
+function publicationTrackChanged() {
+  const target = publishTarget, token = trackPicker.selection(), partId = publishSessionPart.value;
+  if (!fileBusy && target && ownsPublishTarget(target) && publishDestination.value === 'take-lane' && token !== lanePicker.trackToken) {
+    lanePicker.reset();
+    if (token) lanePicker.load({...trackView(target), partId}, token, () => ownsPublishTarget(target) &&
+      publishDestination.value === 'take-lane' && publishSessionPart.value === partId);
+  }
   updatePublishControls();
 }
 sendLive.addEventListener('click', () => { void (async () => {
@@ -694,13 +716,13 @@ sendLive.addEventListener('click', () => { void (async () => {
 })().catch(showError); });
 publishDestination.addEventListener('change', () => {
   if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
-  publishSlots = undefined; trackPicker.reset();
-  if (publishDestination.value === 'arrangement-track') loadPublishTracks(publishTarget);
+  publishSlots = undefined; trackPicker.reset(); lanePicker.reset();
+  if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') loadPublishTracks(publishTarget);
   else if (publishDestination.value === 'session') loadPublishSlots(publishTarget);
   else { renderPublishSlots(); updatePublishControls(); }
 });
 publishSessionPart.addEventListener('change', () => {
-  if (publishTarget && ownsPublishTarget(publishTarget) && publishDestination.value === 'arrangement-track') loadPublishTracks(publishTarget);
+  if (publishTarget && ownsPublishTarget(publishTarget) && (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane')) loadPublishTracks(publishTarget);
   else updatePublishControls();
 });
 for (const control of [publishParts, publishSlot]) control.addEventListener('change', updatePublishControls);
@@ -708,14 +730,15 @@ publishForm.addEventListener('submit', event => {
   event.preventDefault();
   const target = publishTarget;
   if (!target || !ownsPublishTarget(target) || createPublication.disabled || !publishForm.reportValidity()) return;
-  if (publishDestination.value === 'arrangement-track') {
+  if (publishDestination.value === 'arrangement-track' || publishDestination.value === 'take-lane') {
     const partId = publishSessionPart.value, startBeat = publishStart.valueAsNumber;
+    const kind = publishDestination.value, laneToken = lanePicker.selection();
     void fileOperation(async () => {
       const token = await trackPicker.submission();
       if (!token || !ownsPublishTarget(target)) return;
-      try { await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind: 'arrangement-track', token } }); }
+      try { await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind, token: kind === 'take-lane' ? laneToken : token } }); }
       catch (reason) {
-        if (ownsPublishTarget(target)) trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError ? reason.retry : undefined);
+        if (ownsPublishTarget(target)) {lanePicker.reset(); trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError ? reason.retry : undefined);}
         throw reason;
       }
     });
@@ -824,7 +847,7 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply; state?: ScoreWindowSnapshot; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply; state?: ScoreWindowSnapshot; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
     if (reply.result && typeof reply.result === 'object' && 'workspace' in reply.result && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&

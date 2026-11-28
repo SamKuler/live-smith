@@ -104,7 +104,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   });
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
-  const reply = (request: Request, result: ScoreWindowCommandResult | import('../../../src/ui/score-state.js').ScoreTrackFormReply = state()) => socket.receive({ id: request.id, result });
+  const reply = (request: Request, result: ScoreWindowCommandResult | import('../../../src/ui/score-state.js').ScoreTrackFormReply | import('../../../src/ui/score-state.js').ScoreLaneFormReply = state()) => socket.receive({ id: request.id, result });
   const button = (label: string) => {
     if (label === 'Apply annotation' || label === 'Cancel annotation') return dom.window.document.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)!;
     const matches = [...dom.window.document.querySelectorAll<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)];
@@ -1913,4 +1913,88 @@ test('Live summary, tooltip and Project details follow each Clip across linked a
   show(live,'zh-CN');
   assert.equal(status.textContent,'Live Clip · 1 个已同步 · 1 个离线');
   assert.deepEqual(details('Clip 状态'),['离线','已同步到 Live']);assert.match(status.title,/Bass · 离线/);
+});
+
+test('Take Lane form rejects late replies after part, track, view, revision and connection changes', async t => {
+  const h = await harness(t);
+  const editor = await createScoreOwnerEditor(createScoreDocument({title: 'Duo', parts: [
+    {id: 'P1', name: 'Violin', clef: 'treble'}, {id: 'P2', name: 'Cello', clef: 'bass'},
+  ], measures: 2, meter: {beats: 4, beatType: 4}}));
+  await editor.apply([{type: 'set-layout', layout: {id: 'cello', name: 'Cello', partIds: ['P2']}}], 0);
+  const state = () => h.state({workspace: scoreWorkspaceState(editor), live: {status: 'offline', linked: false, canChoose: true, canPublish: true}});
+  h.socket.receive({state: state()});
+  const destination = h.field<HTMLSelectElement>('publish-destination'), track = h.field<HTMLSelectElement>('publish-track');
+  const part = h.field<HTMLSelectElement>('publish-session-part'), lane = h.field<HTMLSelectElement>('publish-lane');
+  const change = (control: HTMLSelectElement, value: string) => {control.value = value; control.dispatchEvent(new h.dom.window.Event('change', {bubbles: true}));};
+  const answerTracks = async () => {
+    const read = await h.next('live_publish_tracks');
+    h.reply(read, {draftId: 'first', expectedRevision: Number(read.params.expectedRevision), publicationTracks: {choices: [
+      {token: 'a', trackIndex: 0, trackName: 'Lead'}, {token: 'b', trackIndex: 1, trackName: 'Lead'},
+    ]}});
+    await wait(() => !track.disabled);
+    return read;
+  };
+  const answerLanes = (read: Request, token: string) => h.reply(read, {draftId: 'first', expectedRevision: Number(read.params.expectedRevision), publicationLanes: [{token, takeLaneIndex: 1, laneName: 'Alternate'}]});
+  h.button('Send to Live…').click(); await wait(() => !destination.closest('[hidden]')); change(destination, 'take-lane');
+  await answerTracks(); change(track, 'a'); const first = await h.next('live_publish_lanes');
+  assert.deepEqual(first.params, {draftId: 'first', expectedRevision: 1, layoutId: 'full-score', partId: 'P1', token: 'a'});
+  change(part, 'P2'); await answerTracks(); change(track, 'b'); const current = await h.next('live_publish_lanes');
+  answerLanes(first, 'old-part'); await Promise.resolve(); assert.equal(lane.disabled, true);
+  answerLanes(current, 'chosen'); await wait(() => !lane.disabled); change(lane, 'chosen');
+  assert.equal(h.button('Create Take Lane Clip').disabled, false);
+  change(track, 'a'); const previousTrack = await h.next('live_publish_lanes');
+  change(track, 'b'); const latestTrack = await h.next('live_publish_lanes');
+  answerLanes(previousTrack, 'old-track'); await Promise.resolve(); assert.equal(lane.disabled, true);
+  answerLanes(latestTrack, 'new-track'); await wait(() => !lane.disabled);
+  assert.equal(lane.value, ''); assert.equal(h.button('Create Take Lane Clip').disabled, true);
+  h.dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Refresh Take Lanes"]')!.click();
+  const outOfLayout = await h.next('live_publish_lanes');
+  h.dom.window.document.querySelector<HTMLButtonElement>('[data-layout-id="cello"]')!.click();
+  const view = await h.next('source_view');
+  answerLanes(outOfLayout, 'old-layout');
+  h.reply(view, {...state(), workspace: scoreWorkspaceState(editor, undefined, undefined, 'cello')});
+  await wait(() => !!destination.closest('[hidden]'));
+  h.button('Send to Live…').click(); await wait(() => !destination.closest('[hidden]')); change(destination, 'take-lane');
+  await answerTracks(); change(track, 'a'); const outOfRevision = await h.next('live_publish_lanes');
+  assert.equal(outOfRevision.params.layoutId, 'cello'); assert.equal(outOfRevision.params.partId, 'P2');
+  await editor.apply([{type: 'set-layout', layout: {id: 'cello', name: 'Cello solo', partIds: ['P2']}}], 1);
+  h.socket.receive({state: state()}); answerLanes(outOfRevision, 'old-revision');
+  await wait(() => !!destination.closest('[hidden]'));
+  const refreshedView = await h.next('source_view');
+  h.reply(refreshedView, {...state(), workspace: scoreWorkspaceState(editor, undefined, undefined, 'cello')});
+  h.button('Send to Live…').click(); await wait(() => !destination.closest('[hidden]')); change(destination, 'take-lane');
+  await answerTracks(); change(track, 'a'); const disconnected = await h.next('live_publish_lanes');
+  h.socket.disconnect(); answerLanes(disconnected, 'disconnected'); await Promise.resolve();
+  assert.ok(destination.closest('[hidden]')); assert.equal(h.requests.filter(r => r.method === 'live_publish_prepare').length, 0);
+});
+
+test('Take Lane review shows the actual destination and cancel consumes the review without confirmation', async t => {
+  const h = await harness(t);
+  const live = {status: 'offline' as const, linked: false, canChoose: true, canPublish: true};
+  const state = () => h.state({live, uiLanguage: 'zh-CN'});
+  h.socket.receive({state: state()}); h.button('Send to Live…').click();
+  const destination = h.field<HTMLSelectElement>('publish-destination'), track = h.field<HTMLSelectElement>('publish-track'), lane = h.field<HTMLSelectElement>('publish-lane');
+  const change = (control: HTMLSelectElement, value: string) => {control.value = value; control.dispatchEvent(new h.dom.window.Event('change', {bubbles: true}));};
+  await wait(() => !destination.closest('[hidden]')); change(destination, 'take-lane');
+  const tracks = await h.next('live_publish_tracks');
+  h.reply(tracks, {draftId: 'first', expectedRevision: 0, publicationTracks: {choices: [{token: 'track', trackIndex: 2, trackName: 'Keys'}]}});
+  await wait(() => !track.disabled); change(track, 'track');
+  const lanes = await h.next('live_publish_lanes');
+  h.reply(lanes, {draftId: 'first', expectedRevision: 0, publicationLanes: [{token: 'lane', takeLaneIndex: 1, laneName: 'Alternate'}]});
+  await wait(() => !lane.disabled); change(lane, 'lane'); h.field<HTMLInputElement>('publish-start-beat').value = '16.25';
+  h.button('Create Take Lane Clip').click();
+  const prepare = await h.next('live_publish_prepare');
+  assert.deepEqual(prepare.params, {draftId: 'first', expectedRevision: 0, layoutId: 'full-score', partIds: [tracks.params.partId], startBeat: 16.25, destination: {kind: 'take-lane', token: 'lane'}});
+  h.reply(prepare, h.state({uiLanguage: 'zh-CN', live: {...live, status: 'review', preview: {purpose: 'publish', token: 'review-lane', revision: 0, previews: [],
+    takeLaneDestination: {trackIndex: 2, trackName: 'Keys', takeLaneIndex: 1, laneName: 'Alternate'}, actions: [
+      {type: 'create_midi_clip', name: 'Phrase', startBeat: 16.25, durationBeats: 1.5, laneIndex: 1, requireEmpty: true, notes: [{pitch: 60, startTime: 0, duration: 1.5}]},
+    ]}}}));
+  await wait(() => !h.button('Apply to Live').closest('[hidden]'));
+  const review = h.dom.window.document.querySelector('.score-set-preview')!.textContent!;
+  assert.match(review, /轨道 3 Keys.*Take Lane 2 Alternate.*16.25–17.75.*1.5 拍.*1 个音符.*乐器和路由/);
+  h.dom.window.document.querySelector<HTMLButtonElement>('.score-live-review [data-text="Cancel"]')!.click();
+  const cancel = await h.next('live_cancel_project');
+  assert.deepEqual(cancel.params, {draftId: 'first', expectedRevision: 0, token: 'review-lane'}); h.reply(cancel, state());
+  await wait(() => !!lane.closest('[hidden]'));
+  assert.equal(h.requests.some(request => request.method === 'live_confirm_project'), false);
 });

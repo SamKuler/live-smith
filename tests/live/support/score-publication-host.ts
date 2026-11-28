@@ -1,4 +1,4 @@
-import { MidiClip, MidiTrack, type NoteDescription } from '@ableton-extensions/sdk';
+import { MidiClip, MidiTrack, TakeLane, type NoteDescription } from '@ableton-extensions/sdk';
 import { scoreClipFixture } from './score-clip.test-harness.js';
 
 export function scorePublicationHost() {
@@ -29,6 +29,44 @@ export function scorePublicationHost() {
     }}});
   Object.assign(host.context,{withinTransaction:(work:()=>void)=>work()});
   return { ...host, created, writes, rejectNotes(value: boolean) {rejectNotes = value;}, extendMarkers(beats:number){markerExtension=beats;},failNotes(value:boolean){failNotes=value;},failOutput(value:number|undefined){failOutput=value;},loseClip(value:boolean){loseClip=value;},moveCreated(value:boolean){moveCreated=value;} };
+}
+
+export async function takeLanePublicationHost() {
+  const host = scorePublicationHost();
+  const track = await host.song.createMidiTrack(); track.name = 'Lead';
+  let next = 2000n;
+  const failures = {loseReturn: false, unreadable: false, failName: false, rejectNotes: false, loseNotes: false,
+    beforeReturn: undefined as undefined | ((clip: MidiClip<'1.0.0'>) => void | Promise<void>), afterNotes: undefined as undefined | (() => void)};
+  const created: {clip: MidiClip<'1.0.0'>; data: {
+    parent: TakeLane<'1.0.0'>; name: string; notes: NoteDescription[]; startTime: number; endTime: number; duration: number;
+    startMarker: number; endMarker: number; loopStart: number; loopEnd: number; looping: boolean;
+  }}[] = [];
+  function addLane(parent = track, name = 'Alternate') {
+    const data = {handle: {id: next++}, parent, name, clips: [] as MidiClip<'1.0.0'>[]};
+    const lane = host.object(TakeLane.prototype, data);
+    parent.takeLanes.push(lane);
+    Object.defineProperty(lane, 'createMidiClip', {value: async (start: number, duration: number) => {
+      host.writes.create++;
+      const value = {handle: {id: next++}, parent: lane, name: 'Clip', notes: [] as NoteDescription[],
+        startTime: start, endTime: start + duration, duration: start + duration - start,
+        startMarker: 0, endMarker: duration, loopStart: 0, loopEnd: duration, looping: false};
+      const clip = host.object(MidiClip.prototype, value);
+      Object.defineProperties(clip, {
+        name: {get: () => value.name, set: (name: string) => {host.writes.name++; if (failures.failName) throw Error('name rejected'); value.name = name;}},
+        notes: {get: () => {if (failures.unreadable) throw Error('read unavailable'); return value.notes;}, set: (notes: NoteDescription[]) => {
+          host.writes.notes++; if (failures.rejectNotes) throw Error('notes rejected'); value.notes = [...notes];
+          failures.afterNotes?.(); if (failures.loseNotes) throw Error('notes acknowledgement lost');
+        }},
+      });
+      data.clips.push(clip); created.push({clip, data: value});
+      await failures.beforeReturn?.(clip);
+      if (failures.loseReturn) throw Error('create acknowledgement lost');
+      return clip;
+    }});
+    return {lane, data};
+  }
+  const selected = addLane(), other = addLane();
+  return {...host, selectedTrack: track, selected, other, addLane, laneClips: created, failures};
 }
 
 export const playedNote = (id: string, octave = 3) => `<note id="${id}"><pitch><step>C</step><octave>${octave}</octave></pitch><duration>1</duration><type>quarter</type></note>`;

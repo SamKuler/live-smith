@@ -67,6 +67,7 @@ export function createPublicationTrackPicker(ui: {
   select.addEventListener('change', ui.changed);
   return {
     element, render,
+    selection() { return !pending && current?.valid() ? select.value : ''; },
     reset() { current = reply = pending = undefined; select.value = ''; remember.checked = false; },
     load(form: ScorePublicationTrackForm, valid: () => boolean) {
       current = { form, valid };

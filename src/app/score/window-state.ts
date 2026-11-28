@@ -52,7 +52,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
@@ -70,7 +70,7 @@ function record(value: unknown, keys: string[], optional: string[] = []): Record
 function publicationInput(value: unknown): ScorePublicationInput {
   const hasDestination = value !== null && typeof value === 'object' && 'destination' in value;
   const destination = hasDestination ? record(value.destination, ['kind', 'token']) : undefined;
-  const arrangement = destination?.kind === 'arrangement-track';
+  const arrangement = destination?.kind === 'arrangement-track' || destination?.kind === 'take-lane';
   const input = record(value, ['draftId', 'expectedRevision', 'partIds', ...(destination ? ['destination', ...(arrangement ? ['startBeat'] : [])] : ['startBeat', 'syncTempo'])],
     arrangement ? ['sourceId', 'layoutId'] : ['sourceId']);
   const { partIds, sourceId } = input;
@@ -718,8 +718,9 @@ export async function createScoreWindowState(options: {
     };
   }
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
+  function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       if (method === 'save_shortcuts' && options.observeShortcutPreferences) return run(async () => {
@@ -734,15 +735,24 @@ export async function createScoreWindowState(options: {
         if (method === 'live_off') { const input = record(value, ['draftId']); selected(input, false); authority(); liveGeneration++; live.stop(); return Promise.resolve(snapshot()); }
         if (method === 'live_recheck') { const input = record(value, ['draftId']); selected(input, false); return live.recheck(authority).then(() => run(async () => { authority(); if (summary.id === input.draftId && live!.view().sources) await attachDraft(); })); }
       } catch (error) { return Promise.reject(error); }
-      if (method === 'live_publish_tracks' || method === 'live_publish_binding') return enqueue(async () => {
+      if (method === 'live_publish_tracks' || method === 'live_publish_binding' || method === 'live_publish_lanes') return enqueue(async () => {
         await ensureOwner(); authority();
         const saving = method === 'live_publish_binding';
-        const input = record(value, ['draftId', 'expectedRevision', 'partId', ...(saving ? ['token'] : [])], ['sourceId', 'layoutId']);
+        const needsToken = saving || method === 'live_publish_lanes';
+        const input = record(value, ['draftId', 'expectedRevision', 'partId', ...(needsToken ? ['token'] : [])], ['sourceId', 'layoutId']);
         const view = publicationView(input);
-        if (typeof input.partId !== 'string' || saving && typeof input.token !== 'string') throw invalid();
+        if (typeof input.partId !== 'string' || needsToken && typeof input.token !== 'string') throw invalid();
         selected(input); await save(input); authority();
-        const address = publicationAddress(editor.snapshot(), view, input.partId);
         const form: ScorePublicationTrackForm = { ...view, draftId: summary.id, expectedRevision: Number(input.expectedRevision), partId: input.partId };
+        if (method === 'live_publish_lanes') return withStorageTransaction(storageDirectory, async tx => {
+          const head = await readScoreDraftInTransaction(tx, storageDirectory, sessionId, form.draftId, {projectKey, assertCurrent: authority});
+          authority(); selected(input);
+          if (head.document.revision !== form.expectedRevision) throw new ScoreDraftRevisionError();
+          publicationAddress(head.document, view, form.partId);
+          return {draftId: form.draftId, expectedRevision: form.expectedRevision,
+            publicationLanes: live!.publicationLanes(form, input.token as string, authority)};
+        });
+        const address = publicationAddress(editor.snapshot(), view, input.partId);
         const publicationTracks = await live!.publicationTracks(form, address, authority, input.token as string | undefined);
         return {draftId: form.draftId, expectedRevision: form.expectedRevision, publicationTracks};
       }, false);
@@ -768,7 +778,7 @@ export async function createScoreWindowState(options: {
         if (method === 'live_publish_prepare') {
           const input = publicationInput(value);
           selected(input); await save(input); authority();
-          if (input.destination?.kind === 'arrangement-track') publicationAddress(editor.snapshot(), input as ScorePublicationView, input.partIds[0]!);
+          if (input.destination?.kind === 'arrangement-track' || input.destination?.kind === 'take-lane') publicationAddress(editor.snapshot(), input as ScorePublicationView, input.partIds[0]!);
           await live!.preparePublication(input, authority); return;
         }
         if (method === 'live_import_locators') {

@@ -82,7 +82,8 @@ export interface ScoreSetOperation { id: string; revision: number; total: number
 export interface ScoreSetLedger { songId: string; cues: ScoreCueBinding[]; operation?: ScoreSetOperation }
 export interface ScorePartAddress { sourceId?: string; nativePartId: string }
 export interface ScorePartTrackBinding extends ScorePartAddress { trackId?: string; trackLabel: string }
-export interface ScoreArrangementDestination { projectKey: string; trackId: string }
+export interface ScorePublicationTakeLane { laneId: string; takeLaneIndex: number; laneName: string }
+export interface ScoreArrangementDestination { projectKey: string; trackId: string; takeLane?: ScorePublicationTakeLane }
 export interface ScorePublicationSessionSlot {
   trackId: string;
   slotId: string;
@@ -122,8 +123,12 @@ export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, '
       const { trackId, slotId, slotIndex } = sessionSlot;
       return ['session', targetId, partId, name, trackId, slotId, slotIndex, durationBeats, sources];
     }
-    if (part.existingArrangement) return ['arrangement-track', targetId, partId, name, part.existingArrangement.projectKey,
-      part.existingArrangement.trackId, part.startBeat, durationBeats, sources];
+    if (part.existingArrangement) {
+      const {projectKey, trackId, takeLane} = part.existingArrangement;
+      if (takeLane) return ['take-lane', targetId, partId, name, projectKey, trackId, takeLane.laneId,
+        takeLane.takeLaneIndex, takeLane.laneName, part.startBeat, durationBeats, sources];
+      return ['arrangement-track', targetId, partId, name, projectKey, trackId, part.startBeat, durationBeats, sources];
+    }
     return [targetId, partId, name, part.startBeat, durationBeats, sources, ...(part.laneIndex === undefined ? [] : [part.laneIndex])];
   });
   return digest([operation.id, operation.revision, operation.songId, operation.sourceId ?? null, operation.projectBeat,
@@ -231,7 +236,11 @@ function validate(ledger: ProjectClipLedger) {
         if (existing !== undefined) {
           if (!existing || sessionSlot !== undefined || typeof existing.projectKey !== 'string' || !existing.projectKey ||
               typeof existing.trackId !== 'string' || !/^\d+$/.test(existing.trackId)) throw new ScoreDraftRevisionError();
+          const lane = existing.takeLane;
+          if (lane !== undefined && (!lane || typeof lane.laneId !== 'string' || !/^\d+$/.test(lane.laneId) ||
+              !Number.isSafeInteger(lane.takeLaneIndex) || lane.takeLaneIndex < 0 || typeof lane.laneName !== 'string')) throw new ScoreDraftRevisionError();
           validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_midi_clip', startBeat: part.startBeat,
+            ...(lane ? {laneIndex: lane.takeLaneIndex} : {}),
             requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
         } else {
           if (!sessionSlot || part.startBeat !== undefined || [sessionSlot.trackId, sessionSlot.slotId].some(id => typeof id !== 'string' || !/^\d+$/.test(id))) throw new ScoreDraftRevisionError();
