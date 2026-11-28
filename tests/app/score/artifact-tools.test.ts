@@ -15,6 +15,7 @@ import { createSessionToolRuntime } from '../../../src/app/tools/tool-runtime.js
 import { createHostAbortController } from '../../../src/runtime/host.js';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
 import { parseMusicXml } from '../../../src/score/xml.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { importMidiScore } from '../../../src/score/midi.js';
@@ -28,6 +29,7 @@ import { deleteStoredSessionArtifacts } from '../../../src/storage/delete-artifa
 import { listStoredEntries } from '../../../src/storage/sqlite.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { fragmentTuningProject } from '../../score/support/fragment-tuning.js';
+import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { clarinetScore } from './support/transposing-score.js';
 import { midiBytes, noteTrack } from '../../attachments/support/midi-test-helpers.js';
 import { deviceParameterFixture } from '../../live/support/device-parameter-fixture.js';
@@ -591,6 +593,35 @@ test('model reads the declared drum identity, authors its display position and p
   assert.deepEqual((await readScoreArtifactOriginal(storageDirectory,sessionId,id))!.bytes,bytes);
 });
 
+test('model range edits from a named layout resolve to the native part in each immutable version', async t => {
+  const h = await setup(t), source = rangeBoundaryScore();
+  const project = appendScoreSource(source,source), native = project.sources[1]!.id;
+  const parts = scoreOwnerStructure(project).parts;
+  project.layouts = [{id:'solo',name:'Desk',partIds:[parts[1]!.id]}];
+  const first = await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{document:project,label:'Desks',source:{kind:'editor'}});
+  const read = async (id:string,section:string,scope:Record<string,string>) => {
+    const reply = await h.inspect(id,section,scope);
+    assert.equal(reply.failed,undefined,reply.content); return JSON.parse(reply.content);
+  };
+  const named = {layoutId:'solo',pitchView:'concert'}, page = await read(first.id,'parts',named);
+  assert.equal(page.layoutId,'solo'); assert.equal(page.parts.length,1);
+  const range = boundaryRange;
+  const set = {type:'set-part-range',partId:page.parts[0].partId,range};
+  const edit = await h.save({revisionOf:first.id,expectedRevision:page.documentRevision,pitchView:page.pitchView,edits:[set]});
+  assert.equal(edit.failed,undefined,edit.content);
+  const next = edit.artifacts![0]!.id;
+  for (const scope of [named,{sourceId:native}] as Record<string,string>[]) {
+    const current = await read(next,'parts',scope); assert.deepEqual(current.parts[0].range,range);
+    for (const pitchView of ['written','concert']) {
+      const notes:ScoreNote[] = (await read(next,'notes',{...scope,pitchView})).notes;
+      assert.deepEqual(notes.filter(n => n.pitch).map(n => [n.midiPitch,n.rangeStatus]),[[58,'outside-playable'],[62,'within-range']]);
+    }
+  }
+  assert.equal((await read(first.id,'parts',named)).parts[0].range,undefined);
+  assert.equal((await read(next,'parts',{sourceId:project.sources[0]!.id})).parts[0].range,undefined);
+  assert.equal((await h.inspect(next,'notes',{...named,sourceId:native})).invalidArguments,true);
+});
+
 test('model part inspection and edits share structure fields and revision admission', async t => {
   const h = await setup(t), saved = await h.save(), id = saved.artifacts![0]!.id;
   const before = JSON.parse((await h.inspect(id, 'parts')).content), part = before.parts[0];
@@ -754,9 +785,16 @@ test('layout edits publish an immutable version and model inspection reads its c
   const second=revised.artifacts![0]!.id;
   assert.deepEqual(JSON.parse((await h.inspect(second,'layouts')).content).layouts,[layout]);
   assert.deepEqual(JSON.parse((await h.inspect(first,'layouts')).content).layouts,[]);
+  const settings = { ...DEFAULT_SCORE_PAGE, paper: 'letter' as const, staffSize: 6 };
+  const batch = [{ ...layout, page: settings }, { id: 'full-score', name: 'Full score', page: settings }];
+  const paged = await h.save({ revisionOf: second, expectedRevision: 1, edits: batch.map(layout => ({ type: 'set-layout', layout })) });
+  assert.equal(paged.failed, undefined, paged.content);
+  const version = paged.artifacts![0]!.id;
+  assert.deepEqual(JSON.parse((await h.inspect(version, 'layouts')).content).layouts, batch);
+  assert.deepEqual(JSON.parse((await h.inspect(second, 'layouts')).content).layouts, [layout]);
   const external=createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'editor',clientName:'Music editor'}});
-  const restored=await external.callTool({id:'restore',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:second,expectedRevision:1,
-    edits:[{type:'set-layout',layout:{id:layout.id,name:layout.name,partIds:layout.partIds}}]})});
+  const restored=await external.callTool({id:'restore',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:version,expectedRevision:2,
+    edits:[{type:'set-layout',layout:{id:layout.id,name:layout.name,partIds:layout.partIds,page:settings}}]})});
   assert.equal(restored.failed,undefined,restored.content);
   const latest=await h.inspect(restored.artifacts![0]!.id,'layouts');
   assert.equal(JSON.parse(latest.content).layouts[0].hiddenWords,undefined);

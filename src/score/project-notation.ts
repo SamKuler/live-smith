@@ -1,6 +1,6 @@
 import { writeProjectDocumentInfo } from './document-info.js';
 import { croppedPitchContext, type SustainPitchContext } from './layout-pitch-interval.js';
-import { projectPitchXml, projectDeclarationDocument, nativePitchView, type ProjectPitchContext } from './layout-pitch.js';
+import { projectPitchView, projectDeclarationDocument, nativePitchView, type ProjectPitchContext } from './layout-pitch.js';
 import { localProjectAddress, projectXmlReferences } from './measure-declarations.js';
 import type { ScorePitchView, ScoreProjectionVersion, ScoreSourceFingering } from './types.js';
 import { bindFingeringCopies, projectFragmentTab, type FingeringCopy } from './project-tab.js';
@@ -46,7 +46,7 @@ export interface ProjectNode {
 
 /** Convert the actual visible rows, retaining the native representation of each source lane. */
 export function projectVisiblePitch(xml:string,scope:ProjectPitchContext|undefined,requested?:ScorePitchView,version:ScoreProjectionVersion = 2) {
-  const project=(pitchView:ScorePitchView)=>({pitchView,xml:projectPitchXml(xml,pitchView,scope,version)});
+  const project=(pitchView:ScorePitchView)=>projectPitchView(xml,pitchView,scope,version);
   if (requested) return project(requested);
   try { return project('written'); } catch (written) {
     if (!(written instanceof PitchViewError)) throw written;
@@ -543,7 +543,10 @@ export function projectNotation(owner: ScoreProjectV3, idStyle: 'stable' | 'lega
       bindFingeringCopies(copies, readers.get(key) ?? [], retained, fragmentAddress);
     }
   }
-  const pitchContext:ProjectPitchContext={parts:partModes,segments};
+  const pitchContext: ProjectPitchContext = {parts: partModes, segments, nativeNote(id) {
+    const origin = nodes.get(id);
+    return origin && inputs.get(origin.sourceId)!.nativeIndex().index.notes.get(origin.localId);
+  }};
   const assembled=serializeMusicXml(xml);
   const visible=legacyBody?{xml:assembled,pitchView:nativePitchView(root)}:projectVisiblePitch(assembled,pitchContext,requested,version);
   diagnostics.push(...playbackDiagnostics.values());

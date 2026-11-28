@@ -1,4 +1,5 @@
 import { formatUiMessage } from '../../../src/i18n/ui-message.js';
+import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { authorCrossStaffCues } from '../../score/support/cross-staff-cues.js';
 import { assertBeamGeometry, beamFixture } from './support/beam-geometry.js';
 import { serializeUiI18nData, uiCatalogs } from '../../../src/ui/i18n/messages.js';
@@ -207,6 +208,43 @@ test('the labeled TAB hammer-on selects its span when a slide has the same endpo
   assert.ok(label);
   label.dispatchEvent(new h.dom.window.MouseEvent('click', { bubbles: true }));
   assert.deepEqual(h.selections, [{ annotationIds: [hammer.id] }]);
+});
+
+test('range warnings identify an individual engraved chord head and preserve note selection', async t => {
+  const h = harness(t), editor = await createScoreEditor(chord());
+  await editor.apply([{type:'set-part-range',partId:'P1',range:{playable:{low:{step:'C',octave:4},high:{step:'F',octave:4}},
+    comfortable:{low:{step:'D',octave:4},high:{step:'F',octave:4}}}}],0);
+  const doc = editor.snapshot();
+  await h.canvas.update(doc,[]);
+  assert.doesNotMatch(h.head('upper').getAttribute('aria-label')!, /range/);
+  await h.canvas.update(doc,[],{showRangeWarnings:true});
+  assert.match(h.head('upper').getAttribute('aria-label')!, /Outside the set reference range/);
+  assert.match(h.head('lower').getAttribute('aria-label')!, /Outside the set comfortable range/);
+  assert.doesNotMatch(h.head('middle').getAttribute('aria-label')!, /range/);
+  h.click('upper'); assert.equal((h.selections.at(-1) as {noteId:string}).noteId,'upper');
+  await h.canvas.update(doc,['upper'],{showRangeWarnings:true});
+  assert.equal(h.head('upper').getAttribute('aria-pressed'),'true');
+  assert.equal(h.head('lower').getAttribute('aria-pressed'),'false');
+  await h.canvas.update(doc,['upper']);
+  assert.doesNotMatch(h.head('upper').getAttribute('aria-label')!, /range/);
+  assert.equal(h.globals.scoreLoads,1);
+});
+
+test('a selected concert note refreshes its native boundary warning when its printed pitch stays the same', async t => {
+  const h = harness(t), editor = await createScoreEditor(rangeBoundaryScore());
+  await editor.apply([{type:'set-part-range',partId:'P',range:boundaryRange}],0);
+  const before = editor.documentView(undefined,'concert');
+  await h.canvas.update(before,['edge'],{showRangeWarnings:true});
+  assert.match(h.head('edge').getAttribute('aria-label')!,/Outside the set reference range/);
+  assert.doesNotMatch(h.head('peer').getAttribute('aria-label')!,/range/);
+  assert.equal(h.head('edge').getAttribute('aria-pressed'),'true');
+  const exact = importScoreDocument(editor.snapshot().xml.replace('-0.00000000000000001','0'));
+  const after = (await createScoreEditor(exact)).documentView(undefined,'concert');
+  assert.equal(after.xml,before.xml);
+  await h.canvas.update(after,['edge'],{showRangeWarnings:true});
+  assert.doesNotMatch(h.head('edge').getAttribute('aria-label')!,/range/);
+  assert.equal(h.head('edge').getAttribute('aria-pressed'),'true');
+  assert.equal(h.globals.scoreLoads,1);
 });
 
 test('selection updates keep the same engraved DOM and paint only its exact head plus shared notation', async t => {
@@ -1460,6 +1498,39 @@ async function interactiveWorkspace(t: test.TestContext, doc: ScoreDocument, gat
     new h.dom.window.MouseEvent('click', { bubbles: true, clientX: x * 10, clientY: y * 10 }));
   return { ...h, editor, workspace, calls, button, clickHead, connectCoordinates };
 }
+
+test('unengraved note choices follow the same range as the selected note in written and concert views', async t => {
+  const doc = importScoreDocument(rangeBoundaryScore().xml.replace('<note id="edge">','<note id="edge" print-object="no">'));
+  const h = await interactiveWorkspace(t,doc), root = h.workspace.element;
+  const list = root.querySelector<HTMLSelectElement>('[name=note-selection]')!;
+  const option = () => list.querySelector<HTMLOptionElement>('option[value=edge]')!;
+  const hint = root.querySelector<HTMLOutputElement>('.score-range-hint')!;
+  const toggle = h.button('button[data-label="Show range warnings"]');
+  const warning = 'Outside the set reference range';
+  const setRange = async (range:typeof boundaryRange | null) => {
+    await h.editor.apply([{type:'set-part-range',partId:'P',range}],h.editor.snapshot().revision);
+    h.workspace.update({document:h.editor.documentView(),canUndo:h.editor.canUndo,canRedo:h.editor.canRedo});
+    await h.workspace.whenIdle();
+  };
+  await setRange(boundaryRange);
+  toggle.click(); await h.workspace.whenIdle();
+  for (const mode of ['written','concert'] as const) {
+    h.button('[data-pitch-view=' + mode + ']').click(); await h.workspace.whenIdle();
+    assert.equal(root.querySelector('[data-note-id=edge]'),null);
+    assert.equal(list.hidden,false); assert.ok(option().textContent?.includes(warning),mode);
+    list.value = 'edge'; list.dispatchEvent(new h.dom.window.Event('change',{bubbles:true})); await h.workspace.whenIdle();
+    assert.deepEqual([...h.workspace.selection()],['edge']); assert.equal(list.value,'edge');
+    assert.equal(inspectScoreDocument(h.editor.documentView(undefined,mode)).notes.find(n=>n.id==='edge')?.rangeStatus,'outside-playable');
+    assert.equal(hint.textContent,warning);
+  }
+  toggle.click(); await h.workspace.whenIdle();
+  assert.equal(option().textContent?.includes(warning),false); assert.equal(hint.textContent,warning);
+  toggle.click(); await h.workspace.whenIdle(); assert.ok(option().textContent?.includes(warning));
+  await setRange(null);
+  assert.equal(option().textContent?.includes(warning),false); assert.equal(hint.hidden,true); assert.equal(list.value,'edge');
+  await setRange(boundaryRange);
+  assert.ok(option().textContent?.includes(warning)); assert.equal(hint.textContent,warning); assert.equal(list.value,'edge');
+});
 
 test('palette note marks use the exact rendered chord head in either simultaneous voice', async t => {
   const h = await interactiveWorkspace(t, score(

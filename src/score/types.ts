@@ -1,3 +1,4 @@
+import type { InstrumentRange, InstrumentRangeStatus } from './instrument-range.js';
 import type { DrumAppearance, InstrumentReference } from './instrument-definition.js';
 import type { ScoreInstrumentPresetId } from './instrument-presets.js';
 import type { AnnotationEdit, ScoreAnnotation, ScoreDirection } from './annotation-types.js';
@@ -96,6 +97,10 @@ export interface ScoreDocumentView {
   diagnostics?: UiMessage[];
   /** Native word identities and recovery labels for this named layout. */
   layoutWords?: { visible?: Record<string, ScoreLayoutWord>; hidden: HiddenLayoutWord[] };
+  /** Exact native sounding semitones for visible notes whose engraving changes that value. */
+  soundingPitchOverrides?: Readonly<Record<string, string>>;
+  /** Native classifications when an engraved spelling rounds across a range boundary. */
+  rangeStatusOverrides?: Readonly<Record<string, InstrumentRangeStatus>>;
   /** Visible continuations whose parenthesized fingering belongs to the source attack. */
   sourceFingerings?: Readonly<Record<string, ScoreSourceFingering>>;
 }
@@ -120,6 +125,7 @@ export interface ScoreNote {
   pitch?: WrittenPitch;
   percussion?: Pick<ScorePercussionInput, 'kind' | 'instrumentId'> & Partial<Pick<ScorePercussionInput, 'displayStep' | 'displayOctave' | 'notehead'>>;
   midiPitch?: number;
+  rangeStatus?: InstrumentRangeStatus;
   tab?: { string: number; fret: number };
 }
 export interface ScoreMeasure {
@@ -130,6 +136,7 @@ export interface ScoreMeasure {
 }
 export interface ScorePart {
   id: string; name: string; abbreviation: string | null; nameDisplay: boolean; abbreviationDisplay: boolean; measures: ScoreMeasure[];
+  range?: InstrumentRange;
   percussion?: { id: string; name: string; key?: number; keys?: number[]; gmChannel: boolean; defaultAppearance?: DrumAppearance }[];
 }
 export interface ScoreIndex { declarations: ScoreDeclaration[]; title: string; parts: ScorePart[]; notes: ScoreNote[]; annotations: ScoreAnnotation[]; directions: ScoreDirection[] }
@@ -171,6 +178,7 @@ export type ScoreStructureEdit =
   | { type: 'insert-measures'; partId: string; staff: number; voice?: string; beforeMeasureIndex?: number; count?: number; durationBeats?: string }
   | { type: 'delete-part'; partId: string }
   | AddScorePartEdit
+  | { type: 'set-part-range'; partId: string; range: InstrumentRange | null }
   | { type: 'set-part-name'; partId: string; name: string; resetDisplay?: true }
   | { type: 'set-part-abbreviation'; partId: string; abbreviation: string | null; resetDisplay?: true }
   | ScoreDeclarationEdit

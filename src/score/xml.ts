@@ -133,6 +133,26 @@ export function scoreProjectFields(root: Element, names:readonly string[]=[SCORE
   return miscellaneous ? childElements(miscellaneous,'miscellaneous-field').filter(field=>names.includes(field.getAttribute('name')??'')) : [];
 }
 
+export function appendPartMetadata(part: Element, name: string, text: string): void {
+  let identification = child(part, 'identification');
+  if (!identification) {
+    identification = appendElement(part, 'identification');
+    part.insertBefore(identification, part.firstChild);
+  }
+  const field = appendElement(ensureElement(identification, 'miscellaneous'), 'miscellaneous-field', text);
+  field.setAttribute('name', name);
+}
+
+/** Normalize field-only containers without removing authored metadata or foreign payload. */
+export function pruneEmptyScoreMetadata(root: Element): void {
+  const identification = child(root, 'identification');
+  if (!identification) return;
+  const empty = (node: Element) => !node.attributes.length && Array.from(node.childNodes).every(child => child.nodeType === 3 && !child.nodeValue?.trim());
+  const miscellaneous = child(identification, 'miscellaneous');
+  if (miscellaneous && empty(miscellaneous)) identification.removeChild(miscellaneous);
+  if (empty(identification)) root.removeChild(identification);
+}
+
 export function parseMusicXml(source: string, preserveMarkerIds?: true | 'project-body'): Document {
   if (typeof source !== 'string' || !source.trim() || source.length > MAX_SCORE_XML_CHARACTERS) {
     throw new ScoreError('invalid-musicxml', 'MusicXML is empty or exceeds the document size limit.');

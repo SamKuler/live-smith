@@ -3,6 +3,7 @@ import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import { SCORE_CLEF_NOTATION, type ScoreClef } from './clefs.js';
 import { presetDefinition, standardGuitarStrings, type InstrumentDefinition, type InstrumentReference, type InstrumentDefinitions } from './instrument-definition.js';
+import { writePartRange } from './part-range.js';
 import { appendDrumAppearance } from './drum-appearance.js';
 import { writeTuningPitch } from './staff-tuning-write.js';
 import { type contextAt } from './index.js';
@@ -40,6 +41,7 @@ export function appendScorePartDeclaration(list: Element, part: ScorePartTemplat
   appendElement(declaration, 'part-name', part.name);
   const preset = part.definition;
   if (!preset) return;
+  if (preset.kind !== 'percussion' && preset.range) writePartRange(declaration, preset.range);
   if (preset.abbreviation) appendElement(declaration, 'part-abbreviation', preset.abbreviation);
   if ('drums' in preset) {
     const kit = preset.drums.map(drum => ({ drum, id: `ls-instrument-${randomUUID()}` }));

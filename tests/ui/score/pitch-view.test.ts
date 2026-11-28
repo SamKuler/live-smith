@@ -5,6 +5,7 @@ import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/ed
 import { appendScoreSource, exportScoreOwnerXml, scoreOwnerStructure } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
 import { mixedPitchBoundaryProject } from '../../app/score/support/transposing-score.js';
+import { boundaryRange, rangeBoundaryScore } from '../../score/support/instrument-range.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
 
 function clarinet() {
@@ -26,6 +27,60 @@ function mode(h: Harness, value: 'written' | 'concert') {
   const item = h.view.element.querySelector<HTMLButtonElement>(`[role=menuitemradio][data-pitch-view="${value}"]`);
   assert.ok(item, `Score menu offers ${value} pitch`); item.click();
 }
+
+test('the parts form uses sounding pitches and a range warning follows note edits, pitch views and history', async t => {
+  const h = await scoreWorkspaceHarness(t, clarinet());
+  const hint = () => h.view.element.querySelector<HTMLOutputElement>('.score-range-hint')!;
+  const apply = () => h.view.element.querySelector<HTMLButtonElement>('[data-score-action=apply-parts]')!.click();
+  const input = (name:string,value:string) => {
+    const control = h.view.element.querySelector<HTMLInputElement>('[name=part-range-' + name + ']')!;
+    control.value = value; control.dispatchEvent(new h.dom.window.Event('input',{bubbles:true}));
+  };
+  await h.view.whenIdle(); await h.clickNote('c');
+  assert.equal(hint().hidden,true);
+  h.control('Parts…').click();
+  h.view.element.querySelector<HTMLElement>('details.score-instrument-range summary')!.click();
+  input('playable-low','C4'); input('playable-high','G3'); apply();
+  assert.equal(h.calls.length,0);
+  input('playable-high','D4'); input('comfortable-low','C4'); input('comfortable-high','C4'); apply();
+  await h.view.whenIdle(); await h.clickNote('c');
+  assert.equal(hint().textContent,'Outside the set reference range');
+  await h.clickNote('d'); assert.equal(hint().hidden,true);
+  const menu = h.control('Show range warnings'); menu.click(); await h.view.whenIdle();
+  assert.equal(h.decoration().showRangeWarnings,true); assert.equal(h.editor.snapshot().revision,1);
+  mode(h,'concert'); await h.view.whenIdle();
+  await h.clickNote('c'); assert.equal(hint().textContent,'Outside the set reference range');
+  change(h,'pitch','D'); await h.view.whenIdle();
+  change(h,'octave','4'); await h.view.whenIdle();
+  assert.equal(hint().textContent,'Outside the set comfortable range');
+  change(h,'octave','5'); await h.view.whenIdle();
+  assert.equal(hint().textContent,'Outside the set reference range');
+  assert.equal(inspectScoreDocument(h.editor.snapshot()).notes.find(n => n.id === 'c')!.midiPitch,73);
+  menu.click(); await h.view.whenIdle(); assert.equal(menu.getAttribute('aria-checked'),'false');
+  h.control('Parts…').click(); h.control('Clear range').click(); apply(); await h.view.whenIdle();
+  await h.clickNote('c'); assert.equal(hint().hidden,true);
+  h.control('Undo').click(); await h.view.whenIdle(); await h.clickNote('c'); assert.equal(hint().hidden,false);
+  h.control('Redo').click(); await h.view.whenIdle(); await h.clickNote('c'); assert.equal(hint().hidden,true);
+});
+
+test('the selected range hint follows the native attack through a view switch and an edit on the rounded boundary', async t => {
+  const editor = await createScoreEditor(rangeBoundaryScore());
+  await editor.apply([{type:'set-part-range',partId:'P',range:boundaryRange}],0);
+  const h = await scoreWorkspaceHarness(t,editor.snapshot(),editor), hint = () => h.view.element.querySelector<HTMLOutputElement>('.score-range-hint')!;
+  await h.view.whenIdle(); await h.clickNote('edge');
+  assert.equal(hint().textContent,'Outside the set reference range');
+  mode(h,'concert'); await h.view.whenIdle();
+  assert.deepEqual([...h.view.selection()],['edge']);
+  assert.deepEqual([field(h,'pitch'),field(h,'accidental'),field(h,'octave')],['B','-1','3']);
+  assert.equal(hint().textContent,'Outside the set reference range');
+  await h.clickNote('peer'); assert.equal(hint().hidden,true);
+  await h.clickNote('edge');
+  await editor.apply([{type:'set-pitch',noteId:'edge',pitch:{step:'C',octave:4}}],1);
+  h.view.update(h.snapshot()); await h.view.whenIdle();
+  assert.deepEqual([...h.view.selection()],['edge']); assert.equal(hint().hidden,true);
+  h.control('Undo').click(); await h.view.whenIdle();
+  await h.clickNote('edge'); assert.equal(hint().textContent,'Outside the set reference range');
+});
 
 test('the visible pitch governs selection, find, edits and cursor history across pitch views', async t => {
   const h = await scoreWorkspaceHarness(t, clarinet());

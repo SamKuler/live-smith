@@ -26,10 +26,11 @@ import { createRhythmScaleProperties } from './rhythm-scale-properties.js';
 import type { ScoreRhythmScale } from '../../../score/types.js';
 import { createTransformProperties, createScoreSnap } from './transform-properties.js';
 import { deriveTransformAnchorPitch, projectEventTransform, type ProjectedTransformNote } from '../../../score/event-transform-preview.js';
-import { disambiguateScoreLabels, formatScoreMessage, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel } from './labels.js';
+import { disambiguateScoreLabels, formatScoreMessage, scorePositionLabel, noteValueLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel } from './labels.js';
 import { createSymbolProperties, isDeclaration, isNoteOwnedSymbol, symbolLabel, symbolPosition, type ScoreSymbolCategory, type ScoreSymbolTarget, type ScoreSymbolProperties, type ScoreSymbolPreset } from './symbol-properties.js';
 import { isStaffSpecificTimeSignature } from './declaration-properties.js';
 import { createNoteInputTools } from './note-input-tools.js';
+import { createScreenNoteInput, screenInputIcons, screenInputLabels, spellScreenPitch, type ScreenNoteInput, type ScreenNoteInputKind } from './screen-note-input.js';
 import { createScoreSidebar } from './sidebar.js';
 import type { ScoreSymbolCatalogChoice } from './symbol-catalog.js';
 import { displayedScorePitch, octaveLineOffset } from './octave-context.js';
@@ -70,7 +71,7 @@ import { createSymbolFindPanel, type SymbolFindAction } from './symbol-find-pane
 import { isScoreFocusTarget, watchScoreFocus } from './focus-ownership.js';
 
 export type ScoreCanvasSelection = { noteId: string; additive: boolean; range: boolean } | { annotationIds: readonly string[] } | { declarationIds: readonly string[] } | { tupletId:string };
-export interface ScoreCanvasDecoration { viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
+export interface ScoreCanvasDecoration { showRangeWarnings?: boolean; viewId?: string; pageView?: boolean; tupletId?: string; annotationId?: string; annotationIds?: readonly string[]; declarationId?: string; projectSymbolIds?: readonly string[]; endpointNoteIds?: readonly string[]; revealAnnotation?: string }
 interface ScoreSelectionTicket { revision: number; xml: string; noteIds: readonly string[]; anchorNoteId: string }
 export interface ScoreTransformTicket extends ScoreSelectionTicket { mode: 'move' | 'copy'; snap: string; fragmentOffset?: string }
 export type ScoreTransformDrop = { partId: string; staff: number; writtenPitch?: WrittenPitch; pitchIntent: 'preserve' | 'written' } & ({ measureIndex: number; offset: string } | { sharedAt: string });
@@ -102,7 +103,7 @@ export type ScoreEntryTarget = { partId: string; staff: number; measureIndex: nu
   & (ScoreNoteInput | { kind: 'rest' });
 export interface ScoreCanvas {
   element: HTMLElement;
-  update(document: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings'>, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
+  update(document: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings' | 'rangeStatusOverrides'>, selected: readonly string[], decoration?: ScoreCanvasDecoration): Promise<void>;
   unresolvedNotes(): readonly ScoreNote[];
   annotationBindings?(): import('./annotation-binding.js').AnnotationBindings;
   declarationBindings?(): import('./declaration-binding.js').DeclarationBindings;
@@ -251,11 +252,7 @@ export function createScoreWorkspace(options: {
   insertPassage.addEventListener('click', () => openPassage('insert'));
   const arrange = button('Arrange sources…'), createTuplet = button('Create tuplet…'), editTuplet = button('Edit tuplet…');
   const projectMeter = button('Project time signature…'), projectTempo = button('Project tempo…');
-  const tuningButton = button('Tuning and capo…');
-  const tuningLabel = document.createElement('span'); tuningLabel.dataset.label = tuningButton.dataset.label!; tuningLabel.textContent = tuningButton.textContent;
-  delete tuningButton.dataset.label;
-  tuningButton.replaceChildren(createScoreIcon('M5 4v16M12 4v16M19 4v16M3 8h4M10 15h4M17 10h4'), tuningLabel);
-  tuningButton.classList.add('score-menu-icon');
+  const tuningButton = menuIconButton('Tuning and capo…', 'M5 4v16M12 4v16M19 4v16M3 8h4M10 15h4M17 10h4');
   tuningButton.addEventListener('click', () => openTuning(tuningPosition()));
   projectMeter.addEventListener('click', () => { openSymbol('project-meter'); symbolForm?.focus(); });
   projectTempo.addEventListener('click', () => { openSymbol('project-tempo'); symbolForm?.focus(); });
@@ -295,6 +292,15 @@ export function createScoreWorkspace(options: {
   newLayout.addEventListener('click', () => openLayout(true)); layoutSettings.addEventListener('click', () => openLayout(false));
   pageViewButton.setAttribute('role', 'menuitemcheckbox');
   pageViewButton.addEventListener('click', () => { pageView = !pageView; cancelNoteNavigation(); cancelInteractions(); render(); });
+  const rangeWarnings = button('Show range warnings');
+  let showRangeWarnings = false;
+  rangeWarnings.setAttribute('role', 'menuitemcheckbox');
+  rangeWarnings.setAttribute('aria-checked', 'false');
+  rangeWarnings.addEventListener('click', () => {
+    showRangeWarnings = !showRangeWarnings;
+    rangeWarnings.setAttribute('aria-checked', String(showRangeWarnings));
+    render();
+  });
   const expandRests=button('Expand multi-measure rests');
   expandRests.setAttribute('role','menuitemcheckbox');
   function refreshRestMenu() {
@@ -313,7 +319,7 @@ export function createScoreWorkspace(options: {
     item.addEventListener('click', () => selectPitch(mode));
     return item;
   });
-  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
+  const scoreMenu = createScoreActionMenu('Score', [documentInfoButton, 'separator', newLayout, layoutSettings, pageViewButton, expandRests, rangeWarnings, 'separator', ...pitchItems, 'separator', partsButton, addPartButton, deletePartButton, insertMeasuresButton, tuningButton, 'separator', createTuplet, editTuplet, addAnnotation, chooseAnnotation, 'separator', projectMeter, projectTempo, arrange]);
   const menuInput = commandButton('noteInput', () => toggleEntry()), endInput = commandButton('endInput', () => toggleEntry(false));
   const menuEnter = commandButton('enterNote', () => submitInput()), menuRest = button('Rest input');
   addChord.setAttribute('role', 'menuitemcheckbox');
@@ -331,7 +337,14 @@ export function createScoreWorkspace(options: {
     });
     return { scope, label, item };
   });
-  const inputCommands = [menuInput, endInput, 'separator', menuEnter, menuRest, addChord, 'separator', menuInsert, ...insertionScopes.map(({ item }) => item)] as const;
+  const screenItems = (['piano', 'fretboard'] as const).map(kind => {
+    const item = menuIconButton(screenInputLabels[kind], screenInputIcons[kind]);
+    item.setAttribute('role', 'menuitemcheckbox');
+    item.addEventListener('click', () => toggleScreenInput(kind));
+    return { kind, item };
+  });
+  const inputCommands = [menuInput, endInput, 'separator', ...screenItems.map(({ item }) => item), 'separator',
+    menuEnter, menuRest, addChord, 'separator', menuInsert, ...insertionScopes.map(({ item }) => item)] as const;
   const inputMenu = createScoreActionMenu('Input', inputCommands);
   let menuVoices: HTMLButtonElement[] = [];
   const showShortcuts = button('Keyboard shortcuts');
@@ -384,8 +397,14 @@ export function createScoreWorkspace(options: {
   const positionSummary = document.createElement('summary'); positionSummary.dataset.label = 'Position'; positionSummary.textContent = t('Position');
   const positionContent = document.createElement('div'); positionContent.className = 'score-position-fields'; positionContent.append(...positionFields);
   position.append(positionSummary, positionContent);
-  properties.append(selectedLabel, pitchGroup, durationGroup, apply, insertRest, position);
-  const propertyRow = document.createElement('div'); propertyRow.className = 'score-properties-dock'; propertyRow.append(properties);
+  const rangeHint = document.createElement('output');
+  rangeHint.className = 'score-range-hint';
+  properties.append(selectedLabel, rangeHint, pitchGroup, durationGroup, apply, insertRest, position);
+  const screenInput = createScreenNoteInput({
+    t, onInput: input => enqueue(false, input), onClose: closeScreenInput,
+    onTuning: () => openTuning(tuningPosition()),
+  });
+  const propertyRow = document.createElement('div'); propertyRow.className = 'score-properties-dock'; propertyRow.append(screenInput.element, properties);
   const currentPosition = document.createElement('output'); currentPosition.className = 'score-current-position';
   const feedback = document.createElement('div'); feedback.className = 'score-feedback'; feedback.append(diagnostic, error);
   const footer = document.createElement('footer'); footer.append(feedback, currentPosition);
@@ -485,7 +504,7 @@ export function createScoreWorkspace(options: {
   let symbolSubmission: { form: SymbolForm; generation: number } | undefined;
   const symbolPicker = document.createElement('div'); symbolPicker.className = 'score-property-group'; symbolPicker.hidden = true;
   properties.append(symbolPicker);
-  const notePropertyNodes = [selectedLabel, pitchGroup, durationGroup, apply, insertRest, position];
+  const notePropertyNodes = [selectedLabel, rangeHint, pitchGroup, durationGroup, apply, insertRest, position];
   let ties = indexScoreTies(indexed.notes.values()), tuplets = markedTuplets(indexed.notes.values());
   let entryGrid=tupletEntryGrid(indexed.notes.values(),tuplets.values());
   let busy = false, readOnly = false, disposed = false, work = Promise.resolve(), mutation: Promise<unknown> = Promise.resolve();
@@ -494,6 +513,7 @@ export function createScoreWorkspace(options: {
   let inputDirty = false, preferredMode: ScoreNoteInput['kind'] | undefined;
   let entering = false, cursor: ScorePosition | undefined, durationDirty = false, durationKey = '', positionDirty = false;
   let enteringRest = false, enteringChord = false;
+  let screenMode: ScreenNoteInputKind | undefined;
   let insertionMode = false, insertionScope: ScoreInsertion['scope'] = 'voice';
   let pendingSymbol: ScoreSymbolCatalogChoice | undefined;
   let pendingSymbolPreview: HTMLElement | undefined;
@@ -530,11 +550,24 @@ export function createScoreWorkspace(options: {
   type CursorCheckpoint = { revision: number; before: ViewPosition };
   let addPartSubmission: CursorCheckpoint | undefined;
   let activeOperation: { revision: number; generation: number; invalidated: boolean; propertyTargets: string | undefined } | undefined;
-  type EntryInput = { duration: WrittenDuration; input: ScoreNoteInput | undefined; chord: boolean; position?: ScorePosition };
+  type EntryInput = {
+    duration: WrittenDuration;
+    input: ScoreNoteInput | { kind: 'screen'; note: ScreenNoteInput } | undefined;
+    chord: boolean;
+    position?: ScorePosition;
+  };
   const inputs: (EntryInput & { insertion?: ScoreInsertion })[] = [];
 
   function button(label: string): HTMLButtonElement {
     const node = document.createElement('button'); node.type = 'button'; node.className = 'secondary'; node.dataset.label = label; node.textContent = t(label); return node;
+  }
+  function menuIconButton(label: string, path: string) {
+    const item = button(label), caption = document.createElement('span');
+    caption.dataset.label = label; caption.textContent = item.textContent;
+    delete item.dataset.label;
+    item.replaceChildren(createScoreIcon(path), caption);
+    item.classList.add('score-menu-icon');
+    return item;
   }
   function iconButton(label: string, path: string): HTMLButtonElement {
     const node = createScoreIconButton(t(label), path); node.dataset.iconLabel = label; return node;
@@ -588,7 +621,12 @@ export function createScoreWorkspace(options: {
       } else discardNotePropertyDrafts();
       propertiesBeforeEntry = undefined;
     }
-    entering = false; entryIntent++; inputs.length = 0;
+    entering = false;
+    retireInputGestures();
+  }
+  function retireInputGestures() {
+    entryIntent++;
+    inputs.length = 0;
   }
   function orderedNotes() {
     return [...index.notes].sort((left, right) => index.parts.findIndex(part => part.id === left.partId) - index.parts.findIndex(part => part.id === right.partId)
@@ -931,6 +969,8 @@ export function createScoreWorkspace(options: {
         : selection.kind === 'symbol' ? !canDeleteSymbol : !deletableNotes(notes).length);
     remove.title = found.some(e => !e.removable) ? t('The written rhythm of a selected tremolo cannot be restored.') : '';
     selectedLabel.textContent = clipboardFeedback ? t(clipboardFeedback) : notes.length ? t('{count} selected', { count: String(notes.length) }) : '';
+    rangeHint.textContent = !entering && notes.length === 1 ? rangeWarningLabel(notes[0]!.rangeStatus) ?? '' : '';
+    rangeHint.hidden = !rangeHint.textContent;
     refreshFingering(notes);
     const locked = !!historyPending || readOnly || (entering ? !cursor : !notes.length);
     const disabled = locked || (busy && !inserting), unavailable = disabled || contextDraftActive;
@@ -943,7 +983,8 @@ export function createScoreWorkspace(options: {
         control.disabled = node === pitchGroup || node === durationGroup ? draftDisabled : unavailable;
       }
     }
-    const entries = entering && cursor ? [positionContext(indexed, cursor)].filter(entry => entry !== undefined) : notes.map(note => indexed.notes.get(note.id)!);
+    const entryContext = entering && cursor ? positionContext(indexed, cursor) : undefined;
+    const entries = entering && cursor ? entryContext ? [entryContext] : [] : notes.map(note => indexed.notes.get(note.id)!);
     const strings = (entries[0]?.tuning ?? []).flatMap((value, position) => value !== undefined && entries.every(entry => entry.tuning?.[position] !== undefined) ? [position + 1] : []);
     const hasTuning = strings.length > 0;
     const nextPropertiesKey = JSON.stringify([state.document.revision, entering ? cursor : notes.map(note => [note.id, note.pitch, note.tab]), entries.map(entry => [entry.tuning, entry.clef])]);
@@ -1064,6 +1105,21 @@ export function createScoreWorkspace(options: {
       symbolFind.update(symbolIndex(), index.parts, { selected: found, anchor: selection.kind === 'annotations' ? selection.anchor : undefined,
         enabled: canFindNotes(), revision: state.document.revision });
     }
+    const screenPlacement = cursor && entryContext && cursor.staff <= entryContext.staffCount;
+    const screenFocus = document.hasFocus() && screenInput.element.contains(document.activeElement);
+    const targetDiagnostic = screenTargetDiagnostic(entryContext?.clef, screenMode !== 'piano' || pitchContextKnown);
+    screenInput.update({
+      mode: entering && !contextDraftActive ? screenMode : undefined,
+      enabled: !!screenPlacement && canQueueAtCursor() && !enteringRest && !!noteValue.value && !targetDiagnostic &&
+        (!positionDirty || !!draining || [measure, beat, voice, staff].every(field => field.validity.valid)),
+      waitingForView: !!pendingView && !hostReadOnly,
+      tuning: entryContext?.tuning,
+      transpose: entryContext?.transpose ?? 0,
+      tabStaff: entryContext?.clef === 'TAB',
+      setupEnabled: !!screenPlacement && entryContext?.clef !== 'percussion' && !tuningButton.hidden && !tuningButton.disabled,
+      diagnostic: targetDiagnostic,
+    });
+    if (screenFocus && screenInput.element.hidden) canvas.element.focus({ preventScroll: true });
     propertyRow.hidden = ![...propertyRow.children].some(child => !(child as HTMLElement).hidden);
     feedback.hidden = diagnostic.hidden && error.hidden;
     commandTooltip(undo, 'undo'); commandTooltip(redo, 'redo'); commandTooltip(entryToggle, 'noteInput');
@@ -1077,6 +1133,10 @@ export function createScoreWorkspace(options: {
     menuEnter.disabled = !entering || apply.disabled;
     menuRest.disabled = restInput.disabled; menuRest.setAttribute('aria-pressed', String(enteringRest));
     const where = inputPosition(), inputEnabled = !busy && !readOnly && !historyPending && !contextDraftActive && !!where;
+    for (const { kind, item } of screenItems) {
+      item.disabled = !inputEnabled;
+      item.setAttribute('aria-checked', String(kind === screenMode && !screenInput.element.hidden));
+    }
     insertToggle.disabled = (busy && !inserting) || readOnly || !!historyPending || contextDraftActive || !where || fullProject();
     menuInsert.disabled = !inputEnabled || fullProject();
     insertToggle.setAttribute('aria-pressed', String(insertionMode));
@@ -1186,7 +1246,7 @@ export function createScoreWorkspace(options: {
       try {
         const renderedIndex = indexed;
         await canvas.update(state.document, [...selectedIds()], {
-          viewId: JSON.stringify([layoutId, selectedSource]), ...decorateSelection(), ...(pageView ? { pageView } : {}),
+          viewId: JSON.stringify([layoutId, selectedSource]), ...(showRangeWarnings ? {showRangeWarnings} : {}), ...decorateSelection(), ...(pageView ? { pageView } : {}),
           ...(symbolForm && !symbolStale && 'preview' in symbolForm ? { endpointNoteIds: symbolForm.preview() } : {}),
           ...(revealAnnotation ? { revealAnnotation } : {}),
         });
@@ -1196,12 +1256,13 @@ export function createScoreWorkspace(options: {
         const unresolved = canvas.unresolvedNotes();
         noteList.hidden = unresolved.length === 0; noteList.replaceChildren(); noteList.setAttribute('aria-label', t('Select note'));
         const placeholder = document.createElement('option'); placeholder.value = ''; placeholder.textContent = t('Select note'); noteList.append(placeholder);
-        for (const [position, note] of unresolved.entries()) {
-          const option = document.createElement('option'); option.value = note.id;
+        for (const [position, {id}] of unresolved.entries()) {
+          const note = renderedIndex.notes.get(id)!.view;
+          const option = document.createElement('option'); option.value = id;
           const part = index.parts.find(part => part.id === note.partId)!;
           const pitch = notePitchLabel(index, note);
           option.textContent = [`${position + 1}. ${scorePartLabel(index.parts, part.id)} · ${scorePositionLabel(indexed, notePosition(indexed, note))} · ${pitch}`,
-            note.cue && t('Cue note'), sourceFingeringLabel(state.document, note)].filter(Boolean).join(' · ');
+            note.cue && t('Cue note'), showRangeWarnings && rangeWarningLabel(note.rangeStatus), sourceFingeringLabel(state.document, note)].filter(Boolean).join(' · ');
           noteList.append(option);
         }
         const representatives = selectedNotes();
@@ -1543,10 +1604,10 @@ export function createScoreWorkspace(options: {
     const layout = creating ? { id: 'layout-' + window.crypto.randomUUID(), name: '', ...(referencePart() ? { partIds: [referencePart()!] } : {}) } : namedScoreLayout(owner.layouts, layoutId);
     let form: ReturnType<typeof createLayoutProperties>;
     const cancel = () => { if (layoutForm !== form) return; closeLayout(); render(); scoreMenu.button.focus({ preventScroll: true }); };
-    const submit = (edit: ScoreLayoutEdit) => {
+    const submit = (edits: readonly ScoreLayoutEdit[]) => {
       if (disposed || layoutForm !== form || view !== viewGeneration || revision !== owner.document.revision || selectedSource || busy || readOnly) return;
       void run(async () => {
-        const { edit: _feedback, ...next } = await submitEdits([edit], revision);
+        const { edit: _feedback, ...next } = await submitEdits(edits, revision);
         return next;
       }).then(accepted => {
         if (!accepted || disposed || selectedSource || owner.document.revision !== revision + 1 || creating && view !== viewGeneration) return;
@@ -1558,9 +1619,10 @@ export function createScoreWorkspace(options: {
     };
     try {
       const { page: _page, ...documentLayout } = layout;
-      form = createLayoutProperties({ layout, parts, xml: layoutXml(owner.document.xml, documentLayout), creating,
-        onApply: value => submit({ type: 'set-layout', layout: value }), onCancel: cancel,
-        onRemove: () => submit({ type: 'remove-layout', layoutId: layout.id }),
+      const targets = creating ? [] : [namedScoreLayout(owner.layouts), ...(owner.layouts ?? []).filter(item => item.id !== FULL_SCORE_LAYOUT_ID)];
+      form = createLayoutProperties({ layout, parts, xml: layoutXml(owner.document.xml, documentLayout), creating, targets,
+        onApply: submit, onCancel: cancel,
+        onRemove: () => submit([{ type: 'remove-layout', layoutId: layout.id }]),
       });
       layoutForm = form; propertyRow.append(form.element); render(); form.focus();
     } catch (reason) { showError(reason); render(); }
@@ -1851,7 +1913,9 @@ export function createScoreWorkspace(options: {
   }
   function submitParts() {
     if (!partForm || partStale || partRevision !== state.document.revision || busy || readOnly || disposed) return;
-    const edits = partForm.edits(); if (!edits.length) return;
+    let edits: ScoreEdit[];
+    try { edits = partForm.edits(); } catch (error) { showError(error); return; }
+    if (!edits.length) return;
     const submitted = partForm, intent = partIntent, generation = submitted.generation(), revision = partRevision;
     const hadFocus = submitted.element.contains(document.activeElement);
     let closedBySubmission = false;
@@ -1957,7 +2021,7 @@ export function createScoreWorkspace(options: {
     return next;
   }
   function run(operation: () => Promise<ScoreWorkspaceUpdate>, context: {
-    entryIntent?: number; historyDirection?: 'undo' | 'redo'; recovery?: CursorCheckpoint | undefined; propertyTargets?: string;
+    entryIntent?: number; cursorEntry?: boolean; historyDirection?: 'undo' | 'redo'; recovery?: CursorCheckpoint | undefined; propertyTargets?: string;
   } = {}): Promise<boolean> {
     const {entryIntent: intent, historyDirection, recovery} = context;
     if (busy || (historyDirection ? hostReadOnly : readOnly) || disposed || (historyPending && !historyDirection)) return Promise.resolve(false);
@@ -1973,8 +2037,10 @@ export function createScoreWorkspace(options: {
         if (!disposed) {
           const next = currentCommandReceipt(result);
           if (generation !== viewGeneration && editingView(next) !== editingView(owner, selectedSource)) return false;
-          if (next.document === state.document) display(next);
-          else if (intent !== undefined && intent !== entryIntent) { const { edit: _edit, ...snapshot } = next; await update(snapshot); }
+          if (intent !== undefined && (intent !== entryIntent || context.cursorEntry && active.invalidated)) {
+            const { edit: _edit, ...snapshot } = next;
+            await update(snapshot);
+          } else if (next.document === state.document) display(next);
           else await update(next);
           if (next.document.revision === beforeRevision + 1 && state.document.revision === next.document.revision && !active.invalidated && tracked && (!recovery || next.edit)) {
             if (historyDirection) {
@@ -2161,7 +2227,7 @@ export function createScoreWorkspace(options: {
     const advanced = next.document.revision !== state.document.revision;
     const viewChanged = editingView(next) !== editingView(state);
     const xmlChanged = next.document.xml !== state.document.xml;
-    const reindex = viewChanged || xmlChanged;
+    const reindex = viewChanged || xmlChanged || next.document.rangeStatusOverrides !== state.document.rangeStatusOverrides;
     const pitchChanged = (next.document.pitchView ?? 'written') !== activeMode();
     const layoutChanged = displayedLayout !== layoutId;
     const ownerReplaced = displayedOwner.revision === owner.document.revision && displayedOwner.xml !== owner.document.xml;
@@ -2177,6 +2243,8 @@ export function createScoreWorkspace(options: {
       // State broadcasts can precede the RPC result for this operation.
       if (replaced || !isLocalRevision(next.document.revision)) {
         if (activeOperation) activeOperation.invalidated = true;
+        // Relative gestures cannot inherit a cursor from an unrelated revision. Explicit canvas positions remain bound.
+        for (let i = inputs.length - 1; i >= 0; i--) if (!inputs[i]!.position) inputs.splice(i, 1);
         if (sourceDraft || activeOperation?.propertyTargets !== undefined) retirePropertyTarget();
         clearCursorHistory();
       }
@@ -2226,10 +2294,22 @@ export function createScoreWorkspace(options: {
     if (inputMode.value === 'unpitched') return drums.input();
     return inputMode.value === 'tab' ? { kind: 'tab', string: Number(string.value), fret: Number(fret.value) } : { kind: 'pitched', pitch: chosenPitch() };
   }
+  const octaveEntryError = 'This octave line cannot be mapped for pitch entry. Edit or remove it first.';
+  function screenTargetDiagnostic(clef: string | undefined, pitchContextKnown: boolean) {
+    if (clef === 'percussion') return 'Choose a pitched staff to use screen input.';
+    if (!pitchContextKnown) return octaveEntryError;
+  }
+  function resolveScreenEntry(input: ScreenNoteInput, position: ScorePosition, context: ReturnType<typeof contextAt>): ScoreNoteInput {
+    const diagnostic = screenTargetDiagnostic(context.clef, input.kind === 'tab' || octaveLineOffset(index, position) !== undefined);
+    if (diagnostic) throw new Error(diagnostic);
+    if (input.kind === 'tab') return input;
+    // MusicXML stores the pitch before the octave line moves its glyph.
+    return { kind: 'pitched', pitch: spellScreenPitch(input.midi, context.transpose, context.key) };
+  }
   function inputAt(input: ScoreNoteInput, position: ScorePosition): ScoreNoteInput {
     if (input.kind !== 'pitched') return input;
     const offset = octaveLineOffset(index, position);
-    if (offset === undefined) throw new Error('This octave line cannot be mapped for pitch entry. Edit or remove it first.');
+    if (offset === undefined) throw new Error(octaveEntryError);
     return { ...input, pitch: { ...input.pitch, octave: input.pitch.octave + offset } };
   }
   function noteInputFields() {
@@ -2238,7 +2318,7 @@ export function createScoreWorkspace(options: {
   }
   function validInput() {
     if (!entering && inputMode.value === 'unpitched' && drums.changed && selectedNotes().every(note => note.kind === 'unpitched')) return true;
-    if (inputMode.value === 'pitched' && cursor && octaveLineOffset(index, cursor) === undefined) { showError(new Error('This octave line cannot be mapped for pitch entry. Edit or remove it first.')); return false; }
+    if (inputMode.value === 'pitched' && cursor && octaveLineOffset(index, cursor) === undefined) { showError(new Error(octaveEntryError)); return false; }
     return noteInputFields().every(control => control.reportValidity());
   }
   function pitchChanged(notes = selectedNotes()): boolean {
@@ -2274,6 +2354,18 @@ export function createScoreWorkspace(options: {
       return next;
     }, committedDraft ? {propertyTargets:propertyTargets(selectedNotes())} : {});
   }
+  function toggleScreenInput(kind: ScreenNoteInputKind) {
+    if (kind === screenMode && !screenInput.element.hidden) { closeScreenInput(); return; }
+    screenMode = kind;
+    if (entering) refreshControls();
+    else toggleEntry(true);
+    if (!screenInput.element.hidden) screenInput.focus();
+  }
+  function closeScreenInput() {
+    screenMode = undefined;
+    canvas.element.focus({ preventScroll: true });
+    refreshControls();
+  }
   function toggleEntry(value = !entering) {
     if (readOnly || disposed || (value && (busy || historyPending))) return;
     if (value && !inputPosition()) return;
@@ -2284,7 +2376,8 @@ export function createScoreWorkspace(options: {
           pitch: inputDirty ? pitchFieldValues() : undefined,
           rhythm: durationDirty ? durationFieldValues() : undefined };
       }
-      entering = true; entryIntent++; inputs.length = 0;
+      entering = true;
+      retireInputGestures();
       if (selection.kind!=='notes') selection={kind:'notes',ids:new Set()};
       cursor ??= inputPosition();
       if (cursor) canvas.revealPosition?.(cursor);
@@ -2296,8 +2389,14 @@ export function createScoreWorkspace(options: {
     render();
     if (entering) canvas.element.focus({ preventScroll: true });
   }
+  function canQueueEntry() {
+    return entering && !hasContextDraft() && (!busy || inserting) && !historyPending && !readOnly && !disposed;
+  }
+  function canQueueAtCursor() {
+    return canQueueEntry() && !(inserting && activeOperation?.invalidated);
+  }
   function entryControls(): ScoreEntryControls | undefined {
-    if (!entering || hasContextDraft() || (busy && !inserting) || historyPending || readOnly || disposed || !noteValue.value) return;
+    if (!canQueueEntry() || !noteValue.value) return;
     if (!dots.checkValidity()) return;
     let input: ScoreEntryControls['input'];
     if (enteringRest) input = {kind:'rest'};
@@ -2379,9 +2478,18 @@ export function createScoreWorkspace(options: {
     if (entry.chord && input) {
       const at = positionMeasure(indexed, position)!.start.add(position.offset);
       const sounding = index.notes.filter(note => !note.grace && note.kind !== 'rest' && note.partId === position.partId && note.staff === position.staff && note.voice === position.voice && new Fraction(note.at).equals(at));
-      const same = sounding.find(note => input.kind === 'unpitched' ? note.percussion?.instrumentId === input.instrumentId : input.kind === 'tab' ? !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string && note.tab.fret === input.fret
-        : note.pitch?.step === input.pitch.step && note.pitch.octave === input.pitch.octave && (note.pitch.alter ?? 0) === (input.pitch.alter ?? 0)
-          && (input.string === undefined || !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string));
+      const screen = entry.input?.kind === 'screen' ? entry.input.note : undefined;
+      const same = sounding.find(note => {
+        if (screen?.kind === 'sounding') {
+          const native = state.document.soundingPitchOverrides?.[note.id];
+          const pitch = typeof native === 'string' ? new Fraction(native) : note.pitch && soundingPitchFraction(note.pitch, indexed.notes.get(note.id)!.transpose);
+          return pitch?.equals(screen.midi);
+        }
+        if (input.kind === 'unpitched') return note.percussion?.instrumentId === input.instrumentId;
+        if (input.kind === 'tab') return !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string && note.tab.fret === input.fret;
+        return note.pitch?.step === input.pitch.step && note.pitch.octave === input.pitch.octave && (note.pitch.alter ?? 0) === (input.pitch.alter ?? 0)
+          && (input.string === undefined || !state.document.sourceFingerings?.[note.id] && note.tab?.string === input.string);
+      });
       if (same) return same;
       if (sounding[0]) return { type: 'add-chord-note', noteId: sounding[0].id, input };
     }
@@ -2443,12 +2551,13 @@ export function createScoreWorkspace(options: {
     render();
     form.focus();
   }
-  function enqueue(rest = enteringRest) {
-    if (!entering || hasContextDraft() || readOnly || disposed || historyPending || (busy && !inserting)) return;
+  function enqueue(rest = enteringRest, screen?: ScreenNoteInput) {
+    if (!canQueueAtCursor() || screen && enteringRest) return;
     const duration = chosenDuration();
-    if (!duration || !cursor || (!rest && !validInput())) return;
+    if (!duration || !cursor || (!rest && !screen && !validInput())) return;
     if (!draining) { const position = readPosition(); if (!position) { staff.reportValidity(); beat.reportValidity(); return; } cursor = position; }
-    queueEntry({ duration, input: rest ? undefined : chosenInput(), chord: !rest && enteringChord });
+    const input = rest ? undefined : screen ? { kind: 'screen' as const, note: screen } : chosenInput();
+    queueEntry({ duration, input, chord: !rest && enteringChord });
   }
   function queueEntry(entry: EntryInput) {
     inputs.push({ ...entry, ...insertionFields() });
@@ -2477,12 +2586,18 @@ export function createScoreWorkspace(options: {
             (entry.position ? position.measureIndex !== measure.measureIndex || offset.compare(measure.span) >= 0 : offset.compare(measure.span) > 0)) {
             throw new Error('The score input position is unavailable. Select a note to continue.');
           }
-          const input = entry.input && inputAt(entry.input, position);
+          const requested = entry.input;
+          const input = requested?.kind === 'screen' ? resolveScreenEntry(requested.note, position, context)
+            : requested && inputAt(requested, position);
           const command = planEntry(position, entry, input ? { kind: 'chord', notes: [input] } : { kind: 'rest' });
           const next = 'type' in command
             ? retainChordCursor(await submitEdits([command], revision), position, entry.chord)
             : { ...state, edit: { selection: [command.id], cursor: position } };
-          if (!next.edit?.cursor) throw new Error('The score input position is unavailable. Select a note to continue.');
+          if (!next.edit?.cursor) {
+            // An adapter can return the latest score without feedback from a superseded edit.
+            if (intent !== entryIntent || activeOperation?.invalidated || next.document.revision > revision + 1) return next;
+            throw new Error('The score input position is unavailable. Select a note to continue.');
+          }
           if (entry.position && intent === entryIntent && next.document.revision >= state.document.revision && input) {
             preferredMode = input.kind;
             if (entry.input?.kind === 'pitched') {
@@ -2491,7 +2606,7 @@ export function createScoreWorkspace(options: {
             syncEntryPosition(position, input);
           }
           return next;
-        }, {entryIntent:intent});
+        }, { entryIntent: intent, cursorEntry: !entry.position });
         inserting = false;
         if (!accepted) { inputs.length = 0; break; }
       }
@@ -3153,6 +3268,9 @@ export function createScoreWorkspace(options: {
       event.preventDefault(); event.stopPropagation(); cancelTuning(); return;
     }
     if (!entering || isImeKeyboardEvent(event) || event.defaultPrevented) return;
+    if (event.key === 'Escape' && event.target instanceof Node && !screenInput.element.hidden && screenInput.element.contains(event.target)) {
+      event.preventDefault(); event.stopPropagation(); closeScreenInput(); return;
+    }
     if (!(event.target instanceof Element) || !canvas.element.contains(event.target) || scoreTextControl(event.target)) return;
     const command = keyboardCommand(event);
     const onEntryTarget = !event.target.closest('[data-clef-part-id],[data-declaration-ids],[data-rest-range]');
@@ -3241,8 +3359,8 @@ export function createScoreWorkspace(options: {
       cursor = first; positionDirty = false; selection = { kind: 'notes', ids: new Set() };
       openSymbol('time-signature'); symbolForm?.focus();
     },
-    cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? symbolPrior; closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
-    setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!pendingView; if (value) { closeFind(); closeContextDrafts(); inputs.length = 0; render(); } else refreshControls(); },
+    cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? symbolPrior; retireInputGestures(); closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
+    setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!pendingView; if (value) { retireInputGestures(); closeFind(); closeContextDrafts(); render(); } else refreshControls(); },
     whenIdle,
     updateShortcutPreferences(next: ScoreShortcutPreferences) {
       if (shortcutPreferences?.revision === next.revision) return;
@@ -3258,7 +3376,7 @@ export function createScoreWorkspace(options: {
       syncSourcePicker(); sourcePicker.setAttribute('aria-label', t('Score source'));
       for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.translate();
       commandSearch.translate();
-      noteTools.translate(); drums.translate();
+      noteTools.translate(); drums.translate(); screenInput.translate();
       sidebar.translate();
       noteFind?.translate(); symbolFind?.translate();
       shortcutSettings.translate();
@@ -3269,6 +3387,6 @@ export function createScoreWorkspace(options: {
       render();
       inlineHelp.refresh();
     },
-    dispose() { disposed = true; finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeFind(); closeContextDrafts(); commandSearch.dispose(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); inputs.length = 0; entryIntent++; canvas.dispose(); element.remove(); },
+    dispose() { disposed = true; finishViewRequest(); clearTimeout(clipboardFeedbackTimer); closeFind(); closeContextDrafts(); commandSearch.dispose(); for (const menu of [editMenu, inputMenu, scoreMenu, helpMenu]) menu.dispose(); noteTools.dispose(); sidebar.dispose(); shortcutDialog.remove(); retireInputGestures(); canvas.dispose(); element.remove(); },
   };
 }

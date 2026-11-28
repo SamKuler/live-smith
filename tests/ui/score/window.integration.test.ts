@@ -7,7 +7,7 @@ import { WebSocket } from 'ws';
 import { scorePublicationHost } from '../../live/support/score-publication-host.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { JSDOM, VirtualConsole } from 'jsdom';
-import { inspectScoreDocument } from '../../../src/score/document.js';
+import { createScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { importScoreFile } from '../../../src/score/files.js';
 import { saveScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { readScoreDraft as readOwnerDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
@@ -674,6 +674,8 @@ test('notation presets can be copied, searched, revised and removed through both
   const name = field<HTMLInputElement>('notation-preset-name');
   assert.equal(doc.activeElement,name);
   assert.equal(field<HTMLInputElement>('notation-preset-chromatic').value,'-2');
+  field<HTMLInputElement>('notation-preset-playable-low').value = 'C(+0.5)4';
+  field<HTMLInputElement>('notation-preset-playable-high').value = 'G5';
   name.value = 'Solo trumpet'; field<HTMLInputElement>('notation-preset-abbreviation').value = 'Trp.';
   action(form,'Save and use').click();
   const picker = field<HTMLSelectElement>('new-score-instrument');
@@ -704,6 +706,8 @@ test('notation presets can be copied, searched, revised and removed through both
   field<HTMLInputElement>('notation-preset-name').value = 'Quartet TAB';
   const notation = field<HTMLSelectElement>('notation-preset-kind'); notation.value = 'tab'; event(notation,'change');
   field<HTMLInputElement>('notation-preset-tuning').value = 'G2 D2 A1 E1';
+  field<HTMLInputElement>('notation-preset-playable-low').value = 'E1';
+  field<HTMLInputElement>('notation-preset-playable-high').value = 'G4';
   const choice = JSON.parse(picker.value);
   const existing = (await h.state.notationPresets({action:'read',choice})).instrumentDefinition!;
   await h.state.notationPresets({action:'save',id:choice.instrumentId,expectedRevision:choice.instrumentRevision,
@@ -715,7 +719,8 @@ test('notation presets can be copied, searched, revised and removed through both
   await waitForScore(()=>!!add.querySelector('details input[name=notation-preset-name]'));
   assert.equal(add.querySelector<HTMLInputElement>('details input[name=notation-preset-name]')!.value,'Revised in another window');
   const beforeToggle = saves.length;
-  assert.equal(nativeEnter(add.querySelector('details summary')!),true);
+  const comparison = add.querySelector('details input[name=notation-preset-name]')!.closest('details')!;
+  assert.equal(nativeEnter(comparison.querySelector('summary')!),true);
   assert.equal(saves.length,beforeToggle);
   const observed = (await h.state.notationPresets({action:'read',choice:{...choice,instrumentRevision:2}})).instrumentDefinition!;
   assert.equal(observed.name,'Revised in another window');
@@ -725,6 +730,10 @@ test('notation presets can be copied, searched, revised and removed through both
   add.querySelector<HTMLButtonElement>('[data-score-action=create-part]')!.click();
   await waitForScore(()=>inspectScoreDocument(h.state.snapshot().workspace.document).parts.length===3);
   const notationXml = h.state.snapshot().workspace.document.xml;
+  assert.deepEqual(inspectScoreDocument({xml:notationXml}).parts.map(part => part.range), [
+    undefined, {playable:{low:{step:'C',octave:4,alter:0.5},high:{step:'G',octave:5}}},
+    {playable:{low:{step:'E',octave:1},high:{step:'G',octave:4}}},
+  ]);
   const part = Array.from(parseMusicXml(notationXml).getElementsByTagName('part')).at(-1)!;
   const details = part.getElementsByTagName('staff-details')[0]!;
   assert.equal(childText(details,'staff-lines'),'4');
@@ -764,8 +773,7 @@ test('a notation preset keeps its edit target through local validation, server r
   tuning.value='G2 D2 A1 B9'; action('Save changes as a new preset').click();
   await waitForScore(()=>form.querySelector('.score-preset-browser output')?.textContent==='Choose a valid instrument definition.');
   tuning.value='G2 D2 A1 D1'; action('Compare saved revision').click();
-  await waitForScore(()=>!!form.querySelector('details'));
-  assert.equal(form.querySelector<HTMLInputElement>('details [name=notation-preset-name]')?.value,'Other copy');
+  await waitForScore(()=>form.querySelector<HTMLInputElement>('details [name=notation-preset-name]')?.value==='Other copy');
   action('Save and use').click();
   const picker = field<HTMLSelectElement>('new-score-instrument');
   await waitForScore(()=>picker.selectedOptions[0]?.textContent===definition.name);
@@ -872,4 +880,24 @@ test('an occupied same-name Arrangement track stays selected for a new beat and 
   button('Apply to Live').click();await waitForScore(()=>h.state.snapshot().live?.lastResult?.status==='applied');
   assert.equal(a.arrangementClips.length,0);assert.deepEqual(b.arrangementClips.map(c=>[c.startTime,c.endTime]),[[32,36],[36,40]]);
   assert.deepEqual(host.writes,{create:before.create+1,name:before.name+1,notes:before.notes+1});
+});
+
+test('standalone score screen keys follow RPC state broadcasts and advance by the saved beats', async t => {
+  const { h, doc } = await renderedScoreWindow(t);
+  const score = createScoreDocument({ title: 'Screen entry', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }],
+    measures: 2, meter: { beats: 4, beatType: 4 } });
+  await h.state.importFile('Screen.musicxml', Buffer.from(score.xml));
+  await waitForScore(() => doc.querySelector('.score-workspace h1')?.textContent === 'Screen entry');
+  const menu = doc.querySelector('[role=menu][aria-label=Input]')!;
+  (menu.previousElementSibling as HTMLButtonElement).click();
+  [...menu.querySelectorAll('button')].find(button => button.textContent === 'Piano keyboard')!.click();
+  const key = (name: string) => doc.querySelector<HTMLButtonElement>(`.score-screen-input button[aria-label="${name}"]`)!;
+  const before = h.state.snapshot().workspace.document.revision;
+  key('D4').click(); key('E4').click();
+  const error = doc.querySelector<HTMLElement>('.score-error')!;
+  await waitForScore(() => h.state.snapshot().workspace.document.revision >= before + 2 || !error.hidden);
+  assert.equal(h.state.snapshot().workspace.document.revision, before + 2, error.textContent ?? '');
+  const pitches = () => inspectScoreDocument(h.state.snapshot().workspace.document).notes.filter(note => note.partId === 'P1' && note.staff === 1 && note.voice === '1' && note.kind === 'pitched');
+  assert.ok(pitches().some(note => note.at === '0' && note.midiPitch === 62));
+  assert.ok(pitches().some(note => note.at === '1' && note.midiPitch === 64));
 });

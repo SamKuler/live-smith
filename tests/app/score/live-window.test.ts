@@ -24,6 +24,7 @@ import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/stor
 import { activeRecoveryLedgerFromEvents } from '../../../src/app/context/session-context.js';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
+import { DEFAULT_SCORE_PAGE } from '../../../src/score/layouts.js';
 import type { ScoreDocument } from '../../../src/score/types.js';
 import { appendElement, child, childElements, parseMusicXml, serializeMusicXml, setChildText } from '../../../src/score/xml.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
@@ -831,6 +832,23 @@ test('XML sustain split retains identity without a setter; extending across a ba
 });
 
 
+test('reference range edits and history keep the linked Clip notes and MIDI write count intact', async t => {
+  const h = await fixture(t); await h.enable();
+  const partId = inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
+  const notes = structuredClone(h.clipData.notes);
+  const range = {playable:{low:{step:'E',octave:8},high:{step:'G',octave:8}}};
+  for (const value of [range,null]) {
+    await h.state.trustedOperate('edit',{...h.input(),edits:[{type:'set-part-range',partId,range:value}]});
+    await h.synced();
+    const note = inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n => n.pitch)!;
+    assert.equal(note.rangeStatus,value ? 'outside-playable' : undefined);
+  }
+  for (const direction of ['undo','redo']) {
+    await h.state.trustedOperate('history',{...h.input(),direction}); await h.synced();
+  }
+  assert.equal(h.writes(),0); assert.deepEqual(h.clipData.notes,notes);
+});
+
 test('linked part metadata edits preserve the Live target and check baseline without setters', async t => {
   const h = await fixture(t); await h.enable();
   const partId = inspectScoreDocument(h.state.snapshot().workspace.document).parts[0]!.id;
@@ -894,10 +912,18 @@ test('layout edits and history save revisions without staging linked Clip writes
   assert.deepEqual(changed.workspace.layouts,[layout]);
   const saved=await readScoreDraft(h.directory,h.session.id,input.draftId);
   assert.deepEqual(saved.document,{...original.document,revision:input.expectedRevision+1,layouts:[layout]});
-  for (const direction of ['undo','redo']) await h.state.trustedOperate('history',{...h.input(),direction});
-  assert.equal(h.writes(),0);
-  assert.deepEqual(await h.liveRecord(),before);
-  assert.deepEqual(h.state.snapshot().workspace.layouts,[layout]);
+  const page = { ...DEFAULT_SCORE_PAGE, paper: 'letter' as const, staffSize: 6 };
+  const layouts = [{ ...layout, page }, { id: 'full-score', name: 'Full score', page }];
+  const batch = await h.state.trustedOperate('edit', { ...h.input(), edits: layouts.map(layout => ({ type: 'set-layout', layout })) });
+  assert.deepEqual(batch.workspace.layouts, layouts);
+  assert.deepEqual((await readScoreDraft(h.directory, h.session.id, input.draftId)).document,
+    { ...original.document, revision: input.expectedRevision + 2, layouts });
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'undo' });
+  assert.deepEqual(h.state.snapshot().workspace.layouts, [layout]);
+  await h.state.trustedOperate('history', { ...h.input(), direction: 'redo' });
+  assert.deepEqual(h.state.snapshot().workspace.layouts, layouts);
+  assert.equal(h.writes(), 0);
+  assert.deepEqual(await h.liveRecord(), before);
 });
 
 test('pitch views leave linked clip state intact before, during and after a queued concert edit', async t => {

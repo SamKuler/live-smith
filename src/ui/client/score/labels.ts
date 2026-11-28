@@ -91,12 +91,27 @@ export const writtenAccidentalLabels: ReadonlyMap<string, string> = new Map([
   ['koron', 'Koron'], ['other', 'Other accidental'],
 ]);
 
+const ALTERATIONS: Record<string, number> = { '': 0, '♮': 0, '♯': 1, '#': 1, '𝄪': 2, '##': 2, '♯♯': 2, '♭': -1, b: -1, '𝄫': -2, bb: -2, '♭♭': -2 };
+
+export function parseWrittenPitchLabel(label: string): WrittenPitch | undefined {
+  const match = /^([A-Ga-g])(♮|♯{1,2}|#{1,2}|𝄪|♭{1,2}|b{1,2}|𝄫|\(([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\))?([0-9])$/u.exec(label.trim());
+  if (!match) return;
+  const alter = match[3] === undefined ? ALTERATIONS[match[2] ?? '']! : Number(match[3]);
+  if (!Number.isFinite(alter)) return;
+  return { step: match[1]!.toUpperCase() as WrittenPitch['step'], octave: Number(match[4]), ...(alter ? { alter } : {}) };
+}
+
 const accidentals = new Map([['-2', '𝄫'], ['-1', '♭'], ['0', ''], ['1', '♯'], ['2', '𝄪']]);
 export function writtenAlterationLabel(alter: number | string): string {
   return accidentals.get(String(alter)) ?? `(${Number(alter) > 0 ? '+' : ''}${alter})`;
 }
 export function writtenPitchLabel(pitch: WrittenPitch): string {
   return `${pitch.step}${writtenAlterationLabel(pitch.alter ?? 0)}${pitch.octave}`;
+}
+export function rangeWarningLabel(status: ScoreNote['rangeStatus']): string | undefined {
+  const key = status === 'outside-playable' ? 'Outside the set reference range' :
+    status === 'outside-comfortable' ? 'Outside the set comfortable range' : undefined;
+  return key && (window.LiveSmithI18n?.t(key) ?? key);
 }
 export function sourceFingeringLabel(view: Pick<ScoreDocumentView, 'sourceFingerings'>, note: ScoreNote): string | undefined {
   if (!note.tab || !view.sourceFingerings?.[note.id]) return;

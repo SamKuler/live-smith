@@ -377,6 +377,31 @@ test('saved rest ranges draw native bars on both staves in continuous, paginated
   assert.equal(new TextDecoder().decode(pdf.bytes.slice(0,5)),'%PDF-');assert.equal(pdfBars,4);
 });
 
+test('reference range metadata leaves SVG engraving and PDF drawing streams unchanged', async t => {
+  const {window, api} = harness(t), initial = score(), editor = await createScoreOwnerEditor(initial);
+  await editor.apply([{type:'set-part-range',partId:'V',range:{playable:{low:{step:'G',octave:7},high:{step:'G',octave:8}}}}],0);
+  const changed = editor.documentView();
+  assert.ok(inspectScoreDocument(changed).notes.some(n => n.rangeStatus === 'outside-playable'));
+  Object.defineProperty(window.SVGElement.prototype,'getBBox',{value(this:SVGElement){
+    return {x:0,y:0,width:(this.textContent ?? '').length*8,height:12};
+  }});
+  Object.defineProperty(window.document,'fonts',{value:{ready:Promise.resolve()}});
+  async function engraving(xml:string) {
+    const svg = await api.createMusicXmlScoreFile(xml,'svg','Desks');
+    const image = new window.DOMParser().parseFromString(new TextDecoder().decode(svg.bytes),'image/svg+xml');
+    const shapes = [...image.querySelectorAll('text,path,rect,line,ellipse,polygon,polyline,circle')].map(node =>
+      [node.localName,node.textContent,...['d','points','x','y','transform','style','stroke','fill'].map(key => node.getAttribute(key))]);
+    const pdf = await api.createMusicXmlScoreFile(xml,'pdf','Desks'), bytes = Buffer.from(pdf.bytes);
+    const streams = Array.from(bytes.toString('latin1').matchAll(/\/Length (\d+)\s*\/Filter \/FlateDecode\s*>>\s*stream\r?\n/gu), stream => {
+      const start = stream.index + stream[0].length;
+      return inflateSync(bytes.subarray(start,start+Number(stream[1])));
+    });
+    assert.ok(shapes.length && streams.length);
+    return {shapes, streams};
+  }
+  assert.deepEqual(await engraving(changed.xml),await engraving(initial.xml));
+});
+
 test('concert and written layouts render their bound note and key in SVG and the PDF paint input', async t => {
   const { window, api } = harness(t);
   const source = importScoreDocument(await readFile('tests/ui/score/fixtures/clarinet.musicxml', 'utf8'));

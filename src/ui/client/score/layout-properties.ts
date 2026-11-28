@@ -1,17 +1,20 @@
 import { scoreMeasureChoices } from './property-fields.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, scorePageDimensions } from '../../../score/layouts.js';
-import type { ScoreLayout, ScoreLayoutBreak, ScoreLayoutMeasureRef, ScorePageSettings, ScorePart } from '../../../score/types.js';
+import type { ScoreLayout, ScoreLayoutBreak, ScoreLayoutEdit, ScoreLayoutMeasureRef, ScorePageSettings, ScorePart } from '../../../score/types.js';
 import { resolveScorePageGeometry } from '../notation/layout-rendering.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
-import { scorePartLabel } from './labels.js';
+import { sameJsonData } from '../wire-contracts/primitives.js';
+import { disambiguateScoreLabels, scorePartLabel } from './labels.js';
 
 const papers = ['a4', 'a3', 'letter', 'legal'] as const;
 const sides = ['top', 'right', 'bottom', 'left'] as const;
+const localFields = ['partIds', 'breaks', 'multiMeasureRests'] as const;
+type LocalLayoutValues = { [Key in typeof localFields[number] | 'name']: ScoreLayout[Key] };
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
 export function createLayoutProperties(options: {
-  layout: ScoreLayout; creating: boolean; parts: readonly ScorePart[]; xml: string;
-  onApply(layout: ScoreLayout): void; onCancel(): void; onRemove(): void;
+  layout: ScoreLayout; creating: boolean; parts: readonly ScorePart[]; xml: string; targets: readonly ScoreLayout[];
+  onApply(edits: readonly ScoreLayoutEdit[]): void; onCancel(): void; onRemove(): void;
 }) {
   const { layout, parts } = options;
   const full = layout.id === FULL_SCORE_LAYOUT_ID;
@@ -36,15 +39,20 @@ export function createLayoutProperties(options: {
     const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
     button.dataset.label = text; button.textContent = t(text); if (handler) button.addEventListener('click', handler); parent.append(button); return button;
   }
+  function checkChoice(parent: HTMLElement, name: string, id: string, text: string, selected: boolean) {
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.name = name; check.value = id; check.checked = selected;
+    const field = document.createElement('label'), caption = document.createElement('span');
+    caption.textContent = text;
+    field.append(check, caption); parent.append(field);
+    return { check, caption };
+  }
   const name = document.createElement('input'); name.name = 'layout-name'; name.value = layout.name; name.maxLength = 256; name.required = true;
   if (!full) label(element, 'Layout name', name);
   const choices = group('Visible parts'); choices.details.hidden = full; choices.details.open = options.creating;
   const all = document.createElement('input'); all.type = 'checkbox'; all.checked = !layout.partIds; all.name = 'layout-all-parts'; label(choices.fields, 'All parts', all);
-  const checks = parts.map(part => {
-    const check = document.createElement('input'); check.type = 'checkbox'; check.value = part.id; check.name = 'layout-part';
-    check.checked = !layout.partIds || layout.partIds.includes(part.id);
-    const field = document.createElement('label'); field.append(check, scorePartLabel(parts, part.id)); choices.fields.append(field); return check;
-  });
+  const checks = parts.map(part => checkChoice(choices.fields, 'layout-part', part.id,
+    scorePartLabel(parts, part.id), !layout.partIds || layout.partIds.includes(part.id)).check);
   const page = group('Page settings'); page.details.open = !options.creating;
   const geometry = resolveScorePageGeometry(options.xml);
   const direction = geometry.width > geometry.height ? 'landscape' : 'portrait';
@@ -75,6 +83,24 @@ export function createLayoutProperties(options: {
   const resetPage = action(page.fields, 'Use document page settings', () => { pageOverride = false; loadPage(); refresh(); });
   function changePage() { pageOverride = paper.value !== 'custom'; if (!pageOverride) loadPage(); refresh(); }
   page.fields.addEventListener('input', changePage); page.fields.addEventListener('change', changePage);
+
+  const targets = options.targets.length > 1 ? group('Apply page settings to…') : undefined;
+  targets?.fields.classList.add('score-layout-targets');
+  const targetFields = targets ? options.targets.map(target => ({
+    target, ...checkChoice(targets.fields, 'layout-target', target.id, '', target.id === layout.id),
+  })) : [];
+  const currentTarget = targetFields.find(({ target }) => target.id === layout.id);
+  const includesCurrent = () => currentTarget?.check.checked ?? true;
+  function translateTargets() {
+    const captions = disambiguateScoreLabels(targetFields.map(({ target }) => target.id === FULL_SCORE_LAYOUT_ID ? t('Full score') : target.name));
+    targetFields.forEach(({ caption }, index) => { caption.textContent = captions[index]!; });
+  }
+  translateTargets();
+  const paperHint = document.createElement('div');
+  const paperHintText = 'Choose a standard paper size to apply page settings to other layouts.';
+  paperHint.dataset.label = paperHintText; paperHint.textContent = t(paperHintText);
+  paperHint.className = 'score-layout-target-hint'; paperHint.setAttribute('role', 'status');
+  targets?.fields.append(paperHint);
 
   const breaks = group('System and page breaks');
   const customBreaks = document.createElement('input'); customBreaks.type = 'checkbox'; customBreaks.name = 'layout-custom-breaks'; customBreaks.checked = !!layout.breaks;
@@ -118,63 +144,122 @@ export function createLayoutProperties(options: {
   const add=action(breaks.fields,'Add break',()=>{const part=addBoundary(rows);refresh();part.focus();});
   const addSplit=action(rests.fields,'Add rest split',()=>{const part=addBoundary(splitRows);refresh();part.focus();});
   function syncParts() {
+    const members = visible();
     for (const node of element.querySelectorAll<HTMLSelectElement>('[data-boundary-part]')) {
-      const old = node.value;
-      if (!visible().some(part => part.id === old)) { node.parentElement!.parentElement!.remove(); continue; }
-      node.replaceChildren(...visible().map(part => option(part.id, scorePartLabel(parts, part.id), false))); node.value = old;
+      const old = node.value, row = node.parentElement!.parentElement!;
+      row.hidden = !members.some(part => part.id === old);
+      // Keep the draft anchor available if its part is selected again.
+      if (row.hidden) continue;
+      node.replaceChildren(...members.map(part => option(part.id, scorePartLabel(parts, part.id), false))); node.value = old;
     }
     refresh();
   }
-  all.addEventListener('change', syncParts);
+  all.addEventListener('change', () => {
+    if (all.checked) for (const check of checks) check.checked = true;
+    syncParts();
+  });
   for (const check of checks) check.addEventListener('change', () => {
     if (all.checked) all.checked = false;
     syncParts();
   });
-  all.addEventListener('change', () => { if (all.checked) for (const check of checks) check.checked = true; });
   const buttons = document.createElement('div'); buttons.className = 'score-property-group'; element.append(buttons);
   const apply = action(buttons, 'Apply'); apply.type = 'submit';
   action(buttons, 'Cancel', options.onCancel);
-  if (!options.creating && !full) action(buttons, 'Delete layout', options.onRemove);
+  const removeLayout = !options.creating && !full ? action(buttons, 'Delete layout', options.onRemove) : undefined;
   let busy = false;
-  function value(): ScoreLayout {
-    const result: ScoreLayout = { id: layout.id, name: full ? layout.name : name.value.trim() };
-    if (layout.hiddenWords) result.hiddenWords = layout.hiddenWords;
-    if (!full && !all.checked) result.partIds = visible().map(part => part.id);
-    if (pageOverride && paper.value !== 'custom') result.page = {
+  function pageValue(): ScorePageSettings | undefined {
+    if (paper.value === 'custom') return;
+    return {
       paper: paper.value as ScorePageSettings['paper'], orientation: orientation.value as ScorePageSettings['orientation'],
       margins: { top: margins[0]!.valueAsNumber, right: margins[1]!.valueAsNumber, bottom: margins[2]!.valueAsNumber, left: margins[3]!.valueAsNumber },
       staffSize: staffSize.valueAsNumber, systemDistance: distance.valueAsNumber,
     };
-    if (customBreaks.checked) result.breaks = [...rows.children].map(row => ({
+  }
+  function visibleRows(container: HTMLElement) {
+    return [...container.children].filter(row => !row.hasAttribute('hidden'));
+  }
+  function localValues(): LocalLayoutValues {
+    const partIds = full || all.checked ? undefined : visible().map(part => part.id);
+    const breaks = customBreaks.checked ? visibleRows(rows).map(row => ({
       partId: row.querySelector<HTMLSelectElement>('[name=break-part]')!.value,
       measureIndex: Number(row.querySelector<HTMLSelectElement>('[name=break-measure]')!.value) - 1,
       kind: row.querySelector<HTMLSelectElement>('[name=break-kind]')!.value as ScoreLayoutBreak['kind'],
-    }));
-    if (autoRests.checked) result.multiMeasureRests={splitBefore:[...splitRows.children].map(row=>({
-      partId:row.querySelector<HTMLSelectElement>('[name=rest-split-part]')!.value,
-      measureIndex:Number(row.querySelector<HTMLSelectElement>('[name=rest-split-measure]')!.value),
-    }))};
+    })) : undefined;
+    const multiMeasureRests = autoRests.checked ? { splitBefore: visibleRows(splitRows).map(row => ({
+      partId: row.querySelector<HTMLSelectElement>('[name=rest-split-part]')!.value,
+      measureIndex: Number(row.querySelector<HTMLSelectElement>('[name=rest-split-measure]')!.value),
+    })) } : undefined;
+    return { name: name.value, partIds, breaks, multiMeasureRests };
+  }
+  const initialLocal = localValues();
+  function value(pageSettings = pageOverride ? pageValue() : undefined): ScoreLayout {
+    const current = localValues();
+    const result: ScoreLayout = { ...layout };
+    if (options.creating || current.name !== initialLocal.name) result.name = current.name.trim();
+    for (const key of localFields) applyLocalField(key);
+    if (pageSettings) result.page = pageSettings;
+    else delete result.page;
     return result;
+
+    function applyLocalField<Key extends typeof localFields[number]>(key: Key) {
+      const next = current[key];
+      if (sameJsonData(next, initialLocal[key])) return;
+      if (next === undefined) delete result[key];
+      else result[key] = next;
+    }
+  }
+  function selectedOtherLayouts() {
+    return targetFields.filter(({ check, target }) => check.checked && target.id !== layout.id).map(({ target }) => target);
+  }
+  function edits(otherLayouts: readonly ScoreLayout[]): ScoreLayoutEdit[] {
+    const current = includesCurrent();
+    if (current && (!visible().length || !full && !name.value.trim())) return [];
+    if (!otherLayouts.length) {
+      if (!current) return [];
+      const next = value();
+      return options.creating || !sameJsonData(layout, next) ? [{ type: 'set-layout', layout: next }] : [];
+    }
+    const shared = pageValue();
+    if (!shared) return [];
+    const previous = current ? [layout, ...otherLayouts] : otherLayouts;
+    const next = [...(current ? [value(shared)] : []), ...otherLayouts.map(target => ({ ...target, page: shared }))];
+    if (sameJsonData(previous, next)) return [];
+    return next.map(layout => ({ type: 'set-layout', layout }));
   }
   function refresh() {
     for (const control of element.querySelectorAll<HTMLButtonElement | HTMLSelectElement | HTMLInputElement>('button,input,select')) control.disabled = busy;
     for (const control of [orientation, ...margins, staffSize, distance]) control.disabled ||= paper.value === 'custom';
     resetPage.disabled ||= !pageOverride;
-    rows.hidden = add.hidden = !customBreaks.checked;
-    for (const row of rows.children) {
-      for (const node of row.querySelectorAll<HTMLInputElement>('input,select,button')) node.disabled ||= !customBreaks.checked;
+    const hasVisibleParts = visible().length > 0;
+    for (const [container, enabled, addBoundary] of [[rows, customBreaks.checked, add], [splitRows, autoRests.checked, addSplit]] as const) {
+      container.hidden = addBoundary.hidden = !enabled;
+      addBoundary.disabled ||= !hasVisibleParts;
+      for (const row of container.children) {
+        if (enabled && !row.hasAttribute('hidden')) continue;
+        for (const control of row.querySelectorAll<HTMLSelectElement | HTMLButtonElement>('select,button')) control.disabled = true;
+      }
     }
-    splitRows.hidden=addSplit.hidden=!autoRests.checked;
-    for (const control of splitRows.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('select,button')) control.disabled ||= !autoRests.checked;
-    addSplit.disabled ||= !visible().length;
-    add.disabled ||= !visible().length;
-    apply.disabled ||= !visible().length || !full && !name.value.trim() || !options.creating && JSON.stringify(layout) === JSON.stringify(value());
+    if (!includesCurrent()) {
+      name.disabled = true;
+      if (removeLayout) removeLayout.disabled = true;
+      for (const group of [choices, breaks, rests]) {
+        for (const control of group.fields.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement>('input,button,select')) control.disabled = true;
+      }
+    }
+    const otherLayouts = selectedOtherLayouts();
+    paperHint.hidden = !otherLayouts.length || paper.value !== 'custom';
+    apply.disabled ||= !edits(otherLayouts).length;
   }
   element.addEventListener('input', refresh); element.addEventListener('change', refresh);
-  element.addEventListener('submit', event => { event.preventDefault(); if (!apply.disabled && element.reportValidity()) options.onApply(value()); });
+  element.addEventListener('submit', event => {
+    event.preventDefault();
+    if (apply.disabled || !element.reportValidity()) return;
+    const batch = edits(selectedOtherLayouts());
+    if (batch.length) options.onApply(batch);
+  });
   element.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !isImeKeyboardEvent(event) && !event.defaultPrevented) { event.preventDefault(); event.stopPropagation(); options.onCancel(); }
   });
   refresh();
-  return { element, translate() { for (const row of [...rows.children, ...splitRows.children]) translateBoundary.get(row)!(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
+  return { element, translate() { translateTargets(); for (const row of [...rows.children, ...splitRows.children]) translateBoundary.get(row)!(); }, focus() { (full ? paper : name).focus({ preventScroll: true }); }, setBusy(value: boolean) { busy = value; refresh(); } };
 }

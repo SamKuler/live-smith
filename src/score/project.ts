@@ -1,6 +1,6 @@
 import { readScoreDocumentInfo, scoreDocumentInfoFields, snapshotProjectDocumentInfo } from './document-info.js';
 import { routeProjectEdits } from './project-edits.js';
-import { nativePitchView, projectPitchXml } from './layout-pitch.js';
+import { nativePitchView, projectPitchView } from './layout-pitch.js';
 import { isStaffTuningReset } from './staff-tuning.js';
 import type { ScorePitchView, ScoreProjectionVersion } from './types.js';
 import type { RestStyleBaseline } from './layout-rests.js';
@@ -251,7 +251,7 @@ export function scoreOwnerView(owner:ScoreOwnerDocument,sourceId?:string,pitchVi
   if (owner.version===3 && sourceId===undefined) return projectNotation(owner,'stable',false,pitchView).view;
   const leaf=owner.version===3?projectSource(owner,sourceId!).document:owner;
   const mode=scoreLayoutPitchView(leaf,undefined,pitchView);
-  return {...scoreDocumentView(leaf),revision:owner.revision,pitchView:mode,xml:pitchView?projectPitchXml(leaf.xml,pitchView):leaf.xml};
+  return {...scoreDocumentView(leaf), revision:owner.revision, ...(pitchView ? projectPitchView(leaf.xml,mode) : {pitchView:mode})};
 }
 
 /** Engrave the visible parts after the arrangement and print layout have established the target. */

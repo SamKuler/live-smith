@@ -6,6 +6,9 @@ import { JSDOM } from 'jsdom';
 import { createScoreDocument, importScoreDocument, inspectScoreDocument } from '../../../src/score/document.js';
 import { createScoreOwnerEditor, createScoreEditor } from '../../../src/score/editor.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
+import { appendScoreSource, scoreOwnerStructure, type ScoreOwnerDocument } from '../../../src/score/project.js';
+import type { ToolScoreState, ToolScoreUpdate } from '../../../src/tools/score-contract.js';
+import type { ScoreCanvasInteractions } from '../../../src/ui/client/score/workspace.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
 import type { ScoreEdit, ScoreOwnerEdit, ScorePitchView } from '../../../src/score/types.js';
 import type { createToolScoreEditor } from '../../../src/ui/client/tool-score-editor.js';
@@ -13,7 +16,7 @@ import type { createToolScoreEditor } from '../../../src/ui/client/tool-score-ed
 const bundle = (await build({ entryPoints: ['src/ui/client/tool-score-editor.ts'], bundle: true, platform: 'browser', format: 'iife', globalName: 'Carrier', write: false,
   plugins: [{ name: 'dom-canvas', setup(build) { build.onLoad({ filter: /\/score\/canvas\.ts$/ }, () => ({ loader: 'ts', contents: `
     export function createScoreCanvas(select, options) {
-      globalThis.testTransform = options.transform;
+      globalThis.testTransform = options.transform; globalThis.testEntry = options.entry;
       const element = document.createElement('div'); element.tabIndex = 0; element.dataset.canvas = 'true'; let xml = '';
       return { element, async update(documentView, selected) {
         if (xml !== documentView.xml) { xml = documentView.xml; element.replaceChildren(); const doc = new DOMParser().parseFromString(xml, 'application/xml');
@@ -217,4 +220,192 @@ test('embedded score arrangement and SDK commands crop an occurrence and indepen
   assert.equal(range.open,false); assert.equal(summary.textContent,'Source range · 4–5');
   summary.click(); assert.equal(button('Use full source').hidden,false);
   assert.equal(field('occurrence-source-end').value,'5');
+});
+
+test('embedded screen entry sends the normal score edits and restores score history', async t => {
+  const h = await harness(t);
+  const root = h.carrier.handle.element;
+  const menu = root.querySelector('[role=menu][aria-label=Input]')!;
+  (menu.previousElementSibling as HTMLButtonElement).click();
+  [...menu.querySelectorAll('button')].find(button => button.textContent === 'Piano keyboard')!.click();
+  const key = (name: string) => root.querySelector<HTMLButtonElement>(`.score-screen-input button[aria-label="${name}"]`)!;
+  const gate = h.hold();
+  key('D4').click(); key('E4').click();
+  await until(() => h.calls.includes('scoreEdit'));
+  assert.equal(h.calls.filter(method => method === 'scoreEdit').length, 1);
+  gate.resolve();
+  await until(() => h.carrier.handle.getState().workspace.document.revision === 3);
+  const pitched = () => inspectScoreDocument(h.editor.snapshot()).notes.filter(note => note.kind === 'pitched').map(note => [note.at, note.midiPitch]);
+  assert.deepEqual(pitched(), [['0', 62], ['1', 64], ['2', 60]]);
+  h.button('Undo').click();
+  await until(() => h.carrier.handle.getState().workspace.document.revision === 4);
+  assert.deepEqual(pitched(), [['0', 62], ['1', 60], ['2', 60]]);
+});
+
+const screenScore = () => createScoreDocument({ title: 'Screen carrier', parts: [{ id: 'P1', name: 'Piano', clef: 'treble' }],
+  measures: 2, meter: { beats: 4, beatType: 4 } });
+
+async function screenCarrier(t: test.TestContext, score: ScoreOwnerDocument) {
+  const dom = new JSDOM('<!doctype html><body></body>', { runScripts: 'outside-only' });
+  dom.window.eval(bundle + '\nglobalThis.createCarrier = Carrier.createToolScoreEditor;');
+  const host = dom.window as unknown as { createCarrier: typeof createToolScoreEditor; testEntry: NonNullable<ScoreCanvasInteractions['entry']> };
+  const editor = await createScoreOwnerEditor(score);
+  const calls: number[] = [];
+  let sequence = 0, push: (state: ToolScoreState) => void;
+  let beforeReply = () => Promise.resolve();
+  let beforeView = () => Promise.resolve();
+  const snapshot = (sourceId?: string, pitchView?: ScorePitchView, layoutId?: string): ToolScoreState => ({
+    editorId: 'screen', draftId: 'draft', sequence, workspace: scoreWorkspaceState(editor, sourceId, pitchView, layoutId), saveState: 'saved',
+  });
+  const publish = () => { sequence++; push(snapshot()); };
+  const carrier = host.createCarrier({
+    source: { source: { kind: 'score-draft', draftId: 'draft' } },
+    async call(method, params) {
+      if (method === 'scoreOpen') return snapshot();
+      const input = JSON.parse(JSON.stringify(params)) as {
+        edits: ScoreOwnerEdit[]; expectedRevision: number; sourceId?: string; layoutId?: string; pitchView?: ScorePitchView;
+      };
+      if (method === 'scoreSourceView') {
+        const projected = snapshot(input.sourceId, input.pitchView, input.layoutId);
+        await beforeView();
+        return projected;
+      }
+      assert.equal(method, 'scoreEdit');
+      calls.push(input.expectedRevision);
+      const { sourceId, pitchView } = input;
+      const result = await editor.apply(input.edits, input.expectedRevision, {
+        ...(sourceId ? { sourceId } : {}), ...(pitchView ? { pitchView } : {}),
+      });
+      sequence++;
+      const receipt: ToolScoreUpdate = { ...snapshot(sourceId, sourceId ? pitchView : undefined),
+        edit: { selection: result.selection!, cursor: result.cursor! } };
+      push(snapshot());
+      await beforeReply();
+      return receipt;
+    },
+    subscribe(_id, listener) { push = listener; return () => {}; }, opened() {}, release() {},
+  });
+  dom.window.document.body.append(carrier.handle.element);
+  t.after(() => { carrier.handle.dispose(); dom.window.close(); });
+  await carrier.handle.ready();
+  const root = carrier.handle.element;
+  const canvas = root.querySelector<HTMLElement>('[data-canvas]')!;
+  function openPiano() {
+    const input = root.querySelector('[role=menu][aria-label=Input]')!;
+    (input.previousElementSibling as HTMLButtonElement).click();
+    [...input.querySelectorAll('button')].find(button => button.textContent === 'Piano keyboard')!.click();
+  }
+  function pause() {
+    const started = Promise.withResolvers<void>(), gate = Promise.withResolvers<void>();
+    return { started: started.promise, resume: gate.resolve, wait() { started.resolve(); return gate.promise; } };
+  }
+  return {
+    dom, editor, carrier, calls, publish, root, canvas, openPiano,
+    async selectSource(sourceId: string) {
+      const picker = root.querySelector<HTMLSelectElement>('[name=score-source]')!;
+      picker.value = sourceId;
+      picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+      await until(() => !root.querySelector<HTMLButtonElement>('[data-score-command=noteInput]')!.disabled);
+    },
+    entry: host.testEntry,
+    key: (label: string) => root.querySelector<HTMLButtonElement>(`.score-screen-input button[aria-label="${label}"]`)!,
+    pauseReply() { const operation = pause(); beforeReply = operation.wait; return operation; },
+    pauseView() { const operation = pause(); beforeView = operation.wait; return operation; },
+  };
+}
+
+async function openScreenTrack(t: test.TestContext, scope: 'full score' | 'source') {
+  const initial = screenScore(), project = scope === 'source' ? appendScoreSource(initial, screenScore()) : undefined;
+  const sourceId = project?.sources[0]?.id;
+  const h = await screenCarrier(t, project ?? initial);
+  if (sourceId) await h.selectSource(sourceId);
+  h.openPiano();
+  const pitches = () => inspectScoreDocument(h.editor.leaf(sourceId)).notes.filter(note => note.pitch).map(note => [note.at, note.midiPitch]);
+  const cursorBar = () => h.root.querySelector<HTMLSelectElement>('[name=cursor-measure]')!.value;
+  const cursorBeat = () => h.root.querySelector<HTMLInputElement>('[name=cursor-beat]')!.value;
+  return { ...h, sourceId, pitches, cursorBar, cursorBeat };
+}
+
+for (const scope of ['full score', 'source'] as const) {
+  for (const gesture of ['screen', 'canvas'] as const) test(`embedded ${scope} ${gesture} entry continues after its own save broadcast`, async t => {
+    const h = await openScreenTrack(t, scope);
+    const reply = h.pauseReply();
+    h.key('C4').click();
+    if (gesture === 'screen') h.key('D4').click();
+    else h.entry.commit({ partId: 'P1', staff: 1, measureIndex: 0, offset: '3', kind: 'pitched', pitch: { step: 'B', octave: 4 } });
+    await reply.started;
+    assert.equal(h.carrier.handle.getState().workspace.document.revision, 1);
+    reply.resume(); await until(() => h.editor.snapshot().revision === 2);
+    await until(() => h.root.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+    assert.deepEqual(h.calls, [0, 1]);
+    assert.deepEqual(h.pitches(), gesture === 'canvas' ? [['0', 60], ['3', 71]] : [['0', 60], ['1', 62]]);
+    assert.deepEqual([h.cursorBar(), h.cursorBeat()], gesture === 'canvas' ? ['2', '1'] : ['1', '3']);
+  });
+
+  for (const gesture of ['screen', 'letter', 'canvas'] as const) test(`embedded ${scope} ${gesture} entry respects the older receipt after an external revision`, async t => {
+    const h = await openScreenTrack(t, scope);
+    const reply = h.pauseReply();
+    const at = (offset: string) => ({ partId: 'P1', staff: 1, voice: '1', measureIndex: 0, offset });
+    const first = h.key('C4');
+    first.click();
+    if (gesture === 'screen') h.key('D4').click();
+    if (gesture === 'letter') h.canvas.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
+    if (gesture === 'canvas') h.entry.commit({ ...at('3'), kind: 'pitched', pitch: { step: 'B', octave: 4 } });
+    await reply.started;
+    assert.equal(h.carrier.handle.getState().workspace.document.revision, 1);
+    await h.editor.apply([{ type: 'insert-event', position: at('2'), placement: 'overwrite', duration: { value: 'quarter', dots: 0 },
+      content: { kind: 'chord', notes: [{ kind: 'pitched', pitch: { step: 'G', octave: 4 } }] } }], 1,
+    h.sourceId ? { sourceId: h.sourceId } : {});
+    h.publish();
+    const outside = h.dom.window.document.createElement('input'); h.dom.window.document.body.append(outside); outside.focus();
+    try {
+      assert.equal(h.carrier.handle.getState().workspace.document.revision, 2);
+      await until(() => h.key('E4').disabled);
+      h.key('E4').click();
+    } finally { reply.resume(); }
+    if (gesture === 'canvas') await until(() => h.editor.snapshot().revision === 3);
+    await until(() => h.root.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false' && !h.key('E4').disabled);
+    assert.deepEqual(h.calls, gesture === 'canvas' ? [0, 2] : [0]);
+    assert.deepEqual(h.pitches(), gesture === 'canvas' ? [['0', 60], ['2', 67], ['3', 71]] : [['0', 60], ['2', 67]]);
+    assert.deepEqual([h.cursorBar(), h.cursorBeat()], gesture === 'canvas' ? ['2', '1'] : ['1', '1']);
+    assert.equal(h.root.querySelector<HTMLSelectElement>('[name=score-source]')!.value, h.sourceId ?? '');
+    assert.equal(h.root.querySelector<HTMLElement>('.score-workspace .score-error')!.hidden, true);
+    assert.equal(h.dom.window.document.activeElement, outside);
+    if (gesture === 'screen') {
+      const beat = h.root.querySelector<HTMLInputElement>('[name=cursor-beat]')!;
+      beat.value = '2'; beat.dispatchEvent(new h.dom.window.Event('change', { bubbles: true }));
+      h.key('E4').click(); await until(() => h.editor.snapshot().revision === 3);
+      assert.deepEqual(h.pitches(), [['0', 60], ['1', 64], ['2', 67]]);
+    }
+  });
+}
+
+for (const moveFocus of [false, true]) test(`embedded named layout respects key focus during its saved projection (move focus: ${moveFocus})`, async t => {
+  const leaf = screenScore(), project = appendScoreSource(leaf, screenScore());
+  const first = project.sources[0]!, other = project.sources[1]!;
+  project.layouts = [{ id: 'solo', name: 'Solo', partIds: [scoreOwnerStructure(project).parts[0]!.id] }];
+  const h = await screenCarrier(t, project), outside = h.dom.window.document.createElement('input');
+  h.dom.window.document.body.append(outside);
+  h.root.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!.click();
+  await until(() => !h.root.querySelector<HTMLButtonElement>('[data-score-command=noteInput]')!.disabled);
+  h.openPiano();
+  const key = h.key('C4'); key.focus();
+  const view = h.pauseView(); key.click(); await view.started;
+  try {
+    assert.equal(h.dom.window.document.activeElement, key);
+    assert.equal(key.getAttribute('aria-disabled'), 'true');
+    key.click();
+    assert.deepEqual(h.calls, [0]);
+    if (moveFocus) outside.focus();
+  } finally { view.resume(); }
+  await until(() => h.root.querySelector('.score-workspace')?.getAttribute('aria-busy') === 'false');
+  assert.equal(h.dom.window.document.activeElement, moveFocus ? outside : key);
+  assert.notEqual(key.getAttribute('aria-disabled'), 'true');
+  if (!moveFocus) {
+    key.click();
+    await until(() => h.carrier.handle.getState().workspace.document.revision === 2);
+  }
+  assert.deepEqual(inspectScoreDocument(h.editor.leaf(first.id)).notes.filter(note => note.pitch).map(note => [note.at, note.midiPitch]),
+    moveFocus ? [['0', 60]] : [['0', 60], ['1', 60]]);
+  assert.equal(h.editor.leaf(other.id).xml, other.document.xml);
 });

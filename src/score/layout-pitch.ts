@@ -1,5 +1,6 @@
+import type { InstrumentRangeStatus } from './instrument-range.js';
 import { uiMessage } from '../i18n/ui-message.js';
-import { pitchDecimalText } from './pitch-arithmetic.js';
+import { pitchDecimalText, soundingPitchFraction } from './pitch-arithmetic.js';
 import { transformKey } from './layout-pitch-key.js';
 import { mapViewPitch, viewInterval, nativePitchView, isOctave, unison, mapViewFifths, type PitchViewInterval, type SustainPitchContext, fragmentViewInterval } from './layout-pitch-interval.js';
 export { nativePitchView } from './layout-pitch-interval.js';
@@ -8,7 +9,7 @@ import { notationChildren } from './notations.js';
 import { placeDeclaration as place } from './measure-declarations.js';
 import Fraction from 'fraction.js';
 import type { Document, Element } from '@xmldom/xmldom';
-import { contextAt, indexMusicXml, readTransposition, type IndexedScoreMeasure, type InstrumentTransposition } from './index.js';
+import { contextAt, indexMusicXml, readTransposition, type IndexedScoreMeasure, type IndexedScoreNote, type InstrumentTransposition } from './index.js';
 import { stepIndex } from './event-transform-pitch.js';
 import { PitchViewError, WRITTEN_PITCH_STEPS, type ScorePitchView, type ScoreProjectionVersion, type WrittenPitch } from './types.js';
 import { appendElement, child, childElements, childText, directText, orderedChild, parseMusicXml, replaceText, serializeMusicXml } from './xml.js';
@@ -152,10 +153,31 @@ function partClefs(measure: IndexedScoreMeasure, at: Fraction, attrs: Element[],
 export interface ProjectPitchContext {
   parts: ReadonlyMap<string, ScorePitchView>;
   segments: ReadonlyMap<string, SustainPitchContext>;
+  nativeNote?(visibleId: string): IndexedScoreNote | undefined;
 }
 export function projectPitchXml(xml: string, target: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 2): string {
   const doc = parseMusicXml(xml, true);
   return projectPitchDocument(doc, target, scope, undefined, version === 0) ? serializeMusicXml(doc) : xml;
+}
+
+/** Retain native sounding pitch and range when the visible spelling loses precision. */
+export function projectPitchView(xml: string, pitchView: ScorePitchView, scope?: ProjectPitchContext, version: ScoreProjectionVersion = 2) {
+  const doc = parseMusicXml(xml, true), source = projectPitchDocument(doc, pitchView, scope, undefined, version === 0);
+  const visible = {pitchView, xml: source ? serializeMusicXml(doc) : xml};
+  const nativeNote = scope?.nativeNote ?? (source && ((id: string) => source.notes.get(id)));
+  if (!nativeNote) return visible;
+  const pitches: [string, string][] = [], ranges: [string, InstrumentRangeStatus][] = [];
+  for (const {view, transpose} of indexMusicXml(doc).notes.values()) {
+    if (!view.pitch) continue;
+    const original = nativeNote(view.id);
+    if (!original?.view.pitch) continue;
+    const pitch = soundingPitchFraction(original.view.pitch, original.transpose);
+    if (!pitch.equals(soundingPitchFraction(view.pitch, transpose))) pitches.push([view.id, pitch.toFraction()]);
+    const status = original.view.rangeStatus;
+    if (view.rangeStatus && status && status !== view.rangeStatus) ranges.push([view.id, status]);
+  }
+  return {...visible, ...(pitches.length ? {soundingPitchOverrides: Object.fromEntries(pitches)} : {}),
+    ...(ranges.length ? {rangeStatusOverrides: Object.fromEntries(ranges)} : {})};
 }
 
 /** Resolve editable declarations without engraving unrelated notes or harmony. */
@@ -166,10 +188,10 @@ export function projectDeclarationDocument(xml: string, target: ScorePitchView, 
 }
 
 /** Project one private parse tree before arranging, cropping or serializing it. */
-function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: ProjectPitchContext, declarationId?: string, historical = false): boolean {
+function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: ProjectPitchContext, declarationId?: string, historical = false) {
   const root = doc.documentElement!, headerMode = nativePitchView(root);
   const sourceMode = (part: string) => scope?.parts.get(part) ?? headerMode;
-  if (headerMode === target && !scope?.segments.size && (!scope || childElements(root, 'part').every(p => sourceMode(p.getAttribute('id')!) === target))) return false;
+  if (headerMode === target && !scope?.segments.size && (!scope || childElements(root, 'part').every(p => sourceMode(p.getAttribute('id')!) === target))) return;
   const index = indexMusicXml(doc), lastKeys = new Map<string, { source: Element; interval: PitchViewInterval }>(), residualParts = new Set<string>();
   for (const { element, partId } of index.measures) for (const attrs of childElements(element, 'attributes')) {
     if (childElements(attrs, 'transpose').some(t => {
@@ -272,7 +294,7 @@ function projectPitchDocument(doc: Document, target: ScorePitchView, scope?: Pro
   }
   for (const apply of deferred) apply();
   setPitchViewHeader(root, target);
-  return true;
+  return index;
 }
 
 function setPitchViewHeader(root: Element, target: ScorePitchView) {

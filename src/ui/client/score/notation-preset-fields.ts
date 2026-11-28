@@ -1,9 +1,9 @@
 import { standardGuitarStrings, presetDefinition, type InstrumentDefinition } from '../../../score/instrument-definition.js';
+import { createInstrumentRangeFields } from './instrument-range-fields.js';
 import { CLEF_LABELS } from './declaration-properties.js';
 import { SCORE_NOTEHEADS, WRITTEN_PITCH_STEPS } from '../../../score/types.js';
-import { writtenPitchLabel } from './labels.js';
+import { parseWrittenPitchLabel, writtenPitchLabel } from './labels.js';
 import { createScorePropertyFields } from './property-fields.js';
-import { parseOpenString } from './tuning-properties.js';
 
 const choices = (values:readonly string[]) => values.map(value => [value,value] as const);
 const clefs = Object.entries(CLEF_LABELS);
@@ -32,26 +32,33 @@ export function createNotationPresetFields(initial:InstrumentDefinition) {
       ...(def.sound ? {sound:def.sound} : {}), ...(def.midiProgram !== undefined ? {midiProgram:def.midiProgram} : {}),
       ...(def.midiBank !== undefined ? {midiBank:def.midiBank} : {})
     };
+    const range = def.kind !== 'percussion' ? createInstrumentRangeFields('notation-preset', def.range) : undefined;
+    const rangeValue = () => {
+      const value = range?.read();
+      return value ? {range: value} : {};
+    };
     if (def.kind === 'pitched') {
       const top = fields.select('first-clef',clefs,def.clefs[0]!,'First staff',body);
       const lower = fields.select('second-clef',[['','None'],...clefs],def.clefs[1] ?? '','Second staff',body);
       const steps = number(body,'diatonic','Written to sounding · scale steps',def.transpose?.diatonic ?? 0,-70,70);
       const semitones = number(body,'chromatic','Written to sounding · semitones',def.transpose?.chromatic ?? 0,-120,120);
-      return () => ({...base(),...playback,kind:'pitched',clefs:[top.value,...(lower.value ? [lower.value] : [])] as typeof def.clefs,
+      body.append(range!.element);
+      return () => ({...base(),...playback,...rangeValue(),kind:'pitched',clefs:[top.value,...(lower.value ? [lower.value] : [])] as typeof def.clefs,
         ...(steps.valueAsNumber || semitones.valueAsNumber ? {transpose:{diatonic:steps.valueAsNumber,chromatic:semitones.valueAsNumber}} : {})});
     }
     if (def.kind === 'tab') {
       const strings = fields.input('tuning',def.tuning.map(writtenPitchLabel).join(' '),'Open strings, first to last', 'text',body);
       strings.required = true; strings.placeholder = 'E4 B3 G3 D3 A2 D2';
       const capo = number(body,'capo','Capo',def.capo ?? 0,0,24);
+      body.append(range!.element);
       return () => {
         const tuning = strings.value.trim().split(/\s+/u).map(value => {
-          const pitch = parseOpenString(value);
+          const pitch = parseWrittenPitchLabel(value);
           if (!pitch) throw new Error(t('Enter a note name and octave, such as E4 or D♭3.'));
           return pitch;
         });
         if (tuning.length < 4 || tuning.length > 8) throw new Error(t('Enter four to eight open strings.'));
-        return {...base(),...playback,kind:'tab',tuning,...(capo.valueAsNumber ? {capo:capo.valueAsNumber} : {})};
+        return {...base(),...playback,...rangeValue(),kind:'tab',tuning,...(capo.valueAsNumber ? {capo:capo.valueAsNumber} : {})};
       };
     }
     const rows = document.createElement('div'); rows.className = 'score-preset-drums'; body.append(rows);

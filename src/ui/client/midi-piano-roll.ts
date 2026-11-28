@@ -28,8 +28,11 @@ function midiScale(midi: MidiPianoRollData): MidiScale {
   return { low: low > high ? 60 : Math.floor(low / 12) * 12,
     high: low > high ? 71 : Math.min(127, Math.ceil((high + 1) / 12) * 12 - 1), beats: Math.max(1, midi.durationBeats) };
 }
-export function midiNoteName(pitch: number): string {
-  return `${["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][pitch % 12]}${Math.floor(pitch / 12) - 2}`;
+export function isMidiBlackKey(pitch: number): boolean {
+  return [1, 3, 6, 8, 10].includes(pitch % 12);
+}
+export function midiNoteName(pitch: number, middleCOctave = 3): string {
+  return `${["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"][pitch % 12]}${Math.floor((pitch - 60) / 12) + middleCOctave}`;
 }
 function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: MidiScale,
   t: (text: string, values?: Record<string, string>) => string) {
@@ -63,13 +66,12 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
   const x = (beat: number) => (beat - start) / scale.beats * 640;
   const row = height / pitchCount;
   const y = (pitch: number) => (scale.high - pitch) * row;
-  const accidental = (pitch: number) => [1, 3, 6, 8, 10].includes(pitch % 12);
   const naturalPitches: number[] = [];
   svg.replaceChildren();
   for (let pitch = scale.high; pitch >= scale.low; pitch--) {
-    if (!accidental(pitch)) naturalPitches.push(pitch);
+    if (!isMidiBlackKey(pitch)) naturalPitches.push(pitch);
     svg.append(node("rect", { x: 0, y: y(pitch), width: 640, height: row,
-      class: accidental(pitch) ? "piano-roll-row accidental" : "piano-roll-row" }));
+      class: isMidiBlackKey(pitch) ? "piano-roll-row accidental" : "piano-roll-row" }));
     if (pitch % 12 === 0) svg.append(node("line", { x1: 0, x2: 640, y1: y(pitch) + row, y2: y(pitch) + row, class: "piano-roll-grid" }));
   }
   for (const [index, pitch] of naturalPitches.entries()) {
@@ -82,7 +84,7 @@ function renderMidiPreview(svg: SVGSVGElement, midi: MidiPianoRollData, scale: M
     keyboard.append(key);
   }
   for (let pitch = scale.high; pitch >= scale.low; pitch--) {
-    if (!accidental(pitch)) continue;
+    if (!isMidiBlackKey(pitch)) continue;
     const key = document.createElement("span"); key.className = "piano-roll-key accidental";
     key.style.top = `${y(pitch) / height * 100}%`; key.style.height = `${row / height * 100}%`;
     key.title = `${midiNoteName(pitch)} (${pitch})`; keyboard.append(key);

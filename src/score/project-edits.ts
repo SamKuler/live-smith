@@ -51,7 +51,7 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
     case 'set-staff-tuning': return { ...edit, position: projectDeclarationPosition(edit.position, measures, local) };
     case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
-    case 'set-part-name': case 'set-part-abbreviation': return position(edit);
+    case 'set-part-range': case 'set-part-name': case 'set-part-abbreviation': return position(edit);
     case 'set-time-signature':
       if(edit.scope==='score')throw new ScoreError('invalid-edit','Open the score source to change its complete time signature.');
       return { ...projectDeclarationPosition(edit,measures,local), ...(typeof edit.pickup==='string'?{pickup:rational(edit.pickup).toFraction()}:{}), ...(edit.declarationId ? { declarationId:local(edit.declarationId) } : {}) };

@@ -5,7 +5,7 @@ import { configureScorePage, pageEngravingOptions, resolveScorePageGeometry } fr
 import { createScoreInteractionGeometry } from './interaction-geometry.js';
 import { displayedScorePitch } from './octave-context.js';
 import { noteViewPosition } from '../../../score/position-label.js';
-import { scorePositionLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, writtenPitchLabel } from './labels.js';
+import { scorePositionLabel, scorePartLabel, notePitchLabel, sourceFingeringLabel, rangeWarningLabel, writtenPitchLabel } from './labels.js';
 import { bindScoreAnnotations, type AnnotationGlyph, type AnnotationBindings } from './annotation-binding.js';
 import { annotationLabel } from './annotation-properties.js';
 import { declarationLabel } from './declaration-properties.js';
@@ -38,7 +38,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   element.setAttribute('role', 'group'); element.setAttribute('aria-label', t('Score'));
   const canvas = document.createElement('div'); canvas.className = 'score-canvas'; element.append(canvas);
   let renderer: OpenSheetMusicDisplay | undefined, source: ScoreEngravingSource | undefined;
-  let current: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings'> | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
+  let current: Pick<ScoreDocumentView, 'xml' | 'revision' | 'sourceFingerings' | 'rangeStatusOverrides'> | undefined, selected = new Set<string>(), bindings: ScoreHeadBinding[] = [], unresolved: ScoreNote[] = [];
   let paginated = false, page: ReturnType<typeof resolveScorePageGeometry> | undefined;
   let expandedRests=false;
   let loadedXml: string | undefined, layoutKey = '', generation = 0, disposed = false, work = Promise.resolve();
@@ -69,15 +69,22 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
     for (const svg of canvas.querySelectorAll('svg[role=group]')) svg.setAttribute('aria-label', source.index.title || t('Score'));
     for (const { element: head, note } of bindings) {
       const reference = current && sourceFingeringLabel(current, note);
-      if (onSelect) head.setAttribute('aria-label', [describe(note), reference].filter(Boolean).join(' · '));
-      let title = head.querySelector<SVGTitleElement>(':scope > title[data-source-fingering]');
-      if (reference) {
+      const overrides = current?.rangeStatusOverrides;
+      const status = overrides && Object.hasOwn(overrides, note.id) ? overrides[note.id] : note.rangeStatus;
+      const warning = decoration.showRangeWarnings && rangeWarningLabel(status);
+      if (warning) head.dataset.rangeWarning = status!;
+      else delete head.dataset.rangeWarning;
+      const hint = [reference, warning].filter(Boolean).join(' · ');
+      if (onSelect) head.setAttribute('aria-label', [describe(note), hint].filter(Boolean).join(' · '));
+      let title = head.querySelector<SVGTitleElement>(':scope > title[data-score-note-hint]');
+      if (hint) {
         if (!title) {
           title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-          title.dataset.sourceFingering = '';
+          title.dataset.scoreNoteHint = '';
           head.prepend(title);
         }
-        title.textContent = reference;
+        if (reference) title.dataset.sourceFingering = ''; else delete title.dataset.sourceFingering;
+        title.textContent = hint;
       } else title?.remove();
     }
     const annotations = new Map(source.index.annotations.map(value => [value.id, value]));
@@ -572,7 +579,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
       const viewChanged=nextDecoration.viewId!==decoration.viewId;
       if (viewChanged) {expandedRests=false;loadedXml=undefined;}
       if (viewChanged || current?.xml !== document.xml || current.revision !== document.revision || !!decoration.pageView !== !!nextDecoration.pageView) { cancelFocusRequest(); cancelInteraction(); generation++; layoutGeneration++; layoutReady = false; }
-      if (current?.sourceFingerings !== document.sourceFingerings) labelLanguage = undefined;
+      if (current?.sourceFingerings !== document.sourceFingerings || current?.rangeStatusOverrides !== document.rangeStatusOverrides || decoration.showRangeWarnings !== nextDecoration.showRangeWarnings) labelLanguage = undefined;
       current = document; selected = new Set(drag?.active ? drag.ticket.noteIds : ids); decoration = nextDecoration; return enqueue();
     },
     revealPosition, unfoldPosition, setRestExpansion, refreshAccessibleNames,

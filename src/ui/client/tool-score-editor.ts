@@ -78,8 +78,14 @@ export function createToolScoreEditor(options: {
             return result.workspace;
           },
           inspectStaffTuning: staffTuningFor(state),
-          async edit(edits, revision, pitchView) { const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}) }); return { ...(next.workspace.sourceId ? next.workspace : state!.workspace),
-            ...(next.workspace.document.revision === state!.workspace.document.revision && next.edit ? { edit: next.edit } : {}) }; },
+          async edit(edits, revision, pitchView) {
+            const next = await command('scoreEdit', { ...sourceParams(), edits, expectedRevision: revision, ...(pitchView !== undefined ? { pitchView } : {}) });
+            const current = state!, receipt = next.workspace, latest = current.workspace;
+            // Current source projections are resolved by the workspace from the canonical subscription.
+            if (next.draftId !== current.draftId || receipt.document.revision !== latest.document.revision ||
+                receipt.sourceId !== workspace?.sourceId || !receipt.sourceId && receipt.document.xml !== latest.document.xml) return latest;
+            return { ...(receipt.sourceId ? receipt : latest), ...(next.edit ? { edit: next.edit } : {}) };
+          },
           async history(direction, revision) { const next = await command('scoreHistory', { ...sourceParams(), direction, expectedRevision: revision }); return next.workspace; },
           ...(options.clipboard ? { clipboard: {
             async write(ticket) {

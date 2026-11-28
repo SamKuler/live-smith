@@ -6,17 +6,24 @@ import Fraction from 'fraction.js';
 import { primaryTime } from './measure-declarations.js';
 import type { Document, Element, Node } from '@xmldom/xmldom';
 import { child, childElements, childText, directText, parseMusicXml } from './xml.js';
-import { ScoreError, SCORE_ARTICULATIONS, type ScoreDocument, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
+import { ScoreError, SCORE_ARTICULATIONS, type ScoreDocumentView, type ScoreIndex, type ScoreMeter, type ScoreNote, type WrittenPitch } from './types.js';
 import { notationChildren } from './notations.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { readStaffCapo, resetsStaffTuning } from './staff-tuning.js';
-import { pitchToMidi, shiftedPitch } from './pitch-arithmetic.js';
+import { pitchToMidi, shiftedPitch, soundingPitchFraction } from './pitch-arithmetic.js';
 
+import { readPartRange } from './part-range.js';
+import { instrumentRangeClassifier } from './instrument-range.js';
 export { midiToPitch, pitchToMidi, soundingPitchFraction } from './pitch-arithmetic.js';
 export { GUITAR_OPEN_PITCHES as STANDARD_GUITAR_TUNING } from './guitar.js';
 /** Projected setup can include inherited declarations with no editable source node. */
-export function indexScoreView(score: Pick<ScoreDocument, 'xml'>, projected = false) {
-  return indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
+export function indexScoreView(score: Pick<ScoreDocumentView, 'xml' | 'rangeStatusOverrides'>, projected = false) {
+  const index = indexMusicXml(parseMusicXml(score.xml, projected ? true : undefined));
+  if (score.rangeStatusOverrides) for (const [id, status] of Object.entries(score.rangeStatusOverrides)) {
+    const note = index.notes.get(id);
+    if (note) note.view.rangeStatus = status;
+  }
+  return index;
 }
 
 /** A native score title takes precedence over the names of the parts being presented. */
@@ -182,11 +189,12 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
     seenParts.add(id);
     const declaration = declared.get(id)!;
     const name = child(declaration, 'part-name'), abbreviation = child(declaration, 'part-abbreviation');
+    const range = readPartRange(declaration), classify = range && instrumentRangeClassifier(range);
     const percussion = percussionInstruments(declaration,part);
     const percussionIds = new Set(percussion.map(instrument => instrument.id));
     const definitions = childElements(declaration,'score-instrument');
     const implicitDrum = definitions.length === 1 ? definitions[0]!.getAttribute('id') ?? undefined : undefined;
-    const result: ScoreIndex['parts'][number] = { id, ...(percussion.length ? {percussion} : {}), name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
+    const result: ScoreIndex['parts'][number] = { id, ...(range ? {range} : {}), ...(percussion.length ? {percussion} : {}), name: name ? directText(name) : '', abbreviation: abbreviation ? directText(abbreviation) : null, nameDisplay: !!child(declaration, 'part-name-display'), abbreviationDisplay: !!child(declaration, 'part-abbreviation-display'), measures: [] }; view.parts.push(result);
     let divisions = new Fraction(1), start = new Fraction(0), meter: ScoreMeter | null = null;
     let meterGroups: ScoreMeter[] | null = null, staffCount = 1;
     const staffSetups = new Map<number, StaffSetup>(), transpositions = new Map<number, InstrumentTransposition>();
@@ -299,7 +307,10 @@ export function indexMusicXml(document: Document, tuningSnapshots?: ReadonlyMap<
           note.tuning = staffSetups.get(note.view.staff)?.effective;
           const clef=clefs.get(note.view.staff);
           note.clef=clef && childText(clef,'sign');
-          if (note.view.pitch) note.view.midiPitch = pitchToMidi(note.view.pitch, note.transpose);
+          if (note.view.pitch) {
+            note.view.midiPitch = pitchToMidi(note.view.pitch, note.transpose);
+            if (classify && !note.view.cue) note.view.rangeStatus = classify(soundingPitchFraction(note.view.pitch, note.transpose));
+          }
         }
       }
       const span = extent.compare(0) > 0 ? extent : meterGroups?.reduce((sum, group) => sum.add(new Fraction(group.beats).mul(4).div(group.beatType)), new Fraction(0)) ?? new Fraction(0);

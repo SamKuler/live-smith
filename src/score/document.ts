@@ -11,7 +11,7 @@ export function importScoreDocument(xml: string): ScoreDocumentV1 {
   return { format: 'musicxml', version: 1, revision: 0, xml: serializeMusicXml(document) };
 }
 export { indexScoreView } from './index.js';
-export function inspectScoreDocument(score: Pick<ScoreDocument, 'xml'>): ScoreIndex {
+export function inspectScoreDocument(score: Pick<ScoreDocumentView, 'xml' | 'rangeStatusOverrides'>): ScoreIndex {
   return indexScoreView(score).view;
 }
 export function exportScoreDocument(score: ScoreDocument): string { return score.xml; }

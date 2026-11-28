@@ -1,3 +1,4 @@
+import { instrumentRangeSchema, normalizeInstrumentRange, validateInstrumentRange, writtenPitchSchema as pitch } from './instrument-range.js';
 import { instrumentReferenceSchema } from './instrument-definition.js';
 import { SCORE_INSTRUMENT_PRESET_IDS } from './instrument-presets.js';
 import { SCORE_DOCUMENT_INFO_CHANGES_SCHEMA } from './document-info.js';
@@ -11,9 +12,6 @@ import { MAX_SCORE_EDIT_COMMANDS, NOTE_VALUES, SCORE_NOTEHEADS, SCORE_ARTICULATI
 
 export { MAX_SCORE_EDIT_COMMANDS } from './types.js';
 const noteId: Schema = { type: 'string', minLength: 1 };
-const pitch: Schema = { type: 'object', additionalProperties: false, required: ['step', 'octave'], properties: {
-  step: { enum: [...WRITTEN_PITCH_STEPS] }, octave: { type: 'integer', minimum: 0, maximum: 9 }, alter: { type: 'number' },
-} };
 const string: Schema = { type: 'integer', minimum: 1 }, fret: Schema = { type: 'integer', minimum: 0 };
 const unpitched: Schema = {type:'object', additionalProperties:false, required:['kind','instrumentId','displayStep','displayOctave','notehead'],
   properties:{kind:{const:'unpitched'}, instrumentId:{...noteId,description:'ID of a mapped percussion instrument declared in the selected part.'},
@@ -69,6 +67,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'insert-measures': { partId: noteId, staff: { type: 'integer', minimum: 1 }, voice: noteId, beforeMeasureIndex: { type: 'integer', minimum: 0, description: 'Reference-part boundary; omit to append at the complete score end.' }, count: { type: 'integer', minimum: 1, maximum: 4096 }, durationBeats: rational },
   'delete-part': { partId: noteId },
   'add-part': { partId: noteId, name: { type: 'string' }, clef: { enum: ['treble', 'bass', 'tab', 'grand'] }, referencePartId: noteId },
+  'set-part-range': { partId: noteId, range: { anyOf: [instrumentRangeSchema, { type: 'null' }] } },
   'set-part-name': { partId: noteId, name: { type: 'string' }, resetDisplay: { const: true } },
   'set-part-abbreviation': { partId: noteId, abbreviation: { type: ['string', 'null'] }, resetDisplay: { const: true } },
   'set-clef': { ...declarationPosition, staff: string, clef: { enum: [...SCORE_CLEFS] }, octaveChange: { type: 'integer', minimum: -2, maximum: 2 }, declarationId: noteId },
@@ -161,6 +160,10 @@ export function parseScoreOwnerEdits(value: unknown): ScoreOwnerEdit[] {
   for (const edit of commands) if (edit.type === 'set-staff-tuning' && edit.strings &&
       new Set(edit.strings.map(value => value.string)).size !== edit.strings.length)
     throw new ScoreError('invalid-edit','Choose each tuning string once.');
+  for (const edit of commands) if (edit.type === 'set-part-range' && edit.range) {
+    validateInstrumentRange(edit.range);
+    edit.range = normalizeInstrumentRange(edit.range);
+  }
   return commands;
 }
 

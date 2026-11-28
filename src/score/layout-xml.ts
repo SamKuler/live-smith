@@ -10,7 +10,7 @@ import { groups } from './part-groups.js';
 import { cloneJsonValue } from '../model/json-clone.js';
 import { DEFAULT_SCORE_PAGE, FULL_SCORE_LAYOUT_ID, namedScoreLayout, scorePageDimensions, scorePageTenths, validateScorePageGeometry } from './layouts.js';
 import type { ScoreDocumentView, ScoreLayout, ScoreLayoutWord, ScorePageSettings } from './types.js';
-import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
+import { appendElement, child, childElements, childText, orderedChild, parseMusicXml, pruneEmptyScoreMetadata, SCORE_PROJECT_FIELD, SCORE_PERFORMANCE_FIELD, SCORE_NOTATION_FIELD, replaceText, serializeMusicXml } from './xml.js';
 
 const header = ['work','movement-number','movement-title','identification','defaults','credit','part-list','part'];
 const defaultsOrder = ['scaling','concert-score','page-layout','system-layout','staff-layout','appearance','music-font','word-font','lyric-font','lyric-language'];
@@ -115,16 +115,21 @@ function writePage(root:Element,page:ScorePageSettings) {
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const layout=namedScoreLayout(layouts,layoutId);
-  const {sourceFingerings, ...fields} = view;
+  const {sourceFingerings, rangeStatusOverrides, soundingPitchOverrides, ...fields} = view;
   const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin);
-  let references = sourceFingerings;
-  if (references && layout.partIds) {
+  let references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides;
+  if ((references || rangeOverrides || pitches) && layout.partIds) {
     const root = parseMusicXml(xml, true).documentElement!;
     const visible = new Set(Array.from(root.getElementsByTagNameNS(null, 'note'), note => note.getAttribute('id')));
-    const entries = Object.entries(references).filter(([id]) => visible.has(id));
-    references = entries.length ? Object.fromEntries(entries) : undefined;
+    function visibleEntries<T>(records?: Readonly<Record<string,T>>) {
+      const entries = records && Object.entries(records).filter(([id]) => visible.has(id));
+      return entries?.length ? Object.fromEntries(entries) : undefined;
+    }
+    references = visibleEntries(references);
+    rangeOverrides = visibleEntries(rangeOverrides);
+    pitches = visibleEntries(pitches);
   }
-  return {...fields, xml, ...(references ? {sourceFingerings: references} : {}), layout, page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
+  return {...fields, xml, ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:cloneJsonValue(layout.page??DEFAULT_SCORE_PAGE)};
 }
 
 /** Resolve breaks on the complete timeline before removing parts. Multiple marks can share one system. */
@@ -258,12 +263,4 @@ export function takeScoreFields(root:Element,name:string):string[] {
   return contents;
 }
 
-/** Normalize field-only containers without removing authored metadata or foreign payload. */
-export function pruneEmptyScoreMetadata(root: Element): void {
-  const identification = child(root, 'identification');
-  if (!identification) return;
-  const empty = (node: Element) => !node.attributes.length && Array.from(node.childNodes).every(child => child.nodeType === 3 && !child.nodeValue?.trim());
-  const miscellaneous = child(identification, 'miscellaneous');
-  if (miscellaneous && empty(miscellaneous)) identification.removeChild(miscellaneous);
-  if (empty(identification)) root.removeChild(identification);
-}
+export { pruneEmptyScoreMetadata } from './xml.js';

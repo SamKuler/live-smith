@@ -1,20 +1,9 @@
 import type { indexMusicXml } from '../../../score/index.js';
 import type { ScoreStaffTuningEdit, ScoreStaffTuningInspection, ScoreStaffTuningPosition } from '../../../score/staff-tuning-types.js';
-import type { WrittenPitch } from '../../../score/types.js';
 import { isImeKeyboardEvent } from '../ime-keyboard.js';
 import { createScoreIconButton } from './icon-button.js';
-import { scorePartLabel, scorePositionLabel, writtenPitchLabel } from './labels.js';
+import { scorePartLabel, scorePositionLabel, parseWrittenPitchLabel, writtenPitchLabel } from './labels.js';
 import { createScorePropertyFields } from './property-fields.js';
-
-const ALTERATIONS: Record<string, number> = { '': 0, '♮': 0, '♯': 1, '#': 1, '𝄪': 2, '##': 2, '♯♯': 2, '♭': -1, b: -1, '𝄫': -2, bb: -2, '♭♭': -2 };
-
-export function parseOpenString(label: string): WrittenPitch | undefined {
-  const match = /^([A-Ga-g])(♮|♯{1,2}|#{1,2}|𝄪|♭{1,2}|b{1,2}|𝄫|\(([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\))?([0-9])$/u.exec(label.trim());
-  if (!match) return;
-  const alter = match[3] === undefined ? ALTERATIONS[match[2] ?? '']! : Number(match[3]);
-  if (!Number.isFinite(alter)) return;
-  return { step: match[1]!.toUpperCase() as WrittenPitch['step'], octave: Number(match[4]), ...(alter ? { alter } : {}) };
-}
 
 export function createTuningProperties(options: {
   index: ReturnType<typeof indexMusicXml>;
@@ -107,7 +96,7 @@ export function createTuningProperties(options: {
       position = inspection.position; canOpenSource = sourceAvailable;
       const strings = inspection.strings.map(item => {
         const field = createField(`string-${item.string}`, () => t('String {string}', { string: String(item.string) }), item.pitch, item.declaredHere,
-          writtenPitchLabel, control => parseOpenString(control.value), 'Enter a note name and octave, such as E4 or D♭3.');
+          writtenPitchLabel, control => parseWrittenPitchLabel(control.value), 'Enter a note name and octave, such as E4 or D♭3.');
         return { string: item.string, field };
       });
       const capo = createField('capo', () => t('Capo'), inspection.capo.value, inspection.capo.declaredHere,

@@ -1,4 +1,5 @@
 import type { InstrumentDefinitions } from './instrument-definition.js';
+import { writePartRange } from './part-range.js';
 import { groups } from './part-groups.js';
 import { addScorePart } from './add-part.js';
 import { isDeclarationEdit } from './declaration-edit.js';
@@ -11,7 +12,7 @@ import { ScoreError, type ScoreEdit, type ScoreStructureEdit, type ScorePosition
 const fail = (message: string): never => { throw new ScoreError('invalid-edit', message); };
 const order = ['part-name', 'part-name-display', 'part-abbreviation', 'part-abbreviation-display', 'group', 'score-instrument', 'player', 'midi-device', 'midi-instrument'];
 export function isStructureEdit(edit: ScoreEdit): edit is ScoreStructureEdit {
-  return edit.type === 'set-staff-tuning' || edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || isDeclarationEdit(edit) || edit.type === 'reorder-parts';
+  return edit.type === 'set-staff-tuning' || edit.type === 'insert-measures' || edit.type === 'delete-part' || edit.type === 'add-part' || edit.type === 'set-part-range' || edit.type === 'set-part-name' || edit.type === 'set-part-abbreviation' || isDeclarationEdit(edit) || edit.type === 'reorder-parts';
 }
 
 function replaceSlots(parent: Element, old: Element[], replacement: Element[]): void {
@@ -66,6 +67,7 @@ export function applyStructureEdit(document: Document, edit: Exclude<ScoreStruct
   const list = child(document.documentElement!, 'part-list')!;
   const declaration = childElements(list, 'score-part').find(part => part.getAttribute('id') === edit.partId);
   if (!declaration) return fail('Choose an existing score part.');
+  if (edit.type === 'set-part-range') return writePartRange(declaration, edit.range);
   const name = edit.type === 'set-part-name' ? 'part-name' : 'part-abbreviation';
   const displayName = edit.type === 'set-part-name' ? 'part-name-display' : 'part-abbreviation-display';
   const value = edit.type === 'set-part-name' ? edit.name : edit.abbreviation;
