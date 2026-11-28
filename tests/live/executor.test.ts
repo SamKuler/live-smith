@@ -2582,6 +2582,7 @@ test("an Arrangement transform dependency is rejected before replacing its Clip"
     handle: { id: "clip-old" },
     name: "Verse",
     startTime: 8,
+    endTime: 16,
     duration: 8,
     notes: [{ pitch: 48, startTime: 0, duration: 1, velocity: 90 }],
   });

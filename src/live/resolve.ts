@@ -57,7 +57,7 @@ export function songTrackEntryForTrack(
   song: Song<"1.0.0">,
   track: Track<"1.0.0">,
 ): SongTrackEntry | undefined {
-  return songTrackEntries(song).find((entry) => sameTrack(entry.track, track));
+  return songTrackEntries(song).find((entry) => sameHostObject(entry.track, track));
 }
 
 /** Exact regular-track tree copied or removed by whole-track operations. */
@@ -201,6 +201,25 @@ export function resolveMidiTrack(
   );
 }
 
+export function overlappingArrangementClips(
+  clips: readonly Clip<"1.0.0">[], start: number, end: number,
+): Clip<"1.0.0">[] {
+  return clips.filter(clip => clip.startTime < end && clip.endTime > start);
+}
+
+export function assertArrangementRangeAvailable(
+  clips: readonly Clip<"1.0.0">[], start: number, duration: number,
+  location: string, allowed?: MidiClip<"1.0.0">,
+): void {
+  const end = start + duration;
+  const overlaps = overlappingArrangementClips(clips, start, end)
+    .filter(clip => !allowed || !sameHostObject(clip, allowed));
+  if (overlaps.length) {
+    const occupied = overlaps.map(clip => `"${clip.name}"@${clip.startTime}-${clip.endTime}`);
+    throw new Error(`${location} is not empty from beat ${start} to ${end}. Overlapping Clips: ${occupied.join(", ")}. Choose an empty range.`);
+  }
+}
+
 export function findReusableMidiClip(
   clips: readonly Clip<"1.0.0">[],
   name: string,
@@ -330,9 +349,12 @@ function assertExpectedTrackName(
   }
 }
 
-function sameTrack(left: Track<"1.0.0">, right: Track<"1.0.0">): boolean {
+export function sameHostObject(
+  left: { handle?: { id?: unknown } } | null | undefined,
+  right: { handle?: { id?: unknown } },
+): boolean {
   if (left === right) return true;
-  const leftId = left.handle?.id;
+  const leftId = left?.handle?.id;
   const rightId = right.handle?.id;
   return leftId !== undefined && leftId !== null &&
     rightId !== undefined && rightId !== null &&

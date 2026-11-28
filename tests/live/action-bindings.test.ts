@@ -614,6 +614,7 @@ test("main Arrangement creation invalidates only Clips its create range can repl
     handle: { id: "midi-affected" },
     name: "Affected",
     startTime: 0,
+    endTime: 8,
     duration: 8,
     notes: [],
   });
@@ -621,6 +622,7 @@ test("main Arrangement creation invalidates only Clips its create range can repl
     handle: { id: "midi-unaffected" },
     name: "Unaffected",
     startTime: 16,
+    endTime: 20,
     duration: 4,
     notes: [],
   });
@@ -701,6 +703,7 @@ test("main Arrangement creation invalidates only Clips its create range can repl
     handle: { id: "audio-before" },
     name: "Before",
     startTime: 0,
+    endTime: 4,
     duration: 4,
     filePath: "/project/before.wav",
   });
@@ -708,6 +711,7 @@ test("main Arrangement creation invalidates only Clips its create range can repl
     handle: { id: "audio-after" },
     name: "After",
     startTime: 12,
+    endTime: 16,
     duration: 4,
     filePath: "/project/after.wav",
   });

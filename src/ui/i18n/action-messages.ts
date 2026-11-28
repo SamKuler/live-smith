@@ -40,6 +40,7 @@ export const actionMessages = {
   "~ Replace sample in {simplerName}{path} on {track} from {source}": "~ 用 {source} 替换 {track} 上 {simplerName}{path} 中的采样",
   "+ Fill empty Drum Rack {rackName}{rackPath} pad {receivingNote} on {track} from {source}": "+ 用 {source} 填充 {track} 上鼓机架 {rackName}{rackPath} 的空鼓垫 {receivingNote}",
   "~ Replace sample in Simpler {path} on Drum Rack {rackName}{rackPath} pad {receivingNote} on {track} from {source}": "~ 用 {source} 替换 {track} 上鼓机架 {rackName}{rackPath} 鼓垫 {receivingNote} 的 Simpler {path} 中的采样",
+  '+ Create MIDI clip "{name}" in the empty range on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats)': '+ 在 {track} 第 {startBeat} 拍的空白区间创建 MIDI 片段 "{name}"（{noteCount} 个音符，{durationBeats} 拍）',
   '± Create or replace MIDI clip "{name}" on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats)': '± 在 {track} 的第 {startBeat} 拍创建或替换 MIDI 片段 "{name}"（{noteCount} 个音符，{durationBeats} 拍）',
   '{operation} MIDI clip "{name}" in {lane} on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats; empty range required for creation)': '{operation} MIDI 片段 "{name}"，位于 {track} 的 {lane} 第 {startBeat} 拍（{noteCount} 个音符，{durationBeats} 拍；创建时要求目标范围为空）',
   '{operation} Session MIDI clip "{name}" in {slot} {slotIndex} on {track} ({noteCount} notes, {durationBeats} beats)': '{operation}会话 MIDI 片段 "{name}"，位于 {track} 的{slot} {slotIndex}（{noteCount} 个音符，{durationBeats} 拍）',

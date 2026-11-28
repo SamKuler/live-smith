@@ -23,6 +23,7 @@ import {
   type AgentAction,
   type AgentPlan,
 } from "../agent/actions.js";
+import { actionForRecoveryIdentity } from "../agent/recovery-contract.js";
 import { agentActionJsonSchemas } from "../agent/action-schema.js";
 import {
   resolveDevicePath,
@@ -33,6 +34,8 @@ import {
 } from "./device-tree.js";
 import {
   affectedTrackTree,
+  assertArrangementRangeAvailable,
+  overlappingArrangementClips,
   findReusableMidiClip,
   resolveArrangementClip,
   resolveClipLocator,
@@ -237,7 +240,7 @@ export function liveActionIdentityKeys(
   trackAliases: readonly string[] = [],
   nonRegularTrack?: NonRegularTrackIdentity,
 ): string[] {
-  const payload = { ...action } as Record<string, unknown>;
+  const payload = { ...actionForRecoveryIdentity(action) } as Record<string, unknown>;
   delete payload.trackName;
   delete payload.trackRef;
   delete payload.ref;
@@ -419,7 +422,12 @@ function bindActionObjects(
             ? undefined
             : resolveTakeLane(track, action.laneIndex, action.laneName);
           if (lane) binding.takeLane = lane;
-          if (action.name) {
+          if (action.requireEmpty) {
+            assertArrangementRangeAvailable(
+              lane?.clips ?? track.arrangementClips, action.startBeat, action.durationBeats,
+              lane ? `Take Lane "${lane.name}"` : `Track "${track.name}"`,
+            );
+          } else if (action.name) {
             const clip = findReusableMidiClip(
               lane?.clips ?? track.arrangementClips,
               action.name,
@@ -589,15 +597,23 @@ function bindActionObjects(
   return result;
 }
 
+interface PlannedArrangementRange {
+  actionNumber: number;
+  start: number;
+  end: number;
+  requireEmpty: boolean;
+}
+
+function plannedArrangementRangesOverlap(left: PlannedArrangementRange, right: PlannedArrangementRange): boolean {
+  const tolerance = left.requireEmpty || right.requireEmpty ? 0 : 1e-7;
+  return left.start < right.end - tolerance && right.start < left.end - tolerance;
+}
+
 function assertTakeLaneCreationRangesDoNotOverlap(
   plan: AgentPlan,
   actionObjects: ReadonlyMap<number, BoundActionObjects>,
 ): void {
-  const ranges = new Map<
-    string,
-    Array<{ actionNumber: number; start: number; end: number }>
-  >();
-  const tolerance = 1e-7;
+  const ranges = new Map<string, PlannedArrangementRange[]>();
   plan.actions.forEach((action, index) => {
     if (
       (action.type !== "create_midi_clip" &&
@@ -610,18 +626,18 @@ function assertTakeLaneCreationRangesDoNotOverlap(
     const lane = actionObjects.get(index)?.takeLane;
     if (!lane) throw new Error(`Could not bind Take Lane for action ${index + 1}.`);
     const key = hostObjectHandleId(lane, "Take Lane");
-    const start = action.startBeat;
-    const end = start + action.durationBeats;
+    const current = {
+      actionNumber: index + 1, start: action.startBeat, end: action.startBeat + action.durationBeats,
+      requireEmpty: action.type === "create_midi_clip" && action.requireEmpty === true,
+    };
     const previous = ranges.get(key) ?? [];
-    const overlap = previous.find(
-      (range) => start < range.end - tolerance && range.start < end - tolerance,
-    );
+    const overlap = previous.find(range => plannedArrangementRangesOverlap(range, current));
     if (overlap) {
       throw new Error(
         `Actions ${overlap.actionNumber} and ${index + 1} create overlapping Clip ranges in the same Take Lane. Use non-overlapping ranges or separate confirmed stages.`,
       );
     }
-    previous.push({ actionNumber: index + 1, start, end });
+    previous.push(current);
     ranges.set(key, previous);
   });
 }
@@ -684,11 +700,7 @@ function assertMainArrangementCreationRangesDoNotOverlap(
     action.laneIndex === undefined
   );
   if (candidates.length < 2) return;
-  const ranges = new Map<
-    string,
-    Array<{ actionNumber: number; start: number; end: number; creates: boolean }>
-  >();
-  const tolerance = 1e-7;
+  const ranges = new Map<string, (PlannedArrangementRange & { creates: boolean })[]>();
   plan.actions.forEach((action, index) => {
     if (
       (action.type !== "create_midi_clip" &&
@@ -708,14 +720,13 @@ function assertMainArrangementCreationRangesDoNotOverlap(
       end: action.durationBeats === undefined
         ? Number.POSITIVE_INFINITY
         : action.startBeat + action.durationBeats,
+      requireEmpty: action.type === "create_midi_clip" && action.requireEmpty === true,
       creates: action.type === "create_arrangement_audio_clip" ||
         actionObjects.get(index)?.clip === undefined,
     };
     const previous = ranges.get(key) ?? [];
     const overlap = previous.find((range) =>
-      current.start < range.end - tolerance &&
-      range.start < current.end - tolerance &&
-      (current.creates || range.creates)
+      (current.creates || range.creates) && plannedArrangementRangesOverlap(current, range)
     );
     if (overlap) {
       throw new Error(
@@ -903,14 +914,11 @@ function arrangementCreationInvalidatedClips(
   binding: BoundActionObjects | undefined,
 ): Clip<"1.0.0">[] {
   if (!track || action.laneIndex !== undefined) return [];
-  if (action.type === "create_midi_clip" && binding?.clip) return [];
+  if (action.type === "create_midi_clip" && (action.requireEmpty || binding?.clip)) return [];
   const end = action.durationBeats === undefined
     ? Number.POSITIVE_INFINITY
     : action.startBeat + action.durationBeats;
-  return track.arrangementClips.filter((clip) =>
-    clip.startTime < end &&
-    clip.startTime + clip.duration > action.startBeat
-  );
+  return overlappingArrangementClips(track.arrangementClips, action.startBeat, end);
 }
 
 function replacedSimplerSample(

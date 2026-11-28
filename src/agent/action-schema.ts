@@ -181,6 +181,9 @@ const actionDescriptors = {
         "0-based existing Take Lane index. Omit for the track's main Arrangement lane.",
       ),
       laneName: optionalString("Optional expected current Take Lane name guard."),
+      requireEmpty: optionalBoolean(
+        "Require the requested beat range in the destination Arrangement or Take Lane to be empty. Omitted or false uses the normal Clip reuse and replacement policy.",
+      ),
       startBeat: requiredNumber(),
       durationBeats: requiredPositiveNumber(),
       name: optionalString(),

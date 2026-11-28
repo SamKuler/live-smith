@@ -58,6 +58,15 @@ test("Session MIDI confirmation distinguishes empty-slot creation from replaceme
   }]);
 });
 
+test("Arrangement MIDI confirmation identifies creation-only ranges on the main track and a Take Lane", () => {
+  const action = { type: "create_midi_clip" as const, trackRef: "lead", startBeat: 8, durationBeats: 4, name: "Solo", notes: [], requireEmpty: true };
+  const groups = actionDiffGroups([action, { ...action, laneIndex: 2, laneName: "Second" }], { lead: { trackName: "Lead" } });
+  assert.deepEqual(groups[0]?.rows, [
+    '1. + Create MIDI clip "Solo" in the empty range on track "Lead" at beat 8 (0 notes, 4 beats)',
+    '2. + Create MIDI clip "Solo" in Take Lane 2 "Second" on track "Lead" at beat 8 (0 notes, 4 beats; empty range required for creation)',
+  ]);
+});
+
 test("actionDiffGroups preserves authored order and original action numbers", () => {
   const groups = actionDiffGroups([
     { type: "delete_track", trackName: "Scratch" },

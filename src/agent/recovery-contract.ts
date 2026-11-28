@@ -1,4 +1,4 @@
-import { MAX_AGENT_PLAN_ACTIONS } from "./actions.js";
+import { MAX_AGENT_PLAN_ACTIONS, type AgentAction } from "./actions.js";
 
 /** The largest recovery ledger accepted by releases before final-repair reserves. */
 export const LEGACY_MAX_RECOVERY_ACTION_DIGESTS = 4_096;
@@ -26,3 +26,15 @@ export const MAX_STAGED_RECOVERY_ACTION_DIGESTS =
 /** A final plan must still leave room for partial-execution-only identities. */
 export const MAX_FINAL_RECOVERY_ADMISSION_DIGESTS =
   MAX_RECOVERY_ACTION_DIGESTS - MAX_RECOVERY_PLAN_IDENTITY_DIGESTS;
+
+/** The host call was issued without a returned object to establish its outcome. */
+export class UnconfirmedLiveMutationError extends Error {}
+
+/** Preserve the historical identity for ordinary Arrangement MIDI authoring. */
+export function actionForRecoveryIdentity(action: AgentAction): AgentAction {
+  if (action.type === "create_midi_clip" && action.requireEmpty === false) {
+    const { requireEmpty: _default, ...ordinary } = action;
+    return ordinary;
+  }
+  return action;
+}

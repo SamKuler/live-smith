@@ -37,6 +37,8 @@ import {
 } from "./device-tree.js";
 import {
   affectedTrackTree,
+  assertArrangementRangeAvailable,
+  overlappingArrangementClips,
   findReusableMidiClip,
   resolveArrangementClip,
   resolveClipLocator,
@@ -189,7 +191,7 @@ async function observeActionPreflight(
         ? undefined
         : resolveTakeLane(track, action.laneIndex, action.laneName);
       const clips = lane?.clips ?? track.arrangementClips;
-      const matchingClip = action.name
+      const matchingClip = !action.requireEmpty && action.name
         ? findReusableMidiClip(
             clips,
             action.name,
@@ -197,13 +199,10 @@ async function observeActionPreflight(
             action.durationBeats,
           )
         : undefined;
-      if (lane) {
-        assertTakeLaneRangeAvailable(
-          lane,
-          clips,
-          action.startBeat,
-          action.durationBeats,
-          matchingClip,
+      if (lane || action.requireEmpty) {
+        assertArrangementRangeAvailable(
+          clips, action.startBeat, action.durationBeats,
+          lane ? `Take Lane "${lane.name}"` : `Track "${track.name}"`, matchingClip,
         );
       }
       const state = {
@@ -213,13 +212,9 @@ async function observeActionPreflight(
         matchingClip: matchingClip
           ? clipContentIdentity(matchingClip)
           : null,
-        ...(!lane && !matchingClip
+        ...(!action.requireEmpty && !lane && !matchingClip
           ? {
-              overlappingClips: clips
-                .filter((clip) =>
-                  clip.startTime < action.startBeat + action.durationBeats &&
-                  clip.startTime + clip.duration > action.startBeat
-                )
+              overlappingClips: overlappingArrangementClips(clips, action.startBeat, action.startBeat + action.durationBeats)
                 .map(clipContentIdentity),
             }
           : {}),
@@ -554,12 +549,7 @@ async function observeActionPreflight(
         if (action.durationBeats === undefined) {
           throw new Error("Take Lane audio creation requires durationBeats.");
         }
-        assertTakeLaneRangeAvailable(
-          lane,
-          lane.clips,
-          action.startBeat,
-          action.durationBeats,
-        );
+        assertArrangementRangeAvailable(lane.clips, action.startBeat, action.durationBeats, `Take Lane "${lane.name}"`);
       }
       return fingerprint(action.type, {
         song: songIdentity,
@@ -814,26 +804,6 @@ function takeLaneTargetIdentity(
     id: requireHandleIdentity(lane, "Take Lane"),
     name: lane.name,
   };
-}
-
-function assertTakeLaneRangeAvailable(
-  lane: import("@ableton-extensions/sdk").TakeLane<"1.0.0">,
-  clips: readonly Clip<"1.0.0">[],
-  startBeat: number,
-  durationBeats: number,
-  reusableClip?: import("@ableton-extensions/sdk").MidiClip<"1.0.0">,
-): void {
-  const endBeat = startBeat + durationBeats;
-  const overlaps = clips.filter(
-    (clip) =>
-      clip !== reusableClip &&
-      clip.startTime < endBeat &&
-      clip.startTime + clip.duration > startBeat,
-  );
-  if (!overlaps.length) return;
-  throw new Error(
-    `Take Lane "${lane.name}" is not empty from beat ${startBeat} to ${endBeat}. Overlapping Clips: ${overlaps.map((clip) => `"${clip.name}"@${clip.startTime}-${clip.startTime + clip.duration}`).join(", ")}. Choose an empty range; Live Smith does not guess Take Lane overlap behavior.`,
-  );
 }
 
 async function verifiedParameterValue(

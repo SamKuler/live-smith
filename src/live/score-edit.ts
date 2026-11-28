@@ -2,7 +2,8 @@ import type { ExtensionContext, NoteDescription } from '@ableton-extensions/sdk'
 import { parseAgentAction, validateScoreNoteExpression, type AgentAction, type ScoreNoteChange } from '../agent/action-schema.js';
 import { throwIfAborted } from '../runtime/host.js';
 import { UiMessageError, uiMessage } from '../i18n/ui-message.js';
-import { clipMusicFields, clipMusicKey, clipMusicValue } from '../score/clip-note-values.js';
+import { midiClipGeometryKey } from "./midi-clip-timing.js";
+import { clipMusicFields, clipMusicKey, clipMusicKeys, clipMusicMatches, clipMusicValue } from '../score/clip-note-values.js';
 import { captureClipNote } from '../score/clip-validation.js';
 import type { ClipScoreSource } from '../score/types.js';
 import { readBoundScoreClip, type ScoreClipBinding, type ScoreClipSnapshot } from './score-binding.js';
@@ -59,7 +60,6 @@ export class ScoreClipEditError extends UiMessageError {
   }
 }
 
-const geometryFields = ['startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd', 'looping'] as const;
 
 /** Compare validated Clip backings, preserving fields that do not change. */
 export function deriveScoreClipEditAction(
@@ -140,8 +140,8 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   if (JSON.stringify(canonicalChanges(parsed.changes)) !== JSON.stringify(canonicalChanges(expected.changes))) throw new ScoreClipEditError('invalid-changes');
   const snapshot = readBoundScoreClip(context, entry.binding);
   if (!validNotes(snapshot.notes)) throw new ScoreClipEditError('source-conflict', false, snapshot);
-  if (geometryKey(snapshot) !== geometryKey(entry.baseline)) throw new ScoreClipEditError('geometry-conflict', false, snapshot);
-  if (!sameMusic(entry.sources, entry.baseline.notes)) throw new ScoreClipEditError('invalid-changes');
+  if (midiClipGeometryKey(snapshot) !== midiClipGeometryKey(entry.baseline)) throw new ScoreClipEditError('geometry-conflict', false, snapshot);
+  if (!clipMusicMatches(entry.sources, entry.baseline.notes)) throw new ScoreClipEditError('invalid-changes');
   const mapping = matchSources(entry.sources, snapshot.notes, new Set(action.changes.filter(change => change.type !== 'insert').map(change => change.sourceId)), snapshot);
   const changes = new Map(action.changes.map(change => [change.sourceId, change]));
   const notes = snapshot.notes.map(note => ({ ...note }));
@@ -164,7 +164,7 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
     sources.push({ id, ...inserted });
   }
   const fingerprint = JSON.stringify({ clip: String(entry.binding.clip.handle.id), track: String(entry.binding.track.handle.id),
-    geometry: geometryKey(snapshot), notes: musicKeys(snapshot.notes),
+    geometry: midiClipGeometryKey(snapshot), notes: clipMusicKeys(snapshot.notes),
     sources: entry.sources.map(source => [source.id, clipMusicKey(source)]).sort(),
     candidate: entry.candidateSources.map(source => [source.id, clipMusicKey(source)]).sort(), revision: entry.sourceRevision });
   return { snapshot, notes: output, sources, fingerprint, mutated: action.changes.length > 0 };
@@ -187,13 +187,10 @@ function noteFields(change: Extract<ScoreNoteChange, { type: 'update' }>): Parti
 function validNotes(notes: readonly NoteDescription[]): boolean {
   try { notes.forEach(note => captureClipNote(note)); return true; } catch { return false; }
 }
-function musicKeys(notes: readonly NoteDescription[]): string[] { return notes.map(clipMusicKey).sort(); }
-function sameMusic(a: readonly NoteDescription[], b: readonly NoteDescription[]): boolean { return JSON.stringify(musicKeys(a)) === JSON.stringify(musicKeys(b)); }
-function geometryKey(snapshot: ScoreClipSnapshot): string { return JSON.stringify(geometryFields.map(key => snapshot[key])); }
 
 /** Match complete musical values and occurrence; SDK records have no stable note ID. */
 function matchSources(sources: readonly ClipScoreSource[], notes: readonly NoteDescription[], touched: ReadonlySet<string>, snapshot: ScoreClipSnapshot): Map<string, number> {
-  if (!sameMusic(sources, notes)) throw new ScoreClipEditError('source-conflict', false, snapshot);
+  if (!clipMusicMatches(sources, notes)) throw new ScoreClipEditError('source-conflict', false, snapshot);
   const groups = new Map<string, number[]>();
   notes.forEach((note, index) => { const key = clipMusicKey(note); const group = groups.get(key) ?? []; group.push(index); groups.set(key, group); });
   const original = new Map<string, ClipScoreSource[]>();
@@ -220,10 +217,10 @@ function tryRead(context: Api, binding: ScoreClipBinding): ScoreClipSnapshot | u
 }
 
 export function scoreClipGeometryMatches(left: ScoreClipSnapshot, right: ScoreClipSnapshot) {
-  return geometryKey(left) === geometryKey(right);
+  return midiClipGeometryKey(left) === midiClipGeometryKey(right);
 }
 
 /** Shared by readback and an explicit recovery read; labels and selection are presentation state. */
 export function scoreClipSnapshotMatches(snapshot: ScoreClipSnapshot, geometry: ScoreClipSnapshot, sources: readonly NoteDescription[]): boolean {
-  return validNotes(snapshot.notes) && scoreClipGeometryMatches(snapshot,geometry) && sameMusic(sources, snapshot.notes);
+  return validNotes(snapshot.notes) && scoreClipGeometryMatches(snapshot,geometry) && clipMusicMatches(sources, snapshot.notes);
 }

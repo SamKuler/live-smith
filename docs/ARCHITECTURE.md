@@ -3374,6 +3374,18 @@ longer work. Newly authored notes use `[0, durationBeats]`. Reusing a Clip
 requires its start marker and first playback pass to map this complete section
 directly; incompatible playback geometry uses the normal replacement policy.
 Arrangement, Session and Take Lane paths share this reuse decision.
+With `requireEmpty: true`, Arrangement MIDI creation requires the selected
+main lane or Take Lane to be empty throughout `[startBeat, startBeat + durationBeats)`.
+Live supplies absolute Clip start and end beats. Adjacent Clips can share an
+endpoint. Binding and preflight reject every overlap,
+including an exact named match. Execution rechecks the bound destination after
+reservation and before the SDK call. Each setter checks the returned Clip's
+identity, placement, timing, name and notes and the continued absence of other
+overlapping Clips. A final read verifies the requested content. A lost SDK reply
+keeps the Apply open. The agent requires a fresh Set observation and user
+reconciliation before further changes, including after the Session reopens.
+An explicit `requireEmpty: false` and an omitted field share the historical
+ordinary creation identity during recovery.
 `replace_midi_clip_segment` then targets that exact arrangement Clip by track,
 name, and start beat. Existing note times and segment ranges use Clip source
 beats, independent of Arrangement position and playback markers. Each segment
@@ -3419,7 +3431,7 @@ invalidate confirmation. MIDI creation requires a MIDI Track; audio creation
 requires an Audio Track and an explicit duration when it targets a Take Lane.
 
 Take Lane creation uses only an empty requested range. A named MIDI Clip with
-the exact name, start, and duration can instead be updated idempotently without
+the exact name, start, and duration can be updated idempotently when `requireEmpty` is omitted or false, without
 calling the SDK creation method. Other overlap is rejected because the SDK does
 not define a safe replacement contract for Take Lane creation. Multiple writes
 to one bound lane in a plan must also have non-overlapping ranges. Creating a

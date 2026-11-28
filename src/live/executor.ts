@@ -1,3 +1,6 @@
+import { clipMusicMatches } from "../score/clip-note-values.js";
+import { UnconfirmedLiveMutationError } from "../agent/recovery-contract.js";
+import { midiClipGeometryKey, midiClipMarkersCoverSection } from "./midi-clip-timing.js";
 import { executeScoreClipEdit, type ScoreClipEditOutcome } from "./score-edit.js";
 import {
   AudioClip,
@@ -14,6 +17,7 @@ import {
   type TakeLane,
   type Track,
   type ExtensionContext,
+  type NoteDescription,
 } from "@ableton-extensions/sdk";
 
 import {
@@ -36,6 +40,8 @@ import {
   resolveRackDeviceTarget,
 } from "./device-tree.js";
 import {
+  assertArrangementRangeAvailable,
+  sameHostObject,
   equalsLoose,
   findReusableMidiClip,
   resolveArrangementClip,
@@ -69,7 +75,7 @@ type Api = ExtensionContext<"1.0.0">;
 
 export interface MidiCreationHooks {
   before(actionIndex: number, kind: 'track'|'clip'): Promise<void>;
-  /** Synchronous witness immediately before the SDK call for an empty Session slot. */
+  /** Synchronous witness immediately before the SDK call for an empty MIDI destination. */
   started?(actionIndex: number, kind: 'track'|'clip'): void;
   created(actionIndex: number, object: MidiTrack<'1.0.0'>|MidiClip<'1.0.0'>): Promise<void>;
 }
@@ -557,6 +563,11 @@ async function executeAction(
             action.laneName,
           );
       const location = arrangementClipLocation(track, lane, action.laneIndex);
+      if (action.requireEmpty) {
+        return createMidiClipInEmptyRange(
+          context, track, lane, action, actionIndex, location, signal, assertActionCurrent, midiCreation,
+        );
+      }
       if (action.name) {
         const existing = bound?.clip instanceof MidiClip
           ? bound.clip
@@ -1174,6 +1185,82 @@ function midiTransformResult(
   }
 }
 
+async function createMidiClipInEmptyRange(
+  context: Api, track: MidiTrack<"1.0.0">, boundLane: TakeLane<"1.0.0"> | undefined,
+  action: Extract<AgentAction, { type: "create_midi_clip" }>, actionIndex: number, location: string,
+  signal?: AbortSignal, assertActionCurrent?: () => void, hooks?: MidiCreationHooks,
+): Promise<string> {
+  const { startBeat, durationBeats, laneIndex, laneName, name, notes } = action;
+  const boundSong = context.application.song;
+  function destination(allowed?: MidiClip<"1.0.0">) {
+    throwIfAborted(signal);
+    assertActionCurrent?.();
+    const song = context.application.song;
+    const current = song.tracks.find(candidate => sameHostObject(candidate, track));
+    if (!sameHostObject(song, boundSong) || !(current instanceof MidiTrack)) {
+      throw new Error(`The MIDI track ${location} changed. Inspect the current Arrangement.`);
+    }
+    const lane = laneIndex === undefined ? undefined : resolveTakeLane(current, laneIndex, laneName);
+    if (boundLane && (!sameHostObject(lane, boundLane) || !sameHostObject(lane?.parent, current))) {
+      throw new Error(`The bound Take Lane ${location} changed. Inspect the current Take Lanes.`);
+    }
+    const clips = lane?.clips ?? current.arrangementClips;
+    assertArrangementRangeAvailable(clips, startBeat, durationBeats,
+      lane ? `Take Lane "${lane.name}"` : `Track "${current.name}"`, allowed);
+    return { container: lane ?? current, clips };
+  }
+
+  if (hooks) {
+    destination();
+    await hooks.before(actionIndex, "clip");
+  }
+  const { container } = destination();
+  hooks?.started?.(actionIndex, "clip");
+  let created: MidiClip<"1.0.0">;
+  try {
+    created = await container.createMidiClip(startBeat, durationBeats);
+    if (!(created instanceof MidiClip)) throw new Error("The SDK returned no MIDI clip.");
+  } catch (error) {
+    throw new UnconfirmedLiveMutationError(`Live could not confirm MIDI clip creation ${location} at beat ${startBeat}. ${errorMessage(error)}`, { cause: error });
+  }
+
+  const completed = [`Created MIDI clip ${location} at beat ${startBeat} for ${durationBeats} beats.`];
+  try {
+    let initialName: string, initialGeometry: string;
+    try {
+      initialName = created.name;
+      initialGeometry = midiClipGeometryKey(created);
+      if (created.startTime !== startBeat || created.endTime !== startBeat + durationBeats ||
+          !midiClipMarkersCoverSection(created, durationBeats) || created.notes.length) {
+        throw new Error(`The returned MIDI clip ${location} has unexpected timing or content. Inspect the created clip.`);
+      }
+    } finally {
+      if (hooks) await hooks.created(actionIndex, created);
+    }
+    function currentClip(expectedName: string, expectedNotes: readonly NoteDescription[]) {
+      const { container: parent, clips } = destination(created);
+      const current = clips.find(clip => sameHostObject(clip, created));
+      if (!(current instanceof MidiClip) || !sameHostObject(current.parent, parent) ||
+          current.name !== expectedName || midiClipGeometryKey(current) !== initialGeometry ||
+          !clipMusicMatches(current.notes, expectedNotes)) {
+        throw new Error(`The created MIDI clip ${location} changed. Inspect its location, timing, name, and notes.`);
+      }
+      return current;
+    }
+    if (name) {
+      currentClip(initialName, []).name = name;
+      completed.push(`Sent the name "${name}" to MIDI clip ${location}.`);
+    }
+    const expectedName = name ?? initialName;
+    currentClip(expectedName, []).notes = notes;
+    completed.push(`Sent ${notes.length} notes to MIDI clip "${expectedName}" ${location}.`);
+    currentClip(expectedName, notes);
+    return `Created MIDI clip "${expectedName}" ${location} with ${notes.length} notes.`;
+  } catch (error) {
+    throw new AgentPlanExecutionError(completed, error);
+  }
+}
+
 async function createSessionMidiClip(
   track: MidiTrack<"1.0.0">,
   slot: ClipSlot<"1.0.0">,
@@ -1614,18 +1701,6 @@ function objectHandleKey(
 ): string {
   const id = object.handle?.id;
   return id === undefined || id === null ? fallback.trim().toLowerCase() : String(id);
-}
-
-function sameHostObject(
-  left: { handle?: { id?: unknown } } | null | undefined,
-  right: { handle?: { id?: unknown } },
-): boolean {
-  if (left === right) return true;
-  const leftId = left?.handle?.id;
-  const rightId = right.handle?.id;
-  return leftId !== undefined && leftId !== null &&
-    rightId !== undefined && rightId !== null &&
-    String(leftId) === String(rightId);
 }
 
 function requireBoundMidiClipAtLocator(

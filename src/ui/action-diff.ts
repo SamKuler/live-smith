@@ -165,6 +165,12 @@ function actionDiffRow(
           }),
       };
     case "create_midi_clip":
+      if (action.requireEmpty && action.laneIndex === undefined) {
+        return { title: "Write MIDI", row: m('+ Create MIDI clip "{name}" in the empty range on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats)', {
+          name: action.name ?? m("Untitled"), track: trackLabel(action, refLabels), startBeat: action.startBeat,
+          noteCount: action.notes.length, durationBeats: action.durationBeats,
+        }) };
+      }
       return {
         title: "Write MIDI",
         row: action.laneIndex === undefined
@@ -173,7 +179,7 @@ function actionDiffRow(
             noteCount: action.notes.length, durationBeats: action.durationBeats,
           })
           : m('{operation} MIDI clip "{name}" in {lane} on {track} at beat {startBeat} ({noteCount} notes, {durationBeats} beats; empty range required for creation)', {
-            operation: m(action.name ? "± Create or update exact" : "+ Create"), name: action.name ?? m("Untitled"),
+            operation: m(action.name && !action.requireEmpty ? "± Create or update exact" : "+ Create"), name: action.name ?? m("Untitled"),
             lane: laneLabel(action.laneIndex, action.laneName), track: trackLabel(action, refLabels), startBeat: action.startBeat,
             noteCount: action.notes.length, durationBeats: action.durationBeats,
           }),

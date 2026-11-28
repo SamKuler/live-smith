@@ -13,3 +13,13 @@ export function clipMusicValue(note: ClipSourceNote, field: typeof clipMusicFiel
 export function clipMusicKey(note: ClipSourceNote): string {
   return JSON.stringify(clipMusicFields.map(field => clipMusicValue(note, field)));
 }
+
+export function clipMusicKeys(notes: readonly ClipSourceNote[]): string[] {
+  return notes.map(clipMusicKey).sort();
+}
+
+export function clipMusicMatches(left: readonly ClipSourceNote[], right: readonly ClipSourceNote[]): boolean {
+  if (left.length !== right.length) return false;
+  const expected = clipMusicKeys(right);
+  return clipMusicKeys(left).every((key, index) => key === expected[index]);
+}

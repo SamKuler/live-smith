@@ -6,7 +6,7 @@ import { observationRequestForAction,summarizeActionPlan,summarizeAgentAction,ty
 import type { ArtifactRef } from "./artifact-contracts.js";
 import { EditScopeDeniedError } from "./edit-scopes.js";
 import { progressLabelForActionPlan,progressLabelForToolCall } from "./progress.js";
-import { MAX_FINAL_RECOVERY_ADMISSION_DIGESTS,MAX_STAGED_RECOVERY_ACTION_DIGESTS } from "./recovery-contract.js";
+import { actionForRecoveryIdentity,MAX_FINAL_RECOVERY_ADMISSION_DIGESTS,MAX_STAGED_RECOVERY_ACTION_DIGESTS,UnconfirmedLiveMutationError } from "./recovery-contract.js";
 import { actionPlanFromToolCall,assertOnlyKeys,isObservationTool,observationRequestFromToolCall,parseToolArguments } from "./tool-call-parser.js";
 import { externalToolOutcome,type ToolResultOutcome } from "./tool-outcome.js";
 
@@ -751,6 +751,23 @@ export async function executeAgentTool(
       };
     }
     if (error instanceof AgentPartialCompletionError) {
+      if (error.cause instanceof UnconfirmedLiveMutationError) {
+        const content = [
+          ...error.completedResults.map(result => `Completed: ${result}`),
+          error.cause.message,
+          "Inspect the current Live Set and reconcile the result with the user before submitting further Live changes.",
+        ].join("\n");
+        // An open apply_requested restores this same recovery fence on the next request.
+        recoveryState.unresolvedFailure = content;
+        recoveryState.requiresExplicitResolution = true;
+        recoveryState.requiresOutcomeReconciliation = true;
+        recoveryState.requiredObservation = undefined;
+        recoveryState.requiresLiveSetObservationForResolution = true;
+        await emitTraceEvent(options, { kind: "tool_result", outcome: "failed", name: toolCall.name, content });
+        throwIfAborted(options.signal);
+        return { toolContent: content, userMessage: content, cancelled: false, failed: true,
+          mutationProgress: error.completedMutationCount > 0, failureKind: "host" };
+      }
       const failureContent = error.message;
       recoveryState.unresolvedFailure = failureContent;
       recoveryState.requiresExplicitResolution ||=
@@ -945,7 +962,7 @@ function recoveryProgressKey(
 }
 
 function agentActionKey(action: AgentAction): string {
-  return JSON.stringify(action);
+  return JSON.stringify(actionForRecoveryIdentity(action));
 }
 
 export function digestActionIdentity(identity: string): string {

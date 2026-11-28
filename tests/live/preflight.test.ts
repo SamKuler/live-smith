@@ -64,8 +64,7 @@ test("create_midi_clip snapshot detects notes edited while confirmation is open"
 
 test("main Arrangement MIDI creation fingerprints Clips in its affected range", async () => {
   for (const name of [undefined, "New Phrase"]) {
-    const outside = midiClip(102n);
-    Object.defineProperty(outside, "startTime", { configurable: true, value: 8 });
+    const outside = midiClip(102n, 8);
     const clips = [outside];
     const context = liveContext(midiTrack(11n, clips));
     const action = {
@@ -81,12 +80,8 @@ test("main Arrangement MIDI creation fingerprints Clips in its affected range", 
     outside.notes = [{ pitch: 48, startTime: 0, duration: 1, velocity: 90 }];
     assert.equal(await captureLiveActionPreflightSnapshot(context, action, {}), before);
 
-    const overlapping = midiClip(101n);
-    Object.defineProperties(overlapping, {
-      name: { configurable: true, value: "Other" },
-      startTime: { configurable: true, value: 2 },
-      duration: { configurable: true, value: 4 },
-    });
+    const overlapping = midiClip(101n, 2);
+    Object.defineProperty(overlapping, "name", { configurable: true, value: "Other" });
     clips.unshift(overlapping);
     const withOverlap = await captureLiveActionPreflightSnapshot(context, action, {});
     assert.notEqual(withOverlap, before);
@@ -98,12 +93,8 @@ test("main Arrangement MIDI creation fingerprints Clips in its affected range", 
 
 test("Take Lane MIDI preflight fingerprints an exact reuse and rejects other overlaps", async () => {
   const reusable = midiClip(101n);
-  const unrelated = midiClip(102n);
-  Object.defineProperties(unrelated, {
-    name: { configurable: true, value: "Later" },
-    startTime: { configurable: true, value: 16 },
-    duration: { configurable: true, value: 4 },
-  });
+  const unrelated = midiClip(102n, 16);
+  Object.defineProperty(unrelated, "name", { configurable: true, value: "Later" });
   const lane = sdkObject<TakeLane<"1.0.0">>(TakeLane.prototype, {
     handle: { id: 301n },
     name: "Take 1",
@@ -134,12 +125,8 @@ test("Take Lane MIDI preflight fingerprints an exact reuse and rejects other ove
   const after = await captureLiveActionPreflightSnapshot(context, action, {});
   assert.notEqual(after, before);
 
-  const overlap = midiClip(103n);
-  Object.defineProperties(overlap, {
-    name: { configurable: true, value: "Other" },
-    startTime: { configurable: true, value: 8 },
-    duration: { configurable: true, value: 4 },
-  });
+  const overlap = midiClip(103n, 8);
+  Object.defineProperty(overlap, "name", { configurable: true, value: "Other" });
   lane.clips.push(overlap);
   await assert.rejects(
     captureLiveActionPreflightSnapshot(
@@ -1304,11 +1291,12 @@ function midiTrack(
   }) as MidiTrack<"1.0.0">;
 }
 
-function midiClip(id: bigint): MidiClip<"1.0.0"> {
+function midiClip(id: bigint, startTime = 0): MidiClip<"1.0.0"> {
   return Object.defineProperties(Object.create(MidiClip.prototype), {
     handle: { configurable: true, enumerable: true, value: { id } },
     name: { configurable: true, enumerable: true, value: "Phrase" },
-    startTime: { configurable: true, enumerable: true, value: 0 },
+    startTime: { configurable: true, enumerable: true, value: startTime },
+    endTime: { configurable: true, enumerable: true, value: startTime + 4 },
     duration: { configurable: true, enumerable: true, value: 4 },
     startMarker: { configurable: true, enumerable: true, value: 0 },
     endMarker: { configurable: true, enumerable: true, value: 4 },
