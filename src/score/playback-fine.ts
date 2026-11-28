@@ -4,7 +4,7 @@ import type { indexMusicXml } from './index.js';
 import { measureKey, type MeasureTimeline } from './measure-timeline.js';
 import { notePlaybackPasses, playbackContext, type PlaybackRun } from './playback-clock.js';
 import { playbackLocation } from './playback-diagnostic.js';
-import { playbackContains, type PlaybackFine, type PlaybackItinerary } from './playback-itinerary.js';
+import { playbackContains, type PlaybackFine, type PlaybackItinerary } from './playback-traversal.js';
 import { ScoreError } from './types.js';
 
 /** A numeric Fine sets the duration of its final authored event; the written navigation point stays at its original position. */

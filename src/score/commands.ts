@@ -109,6 +109,13 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'insert-time': { position, durationBeats:rational, scope:timeScope },
   'remove-time': { position, durationBeats:rational, scope:timeScope },
   'delete-events': { noteIds, insertion },
+  'swap-voices': {
+    range: { type:'object', additionalProperties:false, required:['start','end','staves'], properties:{
+      ...Object.fromEntries(['start','end'].map(side=>[side,{type:'object',additionalProperties:false,required:['partId','measureIndex','offset'],properties:{partId:noteId,measureIndex:declarationPosition.measureIndex,offset:rational}}])),
+      staves:{type:'array',minItems:1,maxItems:MAX_SCORE_EDIT_COMMANDS,uniqueItems:true,items:{type:'object',additionalProperties:false,required:['partId','staff'],properties:{partId:noteId,staff:string}}},
+    } },
+    voices:{type:'array',minItems:2,maxItems:2,uniqueItems:true,items:{type:'string',minLength:1,pattern:'^\\S(?:.*\\S)?$'},description:'Two distinct native voice labels. Exchange every matching object in the exact half-open range on each listed staff. Repeated or cropped project appearances require sourceId.'},
+  },
   'retrograde-events': { noteIds },
   'scale-rhythm': { noteIds, factor: { enum: ['double', 'half'] } },
   'set-duration': { noteIds, duration, insertion },

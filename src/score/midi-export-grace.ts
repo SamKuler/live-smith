@@ -4,7 +4,7 @@ import { durationBeats } from './rhythm-time.js';
 import { ScoreError, type NoteValue } from './types.js';
 import type { ResolvedPlaybackNote } from './playback-note.js';
 import type { IndexedScoreNote } from './index.js';
-import { throwIfAborted } from '../runtime/host.js';
+import { throwIfAborted } from '../runtime/cancellation.js';
 
 export interface GraceTimingNote {
   source: IndexedScoreNote; start: Fraction; end: Fraction; part: string;
@@ -106,12 +106,13 @@ interface GracePlan {
   segments: {notes: GraceTimingNote[]; start: Fraction; end: Fraction}[];
 }
 function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly GraceTimingNote[],
-  following: readonly GraceTimingNote[]): GracePlan | GraceDiagnostic {
+  following: readonly GraceTimingNote[]): GracePlan | (GraceDiagnostic & Pick<GraceTimingRelation,'previous'|'following'>) {
   const timing = readGraceGroupTiming(group);
-  if ('diagnostic' in timing) return timing;
+  if ('diagnostic' in timing) return {...timing,previous,following};
   const {make, before, after} = timing;
+  const fail=(diagnostic:ScoreError)=>({diagnostic,previous:before?previous:[],following:after || (!make && !before)?following:[]});
   if ((before && !previous.length) || (!following.length && (after || (!make && !before))))
-    return {diagnostic: unsupportedGrace('Grace playback has no adjacent note from which to borrow time.')};
+    return fail(unsupportedGrace('Grace playback has no adjacent note from which to borrow time.'));
   const mainDuration = (notes: readonly GraceTimingNote[]) =>
     notes.reduce((minimum, note) => {
       const duration = note.end.sub(note.start);
@@ -124,10 +125,10 @@ function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly G
     if (followingTime.compare(new Fraction(1, 2)) > 0) followingTime = new Fraction(1, 2);
   }
   const total = make ?? previousTime.add(followingTime);
-  if (total.compare(0) <= 0) return {diagnostic: unsupportedGrace('Grace playback requires positive time.')};
+  if (total.compare(0) <= 0) return fail(unsupportedGrace('Grace playback requires positive time.'));
   if (previous.some(note => note.end.sub(previousTime).compare(note.start) <= 0) ||
       following.some(note => note.end.compare(note.start.add(followingTime)) <= 0))
-    return {diagnostic: unsupportedGrace('Grace borrowing leaves an adjacent note without positive duration.')};
+    return fail(unsupportedGrace('Grace borrowing leaves an adjacent note without positive duration.'));
   const weighted: {notes: GraceTimingNote[]; weight: Fraction}[] = [];
   for (const note of group) {
     const last = weighted.at(-1);
@@ -142,7 +143,7 @@ function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly G
     try { weight = durationBeats({value, dots}); }
     catch (diagnostic) {
       if (!(diagnostic instanceof ScoreError) || diagnostic.code !== 'invalid-edit') throw diagnostic;
-      return {diagnostic};
+      return fail(diagnostic);
     }
     weighted.push({notes: [note], weight});
   }
@@ -156,9 +157,19 @@ function planGraceTiming(group: readonly GraceTimingNote[], previous: readonly G
   return {make, previousTime, followingTime, segments};
 }
 
+export interface GraceTimingRelation {
+  group: readonly GraceTimingNote[];
+  previous: readonly GraceTimingNote[];
+  following: readonly GraceTimingNote[];
+  previousTime: Fraction;
+  followingTime: Fraction;
+}
+
+export type GraceTimingObservation = GraceTimingRelation | (Pick<GraceTimingRelation,'group'|'previous'|'following'> & GraceDiagnostic);
+
 /** Resolve borrowing and grace durations before applying the shared make-time clock. */
 export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal, clockNotes: readonly GraceGroupNote[] = notes,
-  selectedParts?: ReadonlySet<string>) {
+  selectedParts?: ReadonlySet<string>, observe?: (relation:GraceTimingObservation)=>void) {
   const insertions = makeTimeInsertions(clockNotes, signal), made = new Map<GraceTimingNote, Fraction>();
   const omitted = new Set<GraceTimingNote>();
   for (const lane of graceTimingLanes(notes)) {
@@ -172,12 +183,14 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
       const previous = ends.get(at.toFraction()) ?? [];
       const plan = planGraceTiming(group, previous, following);
       if ('diagnostic' in plan) {
+        observe?.({group,...plan});
         const shared = group.some(note => child(note.source.element, 'grace')!.hasAttribute('make-time'));
         if (!selectedParts || selectedParts.has(group[0]!.part) || shared) throw plan.diagnostic;
         for (const note of group) omitted.add(note);
         continue;
       }
       const {make, previousTime, followingTime, segments} = plan;
+      observe?.({group, previous:previousTime.compare(0)>0?previous:[], following:followingTime.compare(0)>0?following:[], previousTime, followingTime});
       for (const note of previous) note.end = note.end.sub(previousTime);
       for (const note of following) if (!make) note.start = note.start.add(followingTime);
       for (const {notes, start, end} of segments) for (const note of notes) {
@@ -192,8 +205,8 @@ export function prepareGraceTiming(notes: GraceTimingNote[], signal?: AbortSigna
 
 /** Grace timing works in score beats before one shared make-time transformation. */
 export function applyGraceTiming(notes: GraceTimingNote[], signal?: AbortSignal, clockNotes?: readonly GraceGroupNote[],
-  selectedParts?: ReadonlySet<string>) {
-  const { insertions, made, omitted } = prepareGraceTiming(notes, signal, clockNotes, selectedParts);
+  selectedParts?: ReadonlySet<string>, observe?: (relation:GraceTimingObservation)=>void) {
+  const { insertions, made, omitted } = prepareGraceTiming(notes, signal, clockNotes, selectedParts, observe);
   const map = makeTimeClock(insertions);
   for (const note of notes) {
     if (omitted.has(note)) continue;

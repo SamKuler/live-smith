@@ -49,6 +49,10 @@ function localEdit(edit: ProjectedEdit, local: (id: string, occurrence?: string,
   };
   const input = <T extends ScoreNoteInput | ScorePercussionChange>(item:T):T => item.kind === 'unpitched' && item.instrumentId !== undefined ? {...item,instrumentId:local(item.instrumentId)} : item;
   switch (edit.type) {
+    case 'swap-voices': return { ...edit, range: {
+      start: projectDeclarationPosition(edit.range.start,measures,local), end: projectDeclarationPosition(edit.range.end,measures,local),
+      staves:edit.range.staves.map(staff=>position(staff)),
+    } };
     case 'set-staff-tuning': return { ...edit, position: projectDeclarationPosition(edit.position, measures, local) };
     case 'delete-events': case 'insert-time': case 'remove-time': case 'insert-measures': case 'delete-part': case 'add-part': case 'reorder-parts':
       throw new ScoreError('invalid-edit', 'Choose a score source to change its structure.');
@@ -181,6 +185,11 @@ function addressEdit(projection: ProjectNotation, edit: ProjectedEdit): ProjectE
     bindings.set(id,node);
     refs.push(node); return node.localId;
   });
+  if (edit.type === 'swap-voices') {
+    const sourceId=refs[0]!.sourceId;
+    if (!projection.wholeSourceVisit(sourceId) || refs.some(ref=>ref.sourceId!==sourceId || ref.traversal!==undefined))
+      throw new ScoreError('invalid-edit','Open the score source to edit a cropped or repeated passage.');
+  }
   if (edit.type === 'scale-rhythm' || edit.type === 'retrograde-events') {
     const sourceId=refs[0]!.sourceId;
     const visible=indexScoreView(projection.view,true), native=projection.sourceNativeIndex(sourceId).index;

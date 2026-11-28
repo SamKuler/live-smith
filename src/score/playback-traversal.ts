@@ -7,6 +7,7 @@ import { throwIfAborted } from '../runtime/cancellation.js';
 import { uiMessage, type UiMessageDescriptor } from '../i18n/ui-message.js';
 import type { IndexedScoreMeasure } from './index.js';
 import type { MeasureTimeline } from './measure-timeline.js';
+import { playbackSound } from './playback-control-specs.js';
 import { performancePosition } from './annotation-time.js';
 import { playbackPasses } from './global-controls.js';
 import { playbackLocation } from './playback-diagnostic.js';
@@ -166,7 +167,7 @@ function* navigationGraph(timeline: MeasureTimeline, signal?: AbortSignal, histo
         }
       }
       if (element.localName !== 'sound' && element.localName !== 'direction') continue;
-      const direction = element.localName === 'direction' ? element : undefined, sound = direction ? child(direction, 'sound') : element;
+      const direction = element.localName === 'direction' ? element : undefined, sound = playbackSound(element);
       if (!sound) continue;
       const at = point(measure, timeline.at(measure, performancePosition(sound, measure.start.add(entry.before), entry.divisions, direction)), element);
       for (const {kind,value} of soundNavigation(sound)) {

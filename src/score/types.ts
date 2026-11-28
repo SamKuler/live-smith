@@ -225,10 +225,19 @@ export interface LyricFlowEdit {
   verses: { verse: string; text: string }[];
   conflicts?: 'preserve' | 'replace';
 }
+export interface ScoreVoiceExchange {
+  type: 'swap-voices';
+  range: {
+    start: Pick<ScorePosition, 'partId' | 'measureIndex' | 'offset'>;
+    end: Pick<ScorePosition, 'partId' | 'measureIndex' | 'offset'>;
+    staves: Pick<ScorePosition, 'partId' | 'staff'>[];
+  };
+  voices: [string, string];
+}
 export type ScoreRetrograde = { type: 'retrograde-events'; noteIds: string[] };
 export type ScoreRhythmScale = { type: 'scale-rhythm'; noteIds: string[]; factor: 'double' | 'half' };
 export type ScoreEdit = ScoreRhythmScale | LyricFlowEdit | ScoreBeamEdit | ScoreStructureEdit | AnnotationEdit | ScoreTupletEdit
-  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde
+  | ScoreEventTransform | ScoreIntervalEdit | ScoreRetrograde | ScoreVoiceExchange
   | { type: 'delete-events'; noteIds: string[]; insertion?: ScoreInsertion }
   | { type: 'create-tuplet'; position: ScorePosition; actual: number; normal: number; unit: WrittenDuration }
   | { type: 'set-duration'; insertion?: ScoreInsertion; noteIds: string[]; duration: WrittenDuration }
@@ -299,7 +308,7 @@ export interface ScoreEditFeedback { createdCommentIds?:string[]; projectTimingS
 export type ScoreEditResult = { document: ScoreDocument } & Partial<ScoreEditFeedback>;
 export type ScoreEditResultWithFeedback = { document: ScoreDocument } & ScoreEditFeedback;
 export type ScoreAnnotationEdit = AnnotationEdit | Extract<ScoreEdit, {type: 'set-lyric' | 'set-articulation' | 'flow-lyrics'}>;
-export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit>;
+export type ScoreSourceEdit = Exclude<ScoreEdit, ScoreAnnotationEdit | ScoreStructureEdit | ScoreBeamEdit | ScoreVoiceExchange>;
 
 export class ScoreError extends UiMessageError {
   constructor(readonly code: 'invalid-musicxml' | 'unsupported-musicxml' | 'missing-note' | 'revision-conflict' | 'invalid-edit', message: string | UiMessageDescriptor) {

@@ -6,6 +6,7 @@ export const SCORE_COMMANDS = {
   cut: { label: 'Cut', shortcuts: [{ key: 'X', primary: true }] },
   copy: { label: 'Copy', shortcuts: [{ key: 'C', primary: true }] },
   paste: { label: 'Paste', shortcuts: [{ key: 'V', primary: true }] },
+  swapVoices: { label: 'Swap voices…', shortcuts: [] },
   selectAll: { label: 'Select all', shortcuts: [{ key: 'A', primary: true }] },
   findNotes: { label: 'Find notes…', shortcuts: [{ key: 'F', primary: true }] },
   findCommands: { label: 'Find command…', shortcuts: [{ key: 'P', primary: true, shift: true }] },
@@ -90,7 +91,7 @@ export function validateScoreShortcutConfig(value: unknown): { config: ScoreShor
   const assigned: ScoreShortcut[] = [];
   for (const id of commands) {
     const raw = Object.hasOwn(overrides, id) ? overrides[id] : SCORE_COMMANDS[id].shortcuts;
-    if (!Array.isArray(raw) || raw.length > SCORE_COMMANDS[id].shortcuts.length) return invalid;
+    if (!Array.isArray(raw) || raw.length > Math.max(1, SCORE_COMMANDS[id].shortcuts.length)) return invalid;
     const shortcuts: ScoreShortcut[] = [];
     for (const item of raw) {
       const shortcut = parseShortcut(item);

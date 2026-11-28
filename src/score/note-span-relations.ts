@@ -1,7 +1,7 @@
 import Fraction from 'fraction.js';
 import type { Element } from '@xmldom/xmldom';
 import type { indexMusicXml, IndexedScoreNote } from './index.js';
-import type { AnnotationEndpoint, SpanAnnotation } from './annotation-types.js';
+import type { AnnotationEndpoint } from './annotation-types.js';
 import { childElements } from './xml.js';
 import { isNoteSpanMark } from './symbol-span-index.js';
 import { lyricExtensions } from './lyric-relations.js';
@@ -15,17 +15,23 @@ export function spanKey(endpoint: Endpoint) {
   return JSON.stringify([n.partId, e.localName, ...scope]);
 }
 export function spansIn(index: ReturnType<typeof indexMusicXml>): { spans: Span[]; unresolved: Endpoint[] } {
+  const native=index.annotations.endpoints.filter(e=>e.note && ((e.view as AnnotationEndpoint).spanKind==='slur' || isNoteSpanMark(e.element)));
+  const owned=new Set(native.map(e=>e.element)), byId=new Map(native.map(e=>[e.view.id,e]));
+  const indexedEndpoint=(id:string):Endpoint=>{const entry=byId.get(id)!;return {element:entry.element,note:entry.note!,type:(entry.view as AnnotationEndpoint).type,order:entry.order};};
   const endpoints: Endpoint[] = [];
-  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && element.localName !== 'extend' && isNoteSpanMark(element)) {
+  for (const note of index.notes.values()) for (const element of walk(note.element)) if (element.namespaceURI === note.element.namespaceURI && element.localName !== 'extend' && !owned.has(element) && isNoteSpanMark(element)) {
     const type = element.getAttribute('type') ?? '';
     if (['start', 'stop', 'continue'].includes(type)) endpoints.push({ element, note, type, order: endpoints.length });
   }
   const groups = new Map<string, Endpoint[]>();
   for (const endpoint of endpoints) { const key = spanKey(endpoint), group = groups.get(key) ?? []; group.push(endpoint); groups.set(key, group); }
-  const slurs = index.annotations.endpoints.filter(e => (e.view as AnnotationEndpoint).spanKind === 'slur');
-  const indexedEndpoint = (id: string): Endpoint => { const entry = slurs.find(e => e.view.id === id)!; return { element: entry.element, note: entry.note!, type: (entry.view as AnnotationEndpoint).type, order: entry.order }; };
-  const spans: Span[] = index.annotations.annotations.filter(e => e.view.kind === 'slur').map(e => { const view = e.view as SpanAnnotation; return { kind: 'slur', endpoints: [view.startEndpointId, ...view.continueEndpointIds, view.endEndpointId].map(indexedEndpoint) }; });
-  const unresolved: Endpoint[] = slurs.filter(e => !(e.view as AnnotationEndpoint).spanId).map(e => indexedEndpoint(e.view.id));
+  const spans:Span[]=index.annotations.annotations.flatMap(entry=>{
+    const view=entry.view;
+    if(!('startEndpointId'in view) || !byId.has(view.startEndpointId))return [];
+    const endpoints=[view.startEndpointId,...view.continueEndpointIds,view.endEndpointId].map(indexedEndpoint);
+    return [{kind:endpoints[0]!.element.localName!,endpoints}];
+  });
+  const unresolved:Endpoint[]=native.filter(e=>!(e.view as AnnotationEndpoint).spanId).map(e=>indexedEndpoint(e.view.id));
   const lyrics = lyricExtensions(index);
   spans.push(...lyrics.spans.map(endpoints => ({kind:'extend',endpoints}))); unresolved.push(...lyrics.unresolved);
   for (const group of groups.values()) {

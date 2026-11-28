@@ -57,10 +57,15 @@ export function localPlaybackControlSpecs(direction: Element | undefined, sound:
   };
 }
 
+/** A playback sound may stand directly in a measure or belong to a direction. */
+export function playbackSound(element: Element): Element | undefined {
+  return element.localName === 'direction' ? child(element, 'sound') : element.localName === 'sound' ? element : undefined;
+}
+
 /** An inferred pedal follows its direction. Explicit sound instructions use the child sound's own offset. */
 export function localPlaybackPoints(element: Element, base: Fraction, divisions: Fraction, separateDirection = true) {
   const direction = element.localName === 'direction' ? element : undefined;
-  const sound = direction ? child(direction,'sound') : element;
+  const sound = playbackSound(element);
   const at = performancePosition(sound ?? element, base, divisions, direction);
   const pass = sound?.getAttribute('time-only') ?? null;
   if (separateDirection && direction && sound && !sound.hasAttribute('damper-pedal')) {

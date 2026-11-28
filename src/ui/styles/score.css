@@ -638,3 +638,10 @@
 }
 button.score-fret-cell:hover:not(:disabled,[aria-disabled='true']) { background: var(--color-accent-soft); color: var(--color-text); }
 @media (max-width: 600px) { .score-screen-input { padding-inline: var(--spacing-3); } }
+
+.score-voice-exchange { display: flex; flex-wrap: wrap; align-items: end; gap: var(--spacing-2); }
+.score-voice-exchange output { flex: 1 1 100%; max-height: min(10em, 18dvh); overflow: auto; white-space: pre-line; }
+.score-voice-exchange > .score-property-group { margin-inline-start: 0; }
+.score-voice-exchange label:has(input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: var(--spacing-2); }
+.score-voice-exchange input[type="checkbox"] { order: -1; flex: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
+.score-voice-exchange input[type="text"] { width: 10ch; }

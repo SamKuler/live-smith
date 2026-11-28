@@ -1,3 +1,4 @@
+import { exchangeVoices } from './voice-exchange.js';
 import { nativeReviewChanges, type NativeReviewChange } from './review-comments.js';
 import type { InstrumentDefinitions } from './instrument-definition.js';
 import { editBeaming } from './manual-beaming.js';
@@ -139,6 +140,12 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     }
     hasFeedback = true;
     annotationSelection = undefined; declarationSelection = undefined;
+    if (edit.type === 'swap-voices') {
+      retainedSelection.clear();
+      const result = exchangeVoices(next, edit);
+      effect = { removedNoteIds: [], sustains: [], ...result };
+      feedback?.(result); return;
+    }
     if (edit.type === 'set-beaming') {
       retainedSelection.clear();
       const verify = preserveOverwriteReferences(next);
