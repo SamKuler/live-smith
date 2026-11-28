@@ -1,3 +1,4 @@
+import { passagePreviewXml } from '../../score/support/passage-preview.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -55,6 +56,11 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   const start = () => createScoreWindowState({ ...setup(second), source: { kind: 'draft', id: 'destination' } });
   const editor = await start(), input = { draftId: 'destination', expectedRevision: 0, id, target };
   const initial = editor.snapshot().workspace;
+  const previewRequest = {draftId:'destination',expectedRevision:0,id};
+  const preview = await editor.trustedOperate('passage_preview',previewRequest);
+  assert.deepEqual(preview.passagePreview.events.map(n=>[n.pitch,n.startTime,n.duration]),[[60,0,1]]);
+  assert.deepEqual(editor.snapshot().workspace,initial);
+  const retainedText = await readLibraryPassage(directory,id,signal);
   for (const to of [{partId:'K',staff:1,voice:'2'},{partId:'K',staff:2,voice:'1'}]) {
     const conflict = {...input,lanes:[{lane:'lane-1',to}]};
     await assert.rejects(editor.trustedOperate('passage_inspect',conflict));
@@ -66,6 +72,8 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   assert.deepEqual(notes.map(n => [n.pitch?.step, n.at]), [['C', '1']]);
   assert.notEqual(notes[0]!.id, 'a');
   assert.match(changed.workspace.document.xml, /pearl/);
+  assert.equal(await readLibraryPassage(directory,id,signal),retainedText);
+  assert.deepEqual(notes.map(n=>[n.midiPitch,Number(n.at)-1,Number(n.duration)]),preview.passagePreview.events.map(n=>[n.pitch,n.startTime,n.duration]));
   await assert.rejects(editor.trustedOperate('passage_paste', input));
   const undo = await editor.trustedOperate('history', { draftId: 'destination', expectedRevision: 1, direction: 'undo' });
   assert.equal(undo.workspace.document.xml, owner.xml);
@@ -75,6 +83,7 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   const artifact = await saveScoreArtifact(directory, second, { label: 'Target', document: owner, source: { kind: 'editor' },
     original:{name:'destination.musicxml',mediaType:'application/xml',bytes:original} });
   const external = model(second, artifact.id, true);
+  assert.equal((await external({action:'preview',id})).invalidArguments,true);
   const scoped = await external({ action: 'list', query: 'Downbeat' });
   assert.equal(JSON.parse(scoped.content).total, 0);
   for (const action of ['inspect','paste']) {
@@ -185,6 +194,7 @@ test('a renamed native project source supplies a tied drum passage to an indepen
   const cursor = {...target,offset:'0'}, at = {draftId:'draft',expectedRevision:0};
   const listed = (await to.state.trustedOperate('passage_list',{...at,query:'Held cymbal',offset:0})).passagePage!;
   assert.deepEqual(listed.entries.map(e=>[e.id,e.sourceName,e.eventCount,e.sourceLabel]),[[id,'Studio kit',1,'Studio kit · Rehearsal · Rhythm']]);
+  const preview=(await to.state.trustedOperate('passage_preview',{...at,id})).passagePreview;
   const before = (await readScoreDraft(directory,to.sessionId,'draft')).document;
   const pasted = await to.state.trustedOperate('passage_paste',{...at,id,target:cursor});
   assert.equal(pasted.workspace.document.revision,1);
@@ -194,6 +204,7 @@ test('a renamed native project source supplies a tied drum passage to an indepen
   const score = (await readScoreDraft(directory,to.sessionId,'draft')).document;
   const clip = projectedPartLanes((await projectScoreNotes(score)).notes).flat();
   assert.deepEqual(clip.map(n=>[n.pitch,n.startTime,n.duration]),[[68,0,4]]);
+  assert.deepEqual(preview.events.map(n=>[n.pitch,n.startTime,n.duration]),clip.map(n=>[n.pitch,n.startTime,n.duration]));
   const file = parseMidi(await exportScoreMidi(score));
   const midi = file.tracks.flatMap(track=>{
     let tick=0; return track.flatMap(event=>{tick+=event.deltaTime; return event.type==='noteOn' || event.type==='noteOff' ?
@@ -210,4 +221,28 @@ test('a renamed native project source supplies a tied drum passage to an indepen
   await assert.rejects(conditional.state.trustedOperate('passage_save',{...at,label:'Variable cymbal',anchorNoteId,noteIds:[anchorNoteId]}),/one MIDI channel and key/);
   assert.equal((await listLibraryMaterials(directory,{offset:0,signal:createHostAbortController().signal})).total,1);
 
+});
+
+
+test('relative preview events match pasted fractional chord, tie and percussion timing',async t=>{
+  const directory=await mkdtemp(join(tmpdir(),'score-preview-transfer-'));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const session=await createSession(directory,{title:'Transfer',projectKey:'set',scope:{kind:'selection',identity:'set',label:'Set'}});
+  const source=importScoreDocument(passagePreviewXml.replace('</note></measure><measure number="6">','</note><note id="c"><chord/><pitch><step>E</step><octave>4</octave></pitch><duration>12</duration><voice>a</voice><type>half</type></note></measure><measure number="6">'));
+  await createScoreDraft(directory,session.id,{id:'source',document:source});
+  const signal=createHostAbortController().signal;
+  const saved=await saveLibraryPassage(directory,{sessionId:session.id,projectKey:'set',owner:{kind:'draft',id:'source'},expectedRevision:0,label:'Chord',noteIds:['r','a','c','h'],anchorNoteId:'a',signal,assertCurrent(){}});
+  const destination=createScoreDocument({title:'Target',parts:[{id:'K',name:'Keys',clef:'treble'},{id:'D',presetId:'drum-kit'}],measures:2,meter:{beats:4,beatType:4}});
+  await createScoreDraft(directory,session.id,{id:'destination',document:destination});
+  const state=await createScoreWindowState({storageDirectory:directory,sessionId:session.id,projectKey:'set',source:{kind:'draft',id:'destination'}});t.after(()=>state.close());
+  const request={draftId:'destination',expectedRevision:0,id:saved.id};
+  const preview=(await state.trustedOperate('passage_preview',request)).passagePreview;
+  const captured=await readLibraryPassage(directory,saved.id,signal),fragment=parseScoreClipboard(captured);
+  const lanes=fragment.lanes.map(lane=>({lane:lane.id,to:{partId:fragment.parts.find(p=>p.id===lane.part)!.name==='Kit'?'D':'K',voice:'1',staff:1}}));
+  const pasted=await state.trustedOperate('passage_paste',{...request,target:{partId:'K',measureIndex:0,offset:'1',voice:'1',staff:1},lanes});
+  const notes=projectedPartLanes((await projectScoreNotes(pasted.workspace.document)).notes).flat();
+  const order=(a:number[],b:number[])=>a[0]!-b[0]!||a[1]!-b[1]!;
+  assert.deepEqual(notes.map(n=>[n.pitch,n.startTime,n.duration]).sort(order),preview.events.filter(n=>n.kind!=='rest').map(n=>[n.pitch!,n.startTime,n.duration]).sort(order));
+  assert.deepEqual(preview.events.filter(n=>n.kind==='rest').map(n=>[n.startTime,n.duration]),[[0,1]]);
+  assert.equal(await readLibraryPassage(directory,saved.id,signal),captured);
+  assert.match(pasted.workspace.document.xml,/private-value/);
 });

@@ -1,3 +1,4 @@
+import { readPassagePreview } from './score/passage-library.js';
 import { Buffer } from 'node:buffer';
 import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from "./session/material-library-events.js";
 import {
@@ -2989,6 +2990,11 @@ export async function createAgentRuntime(
             ...("score" in detail ? { score: { ...scoreArtifactSummary(detail.score.artifact), ...(detail.score.originals ? { originals: detail.score.originals } : {}), document: publishedScoreView(detail.score.document) } } : {}),
             ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
         }
+        case "passage-preview": {
+          const passagePreview = await readPassagePreview(directory, input.id, signal);
+          await authorize();
+          return { sessionId, id: input.id, passagePreview };
+        }
         case "status": {
           const favoriteId = await findLibraryFavorite(directory, sessionId, input.artifact);
           await authorize();
@@ -3017,7 +3023,7 @@ export async function createAgentRuntime(
       throwIfAborted(signal);
       if (isStorageCommitOutcomeUnknownError(error)) throw new UiMessageError(uiMessage("The Library change could not be confirmed. Refresh and try again."));
       if (error instanceof ChatBridgeConflictError || error instanceof ChatBridgeResourceNotFoundError) throw error;
-      if (error instanceof MaterialLibraryError && input.action === "inspect") throw new ChatBridgeResourceNotFoundError("This Library item is unavailable.");
+      if (error instanceof MaterialLibraryError && (input.action === "inspect" || input.action === "passage-preview")) throw new ChatBridgeResourceNotFoundError("This Library item is unavailable.");
       throw new UiMessageError(uiMessage("The Library operation could not finish. Try again."));
     }
   };

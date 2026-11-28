@@ -1,7 +1,8 @@
+import { scorePassagePreview } from '../../score/passage-preview.js';
 import type { Schema } from '@cfworker/json-schema';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MAX_SCORE_EDIT_COMMANDS, SCORE_PASTE_TARGET_SCHEMA } from '../../score/commands.js';
-import { listLibraryMaterials, requireLibrarySession } from '../../storage/material-library.js';
+import { listLibraryMaterials, requireLibrarySession, readLibraryPassage, inspectLibraryMaterial, MaterialLibraryError, type MaterialSummary } from '../../storage/material-library.js';
 import { throwIfAborted } from '../../runtime/host.js';
 
 const id: Schema = { type: 'string', minLength: 1 };
@@ -42,13 +43,26 @@ export async function requirePassageSession(directory: string, input: PassageAcc
   input.assertCurrent();
 }
 
-export async function listPassages(directory: string, input: PassageAccess & { query?: string; offset: number; sourceSessionId?: string }) {
+function passageSummary(entry: MaterialSummary) {
+  return entry.kind === 'passage' ? { id: entry.id, label: entry.label, ...entry.passage,
+    savedAt: entry.savedAt, sourceLabel: entry.origin.sourceLabel } : undefined;
+}
+
+export async function listPassages(directory: string, input: PassageAccess & { query?: string; offset: number; sourceSessionId?: string; selectedId?: string }) {
   await requirePassageSession(directory, input);
   const page = await listLibraryMaterials(directory, { ...input, kind: 'passage' });
+  const entries = page.entries.flatMap(entry => { const summary = passageSummary(entry); return summary ? [summary] : []; });
+  let selected = entries.find(entry => entry.id === input.selectedId);
+  if (input.selectedId && !selected) {
+    try {
+      const { entry } = await inspectLibraryMaterial(directory, input.selectedId, input.signal);
+      if (!input.sourceSessionId || entry.origin.sessionId === input.sourceSessionId) selected = passageSummary(entry);
+    } catch (error) { if (!(error instanceof MaterialLibraryError)) throw error; }
+  }
   await requirePassageSession(directory, input);
-  return { offset: page.offset, total: page.total,
-    entries: page.entries.flatMap(entry => entry.kind === 'passage' ? [{
-      id: entry.id, label: entry.label, ...entry.passage, savedAt: entry.savedAt,
-      sourceLabel: entry.origin.sourceLabel,
-    }] : []) };
+  return { offset: page.offset, total: page.total, entries, ...(selected ? { selected } : {}) };
+}
+
+export async function readPassagePreview(directory: string, id: string, signal: AbortSignal) {
+  return scorePassagePreview(await readLibraryPassage(directory, id, signal));
 }

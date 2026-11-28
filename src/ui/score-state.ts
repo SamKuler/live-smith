@@ -28,6 +28,13 @@ export interface ScoreWindowSnapshot {
 }
 
 /** Selection belongs to its command reply; background snapshots do not move a view's caret. */
+export interface ScorePassagePreviewReply {
+  draftId: string;
+  expectedRevision: number;
+  id: string;
+  passagePreview: import('../score/passage-preview.js').ScorePassagePreview;
+}
+
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {
   edit?: ScoreEditFeedback;
   staffTuning?: ScoreStaffTuningInspection;

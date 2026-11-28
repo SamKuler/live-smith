@@ -19,6 +19,7 @@ import { createParameterArtifactView } from "./parameter-artifacts.js";
 import type { ParameterArtifactRead, ParameterArtifactCommand } from "../../app/parameters/contracts.js";
 import { formatUiMessage, type UiMessage } from "../../i18n/ui-message.js";
 import { artifactKindLabel } from "./artifact-summary.js";
+import { createPassagePreview } from './score/passage-preview.js';
 import { createSavedScorePreview } from "./score/preview.js";
 import { readOriginalScoreFile } from "./score/read-original.js";
 
@@ -71,6 +72,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   let libraryConfirmation: AbortController | undefined;
   let materialPlayer: ReturnType<Dependencies["createAudioPlayer"]> | undefined;
   let materialMidiPreview: ReturnType<typeof createMidiPreview> | undefined;
+  let materialPassagePreview: ReturnType<typeof createPassagePreview> | undefined;
   let materialScorePreview: ReturnType<typeof createSavedScorePreview> | undefined;
   const materialRows = new Map<string, HTMLButtonElement>();
   let revealedArtifact: SessionArtifact | undefined;
@@ -78,8 +80,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   let listRead: AbortController | undefined;
   let searchTimer: number | undefined;
   let composing = false;
-  let query = "";
-  let kind: ArtifactRef["kind"] | "passage" | undefined;
+  let listIntent: { query: string; kind: ArtifactRef["kind"] | "passage" | undefined; offset: number } = { query: "", kind: undefined, offset: 0 };
   let selectedKey: string | undefined;
   let queryNeedsRead = false;
   let busy = false;
@@ -143,8 +144,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     const filter = element("button", "secondary", () => t(title)); filter.type = "button"; filter.dataset.artifactKind = value; filter.hidden = value === "passage";
     filter.setAttribute("aria-pressed", String(value === ""));
     filter.addEventListener("click", () => {
-      if (kind === (value || undefined)) return;
-      kind = value || undefined;
+      if (listIntent.kind === (value || undefined)) return;
+      listIntent = { ...listIntent, kind: value || undefined, offset: 0 };
       for (const child of filters.querySelectorAll("button")) child.setAttribute("aria-pressed", String(child === filter));
       queryNeedsRead = true; changeQuery(true);
     });
@@ -178,7 +179,7 @@ function createArtifactLibraryView(deps: Dependencies) {
     };
   };
   function syncCaptureCategory() {
-    capture.hidden = scope !== "chat" || (kind !== undefined && kind !== "device-parameters");
+    capture.hidden = scope !== "chat" || (listIntent.kind !== undefined && listIntent.kind !== "device-parameters");
     if (capture.hidden) { capture.open = false; captureView?.suspend(); }
   }
   capture.addEventListener("toggle", () => {
@@ -226,8 +227,8 @@ function createArtifactLibraryView(deps: Dependencies) {
   function cancelSearchTimer() { if (searchTimer !== undefined) window.clearTimeout(searchTimer); searchTimer = undefined; }
   function changeQuery(immediate = false) {
     const nextQuery = normalizeSearchQuery(search.value);
-    if (nextQuery === query && !queryNeedsRead) return;
-    cancelSearchTimer(); cancelListRead(); query = nextQuery; queryNeedsRead = true;
+    if (nextQuery === listIntent.query && !queryNeedsRead) return;
+    cancelSearchTimer(); cancelListRead(); listIntent = { ...listIntent, query: nextQuery, offset: 0 }; queryNeedsRead = true;
     clearMaterialPreview(true);
     if (scope === "library") detail.replaceChildren(emptyDetail);
     snapshot = undefined; libraryPage = undefined; revealedArtifact = undefined; renderSnapshot();
@@ -236,14 +237,15 @@ function createArtifactLibraryView(deps: Dependencies) {
     if (immediate) void read();
     else searchTimer = window.setTimeout(() => { searchTimer = undefined; void read(); }, 180);
   }
-  async function read(offset = 0) {
+  async function read(offset = listIntent.offset) {
     if (!current() || !visible || composing) return;
+    const requested = listIntent = { ...listIntent, offset };
     if (pending) { queryNeedsRead = true; return; }
     cancelSearchTimer(); cancelListRead();
-    const id = sessionId!; const requestedQuery = query; const requestedKind = kind;
+    const id = sessionId!; const requestedQuery = requested.query; const requestedKind = requested.kind;
     const retainedMaterial = selectedMaterial;
     const controller = new window.AbortController(); listRead = controller; queryNeedsRead = false; syncBusy();
-    const isCurrentRead = () => current(id) && listRead === controller;
+    const isCurrentRead = () => current(id) && listRead === controller && listIntent === requested;
     listStatus(() => t("Loading saved artifacts…"), "loading");
     try {
       if (scope === "library") {
@@ -300,7 +302,7 @@ function createArtifactLibraryView(deps: Dependencies) {
         artifact.ref.kind === "midi"
           ? t("Create a new version of {name}. Describe the changes:", { name: artifactLabel(artifact) })
           : t("Continue from {name}. Describe the next variation or edit:", { name: artifactLabel(artifact) }));
-    } finally { if (attempt === serial) { pending = false; syncBusy(); if (current(id) && searchTimer === undefined) void read(snapshot?.offset ?? 0); } }
+    } finally { if (attempt === serial) { pending = false; syncBusy(); if (current(id) && searchTimer === undefined) void read(); } }
   }
   async function transfer(kind: "export_artifact" | "attach_artifact", artifact: SessionArtifact) {
     if (!current() || operationPending()) return;
@@ -336,6 +338,7 @@ function createArtifactLibraryView(deps: Dependencies) {
   }
   function clearMaterialPreview(clearSelection = false) {
     materialRead?.abort(); materialRead = undefined;
+    materialPassagePreview?.dispose(); materialPassagePreview = undefined;
     materialPlayer?.dispose(); materialPlayer = undefined;
     materialMidiPreview?.dispose(); materialMidiPreview = undefined;
     materialScorePreview?.dispose(); materialScorePreview = undefined;
@@ -353,8 +356,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     for (const row of rows.values()) row.dispose();
     rows.clear(); selectedKey = undefined;
     clearMaterialPreview(); materialRows.clear(); choices.replaceChildren(); detail.replaceChildren(emptyDetail);
-    if (kind === "device-parameters" || kind === "passage") kind = undefined;
-    for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.setAttribute("aria-pressed", String((filter.dataset.artifactKind || undefined) === kind));
+    listIntent = { ...listIntent, offset: 0, kind: listIntent.kind === "device-parameters" || listIntent.kind === "passage" ? undefined : listIntent.kind };
+    for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.setAttribute("aria-pressed", String((filter.dataset.artifactKind || undefined) === listIntent.kind));
     snapshot = undefined; libraryPage = undefined; revealedArtifact = undefined; renderSnapshot();
     if (refresh) void read();
   }
@@ -459,7 +462,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       } finally {
         if (attempt === serial) {
           pending = false; syncBusy();
-          if (current(owner) && (refresh || queryNeedsRead)) void read(currentPage()?.offset ?? 0);
+          if (current(owner) && (refresh || queryNeedsRead)) void read();
         }
       }
     }
@@ -470,6 +473,12 @@ function createArtifactLibraryView(deps: Dependencies) {
     actions.append(remove);
     body.replaceChildren(actions, actionStatus);
     if (entry.kind === "passage") {
+      materialPassagePreview = createPassagePreview({ id: `library-passage-${entry.id}`, async read(signal) {
+        const result = await libraryRequest({action:'passage-preview',sessionId:owner,id:entry.id},signal);
+        if (!('passagePreview' in result) || result.id !== entry.id) throw new Error(t('This Library item is unavailable.'));
+        return result.passagePreview;
+      } });
+      body.append(materialPassagePreview.element);
       body.append(element("p", "field-hint", () => t("{events} events · {lanes} voices", { events: String(entry.passage.eventCount), lanes: String(entry.passage.laneCount) })),
         element("p", "field-hint", () => t("In a score, choose Edit → Insert passage from Library…")));
     } else if (entry.kind === "audio") {
@@ -744,7 +753,7 @@ function createArtifactLibraryView(deps: Dependencies) {
               bindings.text(actionStatus, () => completed ? "" : t("MIDI import did not complete. Review the Session result before retrying."));
               const focused = document.activeElement;
               if ((focused === add || focused === document.body) && !card.hidden && !detail.closest("[inert]")) detail.focus({ preventScroll: true });
-              void read(snapshot?.offset ?? 0);
+              void read();
             },
           });
         }); add.dataset.artifactWrite = "";
@@ -992,7 +1001,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       finally {
         if (attempt === serial) {
           pending = false; syncBusy();
-          if (current(owner) && searchTimer === undefined) void read(snapshot?.offset ?? 0);
+          if (current(owner) && searchTimer === undefined) void read();
         }
       }
     }
@@ -1144,8 +1153,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     }
     syncBusy();
   }
-  retryList.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
-  load.addEventListener("click", () => { void read(currentPage()?.offset ?? 0); });
+  retryList.addEventListener("click", () => { void read(); });
+  load.addEventListener("click", () => { void read(); });
   function changePage(offset: number) {
     revealedArtifact = undefined;
     if (scope === "library") { clearMaterialPreview(true); detail.replaceChildren(emptyDetail); }
@@ -1154,7 +1163,10 @@ function createArtifactLibraryView(deps: Dependencies) {
   previous.addEventListener("click", () => changePage(Math.max(0, (currentPage()?.offset ?? 0) - 24)));
   next.addEventListener("click", () => changePage((currentPage()?.offset ?? 0) + 24));
   search.addEventListener("input", () => changeQuery());
-  search.addEventListener("compositionstart", () => { composing = true; cancelSearchTimer(); });
+  search.addEventListener("compositionstart", () => {
+    composing = true; cancelSearchTimer();
+    if (materialPassagePreview) { clearMaterialPreview(true); detail.replaceChildren(emptyDetail); queryNeedsRead = true; }
+  });
   search.addEventListener("compositionend", () => { composing = false; changeQuery(); });
   search.addEventListener("keydown", (event) => {
     if (event.key !== "Escape" || event.isComposing || composing || !search.value) return;
@@ -1168,10 +1180,10 @@ function createArtifactLibraryView(deps: Dependencies) {
     pageSuspended = false;
     if (!event.persisted || !visible) return;
     for (const row of rows.values()) row.resume();
-    void read(currentPage()?.offset ?? 0); if (!capture.hidden && capture.open) captureView?.update();
+    void read(); if (!capture.hidden && capture.open) captureView?.update();
   });
   function resetFilters() {
-    search.value = ""; composing = false; kind = undefined;
+    search.value = ""; composing = false; listIntent = { query: "", kind: undefined, offset: 0 };
     for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.setAttribute("aria-pressed", String(filter.dataset.artifactKind === ""));
     queryNeedsRead = true; changeQuery(true);
   }
@@ -1179,13 +1191,13 @@ function createArtifactLibraryView(deps: Dependencies) {
     const available = availableArtifact(value);
     if (!available) return;
     setScope("chat", false);
-    if (query || search.value || kind) resetFilters();
+    if (listIntent.query || search.value || listIntent.kind) resetFilters();
     revealedArtifact = available; renderSnapshot(); activate(groupKey(available), available);
     showCatalog(false); focusDetail();
   }
   return {
     render() {
-      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); materialMidiPreview?.refresh(); materialScorePreview?.refresh(); renderSnapshot(); }
+      if (bindings.refresh(content)) { materialPlayer?.refreshLocale(); materialMidiPreview?.refresh(); materialScorePreview?.refresh(); materialPassagePreview?.refresh(); renderSnapshot(); }
       const state = deps.getState();
       const nextDeleted = (state.deletedArtifacts ?? []).map(artifactKey);
       const deletedKey = JSON.stringify(nextDeleted);
@@ -1194,7 +1206,7 @@ function createArtifactLibraryView(deps: Dependencies) {
       if (sessionId !== state.activeSessionId) {
         revealRead?.abort(); revealRead = undefined;
         captureView?.dispose(); captureView?.element.remove(); captureView = undefined; capture.open = false;
-        cancelSearchTimer(); cancelListRead(); query = ""; kind = undefined; search.value = ""; composing = false; queryNeedsRead = false;
+        cancelSearchTimer(); cancelListRead(); listIntent = { query: "", kind: undefined, offset: 0 }; search.value = ""; composing = false; queryNeedsRead = false;
         for (const filter of filters.querySelectorAll<HTMLButtonElement>("button")) filter.setAttribute("aria-pressed", String(filter.dataset.artifactKind === ""));
         serial++; pending = false; sessionId = state.activeSessionId;
         clearMaterialPreview(true); libraryPage = undefined; snapshot = undefined; revealedArtifact = undefined;
@@ -1207,12 +1219,12 @@ function createArtifactLibraryView(deps: Dependencies) {
         renderSnapshot(visible);
         if (visible && selected && isDeleted(selected.ref) && !detail.closest("[inert]") &&
             (focused === document.body || !focused?.isConnected)) detail.focus({ preventScroll: true });
-        if (visible && !pending) void read(snapshot?.offset ?? 0);
+        if (visible && !pending) void read();
       }
       panel.hidden = !sessionId; launcher.disabled = !sessionId; syncBusy();
     },
     showAll() {
-      if (query || search.value || kind || currentPage()?.offset || revealedArtifact || listRead) resetFilters();
+      if (listIntent.query || search.value || listIntent.kind || listIntent.offset || revealedArtifact || listRead) resetFilters();
       else if (visible) void read();
     },
     openArtifact(value: SessionArtifact) {
@@ -1220,19 +1232,19 @@ function createArtifactLibraryView(deps: Dependencies) {
     },
     invalidateLibrary() {
       for (const row of rows.values()) row.invalidateLibrary();
-      if (scope === "library" && visible) void read(libraryPage?.offset ?? 0);
+      if (scope === "library" && visible) { void read(); }
     },
     invalidateParameters(owner: string) {
       if (owner !== sessionId || !current(owner)) return;
       captureView?.invalidate(); for (const row of rows.values()) row.invalidateParameters();
-      if (visible) void read(currentPage()?.offset ?? 0);
+      if (visible) void read();
     },
     setBusy(value: boolean) { busy = value; syncBusy(); },
     setVisible(value: boolean) {
       const opening = value && !visible;
       visible = value;
       if (opening) for (const row of rows.values()) row.resume();
-      if (opening) void read(currentPage()?.offset ?? 0);
+      if (opening) void read();
       if (opening && !capture.hidden && capture.open) captureView?.update();
       if (!visible) {
         cancelSearchTimer(); cancelListRead(); revealRead?.abort(); revealRead = undefined; clearMaterialPreview();

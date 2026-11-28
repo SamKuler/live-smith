@@ -1,3 +1,7 @@
+import { createScoreDraft } from '../../../../src/storage/score-drafts.js';
+import { importScoreDocument } from '../../../../src/score/document.js';
+import { saveLibraryPassage, readLibraryPassage } from '../../../../src/storage/material-library.js';
+import { passagePreviewXml } from '../../../score/support/passage-preview.js';
 import assert from "node:assert/strict";
 import test from "node:test";
 import { URL } from "node:url";
@@ -84,6 +88,30 @@ test("the Material Library bridge enforces active chat writes and streams exact 
         ] }) });
       const midiFavorite = await (await post({ action: "favorite", sessionId: destination.id, artifact: { kind: "midi", id: midi.id } })).json();
       assert.ok(isMaterialLibraryResponse(midiFavorite) && "favoriteId" in midiFavorite);
+      await createScoreDraft(h.storage,sourceId,{id:'phrase',document:importScoreDocument(passagePreviewXml)});
+      const passage=await saveLibraryPassage(h.storage,{sessionId:sourceId,projectKey:source.projectKey,owner:{kind:'draft',id:'phrase'},expectedRevision:0,label:'Phrase',noteIds:['r','a','h'],anchorNoteId:'a',signal:h.signal,assertCurrent(){}});
+      const previewRequest={action:'passage-preview',sessionId:destination.id,id:passage.id};
+      const passageText=await readLibraryPassage(h.storage,passage.id,h.signal);
+      assert.equal((await post({...previewRequest,sessionId:sourceId})).status,409);
+      assert.equal((await post({...previewRequest,id:midiFavorite.favoriteId})).status,404);
+      assert.equal((await post({...previewRequest,target:{}})).status,400);
+      const preview=await (await post(previewRequest)).json();
+      assert.ok(isMaterialLibraryResponse(preview) && 'passagePreview' in preview);
+      assert.equal(preview.id,passage.id);
+      assert.deepEqual(preview.passagePreview.events.map(n=>[n.kind,n.pitch,n.startTime,n.duration]),[['rest',undefined,0,1],['pitched',58,1,2.5],['unpitched',42,1,1]]);
+      assert.equal(await readLibraryPassage(h.storage,passage.id,h.signal),passageText);
+      for (const [index,name] of ['Hi-hat','','Ta'.repeat(2050)].entries()) {
+        const xml=passagePreviewXml.replace('Hi-hat',name).replace('<midi-unpitched>43</midi-unpitched>',index===0?'':'<midi-unpitched>43</midi-unpitched>');
+        const draftId='drum-'+index;await createScoreDraft(h.storage,sourceId,{id:draftId,document:importScoreDocument(xml)});
+        const saved=await saveLibraryPassage(h.storage,{sessionId:sourceId,projectKey:source.projectKey,owner:{kind:'draft',id:draftId},expectedRevision:0,label:'Drum '+index,noteIds:['h'],anchorNoteId:'h',signal:h.signal,assertCurrent(){}});
+        const original=await readLibraryPassage(h.storage,saved.id,h.signal);
+        const response=await (await post({...previewRequest,id:saved.id})).json();
+        assert.ok(isMaterialLibraryResponse(response) && 'passagePreview' in response);
+        const event=response.passagePreview.events[0]!;
+        assert.equal(event.pitch,index===0?undefined:42);
+        assert.equal(event.instrument,index===0?'Hi-hat':index===1?undefined:name.slice(0,4095)+'…');
+        assert.equal(await readLibraryPassage(h.storage,saved.id,h.signal),original);
+      }
       const midiDetail = await (await post({ action: "inspect", sessionId: destination.id, id: midiFavorite.favoriteId })).json();
       assert.ok(isMaterialLibraryResponse(midiDetail) && "detail" in midiDetail);
       assert.deepEqual(midiDetail.detail.midi?.notationTiming, { ticksPerQuarterNote: 1000, timeSignatures: [

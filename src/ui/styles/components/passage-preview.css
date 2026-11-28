@@ -1,0 +1,7 @@
+.score-passage-preview { min-width: 0; margin-block: var(--spacing-2); }
+.score-passage-preview > summary { cursor: pointer; font-weight: var(--font-weight-medium); }
+.score-passage-preview > div { display: grid; gap: var(--spacing-2); min-width: 0; padding-block-start: var(--spacing-2); }
+.score-passage-preview p { margin: 0; overflow-wrap: anywhere; }
+.score-passage-preview > div > label { display: grid; align-items: stretch; gap: var(--spacing-1); width: 100%; min-width: 0; }
+.score-passage-preview label select, .score-passage-preview .piano-roll-position { width: 100%; min-width: 0; max-width: 100%; }
+.score-passage-events { margin: 0; padding-inline-start: var(--spacing-4); max-height: 160px; overflow: auto; overflow-wrap: anywhere; }

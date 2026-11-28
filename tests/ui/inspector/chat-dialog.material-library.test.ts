@@ -38,6 +38,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
   const ownedReads: string[] = [];
   const waveforms: string[] = [];
   let available = [...initial];
+  let previewReader: (id:string)=>Promise<unknown> = async () => { throw new Error('Unavailable'); };
   let owned = [saved];
   const original = h.window.fetch;
   const reply = (value: unknown) => ({ ok: true, json: async () => value });
@@ -77,6 +78,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
         if (!entry) return { ok: false, status: 404, json: async () => ({ error: "This Library item is unavailable." }) };
         return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi: midiPreview } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
       }
+      case "passage-preview": return reply({...base,id:input.id,passagePreview:await previewReader(input.id)});
       case "use": {
         const artifact = input.id === toolMaterial.id ? copiedTool : copiedMidi;
         owned = [...owned, artifact];
@@ -94,7 +96,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
   const click = (label: string) => { const target = button(label); assert.ok(target, label); target.click(); };
   const detail = () => h.document.querySelector(".artifact-detail")!;
   const waitButton = (label: string) => waitForCondition(() => Boolean(button(label) && !button(label)?.disabled), label);
-  return { h, state, owner: activeSessionId, requests, ownedReads, waveforms, button, click, detail, waitButton, replaceMaterials: (entries: MaterialSummary[]) => { available = [...entries]; } };
+  return { h, state, owner: activeSessionId, requests, ownedReads, waveforms, button, click, detail, waitButton, setPreviewReader: (reader: typeof previewReader) => { previewReader = reader; }, replaceMaterials: (entries: MaterialSummary[]) => { available = [...entries]; } };
 }
 
 test("favorite the visible version, preview retained MIDI without copying, and open the Session-owned copy", async () => {
@@ -673,4 +675,119 @@ test('a scope round trip with the same shared query restores the retained Librar
     assert.equal(h.document.querySelector('#artifactCatalog button[aria-current="true"]')!.getAttribute('aria-label'), `${audioMaterial.label} · v1`);
     assert.deepEqual(h.errors, []);
   } finally { h.close(); }
+});
+
+
+function previewData(pitch:number) {
+  return {durationBeats:3.5,parts:[{id:'p',name:'Clarinet'}],events:[
+    {id:'r',partId:'p',staff:1,voice:'1',kind:'rest',startTime:0,duration:1},
+    {id:'n',partId:'p',staff:1,voice:'1',kind:'pitched',pitch,startTime:1,duration:2.5},
+  ]};
+}
+const passageA:MaterialSummary={id:id('d'),kind:'passage',label:'Phrase A',savedAt:date,version:1,origin,passage:{sourceName:'Clarinet',eventCount:2,laneCount:1}};
+const passageB:MaterialSummary={...passageA,id:id('e'),label:'Phrase B'};
+
+test('passage disclosure is on demand, keeps focus, and retires reversed reads and external deletion',async()=>{
+  const view=await setup([passageA,passageB]),{h,click,waitButton,requests,detail}=view;
+  const first=Promise.withResolvers<unknown>(),second=Promise.withResolvers<unknown>();
+  view.setPreviewReader(id=>id===passageA.id?first.promise:second.promise);
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Remove from Library');
+    assert.equal(requests.some(r=>r.action==='passage-preview'),false);
+    h.click('.artifact-detail .score-passage-preview summary');
+    await waitForCondition(()=>requests.some(r=>r.action==='passage-preview' && r.id===passageA.id),'A preview read');
+    h.click('[aria-label="Phrase B · v1"]'); await waitButton('Remove from Library');
+    h.click('.artifact-detail .score-passage-preview summary');
+    await waitForCondition(()=>requests.some(r=>r.action==='passage-preview' && r.id===passageB.id),'B preview read');
+    const search=h.document.querySelector<HTMLInputElement>('#artifactSearch')!; search.focus();
+    second.resolve(previewData(69));
+    await waitForCondition(()=>!!detail().querySelector('.piano-roll-note[data-pitch="69"]'),'B rendered');
+    first.resolve(previewData(58)); await h.settle();
+    assert.equal(detail().querySelector('.piano-roll-note[data-pitch="58"]'),null);
+    assert.equal(h.document.activeElement,search);
+    assert.equal(detail().querySelector('[name="passage-preview-part"]'),null);
+    const rendered=detail().querySelector('.piano-roll-note')!;
+    assert.match(rendered.getAttribute('aria-label')!,/Clarinet.*voice 1.*beat 2.*length 2.5/);
+    view.replaceMaterials([passageA]); h.emitServerEvent({type:'material_library_invalidated'});
+    await waitForCondition(()=>!detail().textContent?.includes('Phrase B'),'deleted selection retired');
+    assert.equal(detail().querySelector('.piano-roll-note[data-pitch="69"]'),null);
+    assert.equal(requests.some(r=>r.action==='use'),false);
+  } finally { first.resolve(previewData(58));second.resolve(previewData(69)); h.close(); }
+});
+
+test('passage errors retry locally, remain removable, and IME retires the pending preview',async()=>{
+  const view=await setup([passageA]),{h,click,waitButton,requests,detail}=view;
+  const pending=Promise.withResolvers<unknown>();
+  try {
+    await waitButton('Save to Library'); click('Material Library'); await waitButton('Remove from Library');
+    h.click('.artifact-detail .score-passage-preview summary'); await waitButton('Retry preview');
+    assert.equal(view.button('Remove from Library')?.disabled,false);
+    view.setPreviewReader(()=>pending.promise); click('Retry preview');
+    await waitForCondition(()=>requests.filter(r=>r.action==='passage-preview').length===2,'retry read');
+    const search=h.document.querySelector<HTMLInputElement>('#artifactSearch')!;
+    search.focus(); search.dispatchEvent(new h.window.CompositionEvent('compositionstart',{bubbles:true}));
+    pending.resolve(previewData(58)); await h.settle();
+    assert.equal(detail().querySelector('.piano-roll-note'),null);
+    assert.equal(h.document.activeElement,search);
+    search.value='Phrase'; search.dispatchEvent(new h.window.Event('input',{bubbles:true}));
+    const reads=requests.filter(r=>r.action==='list').length; await new Promise(r=>setTimeout(r,210));
+    assert.equal(requests.filter(r=>r.action==='list').length,reads);
+    search.dispatchEvent(new h.window.CompositionEvent('compositionend',{bubbles:true}));
+    await waitForCondition(()=>requests.some(r=>r.action==='list' && r.query==='Phrase'),'committed search');
+    await waitButton('Remove from Library');
+    click('Remove from Library'); h.click('#appConfirmationAccept');
+    await waitForCondition(()=>requests.some(r=>r.action==='remove' && r.id===passageA.id),'bad item remains removable');
+  } finally { pending.resolve(previewData(58)); h.close(); }
+});
+
+
+test('chat invalidation preserves the current passage part, zoom and focused native control',async()=>{
+  const view=await setup([passageA,passageB]),{h,click,waitButton,requests,detail}=view;
+  const value=previewData(58);value.parts.push({id:'kit',name:'Kit'});value.events.push({id:'h',partId:'kit',staff:1,voice:'2',kind:'unpitched',pitch:42,startTime:1,duration:1});
+  view.setPreviewReader(async()=>value);
+  try{
+    await waitButton('Save to Library');click('Material Library');await waitButton('Remove from Library');h.click('.score-passage-preview summary');
+    await waitForCondition(()=>!!detail().querySelector('[name="passage-preview-part"]'),'part ready');
+    h.select('[name="passage-preview-part"]','kit');h.click('.piano-roll-zoom-in');
+    const part=detail().querySelector<HTMLSelectElement>('[name="passage-preview-part"]')!;part.focus();
+    const roll=detail().querySelector('.midi-piano-roll')!,span=roll.querySelector('.piano-roll-span')!.textContent;
+    const lists=requests.filter(r=>r.action==='list').length;
+    view.replaceMaterials([passageA]);h.emitServerEvent({type:'material_library_invalidated'});
+    await waitForCondition(()=>requests.filter(r=>r.action==='list').length>lists,'refreshed');await h.settle();
+    assert.equal(detail().querySelector('.midi-piano-roll'),roll);assert.equal(h.document.activeElement,part);
+    assert.equal(part.value,'kit');assert.equal(roll.querySelector('.piano-roll-span')!.textContent,span);
+    assert.deepEqual([...roll.querySelectorAll('.piano-roll-note')].map(n=>n.getAttribute('data-pitch')),['42']);
+    assert.equal(requests.filter(r=>r.action==='passage-preview').length,1);
+  }finally{h.close();}
+});
+
+test('chat Library retries the failed requested page',async()=>{
+  const rows=Array.from({length:25},(_,i):MaterialSummary=>({...passageA,id:'material_'+i.toString(16).padStart(64,'0')+'_saved',label:'Passage '+(i+1)}));
+  const view=await setup(rows),{h,click,waitButton,requests,detail}=view;
+  const original=h.window.fetch;let fail=true;
+  Object.defineProperty(h.window,'fetch',{configurable:true,value:async(target:string,init?:RequestInit)=>{
+    const input=new URL(String(target)).pathname==='/material-library'?JSON.parse(String(init?.body)):undefined;
+    if(fail&&input?.action==='list'&&input.offset===24){fail=false;requests.push(input);return {ok:false,status:503,json:async()=>({error:'Temporary read failure'})};}
+    return original(target,init);
+  }});
+  try{
+    await waitButton('Save to Library');click('Material Library');await waitButton('Next page');click('Next page');await waitButton('Retry');click('Retry');
+    await waitForCondition(()=>requests.filter(r=>r.action==='list').length===3,'third read');await h.settle();
+    assert.deepEqual(requests.flatMap(r=>r.action==='list'?[r.offset]:[]),[0,24,24]);
+    assert.equal(detail().querySelector('h2')?.textContent,'Passage 25');
+  }finally{h.close();}
+});
+
+
+test('an invalidation during unchanged IME composition leaves the admitted chat list able to finish',async()=>{
+  const view=await setup([passageA]),{h,click,waitButton,detail}=view;
+  const held=await holdLibrary(h,'list');
+  try{
+    await waitButton('Save to Library');click('Material Library');await held.started;
+    const search=h.document.querySelector<HTMLInputElement>('#artifactSearch')!;
+    search.dispatchEvent(new h.window.CompositionEvent('compositionstart',{bubbles:true}));
+    h.emitServerEvent({type:'material_library_invalidated'});await h.settle();
+    held.release();search.dispatchEvent(new h.window.CompositionEvent('compositionend',{bubbles:true}));
+    await waitButton('Remove from Library');assert.equal(detail().querySelector('h2')?.textContent,passageA.label);
+  }finally{held.release();h.close();}
 });

@@ -108,9 +108,13 @@ export async function startScoreWindowBridge(options: {
     track(work);
   });
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
+  const stopPassages = options.state.subscribePassages(() => {
+    if (!closing && socket?.readyState === 1) socket.send(JSON.stringify({ passagesChanged: true }));
+  });
   function close(): Promise<void> {
     return closing ??= (async () => {
       await options.state.close();
+      stopPassages();
       clearTimeout(deadline); rejectReady(new Error('Score window closed.')); socket?.terminate();
       server.closeAllConnections();
       await Promise.allSettled([...pending]);
@@ -139,6 +143,11 @@ export async function startScoreWindowBridge(options: {
         const { id } = request; inFlight.add(id);
         track((async () => {
           try {
+            if (request.method === 'passage_preview') {
+              const result = await options.state.trustedOperate('passage_preview', request.params, assertConnection);
+              if (client.readyState === 1) client.send(JSON.stringify({ id, result }));
+              return;
+            }
             if (request.method === 'instrument_library' || request.method === 'score_templates') {
               const result = request.method === 'score_templates' ? await options.state.scoreTemplates(request.params,assertConnection)
                 : await options.state.notationPresets(request.params,assertConnection);
@@ -156,7 +165,7 @@ export async function startScoreWindowBridge(options: {
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
             const form = request.method === 'live_publish_tracks' || request.method === 'live_publish_binding' || request.method === 'live_publish_lanes';
-            const local = request.method === 'staff_tuning' || request.method === 'instrument_library' || request.method === 'score_templates' ||
+            const local = request.method === 'passage_list' || request.method === 'passage_preview' || request.method === 'staff_tuning' || request.method === 'instrument_library' || request.method === 'score_templates' ||
               form && !(error instanceof ScoreError && error.code === 'revision-conflict');
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
               ...(error instanceof ScoreTrackRetryError ? { trackRetry:error.retry } : {}),

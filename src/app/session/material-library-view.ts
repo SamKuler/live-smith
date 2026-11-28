@@ -11,6 +11,7 @@ export interface LibraryDetail {
 export type MaterialLibraryResponse =
   | { sessionId: string; page: MaterialPage }
   | { sessionId: string; detail: LibraryDetail }
+  | { sessionId: string; id: string; passagePreview: import("../../score/passage-preview.js").ScorePassagePreview }
   | { sessionId: string; favoriteId?: string }
   | { sessionId: string; removed: boolean }
   | { sessionId: string; artifact: MaterialArtifactRef };

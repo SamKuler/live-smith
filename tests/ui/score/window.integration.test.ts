@@ -1,6 +1,9 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
+import { passagePreviewXml } from '../../score/support/passage-preview.js';
+import { deleteLibraryMaterial } from '../../../src/storage/material-library.js';
+import { mutateMaterialLibrary } from '../../../src/app/session/material-library-events.js';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { WebSocket } from 'ws';
@@ -25,13 +28,14 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[],
   const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
   const sockets: WebSocket[] = [];
+  const replies: {id?:string;error?:unknown;state?:unknown;result?:unknown}[] = [];
   const dom = new JSDOM(h.html, { url: h.bridge.url, runScripts: 'dangerously', virtualConsole: console,
     beforeParse(window) {
       Object.defineProperty(window.navigator, 'platform', { value: options.platform ?? 'Win32' });
       if (languages) Object.defineProperty(window.navigator, 'languages', {value:languages});
       Object.assign(window, { TextEncoder, TextDecoder });
       window.WebSocket = class extends WebSocket {
-        constructor(url: string) { super(url, { origin: new URL(h.bridge.url).origin }); sockets.push(this); }
+        constructor(url: string) { super(url, { origin: new URL(h.bridge.url).origin }); sockets.push(this); this.on('message',raw=>replies.push(JSON.parse(String(raw)))); }
       } as unknown as typeof window.WebSocket;
       window.fetch = (async (input: string, options: RequestInit = {}) => {
         let body = options.body;
@@ -57,7 +61,7 @@ async function renderedScoreWindow(t: test.TestContext, languages?: string[],
   const button = (label: string) => label === 'Apply annotation' || label === 'Cancel annotation' ? doc.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)! : doc.querySelector<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)!;
   const field = <T extends HTMLElement>(name: string) => doc.querySelector<T>(`[name="${name}"]`)!;
   await h.bridge.ready; await waitForScore(() => Boolean(button('File')) && !button('File').disabled);
-  return { h, dom, doc, button, field };
+  return { h, dom, doc, button, field, replies };
 }
 
 function openScoreShortcuts(view: Awaited<ReturnType<typeof renderedScoreWindow>>, name = 'Keyboard shortcuts', helpName = 'Help') {
@@ -1173,4 +1177,39 @@ test('the connected score form publishes a chosen Take Lane and remembers only t
   await open(); await waitForScore(() => !lane.disabled);
   assert.equal(track.selectedIndex, 1); assert.equal(lane.value, ''); assert.equal(button('Create Take Lane Clip').disabled, true);
   assert.deepEqual(host.writes, {create: 1, name: 1, notes: 1});
+});
+
+
+test('a background passage list error and retry keep the current form and score document local',async t=>{
+  const {h,doc,dom,button,field,replies}=await renderedScoreWindow(t);
+  const score=await h.state.importFile('Phrase.musicxml',Buffer.from(passagePreviewXml));
+  await waitForScore(()=>!!doc.querySelector('[data-note-id="a"]'));
+  const target={draftId:score.draft.id,expectedRevision:0};
+  const {favoriteId:id}=await h.state.trustedOperate('passage_save',{...target,label:'Opening',noteIds:['a','h'],anchorNoteId:'a'});
+  const {favoriteId:other}=await h.state.trustedOperate('passage_save',{...target,label:'Rest',noteIds:['r'],anchorNoteId:'r'});
+  (doc.querySelector('[role=menu][aria-label="Edit"]')!.previousElementSibling as HTMLButtonElement).click();button('Insert passage from Library…').click();
+  await waitForScore(()=>field<HTMLSelectElement>('passage-results')?.options.length===2);
+  const results=field<HTMLSelectElement>('passage-results');results.value=id!;results.dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  doc.querySelector<HTMLElement>('.score-passage-preview summary')!.click();await waitForScore(()=>!!doc.querySelector('.piano-roll-note'));
+  field<HTMLSelectElement>('passage-preview-part').value='part-2';field<HTMLSelectElement>('passage-preview-part').dispatchEvent(new dom.window.Event('change',{bubbles:true}));
+  doc.querySelector<HTMLButtonElement>('.piano-roll-zoom-in')!.click();
+  const part=field<HTMLSelectElement>('passage-preview-part');part.focus();
+  const form=doc.querySelector('.score-passage-properties'),roll=doc.querySelector('.midi-piano-roll'),sheet=doc.querySelector('.score-canvas svg'),span=roll!.querySelector('.piano-roll-span')!.textContent;
+  const before=h.state.snapshot().workspace.document,received=replies.length,operate=h.state.trustedOperate;let fail=true;
+  const fault=t.mock.method(h.state,'trustedOperate',((method:string,...args:unknown[])=>{
+    if(method==='passage_list'&&fail){fail=false;return Promise.reject(Error('Temporary list failure'));}
+    return Reflect.apply(operate,h.state,[method,...args]);
+  }) as typeof operate);
+  await mutateMaterialLibrary(h.directory,()=>deleteLibraryMaterial(h.directory,other!,()=>{}));
+  const retry=()=>doc.querySelector<HTMLButtonElement>('.score-passage-properties button[data-label="Retry"]')!;
+  await waitForScore(()=>!!retry()&&!retry().hidden);
+  const failure=replies.slice(received).find(reply=>reply.error!==undefined)!;
+  assert.ok(failure);assert.equal(Object.hasOwn(failure,'state'),false);assert.equal(Object.hasOwn(failure,'result'),false);
+  assert.equal(doc.querySelector('.score-passage-properties'),form);assert.equal(doc.querySelector('.midi-piano-roll'),roll);
+  assert.equal(doc.querySelector('.score-canvas svg'),sheet);assert.equal(doc.activeElement,part);assert.equal(results.value,id);
+  assert.equal(roll!.querySelector('.piano-roll-span')!.textContent,span);assert.equal(button('Insert passage').disabled,true);
+  retry().click();await waitForScore(()=>retry().hidden&&!button('Insert passage').disabled);
+  assert.equal(results.value,id);assert.equal(part.value,'part-2');assert.equal(doc.querySelector('.midi-piano-roll'),roll);
+  assert.equal(doc.querySelector('.score-canvas svg'),sheet);assert.deepEqual(h.state.snapshot().workspace.document,before);
+  fault.mock.restore();
 });

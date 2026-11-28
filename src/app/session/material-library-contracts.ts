@@ -5,7 +5,7 @@ import { MAX_SEARCH_QUERY_LENGTH } from "./search-contracts.js";
 
 export type MaterialLibraryRequest = { sessionId: string } & (
   | { action: "list"; offset: number; query?: string; kind?: MaterialKind }
-  | { action: "inspect" | "use" | "remove"; id: string }
+  | { action: "inspect" | "passage-preview" | "use" | "remove"; id: string }
   | { action: "favorite" | "status"; artifact: MaterialArtifactRef }
 );
 
@@ -22,6 +22,6 @@ export function isMaterialLibraryRequest(value: unknown): value is MaterialLibra
   if (input.action === "favorite" || input.action === "status") {
     return Object.keys(input).length === 3 && isArtifactRef(input.artifact) && input.artifact.kind !== "device-parameters";
   }
-  return (input.action === "inspect" || input.action === "use" || input.action === "remove") &&
+  return (input.action === "inspect" || input.action === "passage-preview" || input.action === "use" || input.action === "remove") &&
     Object.keys(input).length === 3 && isSafeStorageId(input.id);
 }

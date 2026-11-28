@@ -20,7 +20,7 @@ import { refreshClipNotation } from '../../score/clip-refresh.js';
 import { scoreClipGeometryMatches, scoreClipSnapshotMatches } from '../../live/score-edit.js';
 import { matchesCapturedScoreClip, prepareLeafClipRefresh, prepareRemovedClipRoute, captureScoreLiveBaseline, readScoreLiveRecord, readScoreLiveRecordInDraft } from '../../storage/score-live.js';
 import { resolveLinkedPart } from '../../score/linked-clip-projection.js';
-import { mutateMaterialLibrary } from '../session/material-library-events.js';
+import { mutateMaterialLibrary, subscribeMaterialLibraryInvalidations } from '../session/material-library-events.js';
 import { Buffer } from 'node:buffer';
 import { extname, basename } from 'node:path';
 import { uiMessage, UiMessageError, type UiMessage } from '../../i18n/ui-message.js';
@@ -47,12 +47,12 @@ import { AttachmentProcessingError } from '../../attachments/contracts.js';
 import { StaffScoreError } from '../../score/projection/score.js';
 import { draftOriginalFiles, createScoreDraft, listScoreDrafts, readScoreDraft, readScoreDraftInTransaction, readScoreOriginal, saveScoreDraft, ScoreDraftPublicationPendingError, ScoreDraftRevisionError, type CreateScoreDraftInput, type ScoreDraftSummary } from '../../storage/score-drafts.js';
 import { openScoreArtifactDraft, publishScoreDraftVersion, reconcileScoreDraftPublication } from '../../storage/score-artifacts.js';
-import { listPassages } from './passage-library.js';
+import { listPassages, readPassagePreview } from './passage-library.js';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MaterialLibraryError, readLibraryPassage, saveLibraryPassage, saveLibraryMaterial } from '../../storage/material-library.js';
 import { listSessions } from '../../storage/sessions.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
-import type { NewScoreOptions, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
+import type { NewScoreOptions, ScorePassagePreviewReply, ScorePublicationInput, ScorePublicationTrackForm, ScorePublicationView, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowDraft, ScoreWindowSnapshot } from '../../ui/score-state.js';
 import { operateInstrumentLibrary, resolveEditInstruments } from './instrument-library.js';
 import { captureScoreEnsemble } from '../../score/ensemble-template.js';
 import { changeScoreTemplateInTransaction } from '../../storage/score-templates.js';
@@ -408,7 +408,7 @@ export async function createScoreWindowState(options: {
       if (method === 'passage_list' || method === 'passage_sources' || method === 'passage_inspect') {
         return (async () => {
           const fields = method === 'passage_list' ? ['query', 'offset'] : method === 'passage_sources' ? ['noteIds', 'anchorNoteId'] : ['id', 'target'];
-          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], method === 'passage_sources' ? [] : method === 'passage_inspect' ? ['sourceId', 'layoutId', 'lanes', 'cue'] : ['sourceId']);
+          const input = record(cloneJsonValue(value), ['draftId', 'expectedRevision', ...fields], method === 'passage_sources' ? [] : method === 'passage_inspect' ? ['sourceId', 'layoutId', 'lanes', 'cue'] : ['sourceId', 'selectedId']);
           const check = () => { throwIfAborted(preparation.signal); options.assertCurrent?.(); assertConnection?.(); authority?.(); selected(input); };
           await tail;
           await ensureOwner();
@@ -416,7 +416,9 @@ export async function createScoreWindowState(options: {
           if (input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
           if (method === 'passage_list') {
             if (typeof input.query !== 'string' || input.query.length > MAX_SEARCH_QUERY_LENGTH || !Number.isSafeInteger(input.offset) || Number(input.offset) < 0) throw invalid();
-            const passagePage = await listPassages(storageDirectory, { sessionId, projectKey, query: input.query, offset: Number(input.offset), signal: preparation.signal, assertCurrent: check });
+            if (input.selectedId !== undefined && !isSafeStorageId(input.selectedId)) throw invalid();
+            const passagePage = await listPassages(storageDirectory, { sessionId, projectKey, query: input.query, offset: Number(input.offset),
+              ...(typeof input.selectedId === 'string' ? { selectedId: input.selectedId } : {}), signal: preparation.signal, assertCurrent: check });
             return { ...snapshot(), passagePage };
           }
           if (method === 'passage_sources') {
@@ -717,12 +719,22 @@ export async function createScoreWindowState(options: {
       if (generation !== liveGeneration || closing) throw new UiMessageError(uiMessage('This score window has disconnected. Reopen the score editor.'));
     };
   }
+  function trustedOperate(method: 'passage_preview', value: unknown, assertConnection?: () => void): Promise<ScorePassagePreviewReply>;
   function trustedOperate(method: ScoreTrackFormMethod, value: unknown, assertConnection?: () => void): Promise<ScoreTrackFormReply>;
   function trustedOperate(method: 'live_publish_lanes', value: unknown, assertConnection?: () => void): Promise<ScoreLaneFormReply>;
   function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult>;
-  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply> {
+  function trustedOperate(method: string, value: unknown, assertConnection?: () => void): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply> {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
+      if (method === 'passage_preview') return (async () => {
+        const input = record(value, ['draftId','expectedRevision','id'], ['sourceId']);
+        const check = () => { throwIfAborted(preparation.signal); authority(); selected(input); };
+        await tail; await ensureOwner(); check();
+        if (!isSafeStorageId(input.id) || input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
+        const passagePreview = await readPassagePreview(storageDirectory,input.id,preparation.signal);
+        await ensureOwner(); check();
+        return { draftId: summary.id, expectedRevision: Number(input.expectedRevision), id: input.id, passagePreview };
+      })();
       if (method === 'save_shortcuts' && options.observeShortcutPreferences) return run(async () => {
         const { config, expectedRevision } = record(value, ['config', 'expectedRevision']);
         if (typeof expectedRevision !== 'number' || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalid();
@@ -904,6 +916,7 @@ export async function createScoreWindowState(options: {
   }
   return {
     snapshot,
+    subscribePassages(listener: () => void) { return subscribeMaterialLibraryInvalidations(storageDirectory, listener); },
     revokeLive() { liveGeneration++; live?.stop(); },
     openClip(clip: MidiClip<'1.0.0'>): Promise<ScoreWindowSnapshot> {
       return run(async () => {

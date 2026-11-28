@@ -1,11 +1,12 @@
 import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { NewScoreOptions, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { NewScoreOptions, ScorePassagePreviewReply, ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreLaneFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
 import { createScoreTemplateBrowser, showScoreTemplateParts } from './score/score-template-browser.js';
+import { isScorePassagePreview } from './wire-contracts/passage-preview.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
@@ -42,7 +43,7 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply): void; reject(reason: Error): void }>();
+const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -335,14 +336,19 @@ function apply(next: ScoreWindowSnapshot) {
         async edit(edits, expectedRevision, pitchView,layoutId) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView,...(layoutId?{layoutId}:{}) }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
         passages: {
+          async preview(id,expectedRevision) {
+            const result = await request('passage_preview',{draftId:next.draft.id,expectedRevision,id});
+            if (result.id !== id || result.draftId !== next.draft.id || result.expectedRevision !== expectedRevision || !isScorePassagePreview(result.passagePreview)) throw new Error(t('Passage preview is unavailable. Try again.'));
+            return result.passagePreview;
+          },
           async save({revision:expectedRevision,...selection}, label) {
             await request('passage_save',{draftId:next.draft.id,expectedRevision,...selection,label});
           },
           async sources({revision:expectedRevision,...selection}) {
             return (await request('passage_sources',{draftId:next.draft.id,expectedRevision,...selection})).passageSources!;
           },
-          async list(query,offset,expectedRevision) {
-            return (await request('passage_list',{draftId:next.draft.id,expectedRevision,query,offset})).passagePage!;
+          async list(query,offset,expectedRevision,selectedId) {
+            return (await request('passage_list',{draftId:next.draft.id,expectedRevision,query,offset,selectedId})).passagePage!;
           },
           async inspect(id,target,expectedRevision,lanes,scope) {
             return (await request('passage_inspect',{draftId:next.draft.id,expectedRevision,id,target,lanes,...scope})).clipboard as ScoreClipboardInspection;
@@ -377,10 +383,11 @@ function apply(next: ScoreWindowSnapshot) {
   drafts.value = next.draft.id;
   translate(); updateControls();
 }
+function request(method: 'passage_preview', params: unknown): Promise<ScorePassagePreviewReply>;
 function request(method: ScoreTrackFormMethod, params: unknown): Promise<ScoreTrackFormReply>;
 function request(method: 'live_publish_lanes', params: unknown): Promise<ScoreLaneFormReply>;
 function request(method: string, params?: unknown): Promise<ScoreWindowCommandResult>;
-function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply> {
+function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply> {
   if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
@@ -847,8 +854,9 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply; state?: ScoreWindowSnapshot; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply | ScoreLaneFormReply | ScorePassagePreviewReply; state?: ScoreWindowSnapshot; passagesChanged?: boolean; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
+    if (reply.passagesChanged === true) workspace?.invalidatePassages();
     if (reply.state) apply(reply.state);
     if (reply.result && typeof reply.result === 'object' && 'workspace' in reply.result && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);

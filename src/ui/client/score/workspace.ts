@@ -1,3 +1,5 @@
+import { createPassagePreview } from './passage-preview.js';
+import type { ScorePassagePreview } from '../../../score/passage-preview.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import { createDocumentInfoProperties } from './document-info-properties.js';
 import { readScoreDocumentInfo } from '../../../score/document-info.js';
@@ -134,7 +136,8 @@ export interface ScoreWorkspaceActions {
   passages?: ScorePasteActions & {
     save(selection: ScoreClipboardSelection, label: string): Promise<void>;
     sources(selection: ScoreClipboardSelection): Promise<SourceSelection[]>;
-    list(query: string, offset: number, revision: number): Promise<{ entries: { id: string; label: string; sourceName: string; sourceLabel: string; savedAt: string; eventCount: number; laneCount: number }[]; total: number; offset: number }>;
+    preview(id: string, revision: number): Promise<ScorePassagePreview>;
+    list(query: string, offset: number, revision: number, selectedId?: string): Promise<Awaited<ReturnType<typeof import('../../../app/score/passage-library.js').listPassages>>>;
   };
   sourceView?(id: string | undefined, revision: number, pitchView?: ScorePitchView, layoutId?: string): Promise<ScoreWorkspaceState>;
   inspectStaffTuning?(position: ScoreStaffTuningPosition, revision: number, scope: ScoreStaffTuningScope): Promise<ScoreStaffTuningInspection>;
@@ -2722,9 +2725,12 @@ export function createScoreWorkspace(options: {
   };
   let readingPaste: { done: Promise<void>; retire(): void } | undefined;
   let clipboardIntent = 0, clipboardForm: HTMLElement | undefined, clipboardFeedback = '', clipboardFeedbackTimer: ReturnType<typeof setTimeout> | undefined;
+  let passagePreview: ReturnType<typeof createPassagePreview> | undefined;
+  let refreshPassages: (() => void) | undefined;
   let translateClipboard: (() => void) | undefined;
   function closeClipboard() {
     clipboardIntent++;
+    passagePreview?.dispose(); passagePreview = undefined; refreshPassages = undefined;
     readingPaste?.retire();
     clipboardForm?.remove(); clipboardForm = undefined; translateClipboard = undefined;
   }
@@ -2836,7 +2842,7 @@ export function createScoreWorkspace(options: {
     const api = options.actions.passages, revision = state.document.revision, anchor = selectedAnchor();
     if (!api || disposed || busy || readOnly || historyPending || mode === 'save' && !anchor) return;
     const ticket = { revision, noteIds: [...selectedIds()], anchorNoteId: anchor ?? '' };
-    if (fullProject() && (mode === 'save' || itemToInsert || !cursor && layoutId === FULL_SCORE_LAYOUT_ID)) {
+    if (fullProject() && (mode === 'save' || itemToInsert)) {
       chooseClipboardSource(revision, () => {
         if (itemToInsert) showClipboardForm(api, itemToInsert, revision, insertionFields());
         else openPassage(mode);
@@ -2867,60 +2873,94 @@ export function createScoreWorkspace(options: {
     }
     const search = document.createElement('input'); search.type = 'search'; search.name = 'passage-query'; search.maxLength = 200;
     const results = document.createElement('select'); results.name = 'passage-results'; results.size = 4;
-    const previous = button('Previous page'), next = button('Next page'), insert = button('Insert passage'), cueButton = button('Paste as cue');
+    const previous = button('Previous page'), next = button('Next page'), insert = button('Insert passage'), cueButton = button('Paste as cue'), retry = button('Retry');
+    retry.hidden = true;
+    const preview = document.createElement('div'); preview.className = 'score-passage-preview-slot';
     previous.hidden = next.hidden = true;
     const status = document.createElement('output'); status.setAttribute('role','status');
     const resultField = field('Passages',results); resultField.className = 'score-passage-results';
-    form.append(field('Search passages',search),resultField,previous,next,insert,cueButton,cancel,status);
-    let request = 0, offset = 0, nextOffset = 0, pages: number[] = [];
-    const list = async (start: number) => {
-      const sequence = ++request;
-      results.replaceChildren(); status.textContent = ''; cueButton.disabled = insert.disabled = previous.disabled = next.disabled = true;
+    form.append(field('Search passages',search),resultField,previous,next,status,retry,preview,insert,cueButton,cancel);
+    let intent = { query: '', offset: 0, previous: [] as number[] };
+    let catalog: { intent: typeof intent; page: Awaited<ReturnType<typeof api.list>> } | undefined;
+    const clearPreview = () => { passagePreview?.dispose(); passagePreview=undefined; preview.replaceChildren(); };
+    const clearSelection = () => { clearPreview(); results.replaceChildren(); cueButton.disabled=insert.disabled=true; };
+    const list = async () => {
+      const request = intent = { ...intent }, selectedId = results.value;
+      retry.hidden = true; status.textContent = t('Loading passages…');
+      cueButton.disabled = insert.disabled = previous.disabled = next.disabled = true;
       try {
-        const page = await api.list(search.value,start,revision);
-        if (!current() || sequence !== request) return;
-        offset = page.offset; nextOffset = offset + page.entries.length;
+        const page = await api.list(request.query,request.offset,revision,selectedId || undefined);
+        if (!current() || request !== intent) return;
+        if (!page.entries.length && request.offset > 0 && request.previous.length) {
+          intent = { ...request, offset: request.previous.at(-1)!, previous: request.previous.slice(0,-1) };
+          await list(); return;
+        }
+        const selected = page.entries.find(entry => entry.id === selectedId) ?? (page.selected?.id === selectedId ? page.selected : undefined);
+        const entries = selected && !page.entries.some(entry => entry.id === selected.id) ? [...page.entries,selected] : page.entries;
         const date = new Intl.DateTimeFormat(document.documentElement.lang || undefined, { dateStyle: 'short', timeStyle: 'medium' });
-        const labels = disambiguateScoreLabels(page.entries.map(entry => {
-          const sharedName = page.entries.some(other => other.id !== entry.id && other.label === entry.label && other.sourceName === entry.sourceName);
+        const labels = disambiguateScoreLabels(entries.map(entry => {
+          const sharedName = entries.some(other => other.id !== entry.id && other.label === entry.label && other.sourceName === entry.sourceName);
           const caption = sharedName ? entry.sourceLabel : entry.sourceName;
           const text = [...caption];
           const source = text.length > 24 ? text.slice(0, 24).join('') + '…' : caption;
           return entry.label + ' · ' + source;
         }));
-        page.entries.forEach((entry, i) => {
-          const option = document.createElement('option'); option.value = entry.id; option.textContent = labels[i]!;
+        const options = new Map([...results.options].map(option => [option.value,option]));
+        results.replaceChildren(...entries.map((entry, i) => {
+          const option = options.get(entry.id) ?? document.createElement('option'); option.value = entry.id; option.textContent = labels[i]!;
           const events = t(entry.eventCount === 1 ? '1 event' : '{count} events', { count: String(entry.eventCount) });
           const voices = t(entry.laneCount === 1 ? '1 voice' : '{count} voices', { count: String(entry.laneCount) });
           option.title = [entry.sourceLabel, date.format(new Date(entry.savedAt)), events, voices].join(' · ');
-          results.append(option);
-        });
-        results.selectedIndex = -1;
-        status.textContent = page.total ? '' : t('No passages found');
-        previous.hidden = next.hidden = !pages.length && nextOffset >= page.total;
-        previous.disabled = !pages.length; next.disabled = nextOffset >= page.total; cueButton.disabled = insert.disabled = !results.value;
-      } catch (reason) { if (current() && sequence === request) showError(reason); }
+          return option;
+        }));
+        if (selected) results.value = selected.id;
+        else { results.selectedIndex = -1; clearPreview(); }
+        catalog = { intent: request, page };
+        status.textContent = selected ? results.selectedOptions[0]?.title ?? '' : page.total ? '' : t('No passages found');
+        const nextOffset = page.offset + page.entries.length;
+        previous.hidden = next.hidden = !request.previous.length && nextOffset >= page.total;
+        previous.disabled = !request.previous.length; next.disabled = nextOffset >= page.total; cueButton.disabled = insert.disabled = !results.value;
+      } catch { if (current() && request === intent) { status.textContent = t('Passages are unavailable. Try again.'); retry.hidden=false; } }
     };
     results.addEventListener('change', () => {
-      cueButton.disabled = insert.disabled = !results.value;
+      clearPreview();
+      if (current() && results.value) {
+        const id = results.value;
+        passagePreview=createPassagePreview({id:`score-passage-${id}`,read:async () => api.preview(id,revision)});
+        preview.append(passagePreview.element);
+      }
+      cueButton.disabled = insert.disabled = !results.value || catalog?.intent !== intent;
       status.textContent = results.selectedOptions[0]?.title ?? '';
+      if (current() && catalog?.intent !== intent) void list();
     });
-    let searchIntent = 0;
-    search.addEventListener('input', () => {
-      const intent = ++searchIntent;
-      request++; pages = []; results.replaceChildren(); status.textContent = '';
-      cueButton.disabled = insert.disabled = previous.disabled = next.disabled = true;
-      setTimeout(() => { if (current() && intent === searchIntent) void list(0); },180);
+    let composing = false;
+    const changeQuery = () => {
+      const scheduled = intent = { query: search.value, offset: 0, previous: [] };
+      clearSelection(); status.textContent = ''; retry.hidden=true; previous.disabled = next.disabled = true;
+      if (!composing) setTimeout(() => { if (current() && scheduled === intent) void list(); },180);
+    };
+    search.addEventListener('compositionstart',() => { composing=true; changeQuery(); });
+    search.addEventListener('compositionend',() => { composing=false; changeQuery(); });
+    search.addEventListener('input',changeQuery);
+    retry.addEventListener('click',() => void list());
+    refreshPassages = () => { if (current() && !composing) void list(); };
+    translateClipboard = () => passagePreview?.refresh();
+    previous.addEventListener('click', () => {
+      intent = { ...intent, offset: intent.previous.at(-1) ?? 0, previous: intent.previous.slice(0,-1) };
+      clearSelection(); void list();
     });
-    previous.addEventListener('click', () => void list(pages.pop() ?? 0));
-    next.addEventListener('click', () => { pages.push(offset); void list(nextOffset); });
+    next.addEventListener('click', () => {
+      if (!catalog || catalog.intent !== intent) return;
+      intent = { ...intent, offset: catalog.page.offset + catalog.page.entries.length, previous: [...intent.previous,catalog.page.offset] };
+      clearSelection(); void list();
+    });
     insert.addEventListener('click', () => {
       if (!current() || !results.value) return;
       if (fullProject()) openPassage('insert', results.value);
       else acceptPaste(Promise.resolve(results.value), api, undefined, form);
     });
     cueButton.addEventListener('click', () => { if (current() && results.value) acceptPaste(Promise.resolve(results.value), api, {}, form); });
-    render(); search.focus(); void list(0);
+    render(); search.focus(); void list();
   }
   const cueScope = (cue?: ScorePasteCue) => cue ? { cue, ...(!selectedSource && layoutId !== FULL_SCORE_LAYOUT_ID ? { layoutId } : {}) } : undefined;
   function offerCueSource(clipboard: ScorePasteActions, text: string, revision: number, cue: ScorePasteCue, source: {sourceId: string; position: ScorePosition}, takeFocus: boolean) {
@@ -3460,6 +3500,7 @@ export function createScoreWorkspace(options: {
       cursor = first; positionDirty = false; selection = { kind: 'notes', ids: new Set() };
       openSymbol('time-signature'); symbolForm?.focus();
     },
+    invalidatePassages() { refreshPassages?.(); },
     cancelDraft() { const transformPrior = transformDraft?.prior, prior = transformPrior ?? symbolPrior; retireInputGestures(); closeContextDrafts(); if (prior) restorePosition(prior, false); if (transformPrior) canvas.focusNote?.(transformPrior.selection.kind === 'notes' ? transformPrior.selection.anchor : undefined); render(); },
     setReadOnly(value: boolean) { hostReadOnly = value; readOnly = value || !!pendingView; if (value) { retireInputGestures(); closeFind(); closeContextDrafts(); render(); } else refreshControls(); },
     whenIdle,

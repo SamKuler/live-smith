@@ -46,9 +46,10 @@ test('Edit menu locates a cropped note in its source, saves its native selection
       async edit(edits,revision) { return (await req('edit',revision,{edits})).workspace; },
       async history(direction,revision) { return (await req('history',revision,{direction})).workspace; },
       passages:{
+        async preview(id,revision) { return (await state.trustedOperate('passage_preview',{draftId:'draft',expectedRevision:revision,id})).passagePreview; },
         async sources({revision,...selection}) { return (await req('passage_sources',revision,selection)).passageSources!; },
         async save({revision,...selection},label) { await req('passage_save',revision,{...selection,label}); },
-        async list(query,offset,revision) { return (await req('passage_list',revision,{query,offset})).passagePage!; },
+        async list(query,offset,revision,selectedId) { return (await req('passage_list',revision,{query,offset,selectedId})).passagePage!; },
         async inspect(id,target,revision,lanes,scope) { return (await req('passage_inspect',revision,{id,target,...scope,...(lanes?{lanes}:{})})).clipboard as ScoreClipboardInspection; },
         async paste(id,target,revision,lanes,scope) {
           const result=await req('passage_paste',revision,{id,target,...scope,...(lanes?{lanes}:{})});

@@ -1,3 +1,4 @@
+import { isScorePassagePreview } from "./passage-preview.js";
 import { isArtifactLabel, isArtifactRef } from "../../../agent/artifact-contracts.js";
 import type { LibraryDetail, MaterialLibraryResponse } from "../../../app/session/material-library-view.js";
 import { MAX_SEARCH_QUERY_LENGTH, normalizeSearchQuery } from "../../../app/session/search-contracts.js";
@@ -53,6 +54,7 @@ export function isMaterialLibraryResponse(value: unknown): value is MaterialLibr
   const keys = Object.keys(value).length;
   if ("page" in value) return keys === 2 && isPage(value.page);
   if ("detail" in value) return keys === 2 && isDetail(value.detail);
+  if ("passagePreview" in value) return keys === 3 && libraryId(value.id) && isScorePassagePreview(value.passagePreview);
   if ("artifact" in value) return keys === 2 && isArtifactRef(value.artifact) && kind(value.artifact.kind);
   if ("removed" in value) return keys === 2 && typeof value.removed === "boolean";
   if ("favoriteId" in value) return keys === 2 && libraryId(value.favoriteId);
