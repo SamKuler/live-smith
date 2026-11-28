@@ -2,6 +2,11 @@ import type { ScoreLiveView, ScoreLiveSourceContext } from '../../score-state.js
 
 const t = (text: string) => window.LiveSmithI18n?.t(text) ?? text;
 
+export function liveClipStatus(available: boolean, status: ScoreLiveView['status']) {
+  if (!available) return 'Offline';
+  return status === 'synced' ? 'Synced to Live' : 'Available';
+}
+
 /** Detached source observations accompany the score's existing project controls. */
 export function createScoreLiveContext(onMeter: (sourceId: string | undefined) => void) {
   const element = document.createElement('section'); element.className = 'score-live-context'; element.hidden = true;
@@ -9,7 +14,7 @@ export function createScoreLiveContext(onMeter: (sourceId: string | undefined) =
   function render() {
     const sources = current?.sources?.length ? current.sources : current?.source ? [{ ...current.source, sourceId: undefined }] : [];
     element.hidden = !sources.length && current?.setTempo === undefined;
-    const next = JSON.stringify([document.documentElement.lang, current?.setTempo, sources]);
+    const next = JSON.stringify([document.documentElement.lang, current?.setTempo, current?.status === 'synced', sources]);
     if (key !== next) {
       key = next; element.replaceChildren();
       if (current?.setTempo !== undefined) {
@@ -23,6 +28,7 @@ export function createScoreLiveContext(onMeter: (sourceId: string | undefined) =
         const values = document.createElement('dl'), format = new Intl.NumberFormat(document.documentElement.lang || undefined, { maximumFractionDigits: 4 });
         const range = (start: number, end: number) => `${format.format(start)}–${format.format(end)}`;
         function detail(label: string, value: string) { const term = document.createElement('dt'), text = document.createElement('dd'); term.textContent = t(label); text.textContent = value; values.append(term, text); }
+        if ('available' in source) detail('Clip status', t(liveClipStatus(source.available, current!.status)));
         const location = source.location;
         if (location) detail('Live location', location.kind === 'session' ? `${t('Scene')} ${location.slotIndex + 1}`
           : location.kind === 'take-lane' ? `${t('Take Lane')} · ${location.laneName}` : t('Arrangement'));

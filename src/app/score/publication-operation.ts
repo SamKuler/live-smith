@@ -6,8 +6,9 @@ import { uiMessage, UiMessageError } from '../../i18n/ui-message.js';
 import { requiredEditScopesForAction, requiredEditScopesForPlan } from '../../live/action-permissions.js';
 import { captureScoreClip, type ScoreClipSnapshot } from '../../live/score-binding.js';
 import { scoreClipGeometryMatches, scoreClipSnapshotMatches, sourcesFromScoreClipReadback } from '../../live/score-edit.js';
-import { executeAgentPlanWithProgress, type MidiCreationHooks } from '../../live/executor.js';
-import { midiClipHasAuthoringTiming } from '../../live/midi-clip-timing.js';
+import { AgentPlanExecutionError, executeAgentPlanWithProgress, type MidiCreationHooks } from '../../live/executor.js';
+import { ArrangementRangeOccupiedError, overlappingArrangementClips } from '../../live/resolve.js';
+import { midiClipHasAuthoringTiming, midiClipMarkersCoverSection } from '../../live/midi-clip-timing.js';
 import type { LiveInteractionContext } from '../../live/context.js';
 import { projectScoreNotes } from '../../score/note-performance.js';
 import { scoreOwnerStructure, type ScoreOwnerDocument } from '../../score/project.js';
@@ -18,7 +19,7 @@ import { createStorageId } from '../../storage/id.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../storage/events.js';
 import { ScoreDraftRevisionError } from '../../storage/score-drafts.js';
 import { readScoreLiveRecordInDraft, type ScoreLiveRecord } from '../../storage/score-live.js';
-import { activeProjectClipTargets, projectFrontExtension, unresolvedProjectOperation, scorePublicationDigest, scorePublicationPending, withProjectClipLedger, readProjectClipLedgerInTransaction, type ScorePublicationSessionSlot, type ProjectClipLedger, type ScorePublicationPart, type ScorePublicationIntent, type ScorePublicationReceipt } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, projectFrontExtension, unresolvedProjectOperation, scorePublicationDigest, scorePublicationPending, withProjectClipLedger, readProjectClipLedgerInTransaction, type ScoreArrangementDestination, type ScorePublicationSessionSlot, type ProjectClipLedger, type ScorePublicationPart, type ScorePublicationIntent, type ScorePublicationReceipt } from '../../storage/score-live-project.js';
 import { listSessionsInTransaction, type AgentSession } from '../../storage/sessions.js';
 import type { ScoreLivePlanAction } from '../../ui/score-state.js';
 import { preflightAgentPlan } from '../agent-request.js';
@@ -32,22 +33,32 @@ type Owner={storageDirectory:string;sessionId:string;draftId:string;projectKey:s
 type Host={context:Api;interaction:LiveInteractionContext;mutationQueue:LiveMutationQueue};
 export type ScorePublicationRequest = {sourceId?: string} & (
   | {partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never}
+  | {partIds: [string]; startBeat: number; destination: {kind: 'arrangement-track'; trackId: string}; syncTempo?: never}
   | {partIds: [string]; destination: {kind: 'session'; slot: ScorePublicationSessionSlot}; startBeat?: never; syncTempo?: never}
 );
 const unresolved=()=>new UiMessageError(uiMessage('Check the previous Live score operation before syncing again.'));
 const sessionUnconfirmed = () => new UiMessageError(uiMessage('The Session Clip could not be confirmed. Check the Live result before publishing again.'));
+const existingArrangementChanged = () => new UiMessageError(uiMessage('The score or Live Set changed. Review the Arrangement Clip destination.'));
 const arrangementChanged = () => new UiMessageError(uiMessage('The score or Live Set changed. Review the current score before creating MIDI tracks.'));
 const publicationPending=scorePublicationPending;
 export {publicationPending};
 const matchesPlacement=(part:ScorePublicationPart,snapshot:ScoreClipSnapshot)=>snapshot.location.kind==='arrangement' &&
-  snapshot.startTime===part.startBeat && snapshot.duration===part.durationBeats && snapshot.startMarker===0 && snapshot.endMarker>=part.durationBeats;
+  snapshot.startTime===part.startBeat && snapshot.endTime===part.startBeat+part.durationBeats && midiClipMarkersCoverSection(snapshot,part.durationBeats);
+
+export function publicationTrack(context: Api, trackId: string) {
+  const tracks = context.application.song.tracks;
+  const trackIndex = tracks.findIndex(track => String(track.handle.id) === trackId);
+  const track = tracks[trackIndex];
+  if (!(track instanceof MidiTrack)) throw new UiMessageError(uiMessage('Choose a current MIDI track.'));
+  return { track, trackIndex };
+}
+
+function publicationGuardState({ partTrackBindings: _preferences, ...state }: ProjectClipLedger) { return state; }
 
 function publicationSlot(context: Api, destination: ScorePublicationSessionSlot) {
-  const tracks = context.application.song.tracks;
-  const trackIndex = tracks.findIndex(track => String(track.handle.id) === destination.trackId);
-  const track = tracks[trackIndex];
-  const slot = track instanceof MidiTrack ? track.clipSlots[destination.slotIndex] : undefined;
-  if (!(track instanceof MidiTrack) || !slot || String(slot.handle.id) !== destination.slotId)
+  const { track, trackIndex } = publicationTrack(context, destination.trackId);
+  const slot = track.clipSlots[destination.slotIndex];
+  if (!slot || String(slot.handle.id) !== destination.slotId)
     throw new UiMessageError(uiMessage('Choose a current empty Session slot.'));
   return { track, trackIndex, slot };
 }
@@ -58,10 +69,22 @@ export function emptyPublicationSlot(context: Api, destination: ScorePublication
   return found;
 }
 
-type SessionPart = Extract<ScorePublicationPart, {sessionSlot: ScorePublicationSessionSlot}>;
+type ExistingPart = Extract<ScorePublicationPart, {sessionSlot: ScorePublicationSessionSlot} | {existingArrangement: ScoreArrangementDestination}>;
 
-function observeReturnedClip(context: Api, songId: string, part: SessionPart) {
+function observeReturnedClip(context: Api, songId: string, part: ExistingPart) {
   if (String(context.application.song.handle.id) !== songId) throw unresolved();
+  if (part.existingArrangement) {
+    const { track } = publicationTrack(context, part.existingArrangement.trackId);
+    const clip = track.arrangementClips.find(c => String(c.handle.id) === part.clipId);
+    if (!(clip instanceof MidiClip)) throw unresolved();
+    const { binding, snapshot } = captureScoreClip(context, clip);
+    if (binding.track.handle.id !== track.handle.id || binding.clip.parent?.handle.id !== track.handle.id ||
+        !matchesPlacement(part, snapshot)) throw unresolved();
+    if (overlappingArrangementClips(track.arrangementClips, snapshot.startTime, snapshot.endTime, clip).length) {
+      throw new UiMessageError(uiMessage('The Arrangement Clip could not be confirmed. Check the Live result before publishing again.'));
+    }
+    return snapshot;
+  }
   const occupant = publicationSlot(context, part.sessionSlot).slot.clip;
   if (!(occupant instanceof MidiClip) || String(occupant.handle.id) !== part.clipId) throw unresolved();
   const { binding, snapshot } = captureScoreClip(context, occupant);
@@ -70,13 +93,14 @@ function observeReturnedClip(context: Api, songId: string, part: SessionPart) {
   return snapshot;
 }
 
-function acceptableCreation(part: SessionPart, snapshot: ScoreClipSnapshot) {
+function acceptableCreation(part: ExistingPart, snapshot: ScoreClipSnapshot) {
+  if (part.existingArrangement) return matchesPlacement(part, snapshot) && !snapshot.notes.length;
   return midiClipHasAuthoringTiming(snapshot, part.durationBeats) &&
     (!snapshot.notes.length || scoreClipSnapshotMatches(snapshot, snapshot, part.sources));
 }
 
 // The call witness belongs to this live execution. A later recheck only has persisted progress.
-function sessionCreation(context: Api, songId: string, part: SessionPart, persist: () => Promise<void>, readProgress: () => Promise<ScorePublicationPart>) {
+function existingClipCreation(context: Api, songId: string, part: ExistingPart, persist: () => Promise<void>, readProgress: () => Promise<ScorePublicationPart>) {
   let started = false;
   async function saveReturnedEvidence() {
     try { await persist(); return; }
@@ -132,13 +156,16 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
   await withProjectClipLedger(dir,sessionId,draftId,{projectKey},async(ledger,head,_tx,persist)=>{
     const operation=ledger.publication;if(!operation)return;
     assertCurrent();
-    if(String(context.application.song.handle.id)!==operation.songId)throw operation.parts[0]?.sessionSlot ? sessionUnconfirmed() : arrangementChanged();
+    const existing = operation.parts[0]?.existingArrangement;
+    const origin = existing?.projectKey ?? operation.projectKey;
+    if (origin !== projectKey) throw unresolved();
+    if(String(context.application.song.handle.id)!==operation.songId)throw existing ? existingArrangementChanged() : operation.parts[0]?.sessionSlot ? sessionUnconfirmed() : arrangementChanged();
     const targets:ProjectClipLedger['targets']=[];
     let partialClip = false;
     for (const part of operation.parts) {
       let snapshot: ScoreClipSnapshot;
       let trackId: string, parentId: string;
-      if (part.sessionSlot) {
+      if (part.sessionSlot || part.existingArrangement) {
         if (!part.clipStarted) continue;
         const initial = part.createdSnapshot;
         if (!initial || !part.clipId || !acceptableCreation(part, initial)) throw unresolved();
@@ -150,8 +177,8 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
           partialClip = true;
           continue;
         }
-        trackId = part.sessionSlot.trackId;
-        parentId = part.sessionSlot.slotId;
+        trackId = (part.sessionSlot ?? part.existingArrangement).trackId;
+        parentId = part.sessionSlot?.slotId ?? trackId;
       } else {
         if (!part.trackStarted) continue;
         const track = context.application.song.tracks.find(t => String(t.handle.id) === part.trackId);
@@ -163,7 +190,7 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
         trackId = parentId = part.trackId!;
       }
       targets.push({targetId:part.targetId,projection:'notes',...(operation.sourceId?{sourceId:operation.sourceId}:{}),partId:part.partId,laneIndex:part.laneIndex??0,projectBeat:operation.projectBeat,
-        baseline:{identity:{song:operation.songId,track:trackId,parent:parentId,clip:part.clipId},sourceRevision:0,documentRevision:operation.revision,
+        baseline:{projectKey:origin,identity:{song:operation.songId,track:trackId,parent:parentId,clip:part.clipId},sourceRevision:0,documentRevision:operation.revision,
           snapshot,sources:sourcesFromScoreClipReadback(part.sources,snapshot)}});
     }
     const tempo=operation.tempo;
@@ -184,13 +211,13 @@ export async function recheckScorePublication(owner:Owner,context:Api,assertCurr
 export async function prepareScorePublication(owner:Owner,host:Host,session:AgentSession,document:ScoreOwnerDocument,request:ScorePublicationRequest,
   signal:AbortSignal,assertCurrent:()=>void,recoveryAvailable:()=>Promise<unknown>) {
   const {storageDirectory:dir,sessionId,draftId,projectKey}=owner,{context}=host;
-  const changed = request.destination ? sessionUnconfirmed : arrangementChanged;
+  const changed = request.destination?.kind === 'arrangement-track' ? existingArrangementChanged : request.destination ? sessionUnconfirmed : arrangementChanged;
   const songId=String(context.application.song.handle.id),options={projectKey,signal,assertCurrent};
   const selected=request.sourceId===undefined?document:document.version===3?document.sources.find(s=>s.id===request.sourceId)?.document:undefined;
   if(!selected)throw changed();
   const {parts}=scoreOwnerStructure(selected);
   if(!request.partIds.length || new Set(request.partIds).size!==request.partIds.length || request.partIds.some(id=>!parts.some(p=>p.id===id)) ||
-    (!request.destination && (!Number.isFinite(request.startBeat)||request.startBeat<0)))throw changed();
+    (request.destination?.kind !== 'session' && (!Number.isFinite(request.startBeat)||request.startBeat!<0)))throw changed();
   let retainedLeaf:ScoreLiveRecord|undefined;
   const saved=await withProjectClipLedger(dir,sessionId,draftId,options,async(ledger,head,tx)=>{
     if(!isDeepStrictEqual(head,document))throw new ScoreDraftRevisionError();
@@ -207,29 +234,35 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   // Whole-project playback uses displayed zero; the ledger retains coordinates before front extension.
   const projectBeat=sourceId===undefined?-projectFrontExtension(activeProjectClipTargets(document,saved)):0;
   const operation:ScorePublicationIntent={id:createStorageId('score-publish'),digest:'',revision:document.revision,songId,projectBeat,
+    ...(request.destination?.kind === 'arrangement-track' ? {} : {projectKey}),
     ...(sourceId?{sourceId}:{}),parts:request.partIds.flatMap((partId):ScorePublicationPart[]=>{
       const name=parts.find(p=>p.id===partId)!.name;
       const lanes = projectedPartLanes(performance.notes.filter(note => note.partId === partId));
       if (request.destination) {
         if (lanes.length !== 1) throw new UiMessageError(uiMessage('This part needs {count} Live Clips to preserve its notes. Create MIDI tracks or export MIDI.', {count: lanes.length}));
         return [{ targetId: createStorageId('score-target'), partId, name: name.trim() || partId,
-          sessionSlot: request.destination.slot, durationBeats, sources: lanes[0]! }];
+          ...(request.destination.kind === 'session' ? { sessionSlot: request.destination.slot } :
+            { existingArrangement: { projectKey, trackId: request.destination.trackId }, startBeat: request.startBeat! }),
+          durationBeats, sources: lanes[0]! }];
       }
       return lanes.map((sources,laneIndex)=>({targetId:createStorageId('score-target'),partId,laneIndex,name:laneIndex?`${name} · ${laneIndex+1}`:name,
         startBeat:request.startBeat,durationBeats,sources}));
     })};
   if(request.syncTempo && performance.initialTempo!==undefined)operation.tempo={before:context.application.song.tempo,value:performance.initialTempo};
   operation.digest=scorePublicationDigest(operation);
-  const destination = request.destination?.slot;
-  const message = destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
+  const destination = request.destination;
+  const message = destination?.kind === 'arrangement-track' ? 'Publish score to Arrangement Clip' : destination ? 'Publish score to Session Clip' : 'Create MIDI tracks from score';
   const stages: AgentPlan[] = operation.parts.map(part => {
     const notes = part.sources.map(({ id: _id, selected: _selected, ...note }) => note);
-    if (part.sessionSlot) {
+    if (part.sessionSlot || part.existingArrangement) {
+      const placement = part.sessionSlot ? { type: 'create_session_midi_clip', slotIndex: part.sessionSlot.slotIndex }
+        : { type: 'create_midi_clip', startBeat: part.startBeat };
       try {
-        return validateAgentPlan({ message, actions: [{ type: 'create_session_midi_clip', requireEmpty: true,
-          slotIndex: part.sessionSlot.slotIndex, name: part.name, durationBeats: part.durationBeats, notes }] });
+        return validateAgentPlan({ message, actions: [{ ...placement, requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
       } catch {
-        throw new UiMessageError(uiMessage('The selected performance does not fit one Session Clip. Shorten or split the part before publishing.'));
+        throw new UiMessageError(uiMessage(part.sessionSlot
+          ? 'The selected performance does not fit one Session Clip. Shorten or split the part before publishing.'
+          : 'The selected performance does not fit one Arrangement Clip. Shorten or split the part before publishing.'));
       }
     }
     return validateAgentPlan({message,actions:[
@@ -243,25 +276,27 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
   const scope=createToolScope({storageDirectory:dir,projectKey,session,signal});
   const check=()=>{throwIfAborted(signal);assertCurrent();if(String(context.application.song.handle.id)!==songId)throw changed();};
   check();
-  if (destination) emptyPublicationSlot(context, destination);
+  if (destination?.kind === 'session') emptyPublicationSlot(context, destination.slot);
   const interaction = destination ? { ...host.interaction, target: {
-    get track() { return publicationSlot(context, destination).track; },
+    get track() { return publicationTrack(context, destination.kind === 'session' ? destination.slot.trackId : destination.trackId).track; },
   } } : host.interaction;
   const preflight=(plan:AgentPlan)=>preflightAgentPlan(context,interaction,plan,signal,undefined,undefined,{
     refresh:()=>scope.readEditScopes(),assert:(plan,bindings)=>assertEditScopesAllow(requiredEditScopesForPlan(context,plan,bindings),scope.currentEditScopes()),
   });
   const guards:Awaited<ReturnType<typeof preflight>>[]=[];for(const stage of stages)guards.push(await preflight(stage));
   const decision=await decidePlanApproval(dir,sessionId,approval,async()=>false);check();
-  const reviewed = destination && emptyPublicationSlot(context, destination);
+  const reviewed = destination?.kind === 'session' && emptyPublicationSlot(context, destination.slot);
   const sessionDestination = reviewed && { trackIndex: reviewed.trackIndex, trackName: reviewed.track.name,
-    sceneName: context.application.song.scenes[destination!.slotIndex]?.name ?? '' };
-  return {actions,sessionDestination,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
+    sceneName: context.application.song.scenes[destination.slot.slotIndex]?.name ?? '' };
+  const arrangement = destination?.kind === 'arrangement-track' && publicationTrack(context, destination.trackId);
+  const arrangementDestination = arrangement && { trackIndex: arrangement.trackIndex, trackName: arrangement.track.name };
+  return {actions,sessionDestination,arrangementDestination,requiresReview:!decision.confirmed,async execute(confirmed:boolean) {
     scope.subscribe();
     try {
       await host.mutationQueue.run(signal,async()=>{
         await recoveryAvailable();check();for(const guard of guards){await guard();check();}
         await withProjectClipLedger(dir,sessionId,draftId,options,async(ledger,head,tx,persist)=>{
-          if(!isDeepStrictEqual(head,document)||!isDeepStrictEqual(ledger,saved)||publicationPending(ledger)||unresolvedProjectOperation(ledger)||ledger.set?.operation)throw changed();
+          if(!isDeepStrictEqual(head,document)||!isDeepStrictEqual(publicationGuardState(ledger),publicationGuardState(saved))||publicationPending(ledger)||unresolvedProjectOperation(ledger)||ledger.set?.operation)throw changed();
           if(document.version!==3)ledger.leafSourceId=operation.sourceId!;
           if(retainedLeaf&&document.version!==3) {
             if(!isDeepStrictEqual(await readScoreLiveRecordInDraft(tx,dir,sessionId,draftId),retainedLeaf))throw changed();
@@ -300,12 +335,12 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
               if(!part&&current.tempo&&context.application.song.tempo!==current.tempo.before)throw changed();
             };
             if(!part){assertAction(0);current.tempo!.attempted=true;await persist();}
-            const session = part?.sessionSlot && sessionCreation(context, songId, part, persist, async () => {
+            const creation = (part?.sessionSlot || part?.existingArrangement) && existingClipCreation(context, songId, part, persist, async () => {
               const stored = (await readProjectClipLedgerInTransaction(dir, sessionId, draftId, tx, {projectKey}))?.publication;
               if (stored?.id !== operation.id || stored.digest !== operation.digest || stored.parts[stageIndex]?.targetId !== part.targetId) throw unresolved();
               return stored.parts[stageIndex]!;
             });
-            const hooks: MidiCreationHooks | undefined = session ? session.hooks : part && {
+            const hooks: MidiCreationHooks | undefined = creation ? creation.hooks : part && {
               async before(index,kind){await scope.readEditScopes(tx);assertAction(index);if(kind==='track')part.trackStarted=true;else part.clipStarted=true;await persist();},
               async created(_index,object){
                 if(object instanceof MidiTrack)part.trackId=String(object.handle.id);
@@ -317,7 +352,9 @@ export async function prepareScorePublication(owner:Owner,host:Host,session:Agen
             try {
               await executeAgentPlanWithProgress(context,stage,interaction.target,signal,bindings,assertAction,undefined,undefined,hooks);
             } catch (reason) {
-              await session?.clearUncalledReservation();
+              await creation?.clearUncalledReservation();
+              if (part?.existingArrangement && reason instanceof AgentPlanExecutionError && !reason.completedMutationCount &&
+                  reason.cause instanceof ArrangementRangeOccupiedError) throw reason.cause;
               throw reason;
             }
           });

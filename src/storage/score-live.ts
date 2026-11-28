@@ -15,6 +15,7 @@ import { readStoredText, storedEntry, writeStoredBytes } from './sqlite.js';
 /** Saved identity is comparison evidence. A fresh explicit capture supplies runtime authority. */
 export interface ScoreLiveIdentity { song: string; track: string; parent: string; clip: string }
 export interface ScoreLiveBaseline {
+  projectKey?: string;
   identity: ScoreLiveIdentity;
   sourceRevision: number;
   documentRevision: number;
@@ -64,7 +65,7 @@ const snapshotSchema: Schema = { type: 'object', additionalProperties: false,
   ] }, notes: { type: 'array', items: { type: 'object' } }, looping: { type: 'boolean' },
   ...Object.fromEntries(['startTime', 'endTime', 'duration', 'startMarker', 'endMarker', 'loopStart', 'loopEnd'].map(key => [key, { type: 'number' as const }])) } };
 const baselineSchema: Schema = { type: 'object', additionalProperties: false, required: ['identity', 'sourceRevision', 'documentRevision', 'snapshot', 'sources'], properties: {
-  identity: identitySchema, sourceRevision: integer, documentRevision: integer, snapshot: snapshotSchema, sources: sourcesSchema,
+  projectKey: { type: 'string', minLength: 1 }, identity: identitySchema, sourceRevision: integer, documentRevision: integer, snapshot: snapshotSchema, sources: sourcesSchema,
 } };
 const intentProperties: Record<string, Schema> = { operationId: { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$' }, digest: { type: 'string', pattern: '^[a-f0-9]{64}$' }, documentRevision: integer };
 const validator = new Validator({ type: 'object', additionalProperties: false, required: ['version', 'baseline', 'receipts'], properties: {
@@ -153,6 +154,9 @@ export function withScoreLiveRecord<T>(directory: string, sessionId: string, dra
 }
 export function readScoreLiveRecord(directory: string, sessionId: string, draftId: string, options: ScoreLiveDraftMutation = {}) {
   return withScoreLiveRecord(directory, sessionId, draftId, options, record => record);
+}
+export function matchesCapturedScoreClip(saved: ScoreLiveBaseline, capture: ScoreLiveBaseline, projectKey: string) {
+  return saved.projectKey === projectKey && isDeepStrictEqual(saved.identity, capture.identity);
 }
 export async function captureScoreLiveBaseline(directory: string, sessionId: string, draftId: string, baseline: ScoreLiveBaseline, options: ScoreDraftMutation & { targetGroupId?: string; targetPartId?: string } = {}) {
   return withStorageTransaction(directory, async transaction => {

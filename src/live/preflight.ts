@@ -202,7 +202,7 @@ async function observeActionPreflight(
       if (lane || action.requireEmpty) {
         assertArrangementRangeAvailable(
           clips, action.startBeat, action.durationBeats,
-          lane ? `Take Lane "${lane.name}"` : `Track "${track.name}"`, matchingClip,
+          lane ?? track, matchingClip,
         );
       }
       const state = {
@@ -549,7 +549,7 @@ async function observeActionPreflight(
         if (action.durationBeats === undefined) {
           throw new Error("Take Lane audio creation requires durationBeats.");
         }
-        assertArrangementRangeAvailable(lane.clips, action.startBeat, action.durationBeats, `Take Lane "${lane.name}"`);
+        assertArrangementRangeAvailable(lane.clips, action.startBeat, action.durationBeats, lane);
       }
       return fingerprint(action.type, {
         song: songIdentity,

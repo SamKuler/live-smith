@@ -1,3 +1,4 @@
+import { ScoreTrackRetryError } from '../../ui/score-state.js';
 import { Buffer } from 'node:buffer';
 import { createServer, type IncomingMessage } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -153,9 +154,13 @@ export async function startScoreWindowBridge(options: {
             if (client.readyState === 1) client.send(serialized);
             if (request.method === 'state' && socket === client && client.readyState === 1) { admitted = true; clearTimeout(deadline); resolveReady(); }
           } catch (error) {
+            const form = request.method === 'live_publish_tracks' || request.method === 'live_publish_binding';
+            const local = request.method === 'staff_tuning' || request.method === 'instrument_library' ||
+              form && !(error instanceof ScoreError && error.code === 'revision-conflict');
             if (client.readyState === 1) client.send(JSON.stringify({ id, error: scoreWindowError(error),
+              ...(error instanceof ScoreTrackRetryError ? { trackRetry:error.retry } : {}),
               ...(request.method === 'instrument_library' && error instanceof ScoreError && error.code === 'revision-conflict' ? {errorCode:error.code} : {}),
-              ...(request.method === 'staff_tuning' || request.method === 'instrument_library' ? {} : { state: options.state.snapshot() }) }));
+              ...(local ? {} : { state: options.state.snapshot() }) }));
           } finally { inFlight.delete(id); }
         })());
       });

@@ -102,7 +102,7 @@ async function harness(t: test.TestContext, trackPositioning = false, trustedKey
   });
   let consumed = 0;
   const next = async (method: string) => { await wait(() => requests.length > consumed); const request = requests[consumed++]!; assert.equal(request.method, method); assert.equal(request.instanceId, 'instance'); return request; };
-  const reply = (request: Request, result: ScoreWindowCommandResult = state()) => socket.receive({ id: request.id, result });
+  const reply = (request: Request, result: ScoreWindowCommandResult | import('../../../src/ui/score-state.js').ScoreTrackFormReply = state()) => socket.receive({ id: request.id, result });
   const button = (label: string) => {
     if (label === 'Apply annotation' || label === 'Cancel annotation') return dom.window.document.querySelector<HTMLButtonElement>(`[data-score-action="${label === 'Apply annotation' ? 'apply-annotation' : 'cancel-annotation'}"]`)!;
     const matches = [...dom.window.document.querySelectorAll<HTMLButtonElement>(`button[data-text="${label}"],button[data-label="${label}"],button[data-icon-label="${label}"]`)];
@@ -1568,4 +1568,73 @@ test('rebound clipboard chords cancel the browser edit on the score and retain n
   assert.equal(press(head,'h',false),false);
   const prepare = await h.next('clipboard_prepare');
   assert.deepEqual(prepare.params.noteIds,['bass']);
+});
+
+test('a late track list cannot replace the current form, and a failed remember keeps one-time publication on the selected track', async t => {
+  const h = await harness(t);
+  const state = () => h.state({live:{status:'offline',linked:false,canChoose:true,canPublish:true}});
+  h.socket.receive({state:state()});
+  h.button('Send to Live…').click();
+  const destination=h.field<HTMLSelectElement>('publish-destination'),track=h.field<HTMLSelectElement>('publish-track');
+  const change=(select:HTMLSelectElement,value:string)=>{select.value=value;select.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));};
+  await wait(()=>!destination.closest('[hidden]')); change(destination,'arrangement-track');
+  const late=await h.next('live_publish_tracks');
+  change(destination,'new-tracks');change(destination,'arrangement-track');
+  const current=await h.next('live_publish_tracks');
+  const choices=[{token:'a',trackIndex:0,trackName:'Lead'},{token:'b',trackIndex:1,trackName:'Lead'}];
+  h.reply(late,{draftId:'first',expectedRevision:0,publicationTracks:{choices,saved:{trackLabel:'Lead',choiceToken:'a',clearToken:'clear-old'}}});
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(track.disabled,true);
+  h.reply(current,{draftId:'first',expectedRevision:0,publicationTracks:{choices,saved:{trackLabel:'Former piano',clearToken:'clear'}}});
+  await wait(()=>!track.disabled);assert.equal(track.value,'');
+  assert.match(track.closest('form')!.querySelector('[role=status]')!.textContent!,/Former piano/);
+  change(track,'b');h.field<HTMLInputElement>('remember-publish-track').click();h.button('Create Arrangement Clip').click();
+  const binding=await h.next('live_publish_binding');
+  assert.deepEqual(binding.params,{...current.params,token:'b'});
+  h.socket.receive({id:binding.id,error:{source:'The saved track changed. Read the track choices again.',values:{}}});
+  await wait(()=>!h.button('Create Arrangement Clip').disabled);
+  assert.equal(h.requests.some(r=>r.method==='live_publish_prepare'),false);
+  assert.equal(track.value,'b');assert.equal(track.closest('form')!.hidden,false);
+  h.field<HTMLInputElement>('remember-publish-track').click();h.button('Create Arrangement Clip').click();
+  const send=await h.next('live_publish_prepare');
+  assert.deepEqual(send.params,{draftId:'first',expectedRevision:0,layoutId:'full-score',partIds:[current.params.partId],
+    startBeat:0,destination:{kind:'arrangement-track',token:'b'}});
+  h.reply(send,state());
+});
+
+test('Live summary, tooltip and Project details follow each Clip across linked and offline states', async t => {
+  const h = await harness(t);
+  const live = JSON.parse(await readFile(new URL('./fixtures/mixed-live-sources.json', import.meta.url), 'utf8')) as NonNullable<ScoreWindowSnapshot['live']>;
+  const show = (next: typeof live, uiLanguage: ScoreWindowSnapshot['uiLanguage'] = 'en') => h.socket.receive({state:h.state({live:next,uiLanguage})});
+  show(live);
+  const doc = h.dom.window.document;
+  const status = doc.querySelector<HTMLElement>('.score-live-state[role=status]')!;
+  assert.equal(status.textContent,'Live Clips · 1 synced · 1 offline');
+  assert.deepEqual(status.title.split('\n'),['A · Bass · Offline','Explicit destination · Piano · Synced to Live · Matches score change']);
+  doc.querySelector<HTMLButtonElement>('[data-icon-label=Sidebar]')!.click(); h.button('Project').click();
+  const rows = () => [...doc.querySelectorAll<HTMLElement>('[role=tabpanel]:not([hidden]) .score-live-source')];
+  const detail = (row: HTMLElement, label: string) => [...row.querySelectorAll('dt')].find(term => term.textContent === label)?.nextElementSibling?.textContent;
+  const details = (label: string) => rows().map(row => detail(row,label));
+  assert.deepEqual(rows().map(row=>row.querySelector('h3')?.textContent),['A · Bass','Explicit destination · Piano']);
+  assert.deepEqual(details('Clip status'),['Offline','Synced to Live']);assert.deepEqual(details('Arrangement beats'),['8–9','0–1']);
+
+  h.button('Linked editing').click(); const off = await h.next('live_off');
+  const unlinked = {...live,linked:false,status:'offline' as const};
+  h.reply(off,h.state({live:unlinked})); await wait(()=>!h.button('Live').disabled);
+  assert.equal(status.textContent,'Live Clips · 1 available · 1 offline');
+  assert.deepEqual(details('Clip status'),['Offline','Available']);
+  assert.match(status.title,/Piano · Available · Matches score change/);
+  h.button('Capture as new score').click();const capture=await h.next('live_capture_new');
+  assert.equal(capture.params.targetId,live.sources!.find(s=>s.available)!.targetId);h.reply(capture,h.state({live:unlinked}));
+  await wait(()=>!h.button('Live').disabled);
+
+  const availability = (available:boolean) => live.sources!.map(source=>({...source,available}));
+  show({...unlinked,canLink:false,canCaptureSource:false,sources:availability(false)});
+  assert.equal(status.textContent,'Live Clips · 2 offline'); assert.deepEqual(details('Clip status'),['Offline','Offline']);assert.ok(h.button('Linked editing').disabled);
+  show({...unlinked,sources:availability(true)});
+  assert.equal(status.textContent,'Live Clips · 2 available'); assert.deepEqual(details('Clip status'),['Available','Available']);
+  show({...live,sources:availability(true)});
+  assert.equal(status.textContent,'Live Clips · 2 synced'); assert.deepEqual(details('Clip status'),['Synced to Live','Synced to Live']);
+  show(live,'zh-CN');
+  assert.equal(status.textContent,'Live Clip · 1 个已同步 · 1 个离线');
+  assert.deepEqual(details('Clip 状态'),['离线','已同步到 Live']);assert.match(status.title,/Bass · 离线/);
 });

@@ -16,7 +16,7 @@ async function fixture(t: test.TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'score-live-view-'));
   let editor = await createScoreEditor(capture.document), draftId = 'first', saved = true, documentReads = 0;
   const record: ScoreLiveRecord = { version: 1, targetGroupId: capture.targetGroupId, targetPartId: capture.targetPartId,
-    baseline: capture.baseline, receipts: [] };
+    baseline: { ...capture.baseline, projectKey: 'project' }, receipts: [] };
   const live = createScoreLiveWindow({ context: host.context, track: host.track, storageDirectory: directory,
     sessionId: 'session', projectKey: 'project', mutationQueue: new LiveMutationQueue(), interaction: { target: {} } as never,
     current: () => ({ draftId, revision: editor.documentView().revision, saved, document: () => { documentReads++; return editor.snapshot(); } }),

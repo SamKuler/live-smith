@@ -1,4 +1,6 @@
-import { emptyPublicationSlot, prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
+import { publicationTrack, emptyPublicationSlot, prepareScorePublication, recheckScorePublication, publicationPending, type ScorePublicationRequest } from './publication-operation.js';
+import { ArrangementRangeOccupiedError } from '../../live/resolve.js';
+import { ScoreTrackRetryError } from '../../ui/score-state.js';
 import { liveTargetAvailable } from './live-target.js';
 import { prepareScoreSet, recheckScoreSet } from './set-operation.js';
 import type { ScoreCueBinding, ScoreSetLedger, ScorePublicationSessionSlot } from '../../storage/score-live-project.js';
@@ -21,16 +23,16 @@ import { captureLiveActionPreflightObservation } from '../../live/preflight.js';
 import { prepareProjectClipPlan, applyProjectClipGesture, recheckProjectClipOperation } from './project-live-operation.js';
 import type { StorageTransactionContext } from '../../storage/persistence.js';
 import type { ScoreOwnerDocument } from '../../score/project.js';
-import { activeProjectClipTargets, capturedClipPlacement, projectFrontExtension, readProjectClipLedger, projectTargetId, unresolvedProjectOperation, type ProjectClipLedger } from '../../storage/score-live-project.js';
+import { activeProjectClipTargets, capturedClipPlacement, readPartTrackBinding, replacePartTrackBinding, withProjectClipLedger, type ScorePartAddress, projectFrontExtension, readProjectClipLedger, projectTargetId, unresolvedProjectOperation, type ProjectClipLedger } from '../../storage/score-live-project.js';
 import type { ScoreDocument } from '../../score/types.js';
 import { projectLinkedClip, resolveLinkedPart } from '../../score/linked-clip-projection.js';
 import { createHostAbortController, throwIfAborted } from '../../runtime/host.js';
 import { createStorageId } from '../../storage/id.js';
 import { appendSessionEvent, loadLatestApplyResultOperationId, loadSessionRecoveryEvents } from '../../storage/events.js';
 import { listSessions } from '../../storage/sessions.js';
-import { readScoreLiveRecord, withScoreLiveRecord, beginScoreLiveIntent, withPendingScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
+import { matchesCapturedScoreClip, readScoreLiveRecord, withScoreLiveRecord, beginScoreLiveIntent, withPendingScoreLiveIntent, finishScoreLiveIntent, recordScoreLiveEvent, observeScoreLiveIntent, intentDigest,
   type ScoreLiveBaseline, type ScoreLiveRecord, type ScoreLiveIntent } from '../../storage/score-live.js';
-import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublishSlotChoice } from '../../ui/score-state.js';
+import type { ScoreLiveView, ScoreLiveClipChoice, ScorePublicationInput, ScorePublicationTrackForm, ScorePublishTracks, ScorePublishSlotChoice } from '../../ui/score-state.js';
 import { activeRecoveryLedgerFromEvents } from '../context/session-context.js';
 import { invalidateSessionState } from '../session/session-state-events.js';
 import { sessionMutationFence } from '../session/session-fences.js';
@@ -93,7 +95,9 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   let preview: { token: string; revision: number; previews: AgentActionPreview[]; assertCurrent(): void } | undefined;
   const queued: ScoreLiveCandidate[] = [];
   let active: { controller: AbortController; started: boolean; work: Promise<void> } | undefined;
-  const choices = new Map<string, { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
+  type TrackForm = { input: ScorePublicationTrackForm; address: ScorePartAddress; before: ReturnType<typeof readPartTrackBinding> };
+  type TrackChoice = { kind: 'track'; form: TrackForm; trackId: string } | { kind: 'clear'; form: TrackForm };
+  const choices = new Map<string, TrackChoice | { kind: 'slot'; draftId: string; revision: number; slot: ScorePublicationSessionSlot } | { kind: 'clip'; clip: MidiClip<'1.0.0'>; trackId: bigint; parentId: bigint; draftId: string; location: ScoreClipSnapshot['location'] }>();
   const capturedDrafts = new Map<string, ScoreClipBinding>();
   const targets = new Map<string, string | null>();
   let targetPartId: string | undefined;
@@ -132,12 +136,12 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     try { return readBoundScoreClip(context, binding); }
     catch (reason) { stop(); throw reason; }
   }
-  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return isDeepStrictEqual(capture.baseline.identity, saved.baseline.identity); }
+  function identityMatches(capture: ScoreClipCapture, saved: ScoreLiveRecord) { return matchesCapturedScoreClip(saved.baseline, capture.baseline, projectKey); }
   function locatorReference() {
     if (closed || setRetired || draftId !== input.current().draftId) return;
     const targets = project?.targets ?? (record ? [{ sourceId:'', baseline:record.baseline, projectBeat:0 }] : []);
     const shift = clipNumberFraction(projectFrontExtension(targets));
-    const references = targets.filter(t=>t.baseline.snapshot.location.kind !== 'session').map(t=>({
+    const references = targets.filter(t=>t.baseline.projectKey === projectKey && t.baseline.snapshot.location.kind !== 'session').map(t=>({
       baseline:t.baseline, bound:project ? projectBindings.get(projectTargetId(t)) : binding,
       origin:clipNumberFraction(t.baseline.snapshot.startTime).sub(clipNumberFraction(t.projectBeat).add(shift)),
     }));
@@ -177,10 +181,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (project) {
       const shift = clipNumberFraction(projectFrontExtension(project.targets));
       const sources = project.targets.map(target => ({targetId:projectTargetId(target),...(target.sourceId?{sourceId:target.sourceId}:{}),partId:target.partId,canRefresh:target.projection!=='notes', ...sourceView(target.baseline.snapshot), projectBeat:clipFractionNumber(clipNumberFraction(target.projectBeat).add(shift)), available:!closed&&!setRetired&&projectBindings.has(projectTargetId(target))}));
-      const allAvailable = sources.length > 0 && sources.every(source => source.available);
+      const localTargets = project.targets.filter(target => target.baseline.projectKey === projectKey);
+      const allAvailable = localTargets.length > 0 && localTargets.every(target => projectBindings.has(projectTargetId(target))) && !closed && !setRetired;
       if (allAvailable && projectAvailability?.revision !== current.revision) {
         const doc = input.ownerDocument?.();
-        const available = !!doc && project.targets.every(t => {
+        const available = !!doc && localTargets.every(t => {
           return liveTargetAvailable(doc,t,project?.leafSourceId);
         });
         projectAvailability = { revision: current.revision, available };
@@ -207,7 +212,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       }
       targetPartId = targets.get(id) ?? undefined;
     }
-    if (!setRetired && !capture && saved) {
+    if (!setRetired && !capture && saved && saved.baseline.projectKey === projectKey) {
       const known = capturedDrafts.get(id);
       if (known) { try { readBoundScoreClip(context, known); binding = known; } catch { /* A new explicit capture can restore this source. */ } }
     }
@@ -267,9 +272,11 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     return found;
   }
   function refreshBindings(targets: ProjectClipLedger['targets'], bindings: Map<string, ScoreClipBinding>) {
-    const candidates = currentClips();
     bindings.clear();
-    for (const target of targets) {
+    const local = targets.filter(target => target.baseline.projectKey === projectKey);
+    if (!local.length) return;
+    const candidates = currentClips();
+    for (const target of local) {
       const identity = target.baseline.identity;
       if (identity.song !== String(songId)) continue;
       const exact = candidates.find(c => String(c.track.handle.id) === identity.track && String(c.parentId) === identity.parent && String(c.clip.handle.id) === identity.clip);
@@ -310,13 +317,63 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       });
     });
   }
-  function publicationRequest(input: ScorePublicationInput): ScorePublicationRequest {
-    if (!input.destination) return input;
+  function publishTrackChoices(form: TrackForm, trackTokens: Map<string, string> = new Map()): ScorePublishTracks {
+    choices.clear();
+    const saved = form.before.row;
+    let choiceToken: string | undefined;
+    const tracks = context.application.song.tracks.flatMap((track, trackIndex) => {
+      if (!(track instanceof MidiTrack)) return [];
+      const trackId = String(track.handle.id), token = trackTokens.get(trackId) ?? createStorageId('track-choice');
+      choices.set(token, { kind: 'track', form, trackId });
+      if (saved?.trackId === trackId && form.before.projectKey === projectKey) choiceToken = token;
+      return [{ token, trackIndex, trackName: track.name }];
+    });
+    if (!saved) return { choices: tracks };
+    const clearToken = createStorageId('clear-track');
+    choices.set(clearToken, { kind: 'clear', form });
+    return { choices: tracks, saved: { trackLabel: saved.trackLabel, ...(choiceToken ? { choiceToken } : {}), clearToken } };
+  }
+  async function publicationTracks(form: ScorePublicationTrackForm, address: ScorePartAddress, authority: () => void, token?: string) {
+    const check = () => { authority(); assertSet(); };
+    check();
+    const choice = token === undefined ? undefined : choices.get(token);
+    if (token !== undefined && (choice?.kind !== 'clear' && choice?.kind !== 'track' || !isDeepStrictEqual(choice.form.input, form)))
+      throw problem('Choose a current MIDI track.');
+    const before = await withProjectClipLedger(storageDirectory, sessionId, form.draftId, { projectKey, assertCurrent: () => {
+      check();
+      if (choice?.kind === 'track') publicationTrack(context, choice.trackId);
+    } }, async (ledger, head, _tx, persist) => {
+      check();
+      if (head.revision !== form.expectedRevision) throw problem('The score changed. Review its current changes.');
+      if (choice?.kind === 'track' || choice?.kind === 'clear') {
+        const track = choice.kind === 'track' ? { trackId: choice.trackId, trackLabel: publicationTrack(context, choice.trackId).track.name } : undefined;
+        replacePartTrackBinding(ledger, address, choice.form.before, projectKey, track);
+        await persist();
+      }
+      return readPartTrackBinding(ledger, address);
+    }, true);
+    check();
+    const previous = new Map<string, string>();
+    if (choice?.kind === 'track' || choice?.kind === 'clear') for (const [key, item] of choices) {
+      if (item.kind === 'track' && item.form === choice.form && key !== token) previous.set(item.trackId, key);
+    }
+    return publishTrackChoices({ input: form, address, before }, previous);
+  }
+  function publicationRequest(input: ScorePublicationInput): { request: ScorePublicationRequest; trackChoice?: Extract<TrackChoice, {kind:'track'}> } {
+    if (!input.destination) return { request: input };
     const choice = choices.get(input.destination.token);
     choices.clear();
+    if (input.destination.kind === 'arrangement-track') {
+      const { draftId, expectedRevision, sourceId } = input, layoutId = 'layoutId' in input ? input.layoutId : undefined;
+      const form = { draftId, expectedRevision, partId: input.partIds[0], ...(sourceId ? { sourceId } : { layoutId }) };
+      if (choice?.kind !== 'track' || !isDeepStrictEqual(choice.form.input, form)) throw problem('Choose a current MIDI track.');
+      publicationTrack(context, choice.trackId);
+      return { trackChoice: choice, request: { partIds: [form.partId], ...(sourceId ? { sourceId } : {}), startBeat: input.startBeat!,
+        destination: { kind: 'arrangement-track', trackId: choice.trackId } } };
+    }
     if (choice?.kind !== 'slot' || choice.draftId !== input.draftId || choice.revision !== input.expectedRevision) throw problem('Choose a current empty Session slot.');
     emptyPublicationSlot(context, choice.slot);
-    return { partIds: input.partIds, ...(input.sourceId ? {sourceId: input.sourceId} : {}), destination: { kind: 'session', slot: choice.slot } };
+    return { request: { partIds: input.partIds, ...(input.sourceId ? {sourceId: input.sourceId} : {}), destination: { kind: 'session', slot: choice.slot } } };
   }
   async function select(token: string) {
     const choice = choices.get(token); choices.clear(); assertSet();
@@ -415,6 +472,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       const candidateOptions = { ...storageOptions, acceptedDraft: { document: candidate.document, ownsHead }, signal: controller.signal, assertCurrent };
       const saved = await readScoreLiveRecord(storageDirectory, sessionId, candidate.draftId, candidateOptions);
       if (!saved || saved.pending || saved.receipts.some(receipt => !receipt.eventRecorded)) throw problem('Check the previous Live score operation before syncing again.');
+      if (saved.baseline.projectKey !== projectKey) throw new ScoreClipEditError('binding-unavailable');
       if (candidate.document.revision < saved.baseline.documentRevision) throw problem('The score changed. Review its current changes.');
       await recoveryAvailable();
       const currentSession = await session();
@@ -527,7 +585,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
       const controller = createHostAbortController(); preparing = controller;
       const scope = createToolScope({ storageDirectory, projectKey, session: currentSession, signal: controller.signal }); scope.subscribe();
       try {
-        const batch = await prepareProjectClipPlan(context, document, ledger, owned, assertCurrent, controller.signal);
+        const batch = await prepareProjectClipPlan(context, projectKey, document, ledger, owned, assertCurrent, controller.signal);
         if (batch.plan) {
           const previews: AgentActionPreview[] = [];
           // Each source is a distinct pre-bound Clip. A target's preview does not depend on another target's write.
@@ -554,7 +612,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     const savedRecord = await readScoreLiveRecord(storageDirectory, sessionId, current.draftId, storageOptions);
     authority();
     if (binding !== owned || current.draftId !== input.current().draftId || current.revision !== input.current().revision) throw problem('The score changed. Review its current changes.');
-    if (!savedRecord) throw problem('The source Clip is no longer linked. Open it again to continue editing.');
+    if (!savedRecord || savedRecord.baseline.projectKey !== projectKey) throw problem('The source Clip is no longer linked. Open it again to continue editing.');
     record = savedRecord;
     if (status === 'unconfirmed' || savedRecord.pending || savedRecord.receipts.some(receipt => !receipt.eventRecorded)) {
       status = 'unconfirmed'; stop();
@@ -719,21 +777,43 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
   async function preparePublication(publication:ScorePublicationInput,authority:()=>void) {
     authority();assertSet();
     if(active||preparing||status==='unconfirmed'||setLedger?.operation||publicationState&&publicationPending(publicationState))throw problem('Check the previous Live score operation before syncing again.');
-    const request = publicationRequest(publication);
+    const { request, trackChoice } = publicationRequest(publication);
     stop();
     const current=input.current(),document=input.ownerDocument!(),controller=createHostAbortController();setController=controller;
     let confirmingAuthority:(()=>void)|undefined;
     const check=()=>{authority();confirmingAuthority?.();assertSet();throwIfAborted(controller.signal);
       if(!current.saved||!input.current().saved||current.draftId!==input.current().draftId||current.revision!==input.current().revision)throw problem('The score changed. Review its current changes.');};
     const owner={storageDirectory,sessionId,projectKey,draftId:current.draftId};
-    const prepared=await prepareScorePublication(owner,input,await session(),document,request,controller.signal,check,recoveryAvailable);check();
+    let prepared: Awaited<ReturnType<typeof prepareScorePublication>>;
+    try {
+      prepared = await prepareScorePublication(owner,input,await session(),document,request,controller.signal,check,recoveryAvailable);
+      check();
+    } catch (reason) {
+      if (reason instanceof ArrangementRangeOccupiedError && trackChoice) {
+        const { form, trackId } = trackChoice;
+        const retry = await withProjectClipLedger(storageDirectory,sessionId,current.draftId,{projectKey,assertCurrent:check},async (ledger,head) => {
+          check();
+          if (head.revision !== form.input.expectedRevision || !isDeepStrictEqual(readPartTrackBinding(ledger,form.address),form.before)) return;
+          const selectedToken = createStorageId('track-choice');
+          const tracks = publishTrackChoices(form, new Map([[trackId,selectedToken]]));
+          if (tracks.choices.some(track => track.token === selectedToken)) return { tracks, selectedToken };
+        },true);
+        check();
+        if (retry) throw new ScoreTrackRetryError(reason.displayMessage,retry);
+      }
+      throw reason;
+    }
     async function apply(confirmed:boolean) {
       try {
         check();setReview=undefined;
         await sessionMutationFence.runNamed(sessionMutationFenceKey(storageDirectory,sessionId),'score-live',controller.signal,()=>prepared.execute(confirmed));
         error=undefined;
       } catch(reason) {
-        error=reason instanceof UiMessageError?reason.displayMessage:uiMessage(request.destination ? 'The Session Clip could not be confirmed. Check the Live result before publishing again.' : 'The score could not be confirmed in Live. Check the created MIDI tracks before continuing.');throw reason;
+        error = reason instanceof UiMessageError ? reason.displayMessage : uiMessage(request.destination?.kind === 'arrangement-track'
+          ? 'The Arrangement Clip could not be confirmed. Check the Live result before publishing again.'
+          : request.destination ? 'The Session Clip could not be confirmed. Check the Live result before publishing again.'
+          : 'The score could not be confirmed in Live. Check the created MIDI tracks before continuing.');
+        throw reason;
       } finally {
         const ledger=await readProjectClipLedger(storageDirectory,sessionId,current.draftId,storageOptions);
         const resultError=error;
@@ -743,7 +823,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
         invalidateSessionState(storageDirectory,{sessionId,source:eventSource});notify();
       }
     }
-    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,...(prepared.sessionDestination ? {sessionDestination:prepared.sessionDestination} : {}),token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
+    if(prepared.requiresReview){setReview={view:{purpose:'publish',actions:prepared.actions,...(prepared.arrangementDestination ? {arrangementDestination:prepared.arrangementDestination} : {}),...(prepared.sessionDestination ? {sessionDestination:prepared.sessionDestination} : {}),token:createStorageId('score-publish-review'),revision:current.revision,previews:[]},apply:authority=>{confirmingAuthority=authority;return apply(true);}};status='review';notify();}
     else await apply(false);
   }
   function reviewedSet(token:string,authority:()=>void) {
@@ -762,7 +842,7 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     if (project) {
       const id = sourceId ?? (project.leaf ? project.leafSourceId : undefined);
       const saved = await readProjectClipLedger(storageDirectory,sessionId,input.current().draftId,storageOptions);
-      const candidates=saved?activeProjectClipTargets(input.ownerDocument!(),saved).filter(t=>targetId?projectTargetId(t)===targetId:t.sourceId===id):[];
+      const candidates=saved?activeProjectClipTargets(input.ownerDocument!(),saved).filter(t=>t.baseline.projectKey === projectKey && (targetId?projectTargetId(t)===targetId:t.sourceId===id)):[];
       const target=candidates.length===1?candidates[0]:undefined;
       const bound=target&&projectBindings.get(projectTargetId(target));
       if (target && bound) return { ...target, binding:bound };
@@ -771,10 +851,10 @@ export function createScoreLiveWindow(input: ScoreLiveDependencies & {
     }
     throw problem('Choose a current Live Clip.');
   }
-  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
+  return { view, readLocators, sourceTarget, preparePublication, prepareSet, confirmSet, cancelSet, attach, attachProject, choose, publicationTracks, choosePublicationSlots, select, revisionAccepted, accepted, prepareGesture, enable, confirm, recheck, stop,
     placement(snapshot: ScoreClipSnapshot, projectBeat?: number) {
       const targets = project?.targets ?? (record ? [{ baseline: record.baseline, projectBeat: 0 }] : []);
-      return capturedClipPlacement(targets, snapshot, projectBeat);
+      return capturedClipPlacement(targets, snapshot, projectKey, projectBeat);
     },
     async drain() { stop(); await active?.work; },
     refresh() { if (context.application.song.handle.id !== songId) retireSet(); },

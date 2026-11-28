@@ -35,6 +35,8 @@
 .score-instrument-list li { display: flex; align-items: center; gap: var(--spacing-1); padding-block: var(--spacing-1); border-bottom: 1px solid var(--color-border); }
 .score-instrument-list li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .score-instrument-list .icon-button, .score-instrument-picker .icon-button { flex: none; }
+.score-publication-tracks { display: grid; gap: var(--spacing-2); }
+.score-publication-tracks small { color: var(--color-muted); overflow-wrap: anywhere; }
 .score-live-publish fieldset { display: grid; gap: var(--spacing-2); min-width: 0; padding: 0; border: 0; margin: 0; }
 .score-live-publish legend { padding: 0; margin-bottom: var(--spacing-2); color: var(--color-muted); font-size: var(--text-label); }
 .score-live-publish label:has(input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: var(--spacing-2); overflow-wrap: anywhere; }

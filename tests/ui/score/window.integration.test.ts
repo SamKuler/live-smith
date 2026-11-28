@@ -4,6 +4,8 @@ import { Buffer } from 'node:buffer';
 import test from 'node:test';
 import { TextEncoder, TextDecoder } from 'node:util';
 import { WebSocket } from 'ws';
+import { scorePublicationHost } from '../../live/support/score-publication-host.js';
+import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { JSDOM, VirtualConsole } from 'jsdom';
 import { inspectScoreDocument } from '../../../src/score/document.js';
 import { importScoreFile } from '../../../src/score/files.js';
@@ -17,8 +19,8 @@ import { scoreWindowFixture, waitForScore } from '../../app/score/support/window
 import { installNotationDom } from '../tools/support/notation-dom.js';
 
 async function renderedScoreWindow(t: test.TestContext, languages?: string[],
-  options: { reopen?: Awaited<ReturnType<typeof scoreWindowFixture>>; platform?: 'MacIntel' | 'Win32' } = {}) {
-  const fixture = options.reopen ?? await scoreWindowFixture(t);
+  options: { reopen?: Awaited<ReturnType<typeof scoreWindowFixture>>; platform?: 'MacIntel' | 'Win32'; live?: NonNullable<Parameters<typeof scoreWindowFixture>[1]>['live'] } = {}) {
+  const fixture = options.reopen ?? await scoreWindowFixture(t, options.live ? {live: options.live} : {});
   const h = options.reopen ? { ...fixture, ...await fixture.reopen() } : fixture;
   const errors: Error[] = [];
   const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error));
@@ -793,4 +795,81 @@ test('Chinese preset duplication localizes a built-in name and retains a user-de
     assert.equal([...clef.options].find(option=>option.value==='bass')?.textContent,'低音谱号');
     action('Back to presets').click();
   }
+});
+
+test('sending from the score window remembers the second same-name track and clearing the default preserves its original review', async t => {
+  const host = scorePublicationHost(), a = await host.song.createMidiTrack(), b = await host.song.createMidiTrack();
+  a.name = b.name = 'Lead';
+  const { h, dom, doc, button, field } = await renderedScoreWindow(t, ['en'], { live: {
+    context: host.context, interaction: {target: {}} as never, mutationQueue: new LiveMutationQueue(),
+  } });
+  const initial = h.state.snapshot(), partId = inspectScoreDocument(initial.workspace.document).parts[0]!.id;
+  await h.state.trustedOperate('edit', {draftId:initial.draft.id,expectedRevision:initial.draft.revision,
+    edits:[{type:'set-layout',layout:{id:'solo',name:'Keyboard',partIds:[partId]}}]});
+  await waitForScore(() => !!doc.querySelector('[data-layout-id=solo]'));
+  const layout = () => doc.querySelector<HTMLButtonElement>('[data-layout-id=solo]')!;
+  layout().click(); await waitForScore(() => layout().getAttribute('aria-pressed') === 'true');
+  const destination = field<HTMLSelectElement>('publish-destination'), track = field<HTMLSelectElement>('publish-track');
+  const change = (control: HTMLSelectElement, value: string) => { control.value = value; control.dispatchEvent(new dom.window.Event('change', {bubbles:true})); };
+  const open = async () => {
+    button('Live').click(); button('Send to Live…').click();
+    await waitForScore(() => !destination.closest('[hidden]') && !destination.disabled);
+    change(destination, 'arrangement-track');
+    await waitForScore(() => !track.disabled && !!track.options[2]);
+  };
+  await open();
+  assert.deepEqual([...track.options].slice(1).map(o=>o.textContent), ['Track 1 Lead','Track 2 Lead']);
+  change(track, track.options[2]!.value); field<HTMLInputElement>('remember-publish-track').click();
+  field<HTMLInputElement>('publish-start-beat').value = '32';
+  button('Create Arrangement Clip').click();
+  await waitForScore(() => !!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
+  assert.deepEqual(h.state.snapshot().live!.preview!.arrangementDestination, {trackIndex:1,trackName:'Lead'});
+  assert.equal(host.writes.create,0);
+  const review = h.state.snapshot().live!.preview!.token;
+  const panel = doc.querySelector<HTMLElement>('#scoreFilePanel')!;
+  panel.querySelector<HTMLButtonElement>('header button')!.click();
+  await open();
+  assert.equal(track.selectedIndex,2); assert.equal(layout().getAttribute('aria-pressed'),'true');
+  panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.click();
+  await waitForScore(() => !track.disabled && panel.querySelector<HTMLButtonElement>('button[aria-label="Clear default track"]')!.hidden);
+  assert.equal(track.selectedIndex,2); assert.equal(layout().getAttribute('aria-pressed'),'true');
+  assert.equal(h.state.snapshot().live!.preview!.token,review);
+  panel.querySelector<HTMLButtonElement>('header button')!.click();
+  button('Live').click(); button('Review changes').click();
+  button('Apply to Live').click();
+  await waitForScore(() => h.state.snapshot().live?.lastResult?.status === 'applied' && !button('Live').disabled);
+  assert.deepEqual(host.writes, {create:1,name:1,notes:1});
+  assert.equal(a.arrangementClips.length,0);
+  assert.equal(b.arrangementClips[0]!.startTime,32);
+  await open(); assert.equal(track.value,'');
+});
+
+test('an occupied same-name Arrangement track stays selected for a new beat and a fresh review',async t=>{
+  const host=scorePublicationHost(), a=await host.song.createMidiTrack(), b=await host.song.createMidiTrack();
+  a.name=b.name='Lead';const existing=await b.createMidiClip(32,4);existing.name='Piano';
+  const before={...host.writes};
+  const {h,dom,doc,button,field}=await renderedScoreWindow(t,['zh-CN'],{live:{
+    context:host.context,interaction:{target:{}} as never,mutationQueue:new LiveMutationQueue(),
+  }});
+  const notes=['C','E','G','B'].map(step=>'<note><pitch><step>'+step+'</step><octave>4</octave></pitch><duration>1</duration><type>quarter</type></note>').join('');
+  const score='<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list>'+
+    '<part id="P1"><measure><attributes><divisions>1</divisions></attributes>'+notes+'</measure></part></score-partwise>';
+  await h.state.importFile('Piano.musicxml',Buffer.from(score));h.state.updateLanguage('zh-CN');
+  await waitForScore(()=>button('Send to Live…').textContent==='发送到 Live…');
+  const destination=field<HTMLSelectElement>('publish-destination'),track=field<HTMLSelectElement>('publish-track'),beat=field<HTMLInputElement>('publish-start-beat');
+  const change=(select:HTMLSelectElement,value:string)=>{select.value=value;select.dispatchEvent(new dom.window.Event('change',{bubbles:true}));};
+  button('Live').click();button('Send to Live…').click();await waitForScore(()=>!destination.closest('[hidden]'));
+  change(destination,'arrangement-track');await waitForScore(()=>!track.disabled && track.options.length===3);
+  assert.equal(track.value,'');const original=track.options[2]!.value;change(track,original);beat.value='32';
+  button('Create Arrangement Clip').click();
+  await waitForScore(()=>[...doc.querySelectorAll('[role=alert]:not([hidden])')].some(el=>el.textContent?.includes('请选择空白时段')));
+  assert.match([...doc.querySelectorAll('[role=alert]:not([hidden])')].map(el=>el.textContent).join(' '),/轨道“Lead”的第 32–36 拍已有 Clip.*Piano/);
+  assert.deepEqual(host.writes,before);assert.equal(h.state.snapshot().live?.preview,undefined);
+  assert.equal(track.selectedIndex,2);assert.notEqual(track.value,original);assert.equal(beat.value,'32');assert.equal(button('Create Arrangement Clip').disabled,false);
+  beat.value='36';button('Create Arrangement Clip').click();
+  await waitForScore(()=>!!h.state.snapshot().live?.preview && !button('Apply to Live').closest('[hidden]'));
+  assert.equal(h.state.snapshot().live!.preview!.arrangementDestination!.trackIndex,1);assert.deepEqual(host.writes,before);
+  button('Apply to Live').click();await waitForScore(()=>h.state.snapshot().live?.lastResult?.status==='applied');
+  assert.equal(a.arrangementClips.length,0);assert.deepEqual(b.arrangementClips.map(c=>[c.startTime,c.endTime]),[[32,36],[36,40]]);
+  assert.deepEqual(host.writes,{create:before.create+1,name:before.name+1,notes:before.notes+1});
 });

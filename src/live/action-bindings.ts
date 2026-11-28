@@ -425,7 +425,7 @@ function bindActionObjects(
           if (action.requireEmpty) {
             assertArrangementRangeAvailable(
               lane?.clips ?? track.arrangementClips, action.startBeat, action.durationBeats,
-              lane ? `Take Lane "${lane.name}"` : `Track "${track.name}"`,
+              lane ?? track,
             );
           } else if (action.name) {
             const clip = findReusableMidiClip(

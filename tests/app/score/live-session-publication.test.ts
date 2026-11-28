@@ -10,16 +10,15 @@ import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { sessionMutationFence } from '../../../src/app/session/session-fences.js';
 import { sessionMutationFenceKey } from '../../../src/app/session/session-mutation-fence.js';
-import { createSession, updateSession } from '../../../src/storage/sessions.js';
+import { createSession, restoreSession, updateSession } from '../../../src/storage/sessions.js';
 import { deleteSessionEvents, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
 import { readProjectClipLedger, type ProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { readScoreDraft, readScoreOriginal } from '../../../src/storage/score-drafts.js';
+import { playedNote, score, noteLimitScore } from '../../live/support/score-publication-host.js';
 import { scoreClipFixture } from '../../live/support/score-clip.test-harness.js';
 import { waitForScore } from './support/window-fixture.js';
 import { interceptStoredWrites, type StoredWrite } from '../../storage/support/sqlite-fault-test-helpers.js';
 
-const playedNote = (id: string, octave = 3) => `<note id="${id}"><pitch><step>C</step><octave>${octave}</octave></pitch><duration>1</duration><type>quarter</type></note>`;
-const score = (second: string, name = '  Bass  ') => `<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part><score-part id="P2"><part-name>${name}</part-name></score-part></part-list><part id="P1"><measure><attributes><divisions>1</divisions></attributes>${playedNote('other',4)}</measure></part><part id="P2"><measure><attributes><divisions>1</divisions></attributes>${second}</measure></part></score-partwise>`;
 const repeated = score('<barline location="left"><repeat direction="forward"/></barline>'+playedNote('bass')+'<barline location="right"><repeat direction="backward"/></barline>');
 function ledgerWrite(write: StoredWrite): ProjectClipLedger | undefined {
   return write.key.includes('/live-project/') ? JSON.parse(write.bytes.toString()) : undefined;
@@ -356,11 +355,8 @@ test('reading Session choices leaves an unsaved score revision available for a l
   assert.deepEqual(h.initial.notes.map(n=>n.pitch),[53,53]);
 });
 
-for(const count of [4096,4097])test(`single-Clip action validates a selected part with ${count} performed notes`,async t=>{
-  const phrase=Array.from({length:64},(_,i)=>playedNote('phrase-'+i)).join('');
-  let xml=score('<barline location="left"><repeat direction="forward"/></barline>'+phrase+'<barline location="right"><repeat direction="backward" times="64"/></barline>');
-  const tail=count===4097?playedNote('tail'):'<note><rest/><duration>1</duration><type>quarter</type></note>';
-  xml=xml.replace('</measure></part></score-partwise>','</measure><measure number="2">'+tail+'</measure></part></score-partwise>');
+for(const count of [4096,4097] as const)test(`single-Clip action validates a selected part with ${count} performed notes`,async t=>{
+  const xml = noteLimitScore(count);
   const h=await fixture(t,xml);
   if(count===4096){
     const action=(await h.publish()).live!.preview!.actions![0]!;
@@ -504,4 +500,17 @@ test('publishing an explicit alternate staff keeps the original dual notation an
   await h.confirm();
   assert.deepEqual(h.initial.notes.map(n=>[n.pitch,n.startTime,n.duration]),[[48,0,1]]);
   assert.equal((await readScoreOriginal(h.dir,h.session.id,h.params().draftId))!.bytes.toString(),xml);
+});
+
+test('a pending Session Clip keeps its publishing activation through recovery and matches no handles in a restored Session',async t=>{
+  const h=await fixture(t);h.failures.loseNotes=true;
+  await h.publish();await assert.rejects(h.confirm());h.failures.loseNotes=false;
+  const before=(await h.ledger())!;assert.equal(before.publication!.projectKey,'score');assert.ok(before.publication!.parts[0]!.clipId);
+  const params=h.params();await h.window.close();
+  await restoreSession(h.dir,h.session.id,{projectKey:'other',scope:h.session.scope});
+  const next=await createScoreWindowState({storageDirectory:h.dir,sessionId:h.session.id,projectKey:'other',source:{kind:'draft',id:params.draftId},
+    live:{context:h.context,mutationQueue:h.queue,interaction:{target:{}} as never}});t.after(()=>next.close());
+  const writes={...h.writes,create:[...h.writes.create]};
+  await assert.rejects(next.trustedOperate('live_recheck',{draftId:params.draftId}));
+  assert.deepEqual(await readProjectClipLedger(h.dir,h.session.id,params.draftId,{projectKey:'other'}),before);assert.deepEqual(h.writes,writes);
 });

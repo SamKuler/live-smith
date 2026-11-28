@@ -1,0 +1,137 @@
+{
+  "canPublish": true,
+  "canSetTempo": true,
+  "setTempo": 120,
+  "canSyncLocators": false,
+  "status": "synced",
+  "canImportLocators": true,
+  "source": {
+    "clipName": "Bass",
+    "trackName": "A",
+    "location": {
+      "kind": "arrangement",
+      "trackIndex": 0,
+      "clipIndex": 1
+    },
+    "context": {
+      "setTempo": 120,
+      "scale": {
+        "rootNote": 0,
+        "name": "Major",
+        "intervals": [
+          0,
+          2,
+          4,
+          5,
+          7,
+          9,
+          11
+        ],
+        "enabled": false
+      },
+      "startTime": 8,
+      "endTime": 9,
+      "startMarker": 0,
+      "endMarker": 1,
+      "loopStart": 0,
+      "loopEnd": 1,
+      "looping": false
+    }
+  },
+  "lastResult": {
+    "revision": 4,
+    "status": "applied",
+    "targets": [
+      {
+        "targetId": "score-target_839625b7-5ffa-49fd-bf03-5627b07ea25f",
+        "outcome": "candidate"
+      }
+    ]
+  },
+  "linked": true,
+  "canChoose": true,
+  "canLink": true,
+  "canReadSource": false,
+  "canCaptureSource": true,
+  "canRecheck": false,
+  "sources": [
+    {
+      "targetId": "score-target_2e4721eb-c5ba-4e0a-b937-db78bd5b911b",
+      "sourceId": "score-source_6afdbc19-224c-4e24-9533-635e762aa450",
+      "partId": "P2",
+      "canRefresh": false,
+      "clipName": "Bass",
+      "trackName": "A",
+      "location": {
+        "kind": "arrangement",
+        "trackIndex": 0,
+        "clipIndex": 1
+      },
+      "context": {
+        "setTempo": 120,
+        "scale": {
+          "rootNote": 0,
+          "name": "Major",
+          "intervals": [
+            0,
+            2,
+            4,
+            5,
+            7,
+            9,
+            11
+          ],
+          "enabled": false
+        },
+        "startTime": 8,
+        "endTime": 9,
+        "startMarker": 0,
+        "endMarker": 1,
+        "loopStart": 0,
+        "loopEnd": 1,
+        "looping": false
+      },
+      "projectBeat": 0,
+      "available": false
+    },
+    {
+      "targetId": "score-target_839625b7-5ffa-49fd-bf03-5627b07ea25f",
+      "sourceId": "score-source_6afdbc19-224c-4e24-9533-635e762aa450",
+      "partId": "P1",
+      "canRefresh": false,
+      "clipName": "Piano",
+      "trackName": "Explicit destination",
+      "location": {
+        "kind": "arrangement",
+        "trackIndex": 1,
+        "clipIndex": 0
+      },
+      "context": {
+        "setTempo": 120,
+        "scale": {
+          "rootNote": 0,
+          "name": "Major",
+          "intervals": [
+            0,
+            2,
+            4,
+            5,
+            7,
+            9,
+            11
+          ],
+          "enabled": false
+        },
+        "startTime": 0,
+        "endTime": 1,
+        "startMarker": 0,
+        "endMarker": 1,
+        "loopStart": 0,
+        "loopEnd": 1,
+        "looping": false
+      },
+      "projectBeat": 0,
+      "available": true
+    }
+  ]
+}

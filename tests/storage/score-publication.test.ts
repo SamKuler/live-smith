@@ -134,3 +134,20 @@ test('historical Arrangement intents load with or without the explicit primary l
     assert.deepEqual((await h.read())?.publication, { ...intent, digest: persistedDigest });
   }
 });
+
+test('an existing Arrangement destination pins the original project, track and start independently of creation progress', async t => {
+  const h = await fixture(t);
+  const part = { ...h.output, startBeat: 32, existingArrangement: { projectKey: 'score', trackId: '12' } };
+  const publication = { ...h.intent, parts: [part], digest: scorePublicationDigest({ ...h.intent, parts: [part] }) };
+  await h.write(publication);
+  assert.deepEqual((await h.read())?.publication, publication);
+  for (const change of [{ projectKey: 'other' }, { trackId: '13' }]) {
+    await h.write({ ...publication, parts: [{ ...part, existingArrangement: { ...part.existingArrangement, ...change } }] });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+  for (const progress of [{ sessionSlot: h.part.sessionSlot }, { trackStarted: true }, { trackId: '12' }, { clipId: '31' }, { laneIndex: 0 }]) {
+    const parts = [{ ...part, ...progress }];
+    await h.write({ ...publication, parts, digest: scorePublicationDigest({ ...publication, parts } as never) });
+    await assert.rejects(h.read(), ScoreDraftRevisionError);
+  }
+});

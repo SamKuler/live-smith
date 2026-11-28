@@ -17,6 +17,7 @@ import { sessionMutationFenceKey } from '../../../src/app/session/session-mutati
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
 import { createSession, updateSession } from '../../../src/storage/sessions.js';
 import { listScoreDrafts, saveScoreDraft } from '../../../src/storage/score-drafts.js';
+import { readProjectClipLedger, withProjectClipLedger } from '../../../src/storage/score-live-project.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
 import { readStoredBytes, writeStoredBytes } from '../../../src/storage/sqlite.js';
 import { appendSessionEvent, loadSessionRecoveryEvents } from '../../../src/storage/events.js';
@@ -1107,4 +1108,47 @@ for (const method of ['live_reload', 'live_capture_new'] as const) test(`stale $
   assert.equal(h.state.snapshot().live?.linked, true); assert.equal(h.writes(), 1);
   assert.equal(h.clipData.notes[0]!.pitch, 64);
   assert.deepEqual((await h.liveRecord())!.receipts.map(receipt => receipt.documentRevision), [1]);
+});
+
+for (const outcome of ['acknowledged', 'lost reply', 'restored old preference'] as const)
+test(`reusing a released part address commits its old default and historical capture route with the score: ${outcome}`, async t => {
+  const h = await fixture(t); await addOtherPart(h);
+  const { draftId } = h.input(), originalPart = h.options.initialClip.targetPartId;
+  const reused = {type:'add-part',partId:'bass',referencePartId:'other',name:'Bass',clef:'bass'};
+  await h.state.trustedOperate('edit', {...h.input(), edits:[reused]});
+  const bindingInput = {...h.input(),partId:'bass',layoutId:'full-score'};
+  const choices = (await h.state.trustedOperate('live_publish_tracks',bindingInput)).publicationTracks!;
+  await h.state.trustedOperate('live_publish_binding',{...bindingInput,token:choices.choices[0]!.token});
+  const ledger = () => readProjectClipLedger(h.directory,h.session.id,draftId,{projectKey:'score'});
+  const oldBindings = (await ledger())!.partTrackBindings!;
+  await deletePart(h,'bass'); assert.deepEqual((await ledger())!.partTrackBindings,oldBindings);
+  await h.state.close();
+  const legacy = (await h.liveRecord())!; delete legacy.targetPartId;
+  const root = 'live-smith-score-drafts/'+h.session.id;
+  await writeStoredBytes(h.directory,root+'/live/'+draftId+'.json',Buffer.from(JSON.stringify(legacy)),{storage:'file'});
+  const window = await createScoreWindowState({...h.options,source:{kind:'draft',id:draftId}});t.after(()=>window.close());
+  const params={draftId,expectedRevision:window.snapshot().draft.revision};
+  const request={...params,edits:[{type:'delete-part',partId:originalPart},reused]};
+  const commits:string[][]=[];
+  const observe=interceptStoredWrites(t,{afterCommit(writes){if(writes.some(w=>w.key===root+'/drafts/'+draftId+'.jsonl'))commits.push(writes.map(w=>w.key).sort());}});
+  if(outcome==='acknowledged'){await window.trustedOperate('edit',request);}
+  else {
+    const restore=loseStructuralSaveAndRead(t);
+    await assert.rejects(window.trustedOperate('edit',request));restore();
+    assert.equal(window.snapshot().saveState,'unsaved');
+  }
+  observe();
+  assert.deepEqual(commits,[[root+'/drafts/'+draftId+'.jsonl',root+'/live-project/'+draftId+'.json',root+'/live/'+draftId+'.json'].sort()]);
+  assert.equal((await h.liveRecord())!.targetPartId,originalPart);assert.equal((await ledger())!.partTrackBindings,undefined);
+  if(outcome==='restored old preference') {
+    await withProjectClipLedger(h.directory,h.session.id,draftId,{projectKey:'score'},async(value,_doc,_tx,write)=>{value.partTrackBindings=oldBindings;await write();});
+    await assert.rejects(window.trustedOperate('save',params));
+    assert.equal(window.snapshot().draft.revision,params.expectedRevision);
+    await window.trustedOperate('reload',{draftId});
+  } else {
+    if(outcome==='lost reply')await window.trustedOperate('save',params);
+    assert.deepEqual(inspectScoreDocument(window.snapshot().workspace.document).parts.map(p=>p.id),['other','bass']);
+    assert.equal(window.snapshot().workspace.canUndo,true);
+  }
+  assert.equal(h.writes(),0);
 });

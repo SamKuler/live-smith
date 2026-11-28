@@ -1,3 +1,4 @@
+import { UiMessageError } from '../../../src/i18n/ui-message.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { StatementSync } from 'node:sqlite';
@@ -7,12 +8,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { writeMidi } from 'midi-file';
 import { join } from 'node:path';
-import { CuePoint, MidiClip, MidiTrack, type NoteDescription } from '@ableton-extensions/sdk';
+import { CuePoint, MidiClip, type NoteDescription } from '@ableton-extensions/sdk';
 import { validateAgentPlan } from '../../../src/agent/actions.js';
 import { executeAgentPlanWithProgress } from '../../../src/live/executor.js';
 import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
-import { createSession, updateSession } from '../../../src/storage/sessions.js';
+import { createSession, restoreSession, updateSession } from '../../../src/storage/sessions.js';
 import { readProjectClipLedger, scorePublicationDigest, withProjectClipLedger, type ScorePublicationIntent } from '../../../src/storage/score-live-project.js';
 import { listScoreArtifacts, readScoreArtifact } from '../../../src/storage/score-artifacts.js';
 import { ScoreError } from '../../../src/score/types.js';
@@ -22,7 +23,7 @@ import { importClipScore } from '../../../src/score/clip-source.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { projectFromLeaf, scoreOwnerStructure } from '../../../src/score/project.js';
-import { scoreClipFixture } from '../../live/support/score-clip.test-harness.js';
+import { noteLimitScore, playedNote, score, scorePublicationHost } from '../../live/support/score-publication-host.js';
 import { loseStructuralSaveAndRead, waitForScore } from './support/window-fixture.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { sessionMutationFence } from '../../../src/app/session/session-fences.js';
@@ -35,29 +36,7 @@ const unrelatedTechnique = xml.replace(
   '<octave>3</octave></pitch><duration>4</duration><type>whole</type><play><other-play type="bow">custom</other-play></play></note>');
 
 async function fixture(t:test.TestContext, input: string | Uint8Array = xml) {
-  const host=scoreClipFixture(); host.songData.tracks.length=0;
-  let markerExtension=0, next=100n, failNotes=false, loseClip=false,moveCreated=false,failOutput:number|undefined;
-  const created:{track:MidiTrack<'1.0.0'>; clip:MidiClip<'1.0.0'>|undefined; notes:NoteDescription[]}[]=[];
-  Object.defineProperties(host.song, {tempo:{configurable:true,writable:true,value:120},scenes:{value:[]},cuePoints:{value:[]},mainTrack:{value:undefined},returnTracks:{value:[]},gridQuantization:{value:6},gridIsTriplet:{value:false},scaleMode:{value:false},rootNote:{value:0},scaleName:{value:'Major'},scaleIntervals:{value:[0,2,4,5,7,9,11]},
-    createMidiTrack:{value:async()=>{
-      const trackData={handle:{id:next++},parent:host.song,name:'MIDI',devices:[],mute:false,solo:false,mutedViaSolo:false,arm:false,groupTrack:null,arrangementClips:[] as MidiClip<'1.0.0'>[],clipSlots:[],takeLanes:[]};
-      const track=host.object(MidiTrack.prototype,trackData);
-      const row = {track, get clip() { return trackData.arrangementClips[0]; }, get notes() { return this.clip?.notes ?? []; }};
-      Object.defineProperty(track,'name',{get:()=>trackData.name,set:value=>{trackData.name=value;}});
-      Object.defineProperty(track,'createMidiClip',{value:async(startTime:number,duration:number)=>{
-        const data={handle:{id:next++},parent:track,name:'Clip',startTime:startTime+(moveCreated?4:0),endTime:startTime+duration,duration,startMarker:0,endMarker:duration+markerExtension,loopStart:0,loopEnd:duration,looping:false};
-        const clip=host.object(MidiClip.prototype,data);
-        trackData.arrangementClips.push(clip);
-        let storedNotes: NoteDescription[] = [];
-        Object.defineProperties(clip,{name:{get:()=>data.name,set:value=>{data.name=value;}},notes:{get:()=>storedNotes,set:(notes:NoteDescription[])=>{
-          storedNotes=[...new Map(notes.map(note=>[JSON.stringify([note.pitch,note.startTime]),note])).values()];
-          if(failNotes||failOutput===created.indexOf(row))throw new Error('lost write acknowledgement');
-        }}});
-        if(loseClip)throw new Error('lost create handle');return clip;
-      }});
-      created.push(row);host.songData.tracks.push(track);return track;
-    }}});
-  Object.assign(host.context,{withinTransaction:(work:()=>void)=>work()});
+  const host = scorePublicationHost();
   const dir=await mkdtemp(join(tmpdir(),'score-publish-')),session=await createSession(dir,{projectKey:'score',title:'Publication',scope:{kind:'selection',identity:'set',label:'Set'}});
   const queue=new LiveMutationQueue(),options={storageDirectory:dir,sessionId:session.id,projectKey:'score',live:{context:host.context,interaction:{target:{}} as never,mutationQueue:queue}};
   const window=await createScoreWindowState(options);await window.importFile(typeof input === 'string' ? 'Original.musicxml' : 'Original.mid',Buffer.from(input));
@@ -67,7 +46,7 @@ async function fixture(t:test.TestContext, input: string | Uint8Array = xml) {
   const prepare=()=>call('live_publish_prepare',{partIds:['P1','P2'],startBeat:16,syncTempo:true});
   const confirm=()=>call('live_confirm_project',{token:window.snapshot().live!.preview!.token});
   const ledger=()=>readProjectClipLedger(dir,session.id,params().draftId,{projectKey:'score'});
-  return {...host,created,window,options,dir,session,queue,params,call,prepare,confirm,ledger,extendMarkers(beats:number){markerExtension=beats;},failNotes(value:boolean){failNotes=value;},failOutput(value:number|undefined){failOutput=value;},loseClip(value:boolean){loseClip=value;},moveCreated(value:boolean){moveCreated=value;}};
+  return {...host,window,options,dir,session,queue,params,call,prepare,confirm,ledger,};
 }
 
 test('publishing two parts retains original notation and repeats, then linked edit and undo update both created Clips',async t=>{
@@ -768,4 +747,388 @@ test('publishing and editing a linked part ignore an unreadable local dynamic in
   await waitForScore(() => h.window.snapshot().live?.status === 'synced');
   assert.deepEqual(contents(), [[60, 0, 4]]);
   assert.equal(h.created.length, 1);
+});
+
+test('published Arrangement choices survive a different saved default and dismissed review on the same score', async t => {
+  const h = await fixture(t), a = await h.song.createMidiTrack(), b = await h.song.createMidiTrack();
+  a.name = b.name = 'Lead';
+  const peer = await createScoreWindowState({ ...h.options, source: { kind: 'draft', id: h.params().draftId } });
+  t.after(() => peer.close());
+  const view = { ...h.params(), layoutId: 'full-score', partId: 'P1' };
+  const choices = async (window = h.window) => (await window.trustedOperate('live_publish_tracks', view)).publicationTracks!;
+  const remember = (window: typeof peer, token: string) => window.trustedOperate('live_publish_binding', { ...view, token });
+  const prepare = (token: string, startBeat: number) => h.call('live_publish_prepare', { layoutId: 'full-score',
+    partIds: ['P1'], destination: { kind: 'arrangement-track', token }, startBeat });
+  const first = await choices();
+  assert.deepEqual(first.choices.map(c => [c.trackIndex,c.trackName]), [[0,'Lead'],[1,'Lead']]);
+  const saved = (await remember(h.window, first.choices[0]!.token)).publicationTracks!;
+  const chosen = saved.saved!.choiceToken!;
+  assert.notEqual(chosen, first.choices[0]!.token);
+  const other = await choices(peer);
+  await remember(peer, other.choices[1]!.token);
+  await prepare(chosen, 32);
+  const latest = await choices();
+  assert.equal(latest.saved!.choiceToken, latest.choices[1]!.token);
+  await remember(h.window, latest.saved!.clearToken);
+  assert.ok(h.window.snapshot().live?.preview);
+  await h.confirm();
+  assert.equal(a.arrangementClips.length,1); assert.equal(b.arrangementClips.length,0);
+  assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch),[60,60]);
+  assert.equal((await choices()).saved,undefined);
+  await h.call('live_enable');
+  await remember(h.window, (await choices()).choices[1]!.token);
+  await h.call('edit',{edits:[{type:'set-pitch',noteId:'note-P1',pitch:{step:'D',octave:4}}]});
+  await waitForScore(()=>h.window.snapshot().live?.status==='synced');
+  assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch),[62,62]);
+  await h.call('history',{direction:'undo'});
+  await waitForScore(()=>h.window.snapshot().live?.status==='synced');
+  assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch),[60,60]);
+  assert.equal(b.arrangementClips.length,0);
+});
+
+type PublicationWindow = Awaited<ReturnType<typeof createScoreWindowState>>;
+function trackForm(window: PublicationWindow, partId = 'P1', view: {sourceId?: string; layoutId?: string} = {layoutId:'full-score'}) {
+  const form = () => ({draftId:window.snapshot().draft.id,expectedRevision:window.snapshot().draft.revision,...view});
+  return {
+    read: async () => (await window.trustedOperate('live_publish_tracks',{...form(),partId})).publicationTracks!,
+    save: async (token:string) => (await window.trustedOperate('live_publish_binding',{...form(),partId,token})).publicationTracks!,
+    send: (token:string,startBeat:number) => window.trustedOperate('live_publish_prepare',{...form(),partIds:[partId],startBeat,destination:{kind:'arrangement-track',token}}),
+  };
+}
+
+test('a stale default CAS stops before any Live calls and a one-time send uses its original track while keeping the latest default',async t=>{
+  const h=await fixture(t), a=await h.song.createMidiTrack(), b=await h.song.createMidiTrack();
+  const peer=await createScoreWindowState({...h.options,source:{kind:'draft',id:h.params().draftId}});
+  t.after(()=>peer.close());
+  const first=trackForm(h.window), second=trackForm(peer);
+  await first.save((await first.read()).choices[0]!.token);
+  const displayed=await first.read();
+  await second.save((await second.read()).choices[1]!.token);
+  await assert.rejects(first.save(displayed.saved!.choiceToken!),/saved track changed/);
+  assert.deepEqual(h.writes,{create:0,name:0,notes:0});
+  await first.send(displayed.saved!.choiceToken!,0);
+  await h.confirm();
+  assert.equal(a.arrangementClips.length,1); assert.equal(b.arrangementClips.length,0);
+  const fresh=await first.read();assert.equal(fresh.saved!.choiceToken,fresh.choices[1]!.token);
+  assert.equal((await h.ledger())!.partTrackBindings!.parts[0]!.trackId,String(b.handle.id));
+});
+
+test('base source, repeated lanes and named layouts share one track preference and retain the selected performance identity',async t=>{
+  const h=await fixture(t), track=await h.song.createMidiTrack(), first=trackForm(h.window);
+  await first.save((await first.read()).choices[0]!.token);
+  await h.window.importFile('Second.musicxml',Buffer.from(xml),h.params());
+  const [base,second]=h.window.snapshot().workspace.sources!;
+  const baseForm=trackForm(h.window,'P1',{sourceId:base!.id}), separate=trackForm(h.window,'P1',{sourceId:second!.id});
+  assert.ok((await baseForm.read()).saved?.choiceToken);assert.equal((await separate.read()).saved,undefined);
+  await h.call('edit',{edits:[{type:'place-occurrence',sourceId:base!.id,at:'8'}]});
+  const parts=inspectScoreDocument(h.window.snapshot().workspace.document).parts.filter(p=>p.name==='Piano');
+  const repeated=parts.at(-1)!.id;
+  await h.call('edit',{edits:[{type:'set-layout',layout:{id:'solo',name:'Solo',partIds:[repeated]}}]});
+  await assert.rejects(trackForm(h.window,parts[0]!.id,{layoutId:'solo'}).read(),/visible score part/);
+  const named=trackForm(h.window,repeated,{layoutId:'solo'});
+  const choice=(await named.read()).saved!.choiceToken!;
+  await assert.rejects(trackForm(h.window,repeated).send(choice,32),/current MIDI track/);
+  await named.send((await named.read()).saved!.choiceToken!,32);await h.confirm();
+  assert.equal((await h.ledger())!.targets[0]!.partId,repeated);assert.equal((await h.ledger())!.targets[0]!.sourceId,undefined);
+  assert.deepEqual(h.created[0]!.notes.map(n=>n.startTime),[8,12]);
+  assert.equal((await h.ledger())!.partTrackBindings!.parts.length,1);
+  for(let i=0;i<3;i++)await h.call('history',{direction:'undo'});
+  assert.equal(h.window.snapshot().workspace.sources,undefined);
+  assert.ok((await first.read()).saved?.choiceToken);
+  assert.deepEqual((await h.ledger())!.partTrackBindings!.parts,[{nativePartId:'P1',trackId:String(track.handle.id),trackLabel:track.name}]);
+  await h.window.importFile('Copy.musicxml',Buffer.from(xml));
+  assert.equal((await first.read()).saved,undefined);
+});
+
+test('restoring a historical Session retains labels, and one explicit rebind releases all other old handles',async t=>{
+  const h=await fixture(t), track=await h.song.createMidiTrack();track.name='Lead';
+  for(const partId of ['P1','P2']){const form=trackForm(h.window,partId);await form.save((await form.read()).choices[0]!.token);}
+  const params=h.params();await h.window.close();
+  await restoreSession(h.dir,h.session.id,{projectKey:'new-set',scope:h.session.scope});
+  const next=await createScoreWindowState({...h.options,projectKey:'new-set',source:{kind:'draft',id:params.draftId}});t.after(()=>next.close());
+  const first=trackForm(next),second=trackForm(next,'P2'),external=await first.read();
+  assert.equal(external.saved!.choiceToken,undefined);assert.equal(external.saved!.trackLabel,'Lead');
+  assert.equal((await second.read()).saved!.choiceToken,undefined);
+  await first.save((await first.read()).choices[0]!.token);
+  const stored=await readProjectClipLedger(h.dir,h.session.id,params.draftId,{projectKey:'new-set'});
+  assert.deepEqual(stored!.partTrackBindings,{projectKey:'new-set',parts:[
+    {nativePartId:'P2',trackLabel:'Lead'},{nativePartId:'P1',trackId:String(track.handle.id),trackLabel:'Lead'}]});
+  assert.equal((await second.read()).saved!.choiceToken,undefined);
+  assert.deepEqual(h.writes,{create:0,name:0,notes:0});
+});
+
+test('a fractional Arrangement publication validates absolute SDK endpoints and allows a touching neighbor',async t=>{
+  const input = Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:480},tracks:[[
+    {type:'noteOn',deltaTime:0,channel:0,noteNumber:60,velocity:87},{type:'noteOff',deltaTime:160,channel:0,noteNumber:60,velocity:35},{type:'endOfTrack',deltaTime:0}]]}));
+  const h=await fixture(t,input),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  const send=async(start:number)=>form.send((await form.read()).choices[0]!.token,start);
+  await send(32);await h.confirm();
+  const clip=track.arrangementClips[0]!;
+  assert.equal(clip.startTime,32);assert.equal(clip.endTime,32+1/3);assert.notEqual(clip.duration,1/3);
+  assert.deepEqual(h.writes,{create:1,name:1,notes:1});
+  for(const start of [32,31.9,32.1])await assert.rejects(send(start),/not empty/i);
+  assert.deepEqual(h.writes,{create:1,name:1,notes:1});
+  await send(clip.endTime);await h.confirm();assert.equal(track.arrangementClips[1]!.startTime,clip.endTime);
+  assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status,'applied');
+});
+
+test('a partial republish preserves the old clip until a complete arrangement output is confirmed',async t=>{
+  const h=await fixture(t,unrelatedTechnique),a=await h.song.createMidiTrack(),b=await h.song.createMidiTrack(),form=trackForm(h.window);
+  const send=async(index:number,start:number)=>form.send((await form.read()).choices[index]!.token,start);
+  await send(0,8);await h.confirm();
+  h.rejectNotes(true);await send(1,32);await assert.rejects(h.confirm());h.rejectNotes(false);
+  const recheck=()=>h.window.trustedOperate('live_recheck',{draftId:h.params().draftId});
+  await recheck();await recheck();const partial=(await h.ledger())!;
+  assert.equal(partial.publicationReceipts!.at(-1)!.status,'partial');
+  assert.deepEqual(partial.targets.map(t=>t.baseline.identity.track),[String(a.handle.id)]);
+  assert.equal(b.arrangementClips.length,1);
+  await send(1,48);await h.confirm();const done=(await h.ledger())!;
+  assert.deepEqual(done.targets.map(target=>[target.baseline.identity.track,!!target.retired]),[[String(a.handle.id),true],[String(b.handle.id),false]]);
+});
+
+for(const change of ['occupied','scope','disconnect','replace track'] as const)test(`reviewed existing Arrangement track rejects ${change} before creating a Clip`,async t=>{
+  const h=await fixture(t),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  await form.send((await form.read()).choices[0]!.token,32);
+  const confirmToken=h.window.snapshot().live!.preview!.token;
+  if(change==='occupied')await track.createMidiClip(33,1);
+  if(change==='scope')await updateSession(h.dir,h.session.id,{editScopes:[]});
+  if(change==='disconnect')h.window.revokeLive();
+  if(change==='replace track'){h.songData.tracks.pop();(await h.song.createMidiTrack()).name=track.name;}
+  const counts={...h.writes};
+  await assert.rejects(h.call('live_confirm_project',{token:confirmToken}));
+  assert.deepEqual(h.writes,counts);assert.equal((await h.ledger())?.targets.length??0,0);
+});
+
+for(const phase of ['uncalled','no return','returned identity','terminal commit'] as const)test(`existing Arrangement recovery from ${phase} preserves the single SDK call witness`,async t=>{
+  const h=await fixture(t),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  await form.send((await form.read()).choices[0]!.token,32);
+  let injected=false;
+  const restore=interceptStoredWrites(t,{afterCommit(writes){
+    for(const write of writes)if(!injected&&write.key.includes('/live-project/')){
+      const ledger=JSON.parse(write.bytes.toString()) as NonNullable<Awaited<ReturnType<typeof h.ledger>>>;
+      const part=ledger.publication?.parts[0];
+      if (phase==='uncalled' && part?.clipStarted && !part.clipId){injected=true;h.window.revokeLive();}
+      if (phase==='returned identity' && part?.createdSnapshot || phase==='terminal commit' && ledger.publicationReceipts?.length){injected=true;throw Error('lost commit response');}
+    }
+  }});
+  if(phase==='no return')h.loseClip(true);
+  if(phase==='returned identity')await h.confirm();else await assert.rejects(h.confirm());
+  restore();assert.equal(injected,phase!=='no return');
+  const params=h.params();await h.window.close();
+  const window=await createScoreWindowState({...h.options,source:{kind:'draft',id:params.draftId}});t.after(()=>window.close());
+  const recheck=()=>window.trustedOperate('live_recheck',{draftId:params.draftId}),counts={...h.writes};
+  if(phase==='no return'){await assert.rejects(recheck());await assert.rejects(recheck());assert.ok((await h.ledger())!.publication);}
+  else {await recheck();await recheck();assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status,phase==='uncalled'?'cancelled':'applied');}
+  assert.deepEqual(h.writes,counts);assert.equal(track.arrangementClips.length,phase==='uncalled'?0:1);
+});
+
+test('cross-Set recovery leaves a one-time Arrangement publication pending even when every numeric handle matches',async t=>{
+  const h=await fixture(t),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  h.failNotes(true);await form.send((await form.read()).choices[0]!.token,32);await assert.rejects(h.confirm());h.failNotes(false);
+  const pending=(await h.ledger())!;assert.equal(pending.partTrackBindings,undefined);assert.ok(pending.publication!.parts[0]!.createdSnapshot);
+  const params=h.params();await h.window.close();await restoreSession(h.dir,h.session.id,{projectKey:'other-set',scope:h.session.scope});
+  const next=await createScoreWindowState({...h.options,projectKey:'other-set',source:{kind:'draft',id:params.draftId}});t.after(()=>next.close());
+  const reads=h.resolutions.length,counts={...h.writes};
+  await assert.rejects(next.trustedOperate('live_recheck',{draftId:params.draftId}));
+  assert.equal(h.resolutions.length,reads);assert.deepEqual(h.writes,counts);assert.equal(track.arrangementClips.length,1);
+  assert.deepEqual(await readProjectClipLedger(h.dir,h.session.id,params.draftId,{projectKey:'other-set'}),pending);
+});
+
+test('both staves of a piano share a saved track and produce one polyphonic Arrangement clip',async t=>{
+  const score = '<score-partwise version="4.0"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1"><measure number="1">'+
+    '<attributes><divisions>1</divisions><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'+
+    '<note><pitch><step>C</step><octave>5</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type><staff>1</staff></note><backup><duration>4</duration></backup>'+
+    '<note><pitch><step>C</step><octave>3</octave></pitch><duration>4</duration><voice>2</voice><type>whole</type><staff>2</staff></note></measure></part></score-partwise>';
+  const h=await fixture(t,score),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  await form.save((await form.read()).choices[0]!.token);await form.send((await form.read()).saved!.choiceToken!,4);await h.confirm();
+  assert.equal(track.arrangementClips.length,1);assert.deepEqual(h.created[0]!.notes.map(n=>n.pitch).sort(),[48,72]);
+  assert.deepEqual((await h.ledger())!.partTrackBindings!.parts,[{nativePartId:'P1',trackLabel:track.name,trackId:String(track.handle.id)}]);
+});
+
+for (const count of [4096,4097] as const) test(`an existing Arrangement Clip checks its full ${count}-note projection before review`, async t => {
+  const h = await fixture(t,noteLimitScore(count)); await h.song.createMidiTrack();
+  const form = trackForm(h.window,'P2');
+  const prepare = form.send((await form.read()).choices[0]!.token,32);
+  if (count === 4096) {
+    const action = (await prepare).live!.preview!.actions![0]!;
+    assert.ok(action.type === 'create_midi_clip' && action.requireEmpty && action.notes.length === count);
+  } else {
+    await assert.rejects(prepare,/Shorten or split the part before publishing/);
+    assert.equal(h.window.snapshot().live?.preview,undefined);
+  }
+  assert.deepEqual(h.writes,{create:0,name:0,notes:0});
+});
+
+test('a selected part with simultaneous unisons requires multiple Clips before preparing an existing Arrangement write',async t=>{
+  const h=await fixture(t,score(playedNote('one')+'<backup><duration>1</duration></backup>'+playedNote('two').replace('<type>', '<voice>2</voice><type>')));
+  await h.song.createMidiTrack();
+  const form=trackForm(h.window,'P2');
+  await assert.rejects(form.send((await form.read()).choices[0]!.token,32),/needs 2 Live Clips/);
+  assert.deepEqual(h.writes,{create:0,name:0,notes:0});
+});
+
+test('completed Arrangement output binds only in its publishing activation and an explicit new publication enables the new Set',async t=>{
+  const h=await fixture(t), a=await h.song.createMidiTrack(); a.name='Original instrument';
+  const local=trackForm(h.window);
+  await local.send((await local.read()).choices[0]!.token,32);await h.confirm();
+  const other=trackForm(h.window,'P2');
+  await other.send((await other.read()).choices[0]!.token,48);await h.confirm();
+  h.rejectNotes(true);await local.send((await local.read()).choices[0]!.token,56);await assert.rejects(h.confirm());h.rejectNotes(false);
+  await h.window.trustedOperate('live_recheck',{draftId:h.params().draftId});
+  const {draftId}=h.params(), original=(await h.ledger())!;
+  assert.deepEqual(original.publicationReceipts!.map(r=>r.status),['applied','applied','partial']);
+  assert.deepEqual(original.targets.map(target=>target.baseline.projectKey),['score','score']);
+  assert.equal(original.partTrackBindings,undefined);
+  await h.window.close();
+  const same=await createScoreWindowState({...h.options,source:{kind:'draft',id:draftId}});
+  try {
+    assert.ok(same.snapshot().live?.canLink);
+    await same.trustedOperate('live_enable',h.params());
+    assert.equal(same.snapshot().live?.linked,true);
+  } finally { await same.close(); }
+  const b=scorePublicationHost(),track=await b.song.createMidiTrack();track.name='Second Set instrument';
+  for (const old of a.arrangementClips.slice(0,2)){
+    assert.ok(old instanceof MidiClip);
+    const unrelated=await track.createMidiClip(old.startTime,old.duration);
+    unrelated.name='Unrelated Clip';unrelated.notes=old.notes;
+    assert.equal(unrelated.handle.id,old.handle.id);assert.equal(track.handle.id,a.handle.id);
+  }
+  const counts={...b.writes};
+  await restoreSession(h.dir,h.session.id,{projectKey:'second-set',scope:h.session.scope});
+  const next=await createScoreWindowState({...h.options,projectKey:'second-set',source:{kind:'draft',id:draftId},live:{...h.options.live,context:b.context}});
+  t.after(()=>next.close());
+  const params=()=>({draftId,expectedRevision:next.snapshot().draft.revision});
+  assert.deepEqual(next.snapshot().live?.sources?.map(s=>s.available),[false,false]);assert.equal(next.snapshot().live?.canLink,false);
+  assert.equal(b.resolutions.length,0);
+  await assert.rejects(next.trustedOperate('live_enable',params()));
+  await next.trustedOperate('edit',{...params(),edits:[{type:'set-pitch',noteId:'note-P1',pitch:{step:'D',octave:4}}]});
+  assert.equal(next.snapshot().live?.linked,false);
+  assert.deepEqual(b.writes,counts);assert.equal(b.created[0]!.notes[0]!.pitch,60);
+  const form=trackForm(next);await form.send((await form.read()).choices[0]!.token,64);
+  await next.trustedOperate('live_confirm_project',{...params(),token:next.snapshot().live!.preview!.token});
+  assert.deepEqual(next.snapshot().live?.sources?.map(s=>[s.partId,s.available]),[['P2',false],['P1',true]]);
+  assert.equal(next.snapshot().live?.canLink,true);
+  await next.trustedOperate('live_enable',params());
+  await next.trustedOperate('edit',{...params(),edits:[{type:'set-pitch',noteId:'note-P1',pitch:{step:'E',octave:4}}]});
+  await waitForScore(()=>next.snapshot().live?.status==='synced');
+  assert.deepEqual(track.arrangementClips.map(c=>c instanceof MidiClip ? c.notes[0]!.pitch : null),[60,48,64]);
+  const ledger=await readProjectClipLedger(h.dir,h.session.id,draftId,{projectKey:'second-set'});
+  assert.deepEqual(ledger!.targets.map(t=>[t.baseline.projectKey,!!t.retired]),[['score',true],['score',false],['second-set',false]]);
+  assert.deepEqual(ledger!.publicationReceipts!.slice(0,3),original.publicationReceipts);assert.equal(h.created[0]!.notes[0]!.pitch,60);
+});
+
+test('an unscoped archived output remains readable without acquiring a numeric match, and a new publication can be linked',async t=>{
+  const h=await fixture(t);await h.song.createMidiTrack();
+  const form=trackForm(h.window);
+  await form.send((await form.read()).choices[0]!.token,0);await h.confirm();
+  const params=h.params();
+  await withProjectClipLedger(h.dir,h.session.id,params.draftId,{projectKey:'score'},async(ledger,_head,_tx,write)=>{
+    delete ledger.targets[0]!.baseline.projectKey;await write();
+  });
+  await h.window.close();
+  const next=await createScoreWindowState({...h.options,source:{kind:'draft',id:params.draftId}});t.after(()=>next.close());
+  assert.equal(next.snapshot().live?.lastResult?.status,'applied');assert.equal(next.snapshot().live?.sources?.[0]?.available,false);
+  const counts={...h.writes};await assert.rejects(next.trustedOperate('live_enable',params));assert.deepEqual(h.writes,counts);
+  const fresh=trackForm(next);await fresh.send((await fresh.read()).choices[0]!.token,32);
+  await next.trustedOperate('live_confirm_project',{...params,token:next.snapshot().live!.preview!.token});
+  await next.trustedOperate('live_enable',params);assert.equal(next.snapshot().live?.linked,true);
+  assert.deepEqual((await h.ledger())!.targets.map(t=>[t.retired,t.baseline.projectKey]),[[true,undefined],[undefined,'score']]);
+});
+
+test('queued gestures recheck the target origin after Link was granted', async t=>{
+  const h=await fixture(t);await h.prepare();await h.confirm();await h.call('live_enable');
+  const row=(await h.ledger())!.targets[0]!;
+  assert.equal(row.baseline.projectKey,'score');
+  const counts={...h.writes},entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+  const held=h.queue.run(new AbortController().signal,()=>{entered.resolve();return release.promise;});await entered.promise;
+  try {
+    await h.call('edit',{edits:[{type:'set-pitch',noteId:'note-P1',pitch:{step:'D',octave:4}}]});
+    await withProjectClipLedger(h.dir,h.session.id,h.params().draftId,{projectKey:'score'},async(ledger,_head,_tx,write)=>{
+      ledger.targets[0]!.baseline.projectKey='another-set';await write();
+    });
+  } finally {release.resolve();await held;}
+  await waitForScore(()=>h.window.snapshot().live?.status!=='pending');
+  assert.equal(h.created[0]!.notes[0]!.pitch,60);assert.deepEqual(h.writes,counts);
+});
+
+test('an occupied-track retry requires the original preference and track identity',async t=>{
+  const h=await fixture(t), a=await h.song.createMidiTrack(),b=await h.song.createMidiTrack();
+  a.name=b.name='Lead';
+  const busy=await a.createMidiClip(32,4);busy.name='Occupied';
+  const counts={...h.writes}, form=trackForm(h.window);
+  const chosen=(await form.read()).choices[0]!.token;
+  const peer=await createScoreWindowState({...h.options,source:{kind:'draft',id:h.params().draftId}});t.after(()=>peer.close());
+  const other=trackForm(peer);await other.save((await other.read()).choices[1]!.token);
+  const occupiedWithoutRetry=(error:unknown)=>{
+    assert.ok(error instanceof Error);assert.match(error.message,/not empty.*Occupied/);
+    assert.equal('retry' in error,false);return true;
+  };
+  await assert.rejects(form.send(chosen,32),occupiedWithoutRetry);
+  const refresh=await form.read();assert.equal(refresh.saved?.choiceToken,refresh.choices[1]!.token);
+  const replacement=await h.song.createMidiTrack();replacement.name='Lead';
+  Object.defineProperty(busy,'name',{get(){const index=h.songData.tracks.indexOf(a);if(index>=0)h.songData.tracks.splice(index,1);return 'Occupied';}});
+  await assert.rejects(form.send(refresh.choices[0]!.token,32),occupiedWithoutRetry);
+  assert.deepEqual(h.writes,counts);
+  const after=await form.read();assert.equal(after.choices.length,2);assert.equal(after.saved?.choiceToken,after.choices[0]!.token);
+});
+
+test('occupancy arriving after the Clip reservation remains a typed zero-call refusal and the reservation can be reconciled',async t=>{
+  const h=await fixture(t),track=await h.song.createMidiTrack(),form=trackForm(h.window);
+  const existing=await track.createMidiClip(0,1);existing.name='Moving clip';
+  await form.send((await form.read()).choices[0]!.token,32);
+  const unchanged={...h.writes};
+  let moved=false;
+  const restore=interceptStoredWrites(t,{afterCommit(writes){
+    if(moved||!writes.some(w=>w.key.includes('/live-project/') && JSON.parse(w.bytes.toString()).publication?.parts[0]?.clipStarted))return;
+    moved=true;Object.defineProperties(existing,{startTime:{value:32},endTime:{value:33}});
+  }});
+  try {
+    await assert.rejects(h.confirm(),reason=>{
+      assert.ok(reason instanceof UiMessageError);assert.match(reason.message,/not empty.*32.*Moving clip/);return true;
+    });
+  } finally {restore();}
+  assert.equal(moved,true);assert.deepEqual(h.writes,unchanged);
+  await h.window.trustedOperate('live_recheck',{draftId:h.params().draftId});
+  assert.equal((await h.ledger())!.publicationReceipts!.at(-1)!.status,'cancelled');assert.deepEqual(h.writes,unchanged);
+});
+
+test('an overlap during final Arrangement readback keeps the written Clip pending for a read-only check', async t => {
+  const h = await fixture(t), track = await h.song.createMidiTrack(), form = trackForm(h.window);
+  const neighbor = await track.createMidiClip(0, 1);
+  let neighborStart = 0;
+  Object.defineProperties(neighbor, {
+    startTime: { get: () => neighborStart },
+    endTime: { get: () => neighborStart + 1 },
+  });
+  await form.send((await form.read()).choices[0]!.token, 32);
+  const before = { ...h.writes };
+  const get = StatementSync.prototype.get;
+  const read = t.mock.method(StatementSync.prototype, 'get', function(this: StatementSync, ...args: Parameters<typeof get>) {
+    if (h.writes.notes > before.notes && String(args[0]).includes('/live-project/')) neighborStart = 33;
+    return Reflect.apply(get, this, args);
+  });
+  await assert.rejects(h.confirm(), /Check the Live result/);
+  read.mock.restore();
+  assert.equal(neighborStart, 33);
+  const created = track.arrangementClips[1];
+  assert.ok(created instanceof MidiClip);
+  assert.deepEqual(created.notes.map(note => [note.pitch, note.startTime]), [[60, 0], [60, 4]]);
+  const writes = { create: before.create + 1, name: before.name + 1, notes: before.notes + 1 };
+  assert.deepEqual(h.writes, writes);
+  const live = h.window.snapshot().live!;
+  assert.equal(live.status, 'unconfirmed');
+  assert.equal(live.canPublish, false);
+  assert.equal(live.canRecheck, true);
+  const pending = (await h.ledger())!.publication!;
+  assert.equal(pending.parts[0]!.clipId, String(created.handle.id));
+
+  const recheck = () => h.window.trustedOperate('live_recheck', { draftId: h.params().draftId });
+  await assert.rejects(recheck(), /Check the Live result/);
+  assert.deepEqual((await h.ledger())!.publication, pending);
+  neighborStart = 0;
+  await recheck();
+  const settled = (await h.ledger())!;
+  assert.deepEqual(settled.publicationReceipts?.map(r => [r.id, r.status]), [[pending.id, 'applied']]);
+  assert.equal(settled.targets[0]!.baseline.identity.clip, String(created.handle.id));
+  assert.deepEqual(h.writes, writes);
 });

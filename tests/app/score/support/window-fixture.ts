@@ -60,7 +60,7 @@ export async function scoreWindowFixture(t: Pick<TestContext, 'after'>, initial:
 
 }
 
-export interface ScoreReply { id?: string; result?: ScoreWindowCommandResult; error?: UiMessage; state?: ScoreWindowSnapshot }
+export interface ScoreReply { id?: string; trackRetry?: import('../../../../src/ui/score-state.js').ScoreTrackRetry; result?: ScoreWindowCommandResult; error?: UiMessage; state?: ScoreWindowSnapshot }
 export function channelUrl(url: string): URL { const endpoint = new URL(url); endpoint.pathname = '/channel'; endpoint.protocol = 'ws:'; return endpoint; }
 export async function connectScoreWindow(url: string, instanceId: string) {
   const socket = new WebSocket(channelUrl(url), { origin: new URL(url).origin });

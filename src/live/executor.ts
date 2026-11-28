@@ -1206,7 +1206,7 @@ async function createMidiClipInEmptyRange(
     }
     const clips = lane?.clips ?? current.arrangementClips;
     assertArrangementRangeAvailable(clips, startBeat, durationBeats,
-      lane ? `Take Lane "${lane.name}"` : `Track "${current.name}"`, allowed);
+      lane ?? current, allowed);
     return { container: lane ?? current, clips };
   }
 

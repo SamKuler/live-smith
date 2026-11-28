@@ -1,3 +1,4 @@
+import { UiMessageError, type UiMessage } from '../i18n/ui-message.js';
 import type { ScoreShortcutPreferences } from '../score/shortcuts.js';
 import type { UiLanguage, UiLocale } from '../i18n/languages.js';
 import type { InstrumentChoice, InstrumentPage, InstrumentDefinition, InstrumentReference } from '../score/instrument-definition.js';
@@ -68,12 +69,25 @@ export interface ScorePublishSlotChoice {
   slotIndex: number;
   sceneName: string;
 }
+export type ScoreTrackFormMethod = 'live_publish_tracks' | 'live_publish_binding';
+export interface ScoreTrackFormReply { draftId: string; expectedRevision: number; publicationTracks: ScorePublishTracks }
+export interface ScoreTrackRetry { tracks: ScorePublishTracks; selectedToken: string }
+export class ScoreTrackRetryError extends UiMessageError {
+  constructor(message: UiMessage, readonly retry: ScoreTrackRetry) { super(message); }
+}
+export interface ScorePublishTracks {
+  choices: Pick<ScorePublishSlotChoice, 'token' | 'trackIndex' | 'trackName'>[];
+  saved?: { trackLabel: string; choiceToken?: string; clearToken: string };
+}
+export interface ScorePublicationView { sourceId?: string; layoutId?: string }
+export type ScorePublicationTrackForm = ScorePublicationView & { draftId: string; expectedRevision: number; partId: string };
 export type ScorePublicationInput = {
   draftId: string;
   expectedRevision: number;
   sourceId?: string;
 } & (
   | { partIds: string[]; startBeat: number; syncTempo: boolean; destination?: never }
+  | { partIds: [string]; layoutId?: string; startBeat: number; syncTempo?: never; destination: { kind: 'arrangement-track'; token: string } }
   | { partIds: [string]; destination: { kind: 'session'; token: string }; startBeat?: never; syncTempo?: never }
 );
 export type ScoreSetAction = import('../storage/score-live-project.js').ScoreSetAction;
@@ -101,6 +115,7 @@ export interface ScoreLiveView {
   preview?: {
     purpose?: 'tempo' | 'locators' | 'notes' | 'publish';
     actions?: ScoreLivePlanAction[];
+    arrangementDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName'>;
     sessionDestination?: Pick<ScorePublishSlotChoice, 'trackIndex' | 'trackName' | 'sceneName'>;
     token: string;
     revision: number;

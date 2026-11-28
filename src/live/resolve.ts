@@ -10,9 +10,10 @@ import {
   type ExtensionContext,
   type Scene,
   type Song,
-  type TakeLane,
+  TakeLane,
 } from "@ableton-extensions/sdk";
 
+import { uiMessage, UiMessageError } from "../i18n/ui-message.js";
 import { trackTypeLabel, type LiveTarget } from "./target.js";
 import { midiClipHasAuthoringTiming } from "./midi-clip-timing.js";
 export {
@@ -202,22 +203,27 @@ export function resolveMidiTrack(
 }
 
 export function overlappingArrangementClips(
-  clips: readonly Clip<"1.0.0">[], start: number, end: number,
+  clips: readonly Clip<"1.0.0">[], start: number, end: number, exclude?: MidiClip<"1.0.0">,
 ): Clip<"1.0.0">[] {
-  return clips.filter(clip => clip.startTime < end && clip.endTime > start);
+  return clips.filter(clip => clip.startTime < end && clip.endTime > start && (!exclude || !sameHostObject(clip, exclude)));
+}
+
+export class ArrangementRangeOccupiedError extends UiMessageError {
+  constructor(container: Track<"1.0.0"> | TakeLane<"1.0.0">, start: number, end: number, overlaps: Clip<"1.0.0">[]) {
+    const location = uiMessage(container instanceof TakeLane ? 'Take Lane "{name}"' : 'Track "{name}"', { name: container.name });
+    const clips = overlaps.map(clip => `"${clip.name}"@${clip.startTime}-${clip.endTime}`).join(", ");
+    super(uiMessage("{location} is not empty from beat {start} to {end}. Overlapping Clips: {clips}. Choose an empty range.",
+      { location, start, end, clips }));
+  }
 }
 
 export function assertArrangementRangeAvailable(
   clips: readonly Clip<"1.0.0">[], start: number, duration: number,
-  location: string, allowed?: MidiClip<"1.0.0">,
+  container: Track<"1.0.0"> | TakeLane<"1.0.0">, allowed?: MidiClip<"1.0.0">,
 ): void {
   const end = start + duration;
-  const overlaps = overlappingArrangementClips(clips, start, end)
-    .filter(clip => !allowed || !sameHostObject(clip, allowed));
-  if (overlaps.length) {
-    const occupied = overlaps.map(clip => `"${clip.name}"@${clip.startTime}-${clip.endTime}`);
-    throw new Error(`${location} is not empty from beat ${start} to ${end}. Overlapping Clips: ${occupied.join(", ")}. Choose an empty range.`);
-  }
+  const overlaps = overlappingArrangementClips(clips, start, end, allowed);
+  if (overlaps.length) throw new ArrangementRangeOccupiedError(container, start, end, overlaps);
 }
 
 export function findReusableMidiClip(

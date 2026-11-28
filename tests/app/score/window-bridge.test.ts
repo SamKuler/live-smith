@@ -1,5 +1,6 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { readScoreLiveRecord } from '../../../src/storage/score-live.js';
+import { scorePublicationHost } from '../../live/support/score-publication-host.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
@@ -841,4 +842,80 @@ test('the window downloads a named MIDI part at the admitted revision and preser
   await assert.rejects(h.state.exportMidi({...selected(before),layoutId:'solo'}, cancel.signal),{name:'AbortError'});
   assert.deepEqual(h.state.snapshot(),before);
   assert.deepEqual((await h.state.exportOriginal(before.draft.id)).bytes,Buffer.from(bytes));
+});
+
+test('track form replies carry only the draft revision and track choices over the socket',async t=>{
+  const host=scorePublicationHost(),track=await host.song.createMidiTrack();track.name='Piano';
+  const h=await scoreWindowFixture(t,{live:{context:host.context,mutationQueue:new LiveMutationQueue(),interaction:{target:{}} as never}});
+  const channel=await connectScoreWindow(h.bridge.url,h.configuration.instanceId);t.after(()=>channel.socket.terminate());
+  await channel.call('state');await h.bridge.ready;
+  const measures=Array.from({length:32},(_,m)=>'<measure number="'+(m+1)+'">'+(m===0?'<attributes><divisions>2</divisions></attributes>':'')+
+    Array.from({length:8},(_,n)=>'<note id="n'+m+'x'+n+'"><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration><type>eighth</type></note>').join('')+'</measure>').join('');
+  const state=await h.state.importFile('Piano.musicxml',Buffer.from('<score-partwise><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'+measures+'</part></score-partwise>'));
+  await waitForScore(()=>channel.messages.some(message=>message.state?.draft.id===state.draft.id));
+  const form={...selected(state),partId:'P1',layoutId:'full-score'}, broadcasts=channel.messages.filter(m=>!m.id).length;
+  const wire=new Map<string,Buffer>();
+  channel.socket.on('message',(bytes:Buffer)=>{const msg=JSON.parse(bytes.toString());if(msg.id)wire.set(msg.id,bytes);});
+  const read=await channel.request('live_publish_tracks',form);
+  const check=(id:string)=>{
+    const bytes=wire.get(id)!;
+    const result=JSON.parse(bytes.toString()).result as import('../../../src/ui/score-state.js').ScoreTrackFormReply;
+    assert.deepEqual(result,{...selected(state),publicationTracks:result.publicationTracks});
+    return {result,bytes:bytes.byteLength};
+  };
+  const list=check(read.id!),token=list.result.publicationTracks.choices[0]!.token;
+  const save=await channel.request('live_publish_binding',{...form,token}),saved=check(save.id!);
+  assert.equal(saved.result.publicationTracks.saved?.choiceToken,saved.result.publicationTracks.choices[0]!.token);
+  assert.equal(channel.messages.filter(m=>!m.id).length,broadcasts);
+  assert.deepEqual(host.writes,{create:0,name:0,notes:0});
+  const stale=await channel.request('live_publish_tracks',{...form,expectedRevision:form.expectedRevision+1});
+  assert.ok(stale.error);assert.equal(stale.state?.draft.id,state.draft.id);
+  t.diagnostic('32 measures, 256 notes, 1 track. WebSocket bytes: read '+list.bytes+', save '+saved.bytes);
+});
+
+test('an occupied Arrangement range returns its user diagnostic through the socket and retry choices preserve the exact track', async t => {
+  const host = scorePublicationHost(), first = await host.song.createMidiTrack(), selectedTrack = await host.song.createMidiTrack();
+  first.name = selectedTrack.name = 'Lead';
+  const clip = await selectedTrack.createMidiClip(32, 4); clip.name = 'Piano';
+  const before = {...host.writes};
+  const h = await scoreWindowFixture(t, {live:{context:host.context,mutationQueue:new LiveMutationQueue(),interaction:{target:{}} as never}});
+  const channel = await connectScoreWindow(h.bridge.url,h.configuration.instanceId);t.after(()=>channel.socket.terminate());
+  const state = await channel.call('state');await h.bridge.ready;
+  const partId=inspectScoreDocument(state.workspace.document).parts[0]!.id;
+  const form={...selected(state),partId,layoutId:'full-score'};
+  const tracks=async()=>((await channel.request('live_publish_tracks',form)).result as unknown as import('../../../src/ui/score-state.js').ScoreTrackFormReply).publicationTracks;
+  const params=(token:string,startBeat:number)=>({...selected(state),layoutId:'full-score',partIds:[partId],startBeat,destination:{kind:'arrangement-track',token}});
+  const firstChoice=(await tracks()).choices[1]!.token;
+  await assert.rejects(h.state.trustedOperate('live_publish_prepare',params(firstChoice,32)),error=>{
+    assert.ok(error instanceof Error);t.diagnostic('state error: '+error.message);return /not empty/.test(error.message);
+  });
+  const used=(await tracks()).choices[1]!.token;
+  const blocked=await channel.request('live_publish_prepare',params(used,32));
+  assert.ok(blocked.error);t.diagnostic('bridge error: '+JSON.stringify(blocked.error));
+  assert.match(formatUiMessage(blocked.error),/not empty.*32.*Piano/);
+  const retry=blocked.trackRetry!;
+  assert.equal(retry.tracks.saved,undefined);assert.notEqual(retry.selectedToken,used);
+  assert.deepEqual(retry.tracks.choices.map(c=>[c.trackName,c.trackIndex]),[['Lead',0],['Lead',1]]);
+  assert.equal(retry.tracks.choices[1]!.token,retry.selectedToken);
+  const prepared=await channel.call('live_publish_prepare',params(retry.selectedToken,36));
+  const preview=prepared.live!.preview!;
+  assert.equal(preview.arrangementDestination!.trackIndex,1);
+  assert.deepEqual(host.writes,before);
+  const added=await selectedTrack.createMidiClip(37,1);added.name='Later occupant';
+  const changed={...host.writes};
+  const confirm={...selected(state),token:preview.token};
+  const refused=await channel.request('live_confirm_project',confirm);
+  assert.ok(refused.error);assert.match(formatUiMessage(refused.error),/not empty.*36.*Later occupant/);
+  assert.equal(refused.trackRetry,undefined);assert.deepEqual(host.writes,changed);
+  await assert.rejects(channel.call('live_confirm_project',confirm));
+  for(const spent of [used,retry.selectedToken]){
+    const rejected=await channel.request('live_publish_prepare',params(spent,64));
+    assert.ok(rejected.error);assert.match(formatUiMessage(rejected.error),/current MIDI track/);assert.equal(rejected.trackRetry,undefined);
+  }
+  assert.deepEqual(host.writes,changed);
+  const fresh=(await tracks()).choices[1]!.token;
+  const next=await channel.call('live_publish_prepare',params(fresh,64));
+  await channel.call('live_confirm_project',{...selected(state),token:next.live!.preview!.token});
+  assert.deepEqual([first.arrangementClips.length,selectedTrack.arrangementClips.map(c=>c.startTime)],[0,[32,37,64]]);
+  assert.deepEqual(host.writes,{create:changed.create+1,name:changed.name+1,notes:changed.notes+1});
 });

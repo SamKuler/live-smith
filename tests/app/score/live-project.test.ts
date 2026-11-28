@@ -12,7 +12,7 @@ import { createScoreWindowState } from '../../../src/app/score/window-state.js';
 import { captureWindowScoreClip } from '../../../src/app/score/live-window.js';
 import { LiveMutationQueue } from '../../../src/app/live-mutation-queue.js';
 import { publishSessionEditScopesChange } from '../../../src/app/session/session-edit-scope-events.js';
-import { updateSession, createSession } from '../../../src/storage/sessions.js';
+import { updateSession, createSession, restoreSession } from '../../../src/storage/sessions.js';
 import { interceptStoredWrites } from '../../storage/support/sqlite-fault-test-helpers.js';
 import { readProjectClipLedger, withProjectClipLedger, projectIntentDigest } from '../../../src/storage/score-live-project.js';
 import { scoreEditFixture } from '../../live/support/score-edit.test-harness.js';
@@ -412,4 +412,31 @@ test('a legacy source-keyed pending project digest survives reopen and settles w
   await reopened.trustedOperate('live_recheck',{draftId:h.params().draftId});
   assert.equal((await h.ledger())!.operations[0]!.digest,digest);assert.equal((await h.ledger())!.operations[0]!.status,'partial');
   assert.deepEqual([h.host.writes(),h.writes()],[1,1]);
+});
+
+test('moving a captured project across activations leaves its sources offline and a fresh capture may reuse their handle numbers',async t=>{
+  const h=await fixture(t), params=h.params(), identities=(await h.ledger())!.targets.map(t=>t.baseline.identity);
+  await h.window.close();
+  await restoreSession(h.options.storageDirectory,h.options.sessionId,{projectKey:'second',scope:{kind:'selection',identity:'set',label:'Set'}});
+  const fresh=scoreEditFixture('arrangement',[{pitch:72,startTime:0,duration:1}]);
+  fresh.trackData.name='Current instrument';fresh.clipData.name='Other composition';
+  Object.assign(fresh.clipData,{startTime:100,endTime:108});
+  const initialReads=fresh.resolutions.length;
+  const window=await createScoreWindowState({...h.options,projectKey:'second',source:{kind:'draft',id:params.draftId},
+    live:{...h.options.live,context:fresh.context,track:fresh.track}});t.after(()=>window.close());
+  const unavailable=window.snapshot().live!;
+  assert.deepEqual(unavailable.sources!.map(s=>s.available),[false,false]);
+  assert.equal(unavailable.canLink,false);assert.equal(unavailable.canImportLocators,false);
+  await assert.rejects(window.trustedOperate('live_enable',params));
+  await assert.rejects(window.trustedOperate('live_capture_new',{...params,targetId:unavailable.sources![0]!.targetId}));
+  assert.equal(fresh.resolutions.length,initialReads);assert.equal(fresh.writes(),0);
+  const token=(await window.trustedOperate('live_list',{})).liveClips![0]!.token;
+  await window.trustedOperate('live_append',{...params,token});
+  const stored=await readProjectClipLedger(h.options.storageDirectory,h.options.sessionId,params.draftId,{projectKey:'second'});
+  assert.deepEqual(stored!.targets[2]!.baseline.identity,identities[0]);
+  assert.equal(stored!.targets[2]!.projectBeat,0);
+  assert.deepEqual(stored!.targets.map(t=>t.baseline.projectKey),['score','score','second']);
+  assert.deepEqual(window.snapshot().live!.sources!.map(s=>s.available),[false,false,true]);
+  await window.trustedOperate('live_enable',{draftId:params.draftId,expectedRevision:window.snapshot().draft.revision});
+  assert.equal(window.snapshot().live?.linked,true);assert.equal(fresh.writes(),0);
 });

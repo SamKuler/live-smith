@@ -80,6 +80,9 @@ export type ScoreSetAction = Extract<AgentAction, {type:'set_tempo' | 'create_cu
 export interface ScoreSetStep { action: ScoreSetAction; sectionId?: string; cueId?: string; beforeTempo?: number }
 export interface ScoreSetOperation { id: string; revision: number; total: number; applied: number; observations: string[]; partial?: true; step?: ScoreSetStep }
 export interface ScoreSetLedger { songId: string; cues: ScoreCueBinding[]; operation?: ScoreSetOperation }
+export interface ScorePartAddress { sourceId?: string; nativePartId: string }
+export interface ScorePartTrackBinding extends ScorePartAddress { trackId?: string; trackLabel: string }
+export interface ScoreArrangementDestination { projectKey: string; trackId: string }
 export interface ScorePublicationSessionSlot {
   trackId: string;
   slotId: string;
@@ -96,10 +99,13 @@ interface ScorePublicationOutput {
   createdSnapshot?: ScoreClipSnapshot;
 }
 export type ScorePublicationPart = ScorePublicationOutput & (
-  | { sessionSlot?: never; startBeat: number; laneIndex?: number; trackStarted?: true; trackId?: string }
-  | { sessionSlot: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
+  | { existingArrangement?: never; sessionSlot?: never; startBeat: number; laneIndex?: number; trackStarted?: true; trackId?: string }
+  | { existingArrangement?: never; sessionSlot: ScorePublicationSessionSlot; startBeat?: never; laneIndex?: never; trackStarted?: never; trackId?: never }
+  | { existingArrangement: ScoreArrangementDestination; sessionSlot?: never; startBeat: number; laneIndex?: never; trackStarted?: never; trackId?: never }
 );
 export interface ScorePublicationIntent {
+  /** New-track and Session destinations keep their activation on the operation. */
+  projectKey?: string;
   id: string; digest: string; revision: number; songId: string; sourceId?: string;
   projectBeat: number;
   parts: ScorePublicationPart[];
@@ -116,12 +122,15 @@ export function scorePublicationDigest(operation: Omit<ScorePublicationIntent, '
       const { trackId, slotId, slotIndex } = sessionSlot;
       return ['session', targetId, partId, name, trackId, slotId, slotIndex, durationBeats, sources];
     }
+    if (part.existingArrangement) return ['arrangement-track', targetId, partId, name, part.existingArrangement.projectKey,
+      part.existingArrangement.trackId, part.startBeat, durationBeats, sources];
     return [targetId, partId, name, part.startBeat, durationBeats, sources, ...(part.laneIndex === undefined ? [] : [part.laneIndex])];
   });
   return digest([operation.id, operation.revision, operation.songId, operation.sourceId ?? null, operation.projectBeat,
-    parts, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null]);
+    parts, operation.tempo ? [operation.tempo.before, operation.tempo.value] : null, ...(operation.projectKey === undefined ? [] : [operation.projectKey])]);
 }
 export interface ProjectClipLedger {
+  partTrackBindings?: { projectKey: string; parts: ScorePartTrackBinding[] };
   publication?: ScorePublicationIntent;
   publicationReceipts?: ScorePublicationReceipt[];
   set?: ScoreSetLedger;
@@ -154,6 +163,14 @@ function validate(ledger: ProjectClipLedger) {
   if (ledger.version !== 1 || !Array.isArray(ledger.targets) || !Array.isArray(ledger.operations) ||
       new Set(ledger.targets.map(projectTargetId)).size !== ledger.targets.length) throw new ScoreDraftRevisionError();
   if (ledger.leafSourceId !== undefined && !isSafeStorageId(ledger.leafSourceId)) throw new ScoreDraftRevisionError();
+  if (ledger.partTrackBindings !== undefined) {
+    const bindings = ledger.partTrackBindings;
+    if (!bindings || typeof bindings.projectKey !== 'string' || !bindings.projectKey || !Array.isArray(bindings.parts) ||
+        bindings.parts.some(p => !p || typeof p.nativePartId !== 'string' || !p.nativePartId ||
+          p.sourceId !== undefined && !isSafeStorageId(p.sourceId) || typeof p.trackLabel !== 'string' ||
+          p.trackId !== undefined && (typeof p.trackId !== 'string' || !/^\d+$/.test(p.trackId))) ||
+        new Set(bindings.parts.map(p => JSON.stringify([p.sourceId, p.nativePartId]))).size !== bindings.parts.length) throw new ScoreDraftRevisionError();
+  }
   if (ledger.set) {
     const {songId,cues,operation} = ledger.set;
     if (!/^\d+$/.test(songId) || !Array.isArray(cues) || new Set(cues.map(c=>c.cueId)).size!==cues.length ||
@@ -193,7 +210,8 @@ function validate(ledger: ProjectClipLedger) {
   }
   const publication=ledger.publication;
   if(publication) {
-    if(!isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !/^\d+$/.test(publication.songId) ||
+    if(publication.projectKey !== undefined && (typeof publication.projectKey !== 'string' || !publication.projectKey || publication.parts?.[0]?.existingArrangement !== undefined) ||
+      !isSafeStorageId(publication.id) || !Number.isSafeInteger(publication.revision) || !Number.isFinite(publication.projectBeat) || !/^\d+$/.test(publication.songId) ||
       publication.sourceId!==undefined && !isSafeStorageId(publication.sourceId) || !Array.isArray(publication.parts) || !publication.parts.length ||
       new Set(publication.parts.map(p=>p.targetId)).size!==publication.parts.length ||
       new Set(publication.parts.map(p=>JSON.stringify([p.partId,p.laneIndex??0]))).size!==publication.parts.length || publication.digest!==scorePublicationDigest(publication)) throw new ScoreDraftRevisionError();
@@ -203,15 +221,23 @@ function validate(ledger: ProjectClipLedger) {
           !(part.durationBeats > 0) || !Number.isFinite(part.durationBeats) || !Array.isArray(part.sources)) throw new ScoreDraftRevisionError();
       const notes = part.sources.map(({ id: _id, selected: _selected, ...note }) => note);
       const { sessionSlot } = part;
-      if (sessionSlot !== undefined) {
-        if (!sessionSlot || publication.parts.length !== 1 || publication.tempo !== undefined ||
-            part.startBeat !== undefined || part.laneIndex !== undefined || part.trackStarted !== undefined || part.trackId !== undefined ||
-            [sessionSlot.trackId, sessionSlot.slotId].some(id => typeof id !== 'string' || !/^\d+$/.test(id)) ||
+      const existing = part.existingArrangement;
+      if (sessionSlot !== undefined || existing !== undefined) {
+        if (publication.parts.length !== 1 || publication.tempo !== undefined ||
+            part.laneIndex !== undefined || part.trackStarted !== undefined || part.trackId !== undefined ||
             part.clipStarted !== undefined && part.clipStarted !== true ||
             part.clipId !== undefined && (typeof part.clipId !== 'string' || !/^\d+$/.test(part.clipId) || part.clipStarted !== true) ||
             part.createdSnapshot !== undefined && part.clipId === undefined) throw new ScoreDraftRevisionError();
-        validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_session_midi_clip', slotIndex: sessionSlot.slotIndex,
-          requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
+        if (existing !== undefined) {
+          if (!existing || sessionSlot !== undefined || typeof existing.projectKey !== 'string' || !existing.projectKey ||
+              typeof existing.trackId !== 'string' || !/^\d+$/.test(existing.trackId)) throw new ScoreDraftRevisionError();
+          validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_midi_clip', startBeat: part.startBeat,
+            requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
+        } else {
+          if (!sessionSlot || part.startBeat !== undefined || [sessionSlot.trackId, sessionSlot.slotId].some(id => typeof id !== 'string' || !/^\d+$/.test(id))) throw new ScoreDraftRevisionError();
+          validateAgentPlan({ message: 'Publish score part', actions: [{ type: 'create_session_midi_clip', slotIndex: sessionSlot.slotIndex,
+            requireEmpty: true, name: part.name, durationBeats: part.durationBeats, notes }] });
+        }
       } else {
         if (part.laneIndex !== undefined && (!Number.isSafeInteger(part.laneIndex) || part.laneIndex < 0) ||
             !Number.isFinite(part.startBeat) || part.startBeat < 0 || [part.trackId, part.clipId].some(id => id !== undefined && !/^\d+$/.test(id)) ||
@@ -246,6 +272,31 @@ export function withProjectClipLedger<T>(directory: string, sessionId: string, d
     return inspect(ledger, document, tx, persist);
   });
 }
+export function sourcePartAddress(owner: ScoreOwnerDocument, sourceId: string | undefined, nativePartId: string): ScorePartAddress {
+  return { ...trackBindingSource(owner, sourceId), nativePartId };
+}
+function trackBindingSource(owner: ScoreOwnerDocument, sourceId: string | undefined): { sourceId?: string } {
+  return owner.version === 3 && sourceId && sourceId !== owner.sources[0]!.id ? { sourceId } : {};
+}
+
+export function readPartTrackBinding(ledger: ProjectClipLedger, address: ScorePartAddress) {
+  const saved = ledger.partTrackBindings;
+  return { projectKey: saved?.projectKey, row: saved?.parts.find(p => p.sourceId === address.sourceId && p.nativePartId === address.nativePartId) };
+}
+
+export function replacePartTrackBinding(ledger: ProjectClipLedger, address: ScorePartAddress, before: ReturnType<typeof readPartTrackBinding>,
+  projectKey: string, track?: { trackId: string; trackLabel: string }) {
+  const current = readPartTrackBinding(ledger, address);
+  if (!isDeepStrictEqual(current, before)) throw new UiMessageError(uiMessage('The saved track changed. Read the track choices again.'));
+  const parts = (ledger.partTrackBindings?.parts ?? []).filter(p => p !== current.row);
+  if (track) {
+    if (current.projectKey !== projectKey) for (const part of parts) delete part.trackId;
+    parts.push({ ...address, ...track });
+  }
+  if (parts.length) ledger.partTrackBindings = { projectKey: track ? projectKey : current.projectKey!, parts };
+  else delete ledger.partTrackBindings;
+}
+
 /** Explicit creation must also respect targets hidden by a part deletion or a project undo. */
 export async function checkScorePartCreation(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string,
   owner: ScoreOwnerDocument, sourceId: string | undefined, partIds: ReadonlySet<string>) {
@@ -269,6 +320,20 @@ export async function checkScorePartCreation(transaction: StorageTransactionCont
     if (legacy?.targetPartId && partIds.has(legacy.targetPartId)) throw occupied();
     // An unrecorded target can only resolve to an existing native part, already protected by the editor.
   }
+  return ledger;
+}
+
+export async function preparePartTrackCleanup(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string,
+  owner: ScoreOwnerDocument, sourceId: string | undefined, partIds: ReadonlySet<string>) {
+  const ledger = await checkScorePartCreation(transaction, directory, sessionId, draftId, owner, sourceId, partIds);
+  if (!ledger?.partTrackBindings) return;
+  const bindingSource = trackBindingSource(owner, sourceId).sourceId;
+  const reused = (p: ScorePartTrackBinding) => p.sourceId === bindingSource && partIds.has(p.nativePartId);
+  if (!ledger.partTrackBindings.parts.some(reused)) return;
+  ledger.partTrackBindings.parts = ledger.partTrackBindings.parts.filter(p => !reused(p));
+  if (!ledger.partTrackBindings.parts.length) delete ledger.partTrackBindings;
+  return { key: key(sessionId, draftId), bytes: Buffer.from(JSON.stringify(validate(ledger))),
+    matches: (stored: ProjectClipLedger | undefined) => !stored?.partTrackBindings?.parts.some(reused) };
 }
 
 export async function prepareProjectClipRefresh(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, targetId: string, before: ScoreLiveBaseline, baseline: ScoreLiveBaseline) {
@@ -283,9 +348,9 @@ export function projectFrontExtension(targets: readonly Pick<ProjectClipTarget, 
   return targets.reduce((shift, target) => Math.max(shift, -target.projectBeat), 0);
 }
 /** Existing occurrences move by shift when a new captured source extends the project's front. */
-export function capturedClipPlacement(targets: readonly Pick<ProjectClipTarget, 'projectBeat' | 'baseline'>[], snapshot: ScoreClipSnapshot, projectBeat?: number) {
+export function capturedClipPlacement(targets: readonly Pick<ProjectClipTarget, 'projectBeat' | 'baseline'>[], snapshot: ScoreClipSnapshot, projectKey: string, projectBeat?: number) {
   const previousShift = clipNumberFraction(projectFrontExtension(targets));
-  const anchor = targets.find(target => target.baseline.snapshot.location.kind !== 'session');
+  const anchor = targets.find(target => target.baseline.projectKey === projectKey && target.baseline.snapshot.location.kind !== 'session');
   let sourceBeat = previousShift.neg();
   if (projectBeat !== undefined) sourceBeat = clipNumberFraction(projectBeat).sub(previousShift);
   else if (anchor && snapshot.location.kind !== 'session') {
@@ -297,7 +362,7 @@ export function capturedClipPlacement(targets: readonly Pick<ProjectClipTarget, 
 }
 /** Prepare the companion row under the same storage lock as the owner document. */
 export async function prepareProjectClipCapture(transaction: StorageTransactionContext, directory: string, sessionId: string, draftId: string, previous: ScoreOwnerDocument,
-  project: ScoreProjectV3, capture?: { baseline: ScoreLiveBaseline; targetGroupId: string; targetPartId: string; projectBeat?: number }, imported?: {songId:string; cues:ScoreCueBinding[]}) {
+  project: ScoreProjectV3, capture?: { baseline: ScoreLiveBaseline & { projectKey: string }; targetGroupId: string; targetPartId: string; projectBeat?: number }, imported?: {songId:string; cues:ScoreCueBinding[]}) {
   requireActiveStorageTransaction(transaction, directory);
   if (previous.version === 3 && !capture && !imported) return;
   const ledger: ProjectClipLedger = await read(directory, sessionId, draftId) ?? { version: 1, targets: [], operations: [] };
@@ -316,8 +381,8 @@ export async function prepareProjectClipCapture(transaction: StorageTransactionC
   if (capture) {
     const added = project.sources.at(-1)!;
     const active = activeProjectClipTargets(project,ledger);
-    if (active.some(target => isDeepStrictEqual(target.baseline.identity, capture.baseline.identity))) throw new UiMessageError(uiMessage('This Clip is already a source in this score.'));
-    const { sourceBeat } = capturedClipPlacement(active, capture.baseline.snapshot, capture.projectBeat);
+    if (active.some(target => target.baseline.projectKey === capture.baseline.projectKey && isDeepStrictEqual(target.baseline.identity, capture.baseline.identity))) throw new UiMessageError(uiMessage('This Clip is already a source in this score.'));
+    const { sourceBeat } = capturedClipPlacement(active, capture.baseline.snapshot, capture.baseline.projectKey, capture.projectBeat);
     if (!isDeepStrictEqual(await projectLinkedClip(added.document, capture.targetGroupId, capture.targetPartId), capture.baseline.sources)) throw new ScoreDraftRevisionError();
     ledger.targets.push({ sourceId: added.id, groupId: capture.targetGroupId, partId: capture.targetPartId,
       baseline: { ...capture.baseline, documentRevision: project.revision }, projectBeat: sourceBeat });

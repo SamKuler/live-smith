@@ -1,13 +1,15 @@
+import { ScoreTrackRetryError, type ScoreTrackRetry } from '../score-state.js';
 import { ScoreError } from '../../score/types.js';
 import { createActionPreview } from './action-preview.js';
-import type { ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
+import type { ScoreDocumentConfiguration, ScorePublicationInput, ScorePublishSlotChoice, ScoreTrackFormMethod, ScoreTrackFormReply, ScoreWindowCommandResult, ScoreWindowSnapshot } from '../score-state.js';
 import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
-import { createScoreLiveContext } from './score/live-context.js';
+import { createPublicationTrackPicker } from './score/publication-tracks.js';
+import { createScoreLiveContext, liveClipStatus } from './score/live-context.js';
 import { actionDiffGroups } from '../action-diff.js';
 import { readScoreClipboard, writeScoreClipboard } from './score/clipboard-adapter.js';
 import type { ScoreClipboardInspection } from '../../score/clipboard-inspect.js';
@@ -36,7 +38,7 @@ let closeTask: Promise<void> | undefined, exportController: AbortController | un
 let fileIdle: Promise<void> = Promise.resolve(), importController: AbortController | undefined;
 let stopPanelPositioning: (() => void) | undefined, panelGeneration = 0;
 let favorite: { draftId: string; revision: number } | undefined;
-const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult): void; reject(reason: Error): void }>();
+const pending = new Map<string, { method: string; resolve(value: ScoreWindowCommandResult | ScoreTrackFormReply): void; reject(reason: Error): void }>();
 
 const controls = document.createElement('div'); controls.className = 'score-file-controls';
 const fileControl = document.createElement('div'); fileControl.className = 'score-file-control';
@@ -93,7 +95,7 @@ const sourceChoice = document.createElement('select'); sourceChoice.name = 'live
 const readSource = button('Read Clip again'); readSource.type = 'submit'; sourceForm.append(field('Live Clip', sourceChoice), readSource);
 const publishForm = document.createElement('form'); publishForm.className = 'score-new-form score-live-publish'; publishForm.hidden = true;
 const publishDestination = document.createElement('select'); publishDestination.name = 'publish-destination';
-for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['session', 'Empty Session slot']] as const) {
+for (const [value, label] of [['new-tracks', 'New MIDI tracks'], ['arrangement-track', 'Existing Arrangement track'], ['session', 'Empty Session slot']] as const) {
   const choice = option(value, t(label)); choice.dataset.text = label; publishDestination.append(choice);
 }
 const publishParts = document.createElement('fieldset'), publishLegend = document.createElement('legend'); publishLegend.dataset.text = 'Visible parts'; publishParts.append(publishLegend);
@@ -106,7 +108,9 @@ const publishStartField = field('Project beat', publishStart);
 const publishTempo = document.createElement('input'); publishTempo.type = 'checkbox'; publishTempo.name = 'publish-tempo';
 const publishTempoField = field('Sync starting tempo', publishTempo);
 const createPublication = button('Create MIDI tracks'); createPublication.type = 'submit'; createPublication.className = 'primary';
-publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, publishStartField, publishTempoField, createPublication);
+const trackPicker = createPublicationTrackPicker({ t, format: message => localization.format(message), field, request,
+  changed: updatePublishControls, report: showError });
+publishForm.append(field('Destination', publishDestination), publishParts, publishSessionPartField, publishSlotField, trackPicker.element, publishStartField, publishTempoField, createPublication);
 panel.append(tempoForm, sourceForm, publishForm);
 type PublishTarget = { input: Pick<ScorePublicationInput, 'draftId' | 'expectedRevision' | 'sourceId'>; layoutId: string };
 let publishTarget: PublishTarget | undefined;
@@ -183,12 +187,18 @@ function updateControls() {
   const incompletePublication = live?.status === 'offline' && live.lastResult?.status === 'partial' && !live.lastResult.targets.length;
   liveState.hidden = !incompletePublication && !live?.source && !live?.sources?.length && (!live?.status || live.status === 'offline');
   const outcomeLabels = { candidate: 'Matches score change', baseline: 'Matches previous Clip', external: 'Changed externally', unavailable: 'Unavailable' };
-  if (live?.sources) {
-    const checked = live.lastResult, summary = live.status === 'offline' && checked?.status === 'partial' ? t('Partially synced') : t(labels[live.status]);
-    liveState.textContent = localization.format({ source: '{count} Live Clips', values: { count: live.sources.length } }) + ' · ' + summary;
+  if (live?.sources?.length) {
+    const checked = live.lastResult, available = live.sources.filter(source => source.available).length;
+    const offline = live.sources.length - available;
+    const summary = [t('Live Clips')];
+    if (available) summary.push(localization.format({ source: live.status === 'synced' ? '{count} synced' : '{count} available', values: { count: available } }));
+    if (offline) summary.push(localization.format({ source: '{count} offline', values: { count: offline } }));
+    if (live.status === 'offline' && checked?.status === 'partial' && !incompletePublication) summary.push(t('Partially synced'));
+    if (live.status !== 'offline' && live.status !== 'synced') summary.push(t(labels[live.status]));
+    liveState.textContent = summary.join(' · ');
     const targets = live.sources.map(source => {
       const result = checked?.targets.find(target => source.targetId ? target.targetId === source.targetId : target.sourceId === source.sourceId)?.outcome;
-      return [source.trackName, source.clipName, result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
+      return [source.trackName, source.clipName, t(liveClipStatus(source.available, live.status)), result && t(outcomeLabels[result])].filter(Boolean).join(' · ');
     });
     if (live.error) targets.push(localization.format(live.error));
     liveState.title = targets.join('\n');
@@ -198,7 +208,7 @@ function updateControls() {
   }
   if (incompletePublication) {
     const message = t('Live Clip publication is incomplete. Check the Clip in Live.');
-    liveState.textContent = message;
+    liveState.textContent = live?.sources?.length ? liveState.textContent + ' · ' + message : message;
     liveState.title = [message, liveState.title].filter(Boolean).join('\n');
   }
   checkLive.hidden = live?.status !== 'unconfirmed'; checkLive.disabled = !connected || !(live?.canRecheck ?? live?.canReadSource) || closing;
@@ -238,6 +248,13 @@ function renderSetPreview() {
         sceneNumber: action.slotIndex + 1, sceneName: destination.sceneName, noteCount: action.notes.length, durationBeats: action.durationBeats },
     });
     list.append(item);
+  } else if (action?.type === 'create_midi_clip' && preview?.arrangementDestination) {
+    const { trackIndex, trackName } = preview.arrangementDestination;
+    const item = document.createElement('li');
+    item.textContent = localization.format({ source: 'Create "{clip}" on track {trackIndex} {trackName}, beats {start}–{end} ({duration} beats, {count} notes)',
+      values: { clip: action.name ?? '', trackIndex: trackIndex + 1, trackName, start: action.startBeat,
+        end: action.startBeat + action.durationBeats, duration: action.durationBeats, count: action.notes.length } });
+    list.append(item);
   } else for (const group of actionDiffGroups(actions, {}, 'summary')) for (const row of group.rows) {
     const item = document.createElement('li'); item.textContent = localization.format(row); list.append(item);
   }
@@ -254,7 +271,7 @@ function apply(next: ScoreWindowSnapshot) {
   const sameDraft = next.draft.id === snapshot?.draft.id;
   const rebuild = !workspace || !sameDraft || next.workspace.document.revision < (snapshot?.workspace.document.revision ?? 0);
   snapshot = next;
-  if (localization.configure(next.uiLanguage) && panelMode === 'publish') renderPublishSlots();
+  if (localization.configure(next.uiLanguage) && panelMode === 'publish') { renderPublishSlots(); trackPicker.render(); }
   browser.LiveSmithHostAdapter?.refreshLocale();
   const title = scoreTitle(next.draft.title);
   document.title = `${title} — Live Smith`; browser.LiveSmithHostAdapter?.updateDocumentTitle(title);
@@ -319,7 +336,9 @@ function apply(next: ScoreWindowSnapshot) {
   drafts.value = next.draft.id;
   translate(); updateControls();
 }
-function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult> {
+function request(method: ScoreTrackFormMethod, params: unknown): Promise<ScoreTrackFormReply>;
+function request(method: string, params?: unknown): Promise<ScoreWindowCommandResult>;
+function request(method: string, params: unknown = {}): Promise<ScoreWindowCommandResult | ScoreTrackFormReply> {
   if (workspace?.sourceId && (method === 'edit' || method === 'history' || (method.startsWith('clipboard_') || method.startsWith('passage_')))) params = { ...params as object, sourceId: workspace.sourceId };
   if (!connected || socket.readyState !== 1) return Promise.reject(new Error(t('This score window has disconnected. Reopen the score editor.')));
   const id = String(++serial);
@@ -348,7 +367,7 @@ function closePanel(focus = false) {
   const anchor = panelMode === 'new' || panelMode === 'saved' ? fileButton : liveMenu.button;
   panelMode = undefined; panel.hidden = form.hidden = draftField.hidden = true; liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = true; clipChoiceDraft = undefined;
   tempoForm.hidden = sourceForm.hidden = publishForm.hidden = true; sourceRead = undefined;
-  publishTarget = publishSlots = undefined; updateReviewControls();
+  publishTarget = publishSlots = undefined; trackPicker.reset(); updateReviewControls();
   if (focus) anchor.focus();
 }
 function openPanel(mode: NonNullable<typeof panelMode>) {
@@ -356,7 +375,7 @@ function openPanel(mode: NonNullable<typeof panelMode>) {
   stopPanelPositioning?.();
   const generation = ++panelGeneration;
   const enteringNew = mode === 'new' && panelMode !== 'new';
-  if (mode !== 'publish') publishTarget = publishSlots = undefined;
+  if (mode !== 'publish') { publishTarget = publishSlots = undefined; trackPicker.reset(); }
   panelMode = mode; panel.hidden = false; form.hidden = mode !== 'new'; draftField.hidden = mode !== 'saved';
   liveChoiceField.hidden = beatField.hidden = readLive.hidden = appendLive.hidden = mode !== 'clips';
   updateReviewControls();
@@ -504,18 +523,20 @@ function ownsPublishTarget(target: PublishTarget | undefined): boolean {
     target.input.sourceId === workspace?.sourceId && target.layoutId === workspace?.layoutId;
 }
 function updatePublishControls() {
-  const session = publishDestination.value === 'session';
+  const session = publishDestination.value === 'session', arrangement = publishDestination.value === 'arrangement-track';
+  const single = session || arrangement;
   const inactive = panelMode !== 'publish' || fileBusy || closing || !connected;
   publishDestination.disabled = inactive;
-  publishParts.hidden = publishStartField.hidden = publishTempoField.hidden = session;
-  publishParts.disabled = publishStart.disabled = publishTempo.disabled = session || inactive;
-  publishSessionPartField.hidden = publishSlotField.hidden = !session;
-  publishSessionPart.disabled = !session || inactive;
+  publishParts.hidden = publishTempoField.hidden = single;
+  publishParts.disabled = publishTempo.disabled = single || inactive;
+  publishStartField.hidden = session; publishStart.disabled = session || inactive;
+  publishSessionPartField.hidden = !single; publishSlotField.hidden = !session;
+  publishSessionPart.disabled = !single || inactive;
   publishSlot.disabled = !session || inactive || !Array.isArray(publishSlots) || !publishSlots.length;
-  createPublication.dataset.text = session ? 'Create Session Clip' : 'Create MIDI tracks';
+  const hasTrack = trackPicker.update(arrangement, inactive);
+  createPublication.dataset.text = arrangement ? 'Create Arrangement Clip' : session ? 'Create Session Clip' : 'Create MIDI tracks';
   createPublication.textContent = t(createPublication.dataset.text);
-  createPublication.disabled = inactive || (session
-    ? publishSlot.disabled || !publishSlot.value || !publishSessionPart.value
+  createPublication.disabled = inactive || (single ? !publishSessionPart.value || (arrangement ? !hasTrack : publishSlot.disabled || !publishSlot.value)
     : !publishParts.querySelector('input:checked'));
 }
 function renderPublishSlots() {
@@ -549,6 +570,16 @@ function loadPublishSlots(target: PublishTarget, reportError = true) {
     if (reportError) showError(reason);
   });
 }
+function trackView(target: PublishTarget) {
+  return { ...target.input, ...(target.input.sourceId ? {} : { layoutId: target.layoutId }) };
+}
+function loadPublishTracks(target: PublishTarget) {
+  const partId = publishSessionPart.value;
+  trackPicker.reset();
+  if (partId) trackPicker.load({ ...trackView(target), partId }, () => ownsPublishTarget(target) &&
+    publishDestination.value === 'arrangement-track' && publishSessionPart.value === partId);
+  updatePublishControls();
+}
 sendLive.addEventListener('click', () => { void (async () => {
   await workspace?.whenIdle();
   if (!snapshot?.live?.canPublish || !workspace || fileBusy || closing || !connected) return;
@@ -566,15 +597,33 @@ sendLive.addEventListener('click', () => { void (async () => {
 })().catch(showError); });
 publishDestination.addEventListener('change', () => {
   if (!publishTarget || !ownsPublishTarget(publishTarget) || fileBusy) return;
-  publishSlots = undefined;
-  if (publishDestination.value === 'session') loadPublishSlots(publishTarget);
+  publishSlots = undefined; trackPicker.reset();
+  if (publishDestination.value === 'arrangement-track') loadPublishTracks(publishTarget);
+  else if (publishDestination.value === 'session') loadPublishSlots(publishTarget);
   else { renderPublishSlots(); updatePublishControls(); }
 });
-for (const control of [publishParts, publishSessionPart, publishSlot]) control.addEventListener('change', updatePublishControls);
+publishSessionPart.addEventListener('change', () => {
+  if (publishTarget && ownsPublishTarget(publishTarget) && publishDestination.value === 'arrangement-track') loadPublishTracks(publishTarget);
+  else updatePublishControls();
+});
+for (const control of [publishParts, publishSlot]) control.addEventListener('change', updatePublishControls);
 publishForm.addEventListener('submit', event => {
   event.preventDefault();
   const target = publishTarget;
   if (!target || !ownsPublishTarget(target) || createPublication.disabled || !publishForm.reportValidity()) return;
+  if (publishDestination.value === 'arrangement-track') {
+    const partId = publishSessionPart.value, startBeat = publishStart.valueAsNumber;
+    void fileOperation(async () => {
+      const token = await trackPicker.submission();
+      if (!token || !ownsPublishTarget(target)) return;
+      try { await request('live_publish_prepare', { ...trackView(target), partIds: [partId], startBeat, destination: { kind: 'arrangement-track', token } }); }
+      catch (reason) {
+        if (ownsPublishTarget(target)) trackPicker.afterFailedPreparation(token, reason instanceof ScoreTrackRetryError ? reason.retry : undefined);
+        throw reason;
+      }
+    });
+    return;
+  }
   const session = publishDestination.value === 'session';
   const params: ScorePublicationInput = session
     ? { ...target.input, partIds: [publishSessionPart.value], destination: { kind: 'session', token: publishSlot.value } }
@@ -667,16 +716,16 @@ fileControl.addEventListener('keydown', event => {
 socket.addEventListener('open', () => { connected = true; updateControls(); void request('state').catch(showError); });
 socket.addEventListener('message', event => {
   try {
-    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult; state?: ScoreWindowSnapshot; error?: UiMessage; errorCode?: ScoreError['code'] };
+    const reply = JSON.parse(String(event.data)) as { id?: string; result?: ScoreWindowCommandResult | ScoreTrackFormReply; state?: ScoreWindowSnapshot; error?: UiMessage; trackRetry?: ScoreTrackRetry; errorCode?: ScoreError['code'] };
     const waiter = reply.id ? pending.get(reply.id) : undefined;
     if (reply.state) apply(reply.state);
-    if (reply.result?.workspace && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
+    if (reply.result && typeof reply.result === 'object' && 'workspace' in reply.result && waiter && !reply.result.workspace.sourceId && waiter.method !== 'source_view' && waiter.method !== 'staff_tuning' && waiter.method !== 'live_publish_slots' &&
       waiter.method !== 'clipboard_prepare' && waiter.method !== 'clipboard_inspect') apply(reply.result);
     if (waiter) {
       pending.delete(reply.id!);
       if (reply.error !== undefined) {
         const message = localization.format(reply.error);
-        waiter.reject(reply.errorCode ? new ScoreError(reply.errorCode,message) : new Error(message));
+        waiter.reject(reply.trackRetry ? new ScoreTrackRetryError(message, reply.trackRetry) : reply.errorCode ? new ScoreError(reply.errorCode,message) : new Error(message));
       }
       else if (reply.result) waiter.resolve(reply.result);
       else waiter.reject(new Error(t('The score could not be updated. Try again.')));

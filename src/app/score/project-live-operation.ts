@@ -22,11 +22,11 @@ type Api = ExtensionContext<'1.0.0'>;
 type Owner = { storageDirectory: string; sessionId: string; projectKey: string; draftId: string };
 export type ProjectBindings = ReadonlyMap<string, ScoreClipBinding>;
 
-export async function prepareProjectClipPlan(context: Api, document: ScoreOwnerDocument, ledger: ProjectClipLedger, bindings: ProjectBindings, assertCurrent: () => void, signal?: AbortSignal) {
+export async function prepareProjectClipPlan(context: Api, projectKey: string, document: ScoreOwnerDocument, ledger: ProjectClipLedger, bindings: ProjectBindings, assertCurrent: () => void, signal?: AbortSignal) {
   if (unresolvedProjectOperation(ledger) || scorePublicationPending(ledger)) throw new ScoreDraftRevisionError();
   const entries = new Map<string, ScoreClipEditContext>();
   const actions = [];
-  const activeTargets=activeProjectClipTargets(document,ledger);
+  const activeTargets=activeProjectClipTargets(document,ledger).filter(target => target.baseline.projectKey === projectKey);
   for (const target of activeTargets) {
     if(!liveTargetAvailable(document,target,ledger.leafSourceId)) continue;
     const targetId=projectTargetId(target);
@@ -84,7 +84,9 @@ export async function recheckProjectClipOperation(owner: Owner, context: Api, bi
   const operation = await withProjectClipLedger(dir, sessionId, draftId, { projectKey, assertCurrent }, async (ledger, _head, _tx, persist) => {
     const op = unresolvedProjectOperation(ledger);
     if (op?.status !== 'pending') return op;
-    assertCurrent(); observe(context, bindings, op);
+    assertCurrent();
+    if (op.changes.some(change => change.before.projectKey !== projectKey)) throw new ScoreClipEditError('binding-unavailable');
+    observe(context, bindings, op);
     const result = finishProjectClipIntent(ledger, op); await persist(); return result;
   });
   if (operation?.status === 'pending') throw new ScoreClipEditError('source-conflict');
@@ -98,7 +100,7 @@ export async function applyProjectClipGesture(owner: Owner, input: { context: Ap
   const signal = job.controller.signal, options = { projectKey, signal, assertCurrent };
   const saved = await readProjectClipLedger(dir, sessionId, draftId, options);
   if (!saved) throw new ScoreDraftRevisionError();
-  const batch = await prepareProjectClipPlan(context, document, saved, bindings, assertCurrent, signal);
+  const batch = await prepareProjectClipPlan(context, projectKey, document, saved, bindings, assertCurrent, signal);
   async function check(head: ScoreOwnerDocument, ledger: ProjectClipLedger, tx: StorageTransactionContext) {
     if (head.revision === document.revision ? !isDeepStrictEqual(head, document) : head.revision < document.revision || !await ownsHead(head, tx)) throw new ScoreDraftRevisionError();
     if (!isDeepStrictEqual(ledger.targets, saved!.targets)) throw new ScoreDraftRevisionError();
