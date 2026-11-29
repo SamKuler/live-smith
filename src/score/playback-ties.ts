@@ -16,7 +16,7 @@ interface TimedMember {
 /** Resolve sounding tie connections after navigation and endpoint offsets, before validating the logical duration. */
 export function joinPlaybackTies<T extends TimedMember>(
   notes: T[], key: (note: T, edge: 'start' | 'stop') => string,
-  extend: (attack: T, release: T) => void, maxNotes?: number,
+  extend: (attack: T, release: T) => void, maxNotes?: number, unresolved?: (note: T) => void,
 ): T[] {
   function fail(note: T, reason: string): never {
     const { partId, measureIndex, staff, id } = note.source.view;
@@ -32,11 +32,16 @@ export function joinPlaybackTies<T extends TimedMember>(
     if (stop) {
       const candidates = active.get(key(note, 'stop')) ?? [];
       const matches = candidates.filter(value => value.end.equals(note.start));
-      if (matches.length !== 1) fail(note, 'A sound tie has a missing or ambiguous contiguous note.');
-      origin = matches[0]!;
-      origin.end = note.end;
-      extend(origin, note);
-      candidates.splice(candidates.indexOf(origin), 1);
+      if (matches.length === 1) {
+        origin = matches[0]!;
+        origin.end = note.end;
+        extend(origin, note);
+        candidates.splice(candidates.indexOf(origin), 1);
+      } else {
+        if (!unresolved) fail(note, 'A sound tie has a missing or ambiguous contiguous note.');
+        unresolved!(note);
+        for (const candidate of matches) unresolved!(candidate);
+      }
     } else {
       result.push(note);
       if (maxNotes !== undefined && result.length > maxNotes) throw new ScoreError('unsupported-musicxml', 'MIDI performance may contain at most 4096 notes.');
@@ -46,7 +51,9 @@ export function joinPlaybackTies<T extends TimedMember>(
       candidates.push(origin); active.set(identity, candidates);
     }
   }
-  for (const candidates of active.values()) if (candidates.length)
-    fail(candidates[0]!, 'A sound tie has no contiguous stopping note in the playback sequence.');
+  for (const candidates of active.values()) if (candidates.length) {
+    if (!unresolved) fail(candidates[0]!, 'A sound tie has no contiguous stopping note in the playback sequence.');
+    for (const note of candidates) unresolved!(note);
+  }
   return result;
 }

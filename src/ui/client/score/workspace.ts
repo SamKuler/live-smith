@@ -280,7 +280,7 @@ export function createScoreWorkspace(options: {
   }
   const deleteLabel = remove.querySelector<HTMLElement>('[data-label]')!;
   const beaming = button('Beaming…');
-  const velocityButton = button('Attack velocity…');
+  const velocityButton = button('Velocity…');
   const cueNote = button('Cue note');
   cueNote.setAttribute('role','menuitemcheckbox');
   cueNote.addEventListener('click', () => {
@@ -1168,7 +1168,8 @@ export function createScoreWorkspace(options: {
     tuningButton.hidden = !options.actions.inspectStaffTuning;
     tuningButton.disabled = busy || readOnly || !!historyPending || !inputPosition() && !tuningPosition();
     velocityButton.hidden = entering || selection.kind !== 'notes' || !selection.ids.size;
-    velocityButton.disabled = unavailable || velocitySelection().some(({state}) => state === 'unavailable');
+    const velocityNotes = velocitySelection();
+    velocityButton.disabled = unavailable || (['attack','release'] as const).every(field => velocityNotes.some(note => note[field] === 'unavailable'));
     beaming.disabled = busy || readOnly || !!historyPending || !currentBeamSelection();
     if (selectionForm?.refresh) selectionForm.refresh(busy || readOnly);
     else for (const control of selectionForm?.element.querySelectorAll<HTMLButtonElement | HTMLSelectElement>('button,select') ?? []) control.disabled = busy || readOnly;
@@ -3188,20 +3189,31 @@ export function createScoreWorkspace(options: {
     const ids = selection.kind === 'notes' ? selection.writtenIds ?? (selection.anchor ? [selection.anchor] : [...selection.ids]) : [];
     return ids.map(id => {
       const note = indexed.notes.get(id);
-      const authored = !note || note.alternate || note.view.cue || note.view.kind === 'rest'
-        ? 'unavailable' as const : state.document.noteVelocities && Object.hasOwn(state.document.noteVelocities,id) ? state.document.noteVelocities[id]! : null;
-      return {id, state: authored};
+      const read = (values: ScoreDocumentView['noteVelocities']) => !note || note.alternate || note.view.cue || note.view.kind === 'rest'
+        ? 'unavailable' as const : values && Object.hasOwn(values,id) ? values[id]! : null;
+      return {id, attack:read(state.document.noteVelocities), release:read(state.document.noteReleaseVelocities)};
     });
   }
   velocityButton.addEventListener('click', () => {
     if (velocityButton.disabled || velocityButton.hidden) return;
-    const selected = velocitySelection(), first = selected[0]?.state;
-    if (first === undefined || first === 'unavailable' || selected.some(note => note.state === 'unavailable')) return;
+    const selected = velocitySelection();
+    if (!selected.length) return;
+    const common = (field: 'attack' | 'release') => {
+      const first = selected[0]![field];
+      if (selected.some(note => note[field] === 'unavailable')) return 'unavailable';
+      return selected.every(note => note[field] === first) ? first : 'mixed';
+    };
     closeContextDrafts(); stopEntry();
-    const value = selected.every(note => note.state === first) ? first : 'mixed';
-    const form = createVelocityProperties(value, velocity => {
+    const form = createVelocityProperties(common('attack'), common('release'), (attack, release) => {
       const focus = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
-      void submitSelectionForm(form, selected.map(({id}) => ({type:'set-note-velocity',noteId:id,velocity})), focus);
+      const edits: ScoreEdit[] = [];
+      if (attack !== undefined) for (const note of selected) {
+        if (attack !== note.attack) edits.push({type:'set-note-velocity',noteId:note.id,velocity:attack});
+      }
+      if (release !== undefined) for (const note of selected) {
+        if (release !== note.release) edits.push({type:'set-note-release-velocity',noteId:note.id,releaseVelocity:release});
+      }
+      void submitSelectionForm(form, edits, focus);
     }, () => { closeSelectionForm(); render(); canvas.element.focus({preventScroll:true}); });
     selectionForm = form; propertyRow.append(form.element); render(); form.focus();
   });

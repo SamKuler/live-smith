@@ -1,6 +1,7 @@
 import type { ScoreOwnerDocument } from './project.js';
 import type { ProjectNotation } from './project-notation.js';
 import { indexMusicXml } from './index.js';
+import { scoreReleaseTargets } from './note-release-velocity.js';
 import { noteVelocityTargets } from './note-velocity.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { playbackBindingKey, soundTieSourceReader } from './playback-bindings.js';
@@ -29,25 +30,35 @@ function nativeNotePlayback(score: ScoreDocument) {
       if (value !== null) values.set(peer.view.id, value);
     }
   }
-  return {velocities:values, tieSource};
+  const releases = new Map<string, Velocity>();
+  const targetsForRelease = scoreReleaseTargets(performance ?? score, index);
+  for (const note of index.notes.values()) {
+    if (note.view.kind === 'rest') continue;
+    const ends = targetsForRelease(note.view.id);
+    const value = ends.length ? noteVelocityValue(ends, 'end-dynamics') : 'unavailable';
+    if (value !== null) releases.set(note.view.id, value);
+  }
+  return {velocities:values, releases, tieSource};
 }
 export function scoreNotePlaybackView(owner: ScoreOwnerDocument, sourceId: string | undefined, projection: Pick<ProjectNotation, 'sourceNode' | 'sourceNativeIndex'> | undefined,
-  visible: () => Iterable<{id:string; partId:string; soundTie?:boolean}>, cache = new WeakMap<ScoreDocument, ReturnType<typeof nativeNotePlayback>>()): Pick<ScoreDocumentView,'noteVelocities'|'soundTieSources'> {
+  visible: () => Iterable<{id:string; partId:string; soundTie?:boolean}>, cache = new WeakMap<ScoreDocument, ReturnType<typeof nativeNotePlayback>>()): Pick<ScoreDocumentView,'noteVelocities'|'noteReleaseVelocities'|'soundTieSources'> {
   const sources = owner.version === 3 ? owner.sources.filter(source => sourceId === undefined || source.id === sourceId) : [{ id: '', document: owner }];
   const maps = new Map(sources.map(source => {
     let values = cache.get(source.document);
     if (!values) { values = nativeNotePlayback(source.document); cache.set(source.document, values); }
     return [source.id, values] as const;
   }));
-  const hasVelocities = [...maps.values()].some(map => map.velocities.size);
+  const hasVelocities = [...maps.values()].some(map => map.velocities.size || map.releases.size);
   if (!hasVelocities && ![...maps.values()].some(map => map.tieSource)) return {};
-  const velocities: [string, Velocity][] = [], ties: [string, SoundTieSource][] = [];
+  const velocities: [string, Velocity][] = [], releases: [string, Velocity][] = [], ties: [string, SoundTieSource][] = [];
   for (const {id,partId,soundTie} of visible()) {
     if (!hasVelocities && !soundTie) continue;
     const node = projection?.sourceNode(id), localId = node?.localId ?? id;
     const map = maps.get(node?.sourceId ?? sourceId ?? '');
     const velocity = map?.velocities.get(localId);
     if (velocity !== undefined) velocities.push([id, velocity]);
+    const release = map?.releases.get(localId);
+    if (release !== undefined) releases.push([id, release]);
     if (soundTie && map?.tieSource) {
       const sourcePart = node ? projection!.sourceNativeIndex(node.sourceId).index.notes.get(localId)?.view.partId : partId;
       const source = sourcePart === undefined ? undefined : map.tieSource(localId, sourcePart);
@@ -56,6 +67,7 @@ export function scoreNotePlaybackView(owner: ScoreOwnerDocument, sourceId: strin
   }
   return {
     ...(velocities.length ? {noteVelocities:Object.fromEntries(velocities)} : {}),
+    ...(releases.length ? {noteReleaseVelocities:Object.fromEntries(releases)} : {}),
     ...(ties.length ? {soundTieSources:Object.fromEntries(ties)} : {}),
   };
 }

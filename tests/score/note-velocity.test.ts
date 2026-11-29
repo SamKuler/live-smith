@@ -23,6 +23,7 @@ import { parseMusicXml } from '../../src/score/xml.js';
 import { playbackDynamics } from '../../src/score/playback-note.js';
 
 const set = (noteId: string, velocity: number | null) => ({type: 'set-note-velocity' as const, noteId, velocity});
+const release = (noteId: string, releaseVelocity: number | null) => ({type:'set-note-release-velocity' as const, noteId, releaseVelocity});
 const shell = (music: string) => '<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P">' + music + '</part></score-partwise>';
 const note = (id: string, body = '', extra = '', staff = 1, voice = 1) => '<note id="'+id+'" '+extra+'><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>'+body+'<voice>'+voice+'</voice><type>quarter</type><staff>'+staff+'</staff></note>';
 const bar = (n: number, body: string) => '<measure number="'+n+'">'+body+'</measure>';
@@ -37,6 +38,134 @@ const xmlValue = (xml: string, id: string) => {
   const raw = parseMusicXml(xml).getElementById(id)!.getAttribute('dynamics');
   return raw === null ? null : playbackDynamics(raw);
 };
+
+test('release edits own the performed terminal and retain interior XML, other voices, timing and history', async () => {
+  const score = tied();
+  score.xml = score.xml.replace('id="head"', 'id="head" end-dynamics="10"');
+  const editor = await createScoreOwnerEditor(score), original = await smf(score);
+  await editor.apply([release('head',0),release('tail',0)],0);
+  const snapshot = editor.snapshot(); assert.ok(snapshot.version !== 3);
+  const xml = parseMusicXml(snapshot.xml);
+  assert.equal(xml.getElementById('head')!.getAttribute('end-dynamics'),'10');
+  assert.equal(xml.getElementById('tail')!.getAttribute('end-dynamics'),'0');
+  assert.deepEqual(await smf(snapshot), original.map(n=>n[3]===2?[...n.slice(0,5),0]:n));
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{head:0,tail:0});
+  await assert.rejects(editor.apply([release('head',0),release('tail',127)],1));
+  assert.deepEqual(editor.snapshot(),snapshot);
+  const loud=(await editor.apply([release('head',127),release('other',127)],1)).document;
+  assert.deepEqual(await smf(loud),original.map(n=>[...n.slice(0,5),127]));
+  assert.deepEqual(await smf(await editor.undo(2)),await smf(snapshot));
+  assert.deepEqual(await smf(await editor.redo(3)),await smf(loud));
+  assert.deepEqual(await smf((await editor.apply([release('tail',null),release('other',null)],4)).document),original);
+});
+
+test('grace and drum releases follow the played grace timing and declared key',async()=>{
+  const grace='<note id="grace"><grace steal-time-following="25"/><pitch><step>D</step><octave>4</octave></pitch><voice>1</voice><type>eighth</type></note>';
+  const drums='<score-instrument id="Snare"><instrument-name>Snare</instrument-name></score-instrument><midi-instrument id="Snare"><midi-channel>10</midi-channel><midi-unpitched>39</midi-unpitched></midi-instrument>';
+  const hit='<note id="hit"><unpitched><display-step>C</display-step><display-octave>5</display-octave></unpitched><duration>1</duration><instrument id="Snare"/><voice>1</voice></note>';
+  const music=shell(bar(1,setup+grace+note('donor'))+bar(2,hit)).replace('</score-part>',drums+'</score-part>');
+  const score=importScoreDocument(music), editor=await createScoreOwnerEditor(score);
+  const before=await smf(score), changed=(await editor.apply([release('hit',0),release('grace',127)],0)).document;
+  assert.deepEqual(await smf(changed),before.map(n=>[...n.slice(0,5),n[1]===38?0:n[1]===62?127:64]));
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{grace:127,hit:0});
+  const unmapped=await createScoreOwnerEditor(importScoreDocument(music.replace('<midi-unpitched>39</midi-unpitched>','')));
+  assert.equal(unmapped.documentView().noteReleaseVelocities?.hit,'unavailable');
+  await assert.rejects(unmapped.apply([release('hit',127)],0));
+});
+
+test('release inspection keeps an unsupported written endpoint local and reads imported percentages independently',async()=>{
+  const source=importScoreDocument(shell(bar(1,setup+note('bad','','release="bad"'))+bar(2,note('unparsed','','end-dynamics="n/a"'))+bar(3,note('usable'))+
+    bar(4,note('incomplete','<tie type="start"/>'))+bar(5,note('too-short','','release="-2"'))));
+  const editor=await createScoreOwnerEditor(source), before=editor.snapshot();
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{bad:'unavailable',unparsed:'mixed',incomplete:'unavailable','too-short':'unavailable'});
+  await assert.rejects(editor.apply([release('bad',1)],0));assert.deepEqual(editor.snapshot(),before);
+  await editor.apply([release('usable',31)],0);
+  const xml=parseMusicXml(editor.documentView().xml);
+  assert.equal(xml.getElementById('bad')!.getAttribute('release'),'bad');
+  assert.equal(xml.getElementById('unparsed')!.getAttribute('end-dynamics'),'n/a');
+  assert.equal(editor.documentView().noteReleaseVelocities?.usable,31);
+});
+
+test('a navigation exit can release the same sustain on different native heads',async()=>{
+  const first=bar(1,setup+'<barline location="left"><repeat direction="forward"/></barline>'+
+    note('head','<tie type="start"/>','end-dynamics="50.01"')+'<barline location="right"><repeat direction="backward"/></barline>');
+  const editor=await createScoreOwnerEditor(importScoreDocument(shell(first+bar(2,note('tail','<tie type="stop"/>','end-dynamics="50.02"')))));
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{head:'mixed',tail:'mixed'});
+  const before=await smf(editor.snapshot());
+  assert.deepEqual(before.map(n=>[n[2],n[3],n[5]]),[[0,1,45],[1,3,45]]);
+  const next=await editor.apply([release('tail',0)],0);
+  assert.deepEqual(await smf(next.document),before.map(n=>[...n.slice(0,5),0]));
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{head:0,tail:0});
+});
+
+test('a conditional continuation shares both release endpoints with its native attack',async()=>{
+  const first='<barline location="left"><repeat direction="forward"/></barline>';
+  const last='<barline location="right"><repeat direction="backward"/></barline>';
+  const score=importScoreDocument(shell(bar(1,setup.replace('<beats>1','<beats>2')+first+
+    note('attack','<tie type="start" time-only="2"/>','end-dynamics="10"')+
+    note('tail','<tie type="stop" time-only="2"/>','time-only="2" end-dynamics="50"')+last)));
+  const before=await smf(score);
+  assert.deepEqual(before.map(n=>n.slice(2)),[[0,1,80,9],[2,4,80,45]]);
+  for(const id of ['attack','tail']){
+    const editor=await createScoreOwnerEditor(score);
+    assert.deepEqual(editor.documentView().noteReleaseVelocities,{attack:'mixed',tail:'mixed'});
+    const result=await editor.apply([release(id,0)],0);
+    assert.equal(result.document.revision,1);
+    assert.deepEqual(await smf(result.document),before.map(n=>[...n.slice(0,5),0]));
+    assert.deepEqual(await smf(await editor.undo(1)),before);
+    assert.deepEqual(await smf(await editor.redo(2)),await smf(result.document));
+  }
+});
+
+test('a grace timing diagnostic follows its own group, donor and shared clock',async()=>{
+  const grace=(attributes:string)=>'<note id="grace"><grace '+attributes+'/><pitch><step>D</step><octave>4</octave></pitch><voice>2</voice><type>eighth</type></note>';
+  const build=(attributes:string,donor=false)=>importScoreDocument(shell(bar(1,setup+note('other')+grace(attributes)+(donor?note('donor','','',1,2):''))));
+  const orphan=await createScoreOwnerEditor(build('steal-time-following="10"'));
+  assert.deepEqual(orphan.documentView().noteReleaseVelocities,{grace:'unavailable'});
+  await orphan.apply([release('other',43)],0);assert.equal(orphan.documentView().noteReleaseVelocities?.other,43);
+  const exhausted=await createScoreOwnerEditor(build('steal-time-following="100"',true));
+  assert.deepEqual(exhausted.documentView().noteReleaseVelocities,{grace:'unavailable',donor:'unavailable'});
+  await assert.rejects(exhausted.apply([release('donor',43)],0));
+  const shared=await createScoreOwnerEditor(build('make-time="1" steal-time-following="10"',true));
+  await assert.rejects(shared.apply([release('other',43)],0));
+  assert.equal(shared.snapshot().revision,0);
+});
+
+test('conditional ties sharing a release with different attacks preserve their imported expression',async()=>{
+  const score=importScoreDocument(readFileSync(new URL('./support/midi-export/pass-ties.musicxml',import.meta.url),'utf8').replace('id="c"','id="c" end-dynamics="37.21"'));
+  const editor=await createScoreOwnerEditor(score);
+  assert.deepEqual(editor.documentView().noteReleaseVelocities,{a:'unavailable',b:'unavailable',c:'unavailable'});
+  await assert.rejects(editor.apply([release('a',0)],0));
+  assert.deepEqual(editor.snapshot(),score);
+});
+
+test('clearing a recorded release restores the original zero encoding and all untouched MIDI bytes',async()=>{
+  const bytes=Uint8Array.from(writeMidi({header:{format:0,numTracks:1,ticksPerBeat:96},tracks:[[
+    {type:'controller',deltaTime:0,channel:3,controllerType:1,value:17},
+    {type:'noteOn',deltaTime:0,channel:3,noteNumber:60,velocity:89},
+    {type:'noteOn',deltaTime:480,channel:3,noteNumber:60,velocity:0},
+    {type:'noteOn',deltaTime:0,channel:3,noteNumber:64,velocity:90},
+    {type:'noteOff',deltaTime:96,channel:3,noteNumber:64,velocity:0},
+    {type:'noteOn',deltaTime:0,channel:3,noteNumber:67,velocity:91},
+    {type:'noteOff',deltaTime:96,channel:3,noteNumber:67,velocity:31},
+    {type:'endOfTrack',deltaTime:0}]]}));
+  const {document}=await importMidiScore(bytes,{title:'Pedal'}), editor=await createScoreOwnerEditor(document);
+  const ids=inspectScoreDocument(document).notes.filter(n=>n.midiPitch===60), target=ids.at(-1)!.id;
+  assert.ok(ids.length>1);
+  const encoded=async(score:ScoreOwnerDocument)=>{
+    const perf=parseMidiPerformance(await exportScoreMidi(score)), notes=performanceNotes(perf);
+    const events=new Map(perf.tracks.flatMap(t=>t.events.map(e=>[e.id,e])));
+    return notes.map(n=>{const off=events.get(n.offEventId)!;assert.ok(off.kind==='channel');
+      return [n.pitch,n.startTick/perf.ticksPerQuarterNote,n.endTick/perf.ticksPerQuarterNote,n.velocity,off.status,n.releaseVelocity];});
+  };
+  const before=await encoded(document), original=await exportScoreMidi(document);
+  assert.deepEqual(before.map(n=>n.slice(-2)),[[0x93,64],[0x83,0],[0x83,31]]);
+  const edited=(await editor.apply([release(target,45)],0)).document;assert.ok(edited.version===2);
+  assert.deepEqual(edited.groups,scorePerformanceView(document).groups);
+  assert.deepEqual(await encoded(edited),before.map((n,i)=>i===0?[...n.slice(0,4),0x83,45]:n));
+  const cleared=(await editor.apply([release(ids[0]!.id,null)],1)).document;
+  assert.deepEqual(await exportScoreMidi(cleared),original);
+});
 
 test('a cross-staff sound sustain accepts one attack at either end and retains the independent unison', async () => {
   const original = tied(), editor = await createScoreOwnerEditor(original);
@@ -185,22 +314,37 @@ test('cropped and repeated visits share the native owner across sources, written
     display.notes.find(n=>n.partId===part.id && n.kind==='pitched')!.id);
   assert.equal(ids.length,3);
   await assert.rejects(editor.apply([set(ids[0]!,104),set(ids[2]!,105)],0));
+  await assert.rejects(editor.apply([release(ids[0]!,0),release(ids[2]!,1)],0));
   assert.deepEqual(editor.snapshot(),project);
-  const applied=await editor.apply(ids.map(id=>set(id,104)),0,{pitchView:'concert'});
+  const applied=await editor.apply([...ids.map(id=>set(id,104)),...ids.map(id=>release(id,0))],0,{pitchView:'concert'});
   assert.deepEqual(applied.selection,ids);
   const view=editor.documentView(undefined,'written');
-  for(const id of ids) assert.equal(view.noteVelocities?.[id],104);
+  for(const id of ids) assert.deepEqual([view.noteVelocities?.[id],view.noteReleaseVelocities?.[id]],[104,0]);
   for(const source of (applied.document.version===3?applied.document.sources:[])) {
     assert.deepEqual(['head','tail','other'].map(id=>xmlValue(source.document.xml,id)),[104,104,null]);
   }
   const notes=await smf(applied.document);
-  assert.ok(notes.some(n=>n[4]===45));assert.equal(notes.filter(n=>n[4]===104).length,3);
+  assert.ok(notes.some(n=>n[4]===45));assert.equal(notes.filter(n=>n[4]===104 && n[5]===0).length,3);
   const exported=exportScoreOwnerXml(applied.document);
   for(const bytes of [Buffer.from(exported),compressMusicXml(Buffer.from(exported))]) {
     const owner=importPortableScore(importScoreFile(bytes,bytes[0]===80?'file.mxl':'file.musicxml'));
     assert.equal(owner.version,3);
     assert.deepEqual(await smf(owner),notes);
   }
+  const layout={id:'solo',name:'Solo',partIds:[display.parts[0]!.id]};
+  await editor.apply([{type:'set-layout',layout}],1);
+  const visible=new Set(display.notes.filter(note=>note.partId===layout.partIds[0]).map(note=>note.id));
+  for (const mode of ['concert','written'] as const) {
+    const view=editor.documentView(undefined,mode,'solo');
+    assert.ok(Object.keys(view.noteReleaseVelocities!).every(id=>visible.has(id)));
+    const exposed=view.noteReleaseVelocities as Record<string,number>;
+    exposed[ids[0]!]=56;
+    assert.equal(editor.documentView(undefined,mode,'solo').noteReleaseVelocities?.[ids[0]!],0);
+  }
+  const own=editor.documentView(project.sources[0]!.id);
+  assert.deepEqual(own.noteReleaseVelocities,{head:0,tail:0});
+  const solo=importScoreDocument(exportScoreOwnerXml(editor.snapshot(),'solo'));
+  assert.equal(parseMusicXml(solo.xml).getElementById(ids[0]!)!.getAttribute('end-dynamics'),'0');
   const separate=importScoreDocument(scoreOwnerView(applied.document).xml);
   assert.deepEqual(ids.map(id=>xmlValue(separate.xml,id)),[104,104,104]);
 });
@@ -255,7 +399,7 @@ test('a mixed V2 Leaf keeps native, MIDI and Clip recording identities in the sa
   const editor=await createScoreEditor(createScoreDocument({title:'Mixed',parts:[{id:'P',name:'Keys',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}}));
   const pos={partId:'P',measureIndex:0,staff:1,voice:'1'};
   await editor.apply([{type:'insert-event',position:{...pos,offset:'0'},duration:{value:'quarter',dots:0},placement:'overwrite',content:{kind:'chord',notes:[{kind:'pitched',pitch:{step:'C',octave:4}}]}}],0);
-  for(const [i,leaf] of [clip,midi].entries()) {
+  for(const [i,leaf] of [clip,midi,clip].entries()) {
     const fragment=await createScoreEditor(leaf), id=inspectScoreDocument(leaf).notes.find(n=>n.kind==='pitched')!.id;
     await editor.pasteClipboard(fragment.prepareClipboard([id],id,0).text,{...pos,offset:String(i+1)},undefined,i+1);
   }
@@ -263,11 +407,11 @@ test('a mixed V2 Leaf keeps native, MIDI and Clip recording identities in the sa
   const group=before.groups.find(g=>g.kind==='clip')!;
   const raw=await projectLinkedClip(before,group.id,'P');
   const ids=inspectScoreDocument(before).notes.filter(n=>n.kind==='pitched').map(n=>n.id);
-  const {document}=await editor.apply(ids.map(id=>set(id,103)),3);assert.ok(document.version===2);
+  const {document}=await editor.apply([...ids.map(id=>set(id,103)),...ids.map(id=>release(id,45))],4);assert.ok(document.version===2);
   assert.deepEqual(document.groups,before.groups);
   const after=await projectLinkedClip(document,group.id,'P');
-  assert.deepEqual(after,raw.map(n=>({...n,velocity:103})));assert.deepEqual((await smf(document)).map(n=>n[4]),[103,103,103]);
-  const cleared=(await editor.apply(ids.map(id=>set(id,null)),4)).document;
+  assert.deepEqual(after,raw.map(n=>({...n,velocity:103,releaseVelocity:45})));assert.deepEqual((await smf(document)).map(n=>n.slice(4)),Array.from({length:4},()=>[103,45]));
+  const cleared=(await editor.apply([...ids.map(id=>set(id,null)),...ids.map(id=>release(id,null))],5)).document;
   assert.deepEqual(await projectLinkedClip(cleared,group.id,'P'),raw);
   for(const ext of ['musicxml','mxl']) {
     const original=Buffer.from(exportScoreOwnerXml(document)), bytes=ext==='mxl'?compressMusicXml(original):original;

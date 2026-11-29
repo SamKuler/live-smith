@@ -52,7 +52,7 @@ function insertionScore(extra = '') {
 
 test('selected chord heads can share, clear or cancel an absolute attack without an extra revision', async t => {
   const h=await harness(t,insertionScore());await h.view.whenIdle();
-  const open=()=>{h.control('Attack velocity…').click();return h.view.element.querySelector<HTMLInputElement>('[name="note-velocity"]')!;};
+  const open=()=>{h.control('Velocity…').click();return h.view.element.querySelector<HTMLInputElement>('[name="note-velocity"]')!;};
   const send=async(value:string)=>{const field=change(h,'note-velocity',value);field.closest('form')!.requestSubmit();await h.view.whenIdle();};
   await h.clickNote('first');
   assert.equal(open().placeholder,'Inherited');
@@ -63,11 +63,27 @@ test('selected chord heads can share, clear or cancel an absolute attack without
   assert.equal(h.editor.snapshot().revision,1);
   open();await send('72');assert.deepEqual(h.editor.documentView().noteVelocities,{first:72,tone:72});
   const uniform=open();assert.equal(uniform.value,'72');await send('72');assert.equal(h.editor.snapshot().revision,2);
-  h.control('Restore inherited velocity').click();await h.view.whenIdle();
+  h.control('Inherit attack velocity').click();uniform.form!.requestSubmit();await h.view.whenIdle();
   assert.equal(h.editor.documentView().noteVelocities,undefined);
   h.control('Undo').click();await h.view.whenIdle();assert.deepEqual(h.editor.documentView().noteVelocities,{first:72,tone:72});
   h.control('Redo').click();await h.view.whenIdle();assert.equal(h.editor.documentView().noteVelocities,undefined);
-  await h.clickNote('gap',{ctrlKey:true});assert.equal(h.control('Attack velocity…').disabled,true);
+  await h.clickNote('gap',{ctrlKey:true});assert.equal(h.control('Velocity…').disabled,true);
+});
+
+test('a release-only edit preserves mixed attacks and retiring the selection discards unsent values',async t=>{
+  const h=await harness(t,insertionScore());await h.view.whenIdle();await h.clickNote('first');
+  const open=()=>h.control('Velocity…').click();
+  open();change(h,'note-velocity','93').form!.requestSubmit();await h.view.whenIdle();
+  await h.clickNote('tone',{ctrlKey:true});open();
+  const input=change(h,'note-release-velocity','0');
+  assert.equal(h.view.element.querySelector<HTMLInputElement>('[name="note-velocity"]')!.placeholder,'Mixed velocities');
+  input.form!.requestSubmit();await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.at(-1)!.edits)),['first','tone'].map(noteId=>({type:'set-note-release-velocity',noteId,releaseVelocity:0})));
+  assert.deepEqual(h.editor.documentView().noteVelocities,{first:93});
+  open();const stale=change(h,'note-release-velocity','127').form!;
+  await h.clickNote('next');stale.requestSubmit();await h.view.whenIdle();
+  assert.equal(h.editor.snapshot().revision,2);
+  assert.deepEqual(h.editor.documentView().noteReleaseVelocities,{first:0,tone:0});
 });
 
 test('keyboard entry captures Insert mode for queued gestures and restores the advanced caret on redo', async t => {

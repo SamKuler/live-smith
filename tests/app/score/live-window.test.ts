@@ -1,5 +1,6 @@
 import { readLeafDraft as readScoreDraft } from '../../score/support/leaf-storage.js';
 import { scorePerformanceView } from '../../../src/score/performance-groups.js';
+import { projectScoreNotes } from '../../../src/score/note-performance.js';
 import { projectLinkedClip } from '../../../src/score/linked-clip-projection.js';
 import { startScoreWindowBridge } from '../../../src/app/score/window-bridge.js';
 import { StatementSync, DatabaseSync } from 'node:sqlite';
@@ -95,6 +96,69 @@ test('captured attack edits and history retain expression, then reload adopts th
   await assert.rejects(h.state.trustedOperate('live_reload',h.input()));
   assert.equal(h.state.snapshot().workspace.document.noteVelocities?.[selected],94);
   assert.equal(h.clipData.notes[0]!.velocity,68);
+});
+
+test('captured release sync restores fractional and omitted source values and respects competing Live changes',async t=>{
+  const original=[{pitch:60,startTime:0.125,duration:1,velocity:88,releaseVelocity:42.5},
+    {pitch:67,startTime:2,duration:1},{pitch:68,startTime:3,duration:1,releaseVelocity:64},
+    {pitch:69,startTime:4,duration:1,releaseVelocity:0}];
+  const h=await fixture(t,'arrangement',undefined,{notes:original.map(n=>({...n}))});
+  const ids=original.map(n=>inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(v=>v.midiPitch===n.pitch)!.id);
+  const edit=(ids:string[],releaseVelocity:number|null)=>h.state.trustedOperate('edit',{...h.input(),edits:ids.map(noteId=>({type:'set-note-release-velocity',noteId,releaseVelocity}))});
+  const bindings=(await h.liveRecord())!.baseline.sources.map(source=>source.id);
+  const first=ids[0]!;
+  await edit(ids,45);
+  await h.enable();assert.equal(h.state.snapshot().live?.status,'review');assert.equal(h.writes(),0);
+  await h.state.trustedOperate('live_confirm',{...h.input(),token:h.state.snapshot().live!.preview!.token});await h.synced();
+  assert.deepEqual(h.clipData.notes,original.map(n=>({...n,releaseVelocity:45})));
+  assert.deepEqual((await h.liveRecord())!.baseline.sources.map(source=>source.id),bindings);
+  await edit(ids,null);await h.synced();
+  assert.deepEqual(h.clipData.notes,original);
+  const saved=await readScoreDraft(h.directory,h.session.id,h.input().draftId);
+  assert.deepEqual((await projectScoreNotes(saved.document)).notes.map(n=>n.releaseVelocity),[43,64,64,0]);
+  await edit([first!],45);await h.synced();
+  h.clipData.notes[0]!.releaseVelocity=19.25;
+  await h.state.trustedOperate('live_reload',h.input());
+  assert.equal(h.state.snapshot().workspace.document.noteReleaseVelocities?.[first!],undefined);
+  const reloaded=await readScoreDraft(h.directory,h.session.id,h.input().draftId);
+  assert.deepEqual((await projectLinkedClip(reloaded.document,'legacy-clip','P1')).map(n=>n.releaseVelocity),[19.25,undefined,64,0]);
+  await edit([first!],127);h.clipData.notes[0]!.releaseVelocity=23;
+  await assert.rejects(h.state.trustedOperate('live_reload',h.input()));
+  assert.equal(h.state.snapshot().workspace.document.noteReleaseVelocities?.[first!],127);
+  assert.equal(h.clipData.notes[0]!.releaseVelocity,23);
+});
+
+test('captured mute and barline edits reconcile against one stable source and publish one revision per reload',async t=>{
+  const original={pitch:60,startTime:3,duration:1,velocity:80,releaseVelocity:42.5};
+  const h=await fixture(t,'session',undefined,{notes:[{...original}]});
+  const selected=inspectScoreDocument(h.state.snapshot().workspace.document).notes.find(n=>n.kind==='pitched')!.id;
+  const edit=(releaseVelocity:number|null)=>h.state.trustedOperate('edit',{...h.input(),edits:[{type:'set-note-release-velocity',noteId:selected,releaseVelocity}]});
+  const saved=async()=>(await readScoreDraft(h.directory,h.session.id,h.input().draftId)).document;
+  const project=async()=>projectLinkedClip(await saved(),'legacy-clip','P1');
+  await h.enable();await edit(45);await h.synced();
+  const id=(await project())[0]!.id;
+  const reload=async(change:Partial<typeof original & {muted:boolean}>)=>{
+    Object.assign(h.clipData.notes[0]!,change);
+    const revision=h.input().expectedRevision,writes=h.writes();
+    await h.state.trustedOperate('live_reload',h.input());
+    assert.equal(h.input().expectedRevision,revision+1);
+    assert.equal(h.writes(),writes);
+    assert.deepEqual((await project())[0],{...h.clipData.notes[0],id});
+  };
+  await reload({muted:true});
+  assert.equal((await projectScoreNotes(await saved())).notes.length,0);
+  await reload({muted:false});
+  assert.equal((await projectScoreNotes(await saved())).notes[0]!.releaseVelocity,45);
+  await edit(null);assert.equal((await project())[0]!.releaseVelocity,42.5);
+  await edit(45);
+  await reload({duration:2,releaseVelocity:19.25,muted:true});
+  const adopted=await saved(), xml=parseMusicXml(adopted.xml);
+  assert.ok(adopted.version===2);assert.ok(adopted.bindings.length>1);
+  for (const b of adopted.bindings) assert.equal(xml.getElementById(b.noteId)!.getAttribute('end-dynamics'),null);
+  await h.state.trustedOperate('history',{...h.input(),direction:'undo'});
+  assert.deepEqual((await project()).map(n=>[n.duration,n.releaseVelocity,n.muted]),[[1,45,false]]);
+  await h.state.trustedOperate('history',{...h.input(),direction:'redo'});
+  assert.deepEqual((await project()).map(n=>[n.duration,n.releaseVelocity,n.muted]),[[2,19.25,true]]);
 });
 
 test('trusted comment and history revisions persist on a linked Clip with zero Live note writes',async t=>{

@@ -4,7 +4,7 @@ import { MAX_STANDARD_MIDI_EVENTS } from '../attachments/midi.js';
 import { throwIfAborted, yieldToHost } from '../runtime/host.js';
 import { clipNumberFraction, clipRational, clipExtent } from './clip-time.js';
 import { midiTickGrid } from './midi-tick-grid.js';
-import { ScoreError, type ClipScoreBacking } from './types.js';
+import { ScoreError, type ClipScoreBacking, type ClipSourceNote } from './types.js';
 
 function fail(message: string): never { throw new ScoreError('unsupported-musicxml', message); }
 function velocity(value: number, attack: boolean): number {
@@ -12,12 +12,16 @@ function velocity(value: number, attack: boolean): number {
   return Math.round(value);
 }
 
+export function clipNoteInterval(source: Pick<ClipSourceNote, 'startTime' | 'duration'>, origin: ReturnType<typeof clipRational>) {
+  const start = clipNumberFraction(source.startTime).sub(origin);
+  return {start, end:start.add(clipNumberFraction(source.duration))};
+}
+
 /** Rational source notes shared by score playback and the standalone Clip writer. */
 export function orderedClipNotes(backing: Pick<ClipScoreBacking, 'sourceOrigin' | 'sources'>) {
   const origin = clipRational(backing.sourceOrigin);
   return backing.sources.filter(source => !source.muted).map((source, occurrence) => {
-    const start = clipNumberFraction(source.startTime).sub(origin), end = start.add(clipNumberFraction(source.duration));
-    return { source, occurrence, start, end };
+    return { source, occurrence, ...clipNoteInterval(source, origin) };
   }).sort((a, b) => a.start.compare(b.start) || a.end.compare(b.end) || a.occurrence - b.occurrence);
 }
 

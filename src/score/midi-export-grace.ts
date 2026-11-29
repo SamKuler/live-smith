@@ -11,6 +11,8 @@ export interface GraceTimingNote {
 }
 export interface PlayedNote extends GraceTimingNote, ResolvedPlaybackNote {
   logicalId: string;
+  /** Native note whose release expression produced the performed endpoint. */
+  releaseNoteId?: string;
   /** Complete source segments applicable to this occurrence, including those outside a clipped run. */
   sourceNoteIds: ReadonlySet<string>;
   /** Every sounding tie boundary has one complete source connection. */
@@ -54,6 +56,13 @@ export function graceGroupTiming(group: readonly Pick<GraceTimingNote, 'source'>
   if ('diagnostic' in timing) throw timing.diagnostic;
   return timing;
 }
+function readGraceDuration(raw: string) {
+  try { return new Fraction(raw); }
+  catch (error) {
+    if (!(error instanceof Error) || error.constructor !== Error) throw error;
+    throw unsupportedGrace(error.message);
+  }
+}
 type GraceDiagnostic = {diagnostic: ScoreError};
 type GraceDeclarations = {make: Fraction | undefined; before: Fraction | undefined; after: Fraction | undefined};
 function readGraceGroupTiming(group: readonly Pick<GraceTimingNote, 'source'>[]): GraceDeclarations | GraceDiagnostic {
@@ -64,11 +73,10 @@ function readGraceGroupTiming(group: readonly Pick<GraceTimingNote, 'source'>[])
       if (!grace.hasAttribute(name)) continue;
       const raw = grace.getAttribute(name)!;
       let value: Fraction;
-      try { value = new Fraction(raw); }
+      try { value = readGraceDuration(raw); }
       catch (error) {
-        // fraction.js reports malformed input with a plain Error.
-        if (!(error instanceof Error) || error.constructor !== Error) throw error;
-        return {diagnostic: unsupportedGrace(error.message)};
+        if (!(error instanceof ScoreError)) throw error;
+        return {diagnostic: error};
       }
       values.push(value.div(name === 'make-time' ? note.source.divisions : 100));
     }
@@ -94,7 +102,7 @@ export function makeTimeInsertions(notes: readonly Pick<GraceTimingNote, 'source
     if (!note.source.view.grace || note.source.view.cue) continue;
     const grace = child(note.source.element, 'grace')!;
     if (!grace.hasAttribute('make-time')) continue;
-    const duration = new Fraction(grace.getAttribute('make-time')!).div(note.source.divisions);
+    const duration = readGraceDuration(grace.getAttribute('make-time')!).div(note.source.divisions);
     if (duration.compare(0) < 0) throw unsupportedGrace('Grace playback timing must be nonnegative.');
     const key = note.start.toFraction(), existing = result.get(key);
     if (existing && !existing.duration.equals(duration)) throw unsupportedGrace('Simultaneous grace groups request conflicting make-time durations.');

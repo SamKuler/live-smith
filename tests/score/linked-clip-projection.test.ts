@@ -8,6 +8,25 @@ import { refreshClipNotation } from '../../src/score/clip-refresh.js';
 import { parseMusicXml } from '../../src/score/xml.js';
 import { projectLinkedClip } from '../../src/score/linked-clip-projection.js';
 
+test('geometry and release are adopted together before moving a recorded release across a barline',async()=>{
+  for (const [startTime, duration, geometry] of [[3,1,{duration:2}],[0,2,{startTime:3}]] as const) {
+    const capture=await importClipScore([{pitch:60,startTime,duration,velocity:80,releaseVelocity:42.5}],{title:'Crossing',sourceEndBeat:8,grid:'1/16'});
+    const editor=await createScoreEditor(capture.document), id=capture.clipSource.bindings.find(b=>b.sourceIds.length)!.noteId;
+    const authored=(await editor.apply([{type:'set-note-release-velocity',noteId:id,releaseVelocity:45}],0)).document;
+    const project=(d:typeof authored)=>projectLinkedClip(d,'legacy-clip','P1');
+    const baseline=await project(authored);
+    const observed=baseline.map(n=>({...n,...geometry,releaseVelocity:19.25}));
+    const refreshed=await refreshClipNotation(authored,'legacy-clip','P1',baseline,observed);
+    assert.deepEqual(await project(refreshed.document),observed);
+    assert.ok(refreshed.document.version===2);
+    assert.ok(refreshed.document.bindings.filter(b=>b.source.sourceId===baseline[0]!.id).length>1);
+    const xml=parseMusicXml(refreshed.document.xml);
+    for (const b of refreshed.document.bindings) assert.equal(xml.getElementById(b.noteId)!.getAttribute('end-dynamics'),null);
+    assert.deepEqual(await project(authored),baseline);
+    assert.equal(capture.clipSource.sources[0]!.releaseVelocity,42.5);
+  }
+});
+
 test('captured velocity compares the complete MusicXML decimal before MIDI rounding or saturation', async () => {
   const capture = await importClipScore([{pitch:60,startTime:.125,duration:.875,velocity:77.5}], {title:'Tied capture',sourceEndBeat:4});
   const ids = capture.clipSource.bindings.filter(b=>b.sourceIds.length).map(b => b.noteId);

@@ -147,15 +147,19 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   const notes = snapshot.notes.map(note => ({ ...note }));
   const removed = new Set<number>();
   const sources: ClipScoreSource[] = [];
+  const candidates = sourceMap(entry.candidateSources);
   for (const source of entry.sources) {
     const index = mapping.get(source.id)!;
     const change = changes.get(source.id);
     if (change?.type === 'delete') { removed.add(index); continue; }
-    if (change?.type === 'update') notes[index] = { ...notes[index]!, ...noteFields(change) };
+    if (change?.type === 'update') {
+      notes[index] = { ...notes[index]!, ...noteFields(change) };
+      if (change.releaseVelocity !== undefined && candidates.get(source.id)!.releaseVelocity === undefined)
+        delete notes[index]!.releaseVelocity;
+    }
     sources.push({ ...notes[index]!, id: source.id });
   }
   const output = notes.filter((_note, index) => !removed.has(index));
-  const candidates = sourceMap(entry.candidateSources);
   for (const change of action.changes) if (change.type === 'insert') {
     const source = candidates.get(change.sourceId)!;
     const { id } = source;
@@ -166,7 +170,10 @@ function prepareScoreClipEdit(context: Api, action: ScoreClipEditAction, entry: 
   const fingerprint = JSON.stringify({ clip: String(entry.binding.clip.handle.id), track: String(entry.binding.track.handle.id),
     geometry: midiClipGeometryKey(snapshot), notes: clipMusicKeys(snapshot.notes),
     sources: entry.sources.map(source => [source.id, clipMusicKey(source)]).sort(),
-    candidate: entry.candidateSources.map(source => [source.id, clipMusicKey(source)]).sort(), revision: entry.sourceRevision });
+    candidate: entry.candidateSources.map(source => {
+      const change = changes.get(source.id);
+      return [source.id, clipMusicKey(source), change?.type === 'update' && change.releaseVelocity !== undefined && source.releaseVelocity === undefined];
+    }).sort(), revision: entry.sourceRevision });
   return { snapshot, notes: output, sources, fingerprint, mutated: action.changes.length > 0 };
 }
 

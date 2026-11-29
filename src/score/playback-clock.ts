@@ -87,7 +87,8 @@ export function occurrenceEdges(source:IndexedScoreNote,start:Fraction,run:Playb
     let amount: Fraction;
     try { amount = new Fraction(raw); }
     catch (error) {
-      if (strict || !(error instanceof Error) || error.constructor !== Error) throw error;
+      if (!(error instanceof Error) || error.constructor !== Error) throw error;
+      if (strict) throw new ScoreError('unsupported-musicxml', error.message);
       return new Fraction(0);
     }
     return amount.div(source.divisions);

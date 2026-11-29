@@ -123,6 +123,7 @@ export interface ScoreSourceFingering {
 }
 
 export type SoundTieSource = 'recorded' | number;
+export type NoteVelocityState = number | 'mixed' | 'unavailable';
 export interface ScoreDocumentView {
   reviewCommentViews?: ReviewCommentView[];
   pitchView?: ScorePitchView;
@@ -136,7 +137,8 @@ export interface ScoreDocumentView {
   /** Exact native sounding semitones for visible notes whose engraving changes that value. */
   soundingPitchOverrides?: Readonly<Record<string, string>>;
   /** Native attack overrides and editing availability, keyed by visible note ID. */
-  noteVelocities?: Readonly<Record<string, number | 'mixed' | 'unavailable'>>;
+  noteVelocities?: Readonly<Record<string, NoteVelocityState>>;
+  noteReleaseVelocities?: Readonly<Record<string, NoteVelocityState>>;
   /** Tied heads backed by recordings, or their source part's inherited zero-based MIDI channel. */
   soundTieSources?: Readonly<Record<string, SoundTieSource>>;
   /** Native classifications when an engraved spelling rounds across a range boundary. */
@@ -230,7 +232,8 @@ export type ScoreTupletEdit = { type: 'edit-tuplet'; tupletId: string; change:
   | { kind:'ratio'; actual: number; normal: number }
   | { kind:'dissolve' } };
 export type ScoreBeamChange = { kind: 'auto' | 'group' } | { kind: 'split-primary' | 'split-secondary'; beforeNoteId: string };
-export type ScoreVelocityEdit = { type: 'set-note-velocity'; noteId: string; velocity: number | null };
+export type ScoreVelocityEdit = { type: 'set-note-velocity'; noteId: string; velocity: number | null }
+  | { type: 'set-note-release-velocity'; noteId: string; releaseVelocity: number | null };
 export type ScoreBeamEdit = { type: 'set-beaming'; noteIds: string[]; change: ScoreBeamChange };
 export const MAX_SCORE_EDIT_COMMANDS = 4096;
 export interface LyricFlowEdit {

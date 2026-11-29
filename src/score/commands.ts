@@ -128,6 +128,7 @@ const fields: Record<Exclude<ScoreOwnerEdit['type'], AnnotationEdit['type'] | 's
   'set-unpitched': {noteId,input:{...unpitched,required:['kind'],minProperties:2}},
   'set-pitch': { noteId, pitch },
   'set-note-velocity': { noteId, velocity: { type: ['integer', 'null'], minimum: 1, maximum: 127, description: 'Attack velocity of the whole sounding note. Use null to inherit score dynamics or recorded velocity.' } },
+  'set-note-release-velocity': { noteId, releaseVelocity: { type: ['integer', 'null'], minimum: 0, maximum: 127, description: 'Note Off velocity at the sounding release. Use null to inherit the recorded or default release.' } },
   'set-cue': { noteId, enabled: { type: 'boolean', description: 'Set the complete sustained note to a silent MusicXML cue.' } },
   'add-chord-note': { noteId, input },
   'delete-note': { noteId },

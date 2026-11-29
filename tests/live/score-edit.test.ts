@@ -254,6 +254,19 @@ test('readback permits getter reorder and selected-only changes while verifying 
   assert.equal(f.writes(), 1);
 });
 
+test('a release update preserves its approved SDK field presence through the mutation guard',()=>{
+  const f=scoreEditFixture('session',[{pitch:60,startTime:0,duration:1,releaseVelocity:45}]);
+  const note={id:'source-0',pitch:60,startTime:0,duration:1};
+  f.entry.candidateSources=[{...note,releaseVelocity:64}];
+  const explicit=f.action(), bound=bindScoreClipEdit(f.context,explicit,f.resolver);
+  f.entry.candidateSources=[note];
+  assert.throws(()=>executeScoreClipEdit(f.context,explicit,bound),isCode('source-conflict'));
+  assert.equal(f.writes(),0);
+  f.entry.candidateSources=[{...note,releaseVelocity:64}];
+  executeScoreClipEdit(f.context,explicit,bound);
+  assert.deepEqual(f.clipData.notes,[{pitch:60,startTime:0,duration:1,releaseVelocity:64}]);
+});
+
 test('an omitted expression and its explicit default produce no setter; undoing a nondefault value writes its default', () => {
   const f = scoreEditFixture('session', [{ pitch: 60, startTime: 0, duration: 1, velocity: 100, releaseVelocity: 64,
     muted: false, probability: 1, velocityDeviation: 0 }]);

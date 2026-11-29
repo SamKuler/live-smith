@@ -57,7 +57,7 @@ async function harness(t: test.TestContext, twoParts = false) {
 test('the embedded note property writes the selected attack through the shared score handle', async t => {
   const h = await harness(t);
   h.carrier.handle.element.querySelector<HTMLButtonElement>('[data-note-id="'+h.original+'"]')!.click();
-  h.button('Attack velocity…').click();
+  h.button('Velocity…').click();
   const input=h.change('note-velocity','119');
   input.form!.requestSubmit();
   await until(()=>h.editor.documentView().noteVelocities?.[h.original]===119);

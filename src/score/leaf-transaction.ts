@@ -34,7 +34,9 @@ import { createMidiScoreTransaction } from './midi-sync.js';
 import { snapshotScoreDocument } from './snapshot.js';
 import { indexMusicXml } from './index.js';
 import { parseMusicXml, serializeMusicXml } from './xml.js';
-import { ScoreError } from './types.js';
+import { ScoreError, type ScoreVelocityEdit } from './types.js';
+import { scoreReleaseTargets } from './note-release-velocity.js';
+import { noteVelocityValue, velocityToSoundDynamics } from './playback-note.js';
 import type { ScoreDocument, ScoreEdit, ScoreEditResult, ScoreEditResultWithFeedback, ScorePasteTarget, ScoreStructureEdit } from './types.js';
 
 /** Keep the notation and all performance backends in one unpublished transaction. */
@@ -63,15 +65,26 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
   }
   let velocityTargets: ReturnType<typeof sourceTransaction.velocityTargets> | undefined;
   const attacks = new Map<import('@xmldom/xmldom').Element, number | null>();
-  function velocityMembers(id: string) {
+  let releaseTargets: ReturnType<typeof scoreReleaseTargets> | undefined;
+  const releases = new Map<import('@xmldom/xmldom').Element, number | null>();
+  function velocityMembers(id: string, type: ScoreVelocityEdit['type']) {
+    if (type === 'set-note-release-velocity') {
+      releaseTargets ??= scoreReleaseTargets({
+        ...working, ...transactionPerformance(working.groups, sourceTransaction.finish()), xml: serializeMusicXml(next),
+      }, readNotation().index);
+      const ends = releaseTargets(id);
+      if (!ends.length) throw new ScoreError('invalid-edit', 'Choose a playing note with an unambiguous sounding duration.');
+      return ends;
+    }
     velocityTargets ??= sourceTransaction.velocityTargets(readNotation().index);
     const members = velocityTargets.members(id);
     if (!members.length) throw new ScoreError('invalid-edit', 'Choose a playing note with an unambiguous sounding duration.');
     return members;
   }
-  function applyNotation(visible: ScoreEdit, edit: Exclude<ScoreEdit, {type:'set-note-velocity'}>, feedback?: (value: LeafEditFeedback) => void) {
+  function applyNotation(visible: ScoreEdit, edit: Exclude<ScoreEdit, ScoreVelocityEdit>, feedback?: (value: LeafEditFeedback) => void) {
     const beforeEdit = indexed;
     velocityTargets = undefined;
+    releaseTargets = undefined;
     indexed = undefined;
     if (isStructureEdit(edit)) {
       retainedSelection.clear();
@@ -210,15 +223,25 @@ export function beginLeafScoreEdits(document: ScoreDocument, pitchView?: ScorePi
     return { document: candidate, ...(hasFeedback ? { selection: effect.selection, ...(declarationSelection ? { declarationSelection } : {}), ...(annotationSelection ? { annotationSelection } : {}), ...(effect.tupletSelection ? { tupletSelection:effect.tupletSelection } : {}), ...(effect.cursor ? { cursor: effect.cursor } : {}) } : {}) };
   }
   function apply(visible: ScoreEdit, feedback?: (value: LeafEditFeedback) => void) {
-    const edit = visible.type === 'set-note-velocity' ? visible : nativePitchEdit(next, visible, pitchView, indexed);
-    if (edit.type === 'set-note-velocity') {
-      const members = velocityMembers(edit.noteId);
+    const edit = visible.type === 'set-note-velocity' || visible.type === 'set-note-release-velocity' ? visible : nativePitchEdit(next, visible, pitchView, indexed);
+    if (edit.type === 'set-note-velocity' || edit.type === 'set-note-release-velocity') {
+      const members = velocityMembers(edit.noteId, edit.type);
+      const claims = edit.type === 'set-note-velocity' ? attacks : releases;
+      const value = edit.type === 'set-note-velocity' ? edit.velocity : edit.releaseVelocity;
       for (const {element} of members) {
-        if (attacks.has(element) && attacks.get(element) !== edit.velocity)
+        if (claims.has(element) && claims.get(element) !== value)
           throw new ScoreError('invalid-edit', 'Choose one velocity for each sounding note.');
-        attacks.set(element, edit.velocity);
+        claims.set(element, value);
       }
-      velocityTargets!.write(members, edit.velocity);
+      if (edit.type === 'set-note-velocity') {
+        velocityTargets!.write(members, value);
+        releaseTargets = undefined;
+      } else if (noteVelocityValue(members, 'end-dynamics') !== value) {
+        for (const {element} of members) {
+          if (value === null) element.removeAttribute('end-dynamics');
+          else element.setAttribute('end-dynamics', velocityToSoundDynamics(value));
+        }
+      }
       retainedSelection.add(edit.noteId);
       hasFeedback = true; annotationSelection = undefined; declarationSelection = undefined;
       effect = { removedNoteIds: [], sustains: [], selection: [...retainedSelection], retainsNoteTarget: true };

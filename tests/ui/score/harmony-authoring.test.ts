@@ -125,6 +125,16 @@ test('a physical frame draft uses the effective tuning at its beat and keeps the
   change('[name=annotation-symbol]','Dm'); h.control('Apply annotation').click();await h.view.whenIdle();
   const mark=inspectScoreDocument(h.editor.snapshot()).annotations.find(mark=>mark.kind==='harmony')!;
   assert.equal(mark.chords[0]!.symbol,'Dm');assert.deepEqual(mark.frame?.notes,[{string:1,fret:0},{string:4,fret:1,barre:'start'},{string:2,fret:1,barre:'stop'},{string:4,fret:3,fingering:'3'}]);
+  await h.clickNote('n');h.control('Velocity…').click();
+  const release=()=>h.view.element.querySelector<HTMLInputElement>('[name="note-release-velocity"]')!;
+  change('[name="note-release-velocity"]','127');const stale=release().form!, revision=h.editor.snapshot().revision;
+  await h.clickAnnotation(mark.id);
+  assert.equal(h.control('Velocity…').hidden,true);
+  stale.requestSubmit();await h.view.whenIdle();assert.equal(h.editor.snapshot().revision,revision);
+  await h.clickNote('n');h.control('Velocity…').click();
+  change('[name="note-release-velocity"]','0');release().form!.requestSubmit();await h.view.whenIdle();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.calls.at(-1)!.edits)),[{type:'set-note-release-velocity',noteId:'n',releaseVelocity:0}]);
+  assert.deepEqual(h.editor.documentView().noteReleaseVelocities,{n:0});
 });
 
 test('moving a harmony refreshes the selected physical finger reference at each destination without editing its frame', async t => {

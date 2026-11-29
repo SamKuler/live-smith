@@ -26,8 +26,8 @@ export function playbackDynamicValue(value: string): number | undefined {
   return Number.isFinite(parsed) ? Math.max(0, Math.min(127, Math.round(parsed * dynamicsScale))) : undefined;
 }
 /** XML Schema decimal accepts an optional sign and decimal point; zero may carry either sign. */
-function noteDynamics(note: IndexedScoreNote): Decimal | 'invalid' | null {
-  const raw = note.element.getAttribute('dynamics');
+function noteDynamics(note: IndexedScoreNote, attribute: 'dynamics' | 'end-dynamics'): Decimal | 'invalid' | null {
+  const raw = note.element.getAttribute(attribute);
   if (raw === null) return null;
   const text = raw.replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, '');
   if (!/^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/.test(text)) return 'invalid';
@@ -35,11 +35,11 @@ function noteDynamics(note: IndexedScoreNote): Decimal | 'invalid' | null {
   return value.lt(0) ? 'invalid' : value;
 }
 /** Compare the written percentages at source precision before converting a common value to MIDI. */
-export function noteVelocityValue(notes: readonly IndexedScoreNote[]): number | 'mixed' | null {
-  const first = noteDynamics(notes[0]!);
+export function noteVelocityValue(notes: readonly IndexedScoreNote[], attribute: 'dynamics' | 'end-dynamics' = 'dynamics'): number | 'mixed' | null {
+  const first = noteDynamics(notes[0]!, attribute);
   if (first === 'invalid') return 'mixed';
   for (let i = 1; i < notes.length; i++) {
-    const next = noteDynamics(notes[i]!);
+    const next = noteDynamics(notes[i]!, attribute);
     if (next === 'invalid' || (first === null || next === null ? first !== next : !first.eq(next))) return 'mixed';
   }
   if (first === null) return null;
@@ -63,18 +63,18 @@ export function playbackNoteContext(source: IndexedScoreNote, state: SourceNoteS
     ...(authoredVelocity === undefined ? {} : { authoredVelocity }) };
 }
 /** Read timing, identity and note expression without requiring MIDI to encode independent techniques. */
-export function readPlaybackExpression(context: PlaybackNoteContext): ResolvedPlaybackNote {
+export function readPlaybackExpression(context: PlaybackNoteContext, readRelease = true): ResolvedPlaybackNote {
   const {source,pitch,velocity}=context;
   if (source.view.cue) return {...context,velocity:0,release:64};
   if (source.view.kind==='unpitched' && pitch===undefined)
     throw new ScoreError('unsupported-musicxml','Unpitched notes require an explicit MIDI instrument note mapping.');
   if (velocity===undefined) throw new ScoreError('unsupported-musicxml',uiMessage('MIDI export requires a finite {label}.',{label:uiMessage('dynamic')}));
-  const authoredRelease=source.element.hasAttribute('end-dynamics')?playbackDynamics(source.element.getAttribute('end-dynamics')!):undefined;
+  const authoredRelease=readRelease && source.element.hasAttribute('end-dynamics')?playbackDynamics(source.element.getAttribute('end-dynamics')!):undefined;
   return {...context,velocity,release:authoredRelease??64,...(authoredRelease===undefined?{}:{authoredRelease})};
 }
 
 /** Validate MIDI expression when the note has an occurrence on the selected path. */
-export function resolvePlaybackNote(context: PlaybackNoteContext): ResolvedPlaybackNote {
+export function resolvePlaybackNote(context: PlaybackNoteContext, readRelease = true): ResolvedPlaybackNote {
   const { source, pitch } = context, element = source.element;
   if (source.view.cue) return { ...context, velocity: 0, release: 64 };
   if (child(element, 'play') || element.getAttribute('pizzicato') === 'yes') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet interpret explicit note playback techniques.');
@@ -83,7 +83,7 @@ export function resolvePlaybackNote(context: PlaybackNoteContext): ResolvedPlayb
     if (source.unsupportedPlayback === 'repeat') throw new ScoreError('unsupported-musicxml', 'MIDI export does not yet expand measure or beat repeat shorthand.');
     if (source.view.kind !== 'unpitched' && (!Number.isSafeInteger(pitch) || pitch! < 0 || pitch! > 127)) throw new ScoreError('unsupported-musicxml', uiMessage('MIDI export cannot represent this {label}.', { label: uiMessage('sounding MIDI pitch') }));
   }
-  return readPlaybackExpression(context);
+  return readPlaybackExpression(context, readRelease);
 }
 export function isSoundingPlaybackNote(note: Pick<ResolvedPlaybackNote, 'pitch' | 'velocity'>): boolean {
   return note.pitch !== undefined && note.velocity > 0;

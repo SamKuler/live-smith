@@ -5,7 +5,7 @@ import { clipNumberFraction, clipRational } from './clip-time.js';
 import { indexMusicXml, midiToPitch } from './index.js';
 import { applyLeafScoreEdits } from './leaf-transaction.js';
 import { indexPlaybackBindings, linkedAttackVelocity, playbackBindingKey } from './playback-bindings.js';
-import { projectLinkedClip } from './linked-clip-projection.js';
+import { linkedClipPlayback, projectLinkedClip } from './linked-clip-projection.js';
 import { scorePerformanceView } from './performance-groups.js';
 import { durationBeats } from './rhythm-time.js';
 import { snapshotScoreDocument } from './snapshot.js';
@@ -87,9 +87,9 @@ export function matchedSources(before: ClipScoreSource[], notes: readonly ClipSo
 
 export async function refreshClipNotation(document: ScoreDocument, groupId: string, partId: string, before: ClipScoreSource[], notes: readonly ClipSourceNote[],review?:import('./review-comments.js').NativeReviewChange) {
   const sources = matchedSources(before, notes);
-  const original = await projectLinkedClip(document, groupId, partId);
+  const {sources:original, authoredReleases} = await linkedClipPlayback(document, groupId, partId);
   const expected = new Map(original.map(source => [source.id, { ...source }]));
-  const velocityChanges = new Set<string>();
+  const velocityChanges = new Set<string>(), releaseChanges = new Set<string>();
   let score = scorePerformanceView(document);
   const group = () => {
     const target = score.groups.find(item => item.id === groupId);
@@ -103,6 +103,27 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
     if (!local || !ownedIds.has(old.id) || changed.some(key => clipMusicValue(local, key) !== clipMusicValue(old, key) && clipMusicValue(local, key) !== clipMusicValue(host, key))) return fail();
     return [{host, local, changed}];
   });
+  // Clear accepted expression while the binding still owns its original XML endpoints.
+  for (const {host, changed} of changes) {
+    if (changed.includes('releaseVelocity')) for (const id of authoredReleases.get(host.id) ?? []) releaseChanges.add(id);
+    if (changed.includes('velocity')) velocityChanges.add(host.id);
+  }
+  if (velocityChanges.size || releaseChanges.size) {
+    const xml = parseMusicXml(score.xml);
+    const index = indexMusicXml(xml), bindings = indexPlaybackBindings(score.bindings, index);
+    let cleared = false;
+    for (const id of velocityChanges) {
+      const binding = bindings.get(playbackBindingKey(groupId, id));
+      if (!binding || linkedAttackVelocity(binding) === undefined) continue;
+      for (const note of binding.notes) note.element.removeAttribute('dynamics');
+      cleared = true;
+    }
+    for (const id of releaseChanges) {
+      const endpoint = index.notes.get(id)?.element;
+      if (endpoint?.hasAttribute('end-dynamics')) { endpoint.removeAttribute('end-dynamics'); cleared = true; }
+    }
+    if (cleared) score.xml = serializeMusicXml(xml);
+  }
   for (const {host, local, changed} of changes) {
     const root = () => {
       const index = indexMusicXml(parseMusicXml(score.xml));
@@ -130,7 +151,6 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
   }
   const updatedSources = new Map(group().sources.map(source => [source.id, source]));
   for (const {host, local, changed} of changes) {
-    if (changed.includes('velocity')) velocityChanges.add(host.id);
     const updated = updatedSources.get(host.id);
     if (!updated) return fail();
     for (const key of changed) {
@@ -140,18 +160,6 @@ export async function refreshClipNotation(document: ScoreDocument, groupId: stri
         if (key !== 'pitch' && key !== 'startTime' && key !== 'duration') Object.assign(updated, { [key]: host[key] });
       }
     }
-  }
-  if (velocityChanges.size) {
-    const xml = parseMusicXml(score.xml);
-    const bindings = indexPlaybackBindings(score.bindings, indexMusicXml(xml));
-    let cleared = false;
-    for (const id of velocityChanges) {
-      const binding = bindings.get(playbackBindingKey(groupId, id));
-      if (!binding || linkedAttackVelocity(binding) === undefined) continue;
-      for (const note of binding.notes) note.element.removeAttribute('dynamics');
-      cleared = true;
-    }
-    if (cleared) score.xml = serializeMusicXml(xml);
   }
   const candidate = snapshotScoreDocument(score);
   if (candidate.xml !== document.xml) {

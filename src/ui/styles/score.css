@@ -218,7 +218,8 @@
   min-width: 0;
 }
 
-.score-note-properties input[name='note-velocity'] { width: 18ch; }
+.score-note-properties input[name='note-velocity'],
+.score-note-properties input[name='note-release-velocity'] { width: 18ch; }
 
 .score-note-properties select[name='note-value'],
 .score-note-properties select[name='cursor-part'] {
@@ -361,6 +362,7 @@
 .score-export-menu .score-menu-icon { display: flex; align-items: center; gap: var(--spacing-2); }
 .score-property-group { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--spacing-2); min-width: 0; }
 .score-property-group + .score-property-group { margin-inline-start: var(--spacing-2); }
+.score-velocity-actions { flex-wrap: nowrap; align-self: flex-end; }
 .score-passage-properties { width: 100%; }
 .score-passage-preview-slot { flex-basis: 100%; min-width: 0; }
 .score-passage-properties label { min-width: 0; max-width: 100%; }

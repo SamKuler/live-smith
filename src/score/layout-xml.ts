@@ -102,10 +102,10 @@ function writePage(root:Element,page:ScorePageSettings) {
 /** Keep the host's canonical IDs when projecting a whole-score view in the browser. */
 export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly ScoreLayout[]|undefined, layoutId?:string,restBaseline?:RestStyleBaseline[], wordOrigin?:(id:string)=>ScoreLayoutWord | undefined) {
   const layout=namedScoreLayout(layouts,layoutId);
-  const {sourceFingerings, noteVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
+  const {sourceFingerings, noteVelocities, noteReleaseVelocities, soundTieSources, rangeStatusOverrides, soundingPitchOverrides, generatedSymbolIds, ...fields} = view;
   const xml = layoutXml(view.xml, layout, restBaseline, wordOrigin);
-  let tieSources = soundTieSources, velocities = noteVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
-  if ((references || rangeOverrides || pitches || velocities || tieSources || symbols) && layout.partIds) {
+  let tieSources = soundTieSources, velocities = noteVelocities, releases = noteReleaseVelocities, references = sourceFingerings, rangeOverrides = rangeStatusOverrides, pitches = soundingPitchOverrides, symbols = generatedSymbolIds;
+  if ((references || rangeOverrides || pitches || velocities || releases || tieSources || symbols) && layout.partIds) {
     const root = parseMusicXml(xml, true).documentElement!;
     const visible = new Set(Array.from(root.getElementsByTagNameNS(null, 'note'), note => note.getAttribute('id')));
     function visibleEntries<T>(records?: Readonly<Record<string,T>>) {
@@ -113,6 +113,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
       return entries?.length ? Object.fromEntries(entries) : undefined;
     }
     velocities = visibleEntries(velocities);
+    releases = visibleEntries(releases);
     tieSources = visibleEntries(tieSources);
     references = visibleEntries(references);
     rangeOverrides = visibleEntries(rangeOverrides);
@@ -122,7 +123,7 @@ export function projectScoreLayout(view:ScoreDocumentView, layouts:readonly Scor
       symbols = symbols.filter(id => ids.has(id));
     }
   }
-  return cloneJsonValue({...fields, xml, ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
+  return cloneJsonValue({...fields, xml, ...(symbols?.length ? {generatedSymbolIds:symbols} : {}), ...(tieSources ? {soundTieSources:tieSources} : {}), ...(velocities ? {noteVelocities:velocities} : {}), ...(releases ? {noteReleaseVelocities:releases} : {}), ...(pitches ? {soundingPitchOverrides:pitches} : {}), ...(rangeOverrides ? {rangeStatusOverrides:rangeOverrides} : {}), ...(references ? {sourceFingerings: references} : {}), layout, page:layout.page??DEFAULT_SCORE_PAGE});
 }
 
 function* measurePrints(parts:readonly Element[]) {

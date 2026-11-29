@@ -114,10 +114,28 @@ export function sourceNoteProjector(xml: Omit<SourcePlaybackContext,'bindings'>,
     if (binding?.notes.length && !active.length) return;
     const applicable = active.filter(entry => entry.expression !== undefined).sort((a,b) => a.at.compare(b.at));
     const expression = (applicable.findLast(entry => entry.at.compare(start)<=0) ?? applicable[0])?.expression;
-    const terminal = applicable.findLast(entry => entry.at.compare(end)<0)?.expression;
+    const last = applicable.findLastIndex(entry => entry.at.compare(end)<0);
+    const terminal = applicable[last]?.expression;
+    const releaseNoteId = last >= 0 && !applicable[last - 1]?.at.equals(applicable[last]!.at) ? terminal?.note.view.id : undefined;
     const on = xml.mapTime(run.cursor.add(start.sub(run.start))).add(expression?.startOffset ?? 0);
     const off = xml.mapTime(run.cursor.add(end.sub(run.start)), true).add(terminal?.endOffset ?? 0);
-    return {start, end, on, off, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release};
+    return {start, end, on, off, complete: start.equals(sourceStart) && end.equals(sourceEnd) && active.length === (binding?.notes.length ?? 0), velocity:expression?.velocity, channel:expression?.channel, release:terminal?.release, releaseNoteId};
+  };
+}
+
+/** A recording retains its authored release addresses independently of the Clip's mute switch. */
+export function recordedReleaseReader(xml: SourcePlaybackContext, projectNote = sourceNoteProjector(xml)) {
+  return (key: string, start: Fraction, end: Fraction, velocity: number) => {
+    const binding = xml.bindings.get(key);
+    if (!binding) return;
+    const ends = new Set<string>();
+    for (let i = 0; i < xml.runs.length; i++) {
+      const visit = projectNote(binding, start, end, i);
+      if (!visit || (visit.velocity ?? velocity) <= 0) continue;
+      if (visit.releaseNoteId === undefined || visit.on.compare(0) < 0 || visit.off.compare(visit.on) <= 0) return;
+      ends.add(visit.releaseNoteId);
+    }
+    return ends.size ? ends : undefined;
   };
 }
 

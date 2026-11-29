@@ -207,7 +207,10 @@ test('SDK layout exports retain only their visible generated relations and playb
   const native=inspectScoreDocument(opened.workspace.document).notes.filter(n=>n.kind==='pitched');
   const project=await h.call('scoreEdit',{...selected(opened),edits:[{type:'set-project-meter',at:'0',groups:[{beats:1,beatType:8}]}]}) as ToolScoreState;
   const sourceId=project.workspace.sources![0]!.id;
-  let current=await h.call('scoreEdit',{...selected(project),sourceId,edits:native.map((note,i)=>({type:'set-note-velocity',noteId:note.id,velocity:i===0?111:73}))}) as ToolScoreState;
+  let current=await h.call('scoreEdit',{...selected(project),sourceId,edits:native.flatMap((note,i)=>[
+    {type:'set-note-velocity',noteId:note.id,velocity:i===0?111:73},
+    {type:'set-note-release-velocity',noteId:note.id,releaseVelocity:i===0?0:99},
+  ])}) as ToolScoreState;
   current=await h.call('scoreSourceView',selected(current)) as ToolScoreState;
   const exportView=(state:ToolScoreState,extra={})=>h.state.operate('scoreExportState',{scope:h.scope,params:{...selected(state),...extra}}) as Promise<ToolScoreState>;
   assert.deepEqual((await exportView(current)).workspace.document,current.workspace.document);
@@ -226,15 +229,19 @@ test('SDK layout exports retain only their visible generated relations and playb
     const ids=index.view.notes.filter(n=>n.kind==='pitched').map(n=>n.id).sort();assert.equal(ids.length,2);
     assert.deepEqual(Object.keys(result.workspace.document.noteVelocities!).sort(),ids);
     assert.deepEqual(Object.values(result.workspace.document.noteVelocities!),[111,111]);
+    assert.deepEqual(Object.keys(result.workspace.document.noteReleaseVelocities!).sort(),ids);
+    assert.deepEqual(Object.values(result.workspace.document.noteReleaseVelocities!),[0,0]);
     assert.deepEqual(Object.keys(result.workspace.document.soundTieSources!).sort(),ids);
     const {xml:_xml,...metadata}=result.workspace.document,{xml:_canonicalXml,...expected}=canonical.workspace.document;
     assert.deepEqual(metadata,expected);
     (result.workspace.document.generatedSymbolIds as string[]).length=0;Object.assign(result.workspace.document.noteVelocities!,{[ids[0]!]:1});
+    Object.assign(result.workspace.document.noteReleaseVelocities!,{[ids[0]!]:127});
     assert.deepEqual((await h.call('scoreSourceView',target) as ToolScoreState).workspace.document,canonical.workspace.document);
   }
   const full=await exportView(current,{layoutId:'full-score'});
   const canonicalFull=await h.call('scoreSourceView',{...selected(current),layoutId:'full-score'}) as ToolScoreState;
   assert.deepEqual(full.workspace.document,canonicalFull.workspace.document);
+  assert.deepEqual(new Set(Object.values(full.workspace.document.noteReleaseVelocities!)),new Set([0,99]));
   assert.ok(full.workspace.document.generatedSymbolIds!.length>canonical.workspace.document.generatedSymbolIds!.length);
   const source=await h.call('scoreSourceView',{...selected(current),sourceId}) as ToolScoreState;
   assert.equal(source.workspace.document.generatedSymbolIds,undefined);

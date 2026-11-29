@@ -77,6 +77,7 @@ test('published pitch readback retains attack, voice and resolved review history
   await h.call('edit',{edits:[{type:'update-review-comment',commentId:comment,resolution:'resolved'}]});
   await h.call('edit',{...source,edits:[
     {type:'set-note-velocity',noteId:'tail',velocity:111},
+    {type:'set-note-release-velocity',noteId:'attack',releaseVelocity:0},
     {type:'swap-voices',voices:['1','2'],range:{start:{partId:'P2',measureIndex:0,offset:'0'},
       end:{partId:'P2',measureIndex:0,offset:'2'},staves:[{partId:'P2',staff:1}]}}
   ]});
@@ -89,8 +90,8 @@ test('published pitch readback retains attack, voice and resolved review history
   const leaf=merged.version===3 ? merged.sources[0]!.document : merged;
   assert.deepEqual(inspectScoreDocument(leaf).notes.filter(n=>['attack','tail'].includes(n.id)).map(n=>[n.id,n.voice,n.midiPitch]),
     [['attack','2',62],['tail','2',62]]);
-  assert.deepEqual((await projectScoreNotes(leaf,{parts:new Set(['P2'])})).notes.map(n=>[n.pitch,n.velocity,n.start.toFraction(),n.end.toFraction()]),
-    [[62,111,'0','2'],[65,80,'0','1']]);
+  assert.deepEqual((await projectScoreNotes(leaf,{parts:new Set(['P2'])})).notes.map(n=>[n.pitch,n.velocity,n.releaseVelocity,n.start.toFraction(),n.end.toFraction()]),
+    [[62,111,0,'0','2'],[65,80,64,'0','1']]);
   assert.deepEqual(merged.reviewComments,local.reviewComments);
   if(merged.version===3) assert.deepEqual(merged.sources[1]!.document,peerSource);
   const named=await h.call('source_view',{layoutId:'solo',pitchView:'written'});
@@ -98,6 +99,7 @@ test('published pitch readback retains attack, voice and resolved review history
   assert.equal(named.workspace.document.reviewCommentViews![0]!.markers.length,1);
   const native=await h.call('source_view',{...source,pitchView:'written'});
   assert.equal(native.workspace.document.noteVelocities?.tail,111);
+  assert.deepEqual(native.workspace.document.noteReleaseVelocities,{attack:0,tail:0});
   assert.deepEqual((await h.ledger())!.targets[0]!.baseline.sources.map(n=>[n.pitch,n.velocity]),[[62,80],[65,80]]);
   assert.equal((await h.ledger())!.targets[0]!.baseline.documentRevision,merged.revision);
   await h.call('history',{direction:'undo'});

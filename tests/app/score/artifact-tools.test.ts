@@ -65,9 +65,9 @@ test('a named part reports the same native attack in concert and written notatio
   const first=await saveScoreArtifact(h.input.storageDirectory,h.input.sessionId,{label:'Clarinets',document:project,source:{kind:'editor'}});
   const page=async(id:string,pitchView:string)=>JSON.parse((await h.inspect(id,'notes',{layoutId:'solo',pitchView})).content).notes[0];
   const visible=await page(first.id,'concert');assert.equal(visible.pitch.step,'C');
-  const saved=await h.save({revisionOf:first.id,expectedRevision:0,pitchView:'concert',edits:[{type:'set-note-velocity',noteId:visible.id,velocity:105}]});
+  const saved=await h.save({revisionOf:first.id,expectedRevision:0,pitchView:'concert',edits:[{type:'set-note-velocity',noteId:visible.id,velocity:105},{type:'set-note-release-velocity',noteId:visible.id,releaseVelocity:0}]});
   assert.equal(saved.failed,undefined,saved.content);
-  const result=await page(saved.artifacts![0]!.id,'written');assert.deepEqual([result.pitch.step,result.attackVelocity],['D',105]);
+  const result=await page(saved.artifacts![0]!.id,'written');assert.deepEqual([result.pitch.step,result.attackVelocity,result.releaseVelocity],['D',105,0]);
 });
 
 test('the artifact save endpoint publishes a replacement written head with identical music and a detached review',async t=>{
@@ -385,6 +385,8 @@ test('shared command schema rejects injected fields and mutually exclusive save 
   assert.ok(schema.validate(valid).valid);
   for (const args of [
     { ...valid, xml: annotatedScore }, { ...valid, actor: h.input.actor }, { ...valid, sessionId: 'other' },
+    ...[-1,128,4.5,'42'].map(releaseVelocity=>({...valid,edits:[{type:'set-note-release-velocity',noteId:'chord',releaseVelocity}]})),
+    { ...valid, edits:[{type:'set-note-release-velocity',noteId:'chord',releaseVelocity:45,velocity:1}] },
     { ...valid, midi: {} }, { ...valid, path: '/tmp/score.xml' }, { ...valid, approved: true },
     { ...valid, expectedRevision: 0.5 }, { ...valid, edits: [{ ...pitchEdit(), bypass: true }] },
     { ...valid, edits: [] }, { label: 'New', xml: annotatedScore, revisionOf: 'source' },
@@ -446,7 +448,7 @@ test('notes and parts pages expose exact IDs and rational times; Unicode XML pag
     assert.equal(page.paginationUnit, 'items'); assert.equal(page.timing.unit, 'quarter-note-beats');
     notes.push(...page.notes);
   }
-  assert.deepEqual(notes.map(({ offset: _offset, attackVelocity: _attack, ...note }) => note), indexed.notes);
+  assert.deepEqual(notes.map(({ offset: _offset, attackVelocity: _attack, releaseVelocity: _release, ...note }) => note), indexed.notes);
   assert.deepEqual(notes.map(n => [n.id,n.attackVelocity]), [['melody',75],['chord',null],['next',null],['bass',null],['rest','unavailable']]);
   assert.equal(notes.find(note => note.id === 'next').offset, '1/3');
   assert.equal(notes.find(note => note.kind === 'rest').measureIndex, 1);

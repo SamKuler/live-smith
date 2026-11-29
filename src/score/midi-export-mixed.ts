@@ -38,7 +38,7 @@ import { playbackBindingKey } from './playback-bindings.js';
 import { playbackLocation } from './playback-diagnostic.js';
 import { child, childElements, parseMusicXml } from './xml.js';
 import { ScoreError, type ScoreDocument, type ScoreDocumentV2 } from './types.js';
-import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
+import { authorMidiEvent, comparePlaybackEvents, isEnd, playbackStateKey, sourceTrackSteps, rawPlaybackTracks, sourceNoteProjector, recordedReleaseReader, type PlaybackEvent, type PlaybackNote, type PlaybackTrack } from './source-playback.js';
 
 export { performanceTempoBpm };
 
@@ -61,8 +61,8 @@ function projectsAuthoredPatch(value: TimedEvent): boolean {
 }
 
 /** All source backends enter this rational projection before MIDI encoding. */
-function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' = 'midi') {
-  const projection=output==='notes';
+function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackOptions = {}, output: 'midi' | 'project' | 'notes' | 'linked' = 'midi') {
+  const projection=output==='notes' || output==='linked';
   const score = scorePerformanceView(snapshotScoreDocument(document)), excluded = new Set(score.bindings.map(value => value.noteId));
   const xml = yield* xmlPlaybackSteps(score, options, { excluded }, projection);
   const rawNotes = new Map(score.groups.flatMap(group => group.kind === 'midi' ? [[group.id, performanceNotes(group.performance)] as const] : []));
@@ -489,7 +489,7 @@ function* scorePerformanceSteps(document: ScoreDocument, options: ScorePlaybackO
   if (output==='midi') validateRoutes(result);
   const declaredPorts = new Set(Array.from(xml.index.measures[0]!.element.ownerDocument!.getElementsByTagName('midi-device'))
     .filter(item => item.hasAttribute('port')).map(item => Number(item.getAttribute('port')) - 1));
-  return { tracks: result, xmlNotes: resolvedNotes, end, score, itinerary: xml.itinerary, fixedRoutes, declaredPorts, boundGraceTiming:xml.boundGraceTiming };
+  return { tracks: result, xmlNotes: resolvedNotes, linkedReleases:output==='linked' ? recordedReleaseReader(xml, projectNote) : undefined, end, score, itinerary: xml.itinerary, fixedRoutes, declaredPorts, boundGraceTiming:xml.boundGraceTiming };
 }
 export function projectScorePerformance(...args:Parameters<typeof scorePerformanceSteps>) {
   return yieldPlayback(scorePerformanceSteps(...args),args[1]?.signal);
