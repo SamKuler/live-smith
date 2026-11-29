@@ -100,7 +100,7 @@ export function selectionEngraver(library: typeof import('opensheetmusicdisplay'
           if (voice !== undefined) return beamMarkAddress(part,note.SourceMeasure.measureListIndex,note.ParentStaff.Id,voice,writtenCueClass(source,note),
             new Fraction(at.GetExpandedNumerator(),at.Denominator).mul(4).toFraction());
         }) : [];
-      withHarmonyLabels(library, () => super.updateGraphic());
+      withHarmonyLabels(library, captureGlyphs, () => super.updateGraphic());
       const measures = new Set(small.map(note => this.EngravingRules.GNote(note)?.parentVoiceEntry.parentStaffEntry.parentMeasure));
       for (const measure of measures) if (measure instanceof library.VexFlowMeasure)
         includeMeasuredCueBeamNotes(measure,this.EngravingRules);

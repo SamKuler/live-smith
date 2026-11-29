@@ -649,3 +649,17 @@ button.score-fret-cell:hover:not(:disabled,[aria-disabled='true']) { background:
 .score-voice-exchange label:has(input[type="checkbox"]) { display: flex; flex-direction: row; align-items: center; gap: var(--spacing-2); }
 .score-voice-exchange input[type="checkbox"] { order: -1; flex: none; width: 14px; height: 14px; min-height: 0; margin: 0; padding: 0; accent-color: var(--color-accent); }
 .score-voice-exchange input[type="text"] { width: 10ch; }
+
+.score-frame-fields { min-width: 0; max-width: 100%; padding: 0; margin: 0; border: 0; }
+.score-frame-editor { display: grid; gap: var(--spacing-2); margin-block: var(--spacing-2); }
+.score-frame-editor[hidden] { display: none; }
+.score-frame-grid { display: grid; grid-template-columns: max-content repeat(var(--frame-strings), 1.75rem); max-width: 100%; width: max-content; overflow: auto; }
+.score-frame-grid > span { align-self: center; text-align: center; padding-inline: .25rem; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.score-frame-grid button { border: 1px solid var(--color-border); border-radius: 0; min-width: 0; height: 1.65rem; padding: 0; background: var(--color-field); color: var(--color-muted); }
+.score-frame-grid button:hover { background: var(--color-surface-hover-soft); }
+.score-frame-grid button[aria-pressed="true"] { color: var(--color-accent); background: var(--color-accent-soft); font-weight: 700; }
+.score-frame-grid button:focus-visible { outline-offset: -2px; }
+
+.score-frame-fields .score-frame-action { display: inline-flex; align-items: center; gap: var(--spacing-1); }
+.score-frame-action svg { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.6; }
+.score-frame-fields .score-frame-action[hidden] { display: none; }

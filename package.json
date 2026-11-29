@@ -56,6 +56,7 @@
     "quickjs-emscripten-core": "0.32.0",
     "socks-proxy-agent": "10.1.0",
     "svg2pdf.js": "2.9.0",
+    "svguitar": "2.11.0",
     "tinyqueue": "3.0.0",
     "undici": "7.30.1",
     "ws": "8.21.3",

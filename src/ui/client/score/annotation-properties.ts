@@ -1,4 +1,5 @@
 import type { indexMusicXml } from '../../../score/index.js';
+import { harmonyFrameProperties } from './harmony-frame-properties.js';
 import { noteViewPosition } from '../../../score/position-label.js';
 import { scoreMeasureChoices } from './property-fields.js';
 import type { ScoreSection } from '../../../score/section-mark.js';
@@ -81,6 +82,7 @@ export function createAnnotationProperties(options: {
 }) {
   const element = document.createElement('div'); element.className = 'score-annotation-properties';
   const controls: (HTMLInputElement | HTMLSelectElement | HTMLButtonElement)[] = [];
+  let frameFields: HTMLFieldSetElement | undefined;
   const translations: (() => void)[] = [];
   const locked = new Set<Element>();
   const target = options.target, kind = options.section ? 'section' : target ? 'kind' in target ? target.kind : 'direction' : options.category;
@@ -128,7 +130,7 @@ export function createAnnotationProperties(options: {
       if (!options.index.view.parts.find(part => part.id === result.partId)?.measures[result.measureIndex]) throw new Error('Choose an existing measure for the annotation.');
       return result;
     };
-    return { value, changed: () => JSON.stringify(value()) !== JSON.stringify(original), set(next: DirectionPosition) { part.value = next.partId; sync(String(next.measureIndex + 1)); offset.value = new Fraction(next.offset).add(1).toFraction(); staff.value = next.staff === null ? '' : String(next.staff); voice.value = next.voice ?? ''; } };
+    return { element: parent, value, changed: () => JSON.stringify(value()) !== JSON.stringify(original), set(next: DirectionPosition) { part.value = next.partId; sync(String(next.measureIndex + 1)); offset.value = new Fraction(next.offset).add(1).toFraction(); staff.value = next.staff === null ? '' : String(next.staff); voice.value = next.voice ?? ''; } };
   }
   function place(value: Placement | null, nullable = false, parent: HTMLElement = group) {
     return select('placement', [...(nullable ? [['', 'Automatic'] as const] : []), ['above', 'Above'], ['below', 'Below']], value ?? (nullable ? '' : 'above'), 'Placement', parent);
@@ -185,6 +187,16 @@ export function createAnnotationProperties(options: {
     const symbol = input('symbol', '', 'Chord text'); symbol.className = 'score-annotation-text'; symbol.maxLength = 256; symbol.autocomplete = 'off'; symbol.spellcheck = false;
     const symbolStatus = document.createElement('output'); symbolStatus.className = 'score-harmony-status'; symbolStatus.setAttribute('aria-live', 'polite'); group.append(symbolStatus);
     const body = detail('Chord details');
+    const diagram = harmonyFrameProperties(detail('Chord diagram'), harmony ?? {}, () => {
+      let where: DirectionPosition;
+      try { where = position!.value(); } catch { return; }
+      const measure = options.index.measures.find(value => value.partId === where.partId && value.measureIndex === where.measureIndex);
+      const setup = measure?.contexts.findLast(context => context.at.compare(where.offset) <= 0)?.staffSetups.get(where.staff ?? 1);
+      return setup?.raw.some(value => value !== undefined) ? setup.effective : undefined;
+    }, () => { generation++; refreshDisabled(); });
+    position!.element.addEventListener('input', diagram.refreshReference);
+    position!.element.addEventListener('change', diagram.refreshReference);
+    frameFields = diagram.fieldset; translations.push(diagram.translate);
     const root = select('root', ['C', 'D', 'E', 'F', 'G', 'A', 'B'].map(step => [step, step]), 'C', 'Root', body);
     const alter = input('alter', '0', 'Alteration', 'number', body); alter.step = 'any';
     const kindValue = select('kind', HARMONY_KINDS.map(value => [value, harmonyKindLabel(value)]), 'major', 'Chord kind', body);
@@ -258,9 +270,11 @@ export function createAnnotationProperties(options: {
     read = () => {
       const changes: ScoreEdit[] = [];
       if (invalidSymbol) throw new Error(HARMONY_SYMBOL_ERROR);
-      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...draftValue() } }]; }
+      if (!target) { const { voice: _, ...where } = position!.value(); return [{ type: 'insert-annotation', annotation: { kind: 'harmony', position: where, placement: placement!.value as Placement, ...draftValue(), ...diagram.changes() } }]; }
       if (position!.changed()) { const { voice: _, ...where } = position!.value(); changes.push({ type: 'move-harmony', harmonyId: target.id, position: where }); }
       changes.push(...chordEdits());
+      const frame = diagram.changes();
+      if (Object.keys(frame).length) changes.push(...patch({ kind: 'harmony', chordIndex: Number(chord.value), ...frame }));
       return changes;
     };
   } else if (kind === 'lyric') {
@@ -375,7 +389,9 @@ export function createAnnotationProperties(options: {
   const stale = document.createElement('output'); stale.dataset.label = 'The score changed. Reload these fields before applying.'; stale.textContent = t(stale.dataset.label); stale.hidden = true; actions.prepend(stale);
   let blocked = false, invalidated = false;
   function refreshDisabled() {
-    for (const control of controls) control.disabled = blocked || invalidated || duplicate || target && 'generated' in target && target.generated || locked.has(control);
+    const disabled = blocked || invalidated || duplicate || Boolean(target && 'generated' in target && target.generated);
+    if (frameFields) frameFields.disabled = disabled;
+    for (const control of controls) control.disabled = disabled || locked.has(control);
     cancel.disabled = false; reload.disabled = blocked;
     apply.disabled ||= target && 'editableFields' in target && !target.editableFields.length && target.kind !== 'endpoint' ? true : false;
     if (!apply.disabled) { try { apply.disabled = changedEdits(read()).length === 0; } catch { /* Invalid field drafts remain available for explicit validation. */ } }

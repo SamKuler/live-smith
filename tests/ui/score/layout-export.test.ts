@@ -27,6 +27,141 @@ const violin:ScoreLayout={
   page:{paper:'letter',orientation:'landscape',margins:{top:14,right:18,bottom:11,left:20},staffSize:6,systemDistance:9},
   breaks:[{partId:'V',measureIndex:2,kind:'system'},{partId:'V',measureIndex:4,kind:'page'}],
 };
+
+test('SVG reserves diagram space for occupied strings and barres independently of the text divider', async t => {
+  const { window, api } = harness(t);
+  Object.defineProperty(window.SVGSVGElement.prototype, 'viewBox', { get(this: SVGSVGElement) {
+    const [x, y, width, height] = this.getAttribute('viewBox')!.split(' ').map(Number);
+    return { baseVal: { x, y, width, height } };
+  } });
+  Object.defineProperty(window.SVGElement.prototype, 'getBBox', { value(this: SVGElement) {
+    const width = (this.textContent ?? '').length * 8;
+    const x = Number(this.getAttribute('x')) - (this.getAttribute('text-anchor') === 'end' ? width : 0);
+    return { x, y: Number(this.getAttribute('y')), width, height: width ? 12 : 0 };
+  } });
+  const base = createScoreDocument({title:'Guitar',parts:[{id:'G',name:'Guitar',clef:'treble'}],measures:1,meter:{beats:4,beatType:4}});
+  const group = '<root><root-step>D</root-step></root><kind>major</kind><root><root-step>F</root-step></root><kind>minor</kind>';
+  const openString = '<frame-note><string>1</string><fret>0</fret></frame-note>';
+  const exportSvg = async (source: string) => {
+    const file = await api.createMusicXmlScoreFile(source, 'svg', 'Guitar');
+    return new window.DOMParser().parseFromString(new TextDecoder().decode(file.bytes), 'image/svg+xml');
+  };
+  const render = async (marker?: string, notes = openString, strings = 4, labelSide = 'left') => {
+    const frame = marker === undefined ? '' : `<frame unplayed="${marker}"><frame-strings>${strings}</frame-strings><frame-frets>4</frame-frets><first-fret text="Another position" location="${labelSide}">2</first-fret>${notes}</frame>`;
+    const source = base.xml.replace('<note', `<harmony>${group}${frame}</harmony><note`);
+    const svg = await exportSvg(source);
+    const symbol = svg.querySelector('.osmd-chord-symbol')!;
+    const [start, , end] = symbol.querySelector('.vf-line path')!.getAttribute('d')!.match(/-?[\d.]+/g)!.map(Number);
+    const diagram = symbol.querySelector('.score-harmony-frame');
+    const scale = Number(diagram?.getAttribute('transform')?.match(/scale\(([^)]+)\)/)?.[1]);
+    const origin = (side: string) => Number(diagram?.querySelector('.top-' + side)?.getAttribute('cx'));
+    const open = diagram?.querySelector('.open-string');
+    const finger = diagram?.querySelector('.finger-circle');
+    const label = diagram?.querySelector('.fret-position');
+    const barre = diagram?.querySelector('.barre');
+    const indicators = [...symbol.querySelectorAll('.string-text')];
+    const centers = indicators.map(mark => Number(mark.getAttribute('x')));
+    if (open) centers.push(Number(open.getAttribute('cx')));
+    const page = symbol.closest('svg')!, paper = svg.documentElement;
+    const pointsPerUnit = parseFloat(paper.getAttribute('width')!) * 72 / 25.4 / Number(page.getAttribute('viewBox')!.split(' ')[2]);
+    const dotDiameterPt = 2 * Number(finger?.getAttribute('r')) * scale * pointsPerUnit;
+    return { diagram, dotDiameterPt, divider: end! - start!, diagramWidth: scale * (origin('right') - origin('left')),
+      marks: indicators.map(label => label.textContent),
+      indicatorSpan: scale * (Math.max(...centers) - Math.min(...centers)),
+      dotRadii: [open, finger].map(dot => parseFloat(dot?.getAttribute('r') ?? '') * scale),
+      barreGap: barre && Number(label?.getAttribute('x')) - Number(barre.getAttribute('x')) - Number(barre.getAttribute('width')) };
+  };
+  const text = await render(), short = await render('m'), long = await render('do not play');
+  assert.ok(Math.abs(text.divider - short.divider) < .02);
+  assert.ok(Math.abs(text.divider - long.divider) < .02);
+  assert.ok(long.diagramWidth > short.diagramWidth && short.diagramWidth > text.divider);
+  assert.deepEqual(long.marks, Array(3).fill('do not play'));
+
+  for (const strings of [2, 4, 6, 8, 12]) {
+    const note = '<frame-note><string>1</string><fret>2</fret><fingering>1</fingering></frame-note>';
+    for (const marker of ['x', '休止']) {
+      const { dotDiameterPt } = await render(marker, note, strings);
+      assert.ok(dotDiameterPt >= 7.5 && dotDiameterPt <= 8.5, `${strings}-string A4 finger dot: ${dotDiameterPt} pt`);
+    }
+  }
+  const wideFrame = '<frame><frame-strings>12</frame-strings><frame-frets>4</frame-frets><first-fret text="III">3</first-fret>'
+    + '<frame-note><string>1</string><fret>3</fret><fingering>1</fingering></frame-note><frame-note><string>12</string><fret>0</fret></frame-note></frame>';
+  const wideChord = '<harmony><root><root-step>E</root-step></root><kind>minor</kind>' + wideFrame + '</harmony>';
+  const beats = [1, 1, 2].map(duration => wideChord + `<note><pitch><step>E</step><octave>4</octave></pitch><duration>${duration}</duration><voice>1</voice><type>${duration === 2 ? 'half' : 'quarter'}</type></note>`).join('');
+  const dense = await exportSvg(base.xml.replace('Guitar</part-name>', '12-string acoustic guitar</part-name>')
+    .replace(/<divisions>\d+<\/divisions>/, '<divisions>1</divisions>')
+    .replace(/<note\b[^>]*>[\s\S]*?<\/note>/, beats)
+    .replace('</part>', `<measure number="2"><print new-system="yes"/>${beats}</measure></part>`));
+  const frames = [...dense.querySelectorAll('.score-harmony-frame')];
+  assert.equal(frames.length, 6);
+  const bounds = frames.map(frame => {
+    const [x, y, scale] = frame.getAttribute('transform')!.match(/-?[\d.]+/g)!.map(Number);
+    const dot = frame.querySelector('.finger-circle')!;
+    const right = x! + scale! * (Number(dot.getAttribute('cx')) + Number(dot.getAttribute('r')));
+    const pageWidth = Number(frame.closest('svg')!.getAttribute('viewBox')!.split(' ')[2]);
+    assert.ok(right < pageWidth, `Fingering at ${right} crosses the page edge at ${pageWidth}`);
+    const textX = Number(frame.parentElement!.querySelector(':scope > text')!.getAttribute('x'));
+    return { y: y!, textX, left: x! + scale! * Number(frame.querySelector('.top-left')!.getAttribute('cx')) };
+  });
+  assert.ok(bounds[2]!.left < bounds[2]!.textX - 10);
+  assert.ok(bounds.slice(3).every(({ y }) => Math.abs(y - bounds[3]!.y) < .1));
+
+  const fretted = [2, 3, 5, 6].map(string => `<frame-note><string>${string}</string><fret>2</fret><fingering>2</fingering></frame-note>`).join('');
+  const isolated = await render('omit string', openString + fretted, 6);
+  const control = await render('', openString + fretted, 6);
+  assert.deepEqual(isolated.marks, ['omit string']);
+  assert.ok(isolated.dotRadii.every((radius, i) => radius > 0 && Math.abs(radius - control.dotRadii[i]!) < .02));
+  assert.ok(Math.abs(isolated.diagramWidth - control.diagramWidth) < .02);
+
+  const endpoints = [[2, 'start'], [1, 'stop']].map(([string, type]) =>
+    `<frame-note><string>${string}</string><fret>2</fret><barre type="${type}"/></frame-note>`).join('');
+  const barred = await render('do not play', endpoints, 4, 'right');
+  assert.ok(barred.barreGap && barred.barreGap > 0);
+  assert.ok(Math.abs(barred.divider - text.divider) < .02);
+
+  const outerNotes = [3, 4].map(string => `<frame-note><string>${string}</string><fret>2</fret></frame-note>`).join('');
+  const adjacent = await render('do not play', openString + outerNotes);
+  const annotated = await render('do not play', openString.replace('</frame-note>', '<fingering>open thumb</fingering></frame-note>') + outerNotes);
+  assert.deepEqual(annotated.marks, ['open thumb', 'do not play']);
+  assert.ok(annotated.indicatorSpan > adjacent.indicatorSpan);
+  assert.ok(Math.abs(annotated.dotRadii[0]! - adjacent.dotRadii[0]!) < .02);
+
+  // Scale the synthetic glyph metrics with the font when SVGuitar changes coordinate systems.
+  Object.defineProperty(window.HTMLCanvasElement.prototype, 'getContext', { configurable: true, value: () => ({
+    font: '12px Arial', textAlign: 'left',
+    measureText(this: {font: string; textAlign: string}, value: string) {
+      const size = parseFloat(this.font) || 12, width = [...value].length * size / 2;
+      const left = this.textAlign === 'center' ? width / 2 : this.textAlign === 'right' ? width : 0;
+      return { width, actualBoundingBoxLeft: left, actualBoundingBoxRight: width - left,
+        actualBoundingBoxAscent: .7 * size, actualBoundingBoxDescent: .1 * size,
+        fontBoundingBoxAscent: .8 * size, fontBoundingBoxDescent: .2 * size };
+    },
+  }) });
+  const labelled = (string: number, value: string) =>
+    `<frame-note><string>${string}</string><fret>2</fret><fingering>${value}</fingering></frame-note>`;
+  const longFingers = labelled(1, 'thumb') + labelled(2, 'ring finger');
+  const { diagram } = await render('x', longFingers, 4, 'right');
+  const measure = window.document.createElement('canvas').getContext('2d')!;
+  const boxes = [...diagram!.querySelectorAll('text.finger-text')].map(text => {
+    const shape = text.previousElementSibling!;
+    const x = Number(text.getAttribute('x')), y = Number(text.getAttribute('y'));
+    measure.font = text.getAttribute('font-size') + ' ' + text.getAttribute('font-family');
+    measure.textAlign = 'center';
+    const ink = measure.measureText(text.textContent!);
+    const radius = Number(shape.getAttribute('r'));
+    const left = radius ? Number(shape.getAttribute('cx')) - radius : Number(shape.getAttribute('x'));
+    const top = radius ? Number(shape.getAttribute('cy')) - radius : Number(shape.getAttribute('y'));
+    const right = left + (radius ? 2 * radius : Number(shape.getAttribute('width')));
+    const bottom = top + (radius ? 2 * radius : Number(shape.getAttribute('height')));
+    assert.ok(left < x - ink.actualBoundingBoxLeft && right > x + ink.actualBoundingBoxRight);
+    assert.ok(top < y - ink.actualBoundingBoxAscent && bottom > y + ink.actualBoundingBoxDescent);
+    return { left, right };
+  }).sort((a, b) => a.left - b.left);
+  assert.equal(boxes.length, 2);
+  assert.ok(boxes[0]!.right < boxes[1]!.left);
+  assert.ok(boxes[1]!.right < Number(diagram!.querySelector('.fret-position')!.getAttribute('x')));
+});
+
 function score() {
   const score=createScoreDocument({title:'Festival suite',parts:[{id:'V',name:'Violin',clef:'treble'},{id:'C',name:'Cello',clef:'bass'}],measures:7,meter:{beats:4,beatType:4}});
   return importScoreDocument(score.xml.replace('<part-list>','<identification><creator type="composer">A. Composer</creator></identification><part-list>')

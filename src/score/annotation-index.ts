@@ -7,6 +7,7 @@ import { child, childElements, childText, xmlAddressOwners } from './xml.js';
 import { notationPosition, performancePosition } from './annotation-time.js';
 import { uiMessage } from '../i18n/ui-message.js';
 import { NOTE_VALUES } from './types.js';
+import { readHarmonyFrame } from './harmony-frame.js';
 import { harmonyAccidental, harmonyQualitySymbol, harmonyDisplay } from './harmony-display.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
 import { DYNAMIC_SYMBOLS, type DynamicMark, type AnnotationBase, type AnnotationDiagnostic, type AnnotationEndpoint, type DirectionPosition, type HarmonyChordView, type PitchClass, type Placement, type PointAnnotation, type ScoreAnnotation, type ScoreDirection, type SpanAnnotation, type Syllabic } from './annotation-types.js';
@@ -175,7 +176,7 @@ export function indexAnnotations(document: Document, measures: IndexedScoreMeasu
     }
     else if (name === 'harmony') {
       const chords = readHarmony(element);
-      view = { ...common, kind: 'harmony', chords, editableFields: chords.some(chord => chord.root) ? ['symbol', 'root', 'kindValue', 'kindText', 'bass', 'degrees', 'position'] : ['position'] };
+      view = { ...common, kind: 'harmony', chords, ...readHarmonyFrame(element), editableFields: chords.some(chord => chord.root) ? ['symbol', 'root', 'kindValue', 'kindText', 'bass', 'degrees', 'position', 'frame', 'printFrame'] : ['position', 'frame', 'printFrame'] };
       if (element.getAttribute('print-object') === 'no') view.visible = false;
       const arrangement = element.getAttribute('arrangement');
       if (arrangement === 'horizontal' || arrangement === 'vertical' || arrangement === 'diagonal') view.arrangement = arrangement;

@@ -172,6 +172,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   function paintElement(part: Element, accent: string) {
     const shapes = part.matches('path,text,circle,ellipse,line,rect,polygon,polyline') ? [part] : [...part.querySelectorAll('path,text,circle,ellipse,line,rect,polygon,polyline')];
       for (const shape of shapes) {
+        if (shape.matches('.score-harmony-frame .finger-text')) continue;
         if (!painted.has(shape)) painted.set(shape, shape.getAttribute('style'));
         const style = (shape as SVGElement).style;
         if (shape.getAttribute('fill') !== 'none') style.setProperty('fill', accent);

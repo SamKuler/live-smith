@@ -990,3 +990,21 @@ for(const format of ['musicxml','mxl'] as const)test('model review resolution re
   assert.equal((await readScoreArtifact(storageDirectory,sessionId,markedId)).document.reviewComments?.[0]?.resolution,undefined);
   assert.equal((await readScoreArtifact(storageDirectory,sessionId,changedId)).document.reviewComments?.[0]?.resolution,'resolved');
 });
+
+test('model and MCP share harmony frame fields, printed state and exact revision admission', async t => {
+  const h = await setup(t), created = await h.save(), original = created.artifacts![0]!.id;
+  const frame = { strings: 4, frets: 3, notes: [{string: 3, fret: 1, barre: 'start'}, {string: 1, fret: 1, barre: 'stop'}] };
+  const position = { partId: 'P1', measureIndex: 0, offset: '0', staff: 1 };
+  const inserted = await h.save({revisionOf:original,expectedRevision:0,edits:[{type:'insert-annotation',annotation:{kind:'harmony',placement:'above',position,symbol:'C',frame}}]});
+  assert.equal(inserted.failed, undefined, inserted.content);
+  const ref = inserted.artifacts![0]!.id, tools = createScoreArtifactToolset({...h.input,actor:{kind:'mcp',clientId:'tab',clientName:'Tab editor'}});
+  const result = await tools.callTool({id:'read',name:'inspect_score_artifact',arguments:JSON.stringify({artifactRef:ref,section:'annotations'})});
+  const read = JSON.parse(result.content), mark = read.annotations.find((a: {frame?: unknown})=>a.frame);
+  assert.deepEqual(mark.frame, frame);
+  const patch = (expectedRevision: number) => tools.callTool({id:'write',name:'save_score_artifact',arguments:JSON.stringify({revisionOf:ref, expectedRevision,
+    edits:[{type:'update-annotation',annotationId:mark.id,change:{kind:'harmony',chordIndex:0,printFrame:false}}]})});
+  assert.equal((await patch(read.documentRevision - 1)).failed, true);
+  const saved = await patch(read.documentRevision); assert.equal(saved.failed, undefined, saved.content);
+  const view = JSON.parse((await h.inspect(saved.artifacts![0]!.id,'annotations')).content).annotations.find((a:{id:string})=>a.id===mark.id);
+  assert.deepEqual(view.frame, frame); assert.equal(view.printFrame, false);
+});

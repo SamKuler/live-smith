@@ -1,4 +1,5 @@
 import type { Element } from '@xmldom/xmldom';
+import { writeHarmonyFrame } from './harmony-frame.js';
 import { harmonyGroups, readHarmony } from './annotation-index.js';
 import type { AnnotationChange, HarmonyDegree, PitchClass } from './annotation-types.js';
 import { harmonyDegreeAlteration } from './harmony-kinds.js';
@@ -31,7 +32,10 @@ export function writeHarmony(element: Element, input: Extract<AnnotationChange, 
 }>): void {
   const change = resolveHarmonyWrite(input);
   const groups = harmonyGroups(element), group = groups[change.chordIndex];
-  if (!group || group[0]!.localName !== 'root')
+  if (!group) throw new ScoreError('invalid-edit', 'Choose an existing harmony group.');
+  writeHarmonyFrame(element, change);
+  if (Object.keys(change).every(field => ['kind', 'chordIndex', 'frame', 'printFrame'].includes(field))) return;
+  if (group[0]!.localName !== 'root')
     throw new ScoreError('invalid-edit', 'Choose a root-based harmony group to edit.');
   const before = readHarmony(element)[change.chordIndex]!;
   const after = groups[change.chordIndex + 1]?.[0] ?? childElements(element).find(value => ['frame', 'offset', 'footnote', 'level', 'staff'].includes(value.localName!)) ?? null;

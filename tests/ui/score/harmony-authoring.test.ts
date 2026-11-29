@@ -112,3 +112,39 @@ test('native harmony drafts preserve untouched spelling and read-only functional
   assert.ok(saved.kind === 'harmony'); assert.equal(saved.chords[0]!.symbol, draft);
   assert.equal(h.calls.length, 1);
 });
+
+test('a physical frame draft uses the effective tuning at its beat and keeps the same-string higher finger through a text edit', async t => {
+  const score = importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Strings</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>1</divisions><staff-details><staff-lines>4</staff-lines><staff-tuning line="4"><tuning-step>A</tuning-step><tuning-octave>4</tuning-octave></staff-tuning><capo>2</capo></staff-details></attributes><note id="n"><pitch><step>A</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note></measure></part></score-partwise>');
+  const h = await scoreWorkspaceHarness(t,score); await h.view.whenIdle();
+  const change = (selector:string,value:string) => {const input = h.view.element.querySelector<HTMLInputElement|HTMLSelectElement>(selector)!;input.value = value;input.dispatchEvent(new h.dom.window.Event(input.name==='annotation-type'?'change':'input',{bubbles:true}));};
+  await h.clickNote('n');h.control('Add annotation…').click();change('[name=annotation-type]','harmony');
+  [...h.view.element.querySelectorAll('button')].find(button => button.textContent === 'Add diagram')!.click();assert.equal(h.view.element.querySelector<HTMLInputElement>('[name=frame-strings]')!.value,'4');
+  const cell = (string:number,fret:number)=>h.view.element.querySelector<HTMLButtonElement>(`.score-frame-grid [data-string="${string}"][data-fret="${fret}"]`)!;
+  cell(1,0).click();assert.match(h.view.element.querySelector('.score-frame-editor > div:last-child output')!.textContent!,/B4/);
+  cell(4,1).click();change('[name=frame-barre]','start');cell(2,1).click();change('[name=frame-barre]','stop');cell(4,3).click();change('[name=frame-finger]','3');
+  change('[name=annotation-symbol]','Dm'); h.control('Apply annotation').click();await h.view.whenIdle();
+  const mark=inspectScoreDocument(h.editor.snapshot()).annotations.find(mark=>mark.kind==='harmony')!;
+  assert.equal(mark.chords[0]!.symbol,'Dm');assert.deepEqual(mark.frame?.notes,[{string:1,fret:0},{string:4,fret:1,barre:'start'},{string:2,fret:1,barre:'stop'},{string:4,fret:3,fingering:'3'}]);
+});
+
+test('moving a harmony refreshes the selected physical finger reference at each destination without editing its frame', async t => {
+  const tuning = (staff:number,step:string) => `<staff-details number="${staff}"><staff-lines>4</staff-lines><staff-tuning line="4"><tuning-step>${step}</tuning-step><tuning-octave>4</tuning-octave></staff-tuning></staff-details>`;
+  const part = (id:string,first:string,second:string) => `<part id="${id}"><measure number="1"><attributes><divisions>1</divisions><staves>2</staves>${tuning(1,first)}${tuning(2,'D')}</attributes>${id==='P'?'<harmony id="h"><root><root-step>C</root-step></root><kind>major</kind><frame><frame-strings>4</frame-strings><frame-frets>3</frame-frets><frame-note><string>1</string><fret>1</fret><fingering>2</fingering></frame-note></frame><staff>1</staff></harmony>':''}<note><rest/><duration>4</duration><voice>1</voice><type>whole</type></note></measure><measure number="2"><attributes>${tuning(1,second)}</attributes><note><rest/><duration>2</duration><voice>1</voice><type>half</type></note><attributes>${tuning(1,'F')}</attributes><note><rest/><duration>2</duration><voice>1</voice><type>half</type></note></measure></part>`;
+  const score=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>One</part-name></score-part><score-part id="Q"><part-name>Two</part-name></score-part></part-list>'+part('P','A','C')+part('Q','G','E')+'</score-partwise>');
+  const h = await scoreWorkspaceHarness(t,score);await h.view.whenIdle();
+  h.control('Select annotation…').click();await h.view.whenIdle();
+  const view = inspectScoreDocument(score), picker = h.view.element.querySelector<HTMLSelectElement>('[name=annotation-selection]')!;
+  picker.value=String([...view.declarations,...view.annotations,...view.directions].findIndex(node=>node.id==='h'));picker.dispatchEvent(new h.dom.window.Event('change',{bubbles:true}));await h.view.whenIdle();
+  h.view.element.querySelector<HTMLButtonElement>('.score-frame-grid [data-string="1"][data-fret="1"]')!.click();
+  const output=h.view.element.querySelector('.score-frame-editor > div:last-child output')!;
+  const change=(name:string,value:string,expect:string) => {const control=h.view.element.querySelector<HTMLInputElement|HTMLSelectElement>('[name=annotation-position-'+name+']')!;
+    control.value=value;control.dispatchEvent(new h.dom.window.Event(control.tagName==='SELECT'?'change':'input',{bubbles:true}));
+    assert.equal(output.textContent,'String 1 · Fret 1 · '+expect);
+  };
+  assert.equal(output.textContent,'String 1 · Fret 1 · A♯4');
+  change('measure','2','C♯4'); change('beat','3','F♯4'); change('staff','2','D♯4');
+  change('beat','1','D♯4'); change('staff','1','C♯4'); change('part','Q','F4');
+  h.control('Apply annotation').click();await h.view.whenIdle();
+  const moved=inspectScoreDocument(h.editor.snapshot()).annotations.find(mark=>mark.kind==='harmony')!;
+  assert.equal(moved.position.partId,'Q');assert.equal(moved.position.measureIndex,1);assert.deepEqual(moved.frame?.notes,[{string:1,fret:1,fingering:'2'}]);
+});

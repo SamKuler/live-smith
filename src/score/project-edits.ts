@@ -155,7 +155,7 @@ function assignedFields(command: ScoreEdit, note: IndexedScoreNote|undefined): [
           for (const run of patch.runs!) fields.push(['run:' + run.index, run.text]);
         } else if (patch.kind === 'lyric' && field === 'syllabics') {
           for (const syllable of patch.syllabics!) fields.push(['syllabic:' + syllable.syllableIndex, syllable.value]);
-        } else fields.push([patch.kind === 'harmony' ? patch.chordIndex + ':' + field : field, value]);
+        } else fields.push([patch.kind === 'harmony' && field !== 'frame' && field !== 'printFrame' ? patch.chordIndex + ':' + field : field, value]);
       }
       return fields;
     }
@@ -540,7 +540,9 @@ export function routeProjectEdits(projection: ProjectNotation, edits: readonly P
     const fields = assignedFields(nativeCommand, nativeNote);
     if (fields) assign(primary, targets[0]!, fields, visit);
     const harmonyKey = harmonyInsertKey(nativeCommand);
-    let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : harmonyKey ?? nativeCommand;
+    let value: unknown = nativeCommand.type==='set-time-signature' ? {...nativeCommand,declarationId:declarationKey} : nativeCommand;
+    if (harmonyKey !== undefined && nativeCommand.type === 'insert-annotation' && nativeCommand.annotation.kind === 'harmony')
+      value = [harmonyKey, nativeCommand.annotation.frame ?? null, nativeCommand.annotation.printFrame ?? true];
     if (native.type === 'insert-event' && nativeCommand.type === 'insert-event') {
       if (native.content.kind === 'chord') {
         let context: ReturnType<typeof pitchPosition> | undefined;

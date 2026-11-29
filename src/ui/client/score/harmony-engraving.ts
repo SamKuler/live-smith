@@ -1,15 +1,20 @@
+import { engraveHarmonyFrame } from './harmony-frame-engraving.js';
+import type { HarmonyFrame } from '../../../score/harmony-frame.js';
 import Fraction from 'fraction.js';
 import type { HarmonyChordView } from '../../../score/annotation-types.js';
-import type { ChordSymbolContainer, MusicSheet, EngravingRules, OpenSheetMusicDisplay, VexFlowVoiceEntry, GraphicalStaffEntry, GraphicalMeasure, GraphicalLabel, MusicSheetDrawer, PointF2D } from 'opensheetmusicdisplay';
+import type { ChordSymbolContainer, MusicSheet, EngravingRules, OpenSheetMusicDisplay, VexFlowVoiceEntry, GraphicalStaffEntry, GraphicalMeasure, GraphicalChordSymbolContainer, GraphicalLabel, MusicSystem, MusicSheetDrawer, PointF2D } from 'opensheetmusicdisplay';
 import type { ScoreEngravingSource } from './binding.js';
 
 const owners = new WeakMap<ChordSymbolContainer, string>();
+const frames = new WeakMap<ChordSymbolContainer, HarmonyFrame>();
+const drawnFrames = new WeakMap<GraphicalLabel, { image: ReturnType<typeof engraveHarmonyFrame>; y: number; inset: number }>();
 const labels = new WeakMap<ChordSymbolContainer, string>();
 type Arrangement = 'horizontal' | 'vertical' | 'diagonal';
 interface HarmonyCell { column: number; text: string; indent: string; separator?: true }
 interface HarmonyRows { arrangement: Arrangement; rows: HarmonyCell[][]; columns: number }
+interface MeasuredHarmonyRows { layout: HarmonyRows; rules: EngravingRules; offsets: number[][]; textWidth: number }
 const layouts = new WeakMap<ChordSymbolContainer, HarmonyRows>();
-const stackedLabels = new WeakMap<GraphicalLabel, { layout: HarmonyRows; rules: EngravingRules; offsets: number[][] }>();
+const stackedLabels = new WeakMap<GraphicalLabel, MeasuredHarmonyRows>();
 
 function harmonyRows(chords: HarmonyChordView[], arrangement: Arrangement): HarmonyRows {
   const groups = chords.map((chord, column) => {
@@ -34,6 +39,7 @@ function harmonyRows(chords: HarmonyChordView[], arrangement: Arrangement): Harm
   return { arrangement, rows, columns: groups.length };
 }
 interface HarmonyCalculator {
+  calculateChordSymbolsXPositions(measure: GraphicalMeasure, index: number, system: MusicSystem): void;
   calculateMeasureXLayout(measures: GraphicalMeasure[]): number;
   calculateMeasureWidthFromStaffEntries(measures: GraphicalMeasure[], minimum: number): number;
 }
@@ -59,14 +65,44 @@ export function installHarmonySymbols(sheet: MusicSheet, source: ScoreEngravingS
         mark.placement === 'below' ? 1 : 0); // OSMD's PlacementEnum is a type-only deep export.
       const layout = harmonyRows(mark.chords, arrangement);
       const text = layout.rows.map(row => row.map(cell => cell.text).join('') || ' ').join('\n');
-      if (!text.trim()) continue;
-      labels.set(container, text); owners.set(container, mark.id); entry.ChordContainers.push(container);
+      const frame = mark.printFrame !== false && mark.frame;
+      if (!text.trim() && !frame) continue;
+      if (frame) frames.set(container, frame);
+      // OSMD skips whitespace-only labels during drawing. A zero-width anchor owns frame-only harmonies.
+      labels.set(container, text.trim() ? text : '\u200b'); owners.set(container, mark.id); entry.ChordContainers.push(container);
       if (layout.rows.length > 1) layouts.set(container, layout);
     }
   }
 }
 
-export function withHarmonyLabels(library: typeof import('opensheetmusicdisplay'), run: () => void) {
+function measureHarmonyRows(label: GraphicalLabel, measured: MeasuredHarmonyRows) {
+  const { layout, rules } = measured, font = label.Label;
+  const widthOf = (text: string) => text ? font.fontHeight * rules.TextMeasurer.computeTextWidthToHeightRatio(text, font.font, font.fontStyle, font.fontFamily) : 0;
+  const widths = Array<number>(layout.columns).fill(0);
+  for (const row of layout.rows) for (const cell of row) if (!cell.separator)
+    widths[cell.column] = Math.max(widths[cell.column]!, widthOf(cell.indent) + widthOf(cell.text));
+  const widest = Math.max(...widths), gap = layout.arrangement === 'horizontal' ? widthOf(' / ') : rules.ChordSymbolXSpacing;
+  let left = 0;
+  const starts = widths.map(width => {
+    if (layout.arrangement === 'vertical') return (widest - width) / 2;
+    const start = left; left += width + gap; return start;
+  });
+  const oldWidth = Math.max(...label.TextLines.map(line => line.width));
+  measured.offsets = layout.rows.map((row, i) => {
+    const offsets = row.map(cell => starts[cell.column]! + (cell.separator ? widths[cell.column]! : widthOf(cell.indent)));
+    const line = label.TextLines[i]!;
+    line.xOffset = offsets[0] ?? (layout.arrangement === 'diagonal' ? starts[layout.rows[i + 1]![0]!.column]! : 0);
+    if (row.length) line.width = offsets.at(-1)! + widthOf(row.at(-1)!.text) - line.xOffset;
+    return offsets;
+  });
+  measured.textWidth = Math.max(...label.TextLines.map(line => line.xOffset + line.width));
+  const delta = measured.textWidth - oldWidth;
+  // OSMD clamps margin getters to the current borders. Move the margin before extending its border.
+  label.PositionAndShape.BorderMarginRight += delta;
+  label.PositionAndShape.BorderRight += delta;
+}
+
+export function withHarmonyLabels(library: typeof import('opensheetmusicdisplay'), interactive: boolean, run: () => void) {
   const calculate = library.ChordSymbolContainer.calculateChordText;
   const factory = library.VexFlowGraphicalSymbolFactory.prototype, create = factory.createChordSymbols;
   library.ChordSymbolContainer.calculateChordText = function(chord, ...args) { return labels.get(chord) ?? calculate(chord, ...args); };
@@ -74,35 +110,28 @@ export function withHarmonyLabels(library: typeof import('opensheetmusicdisplay'
     create.call(this, source, entry, ...args);
     for (const chord of entry.graphicalChordContainers) {
       const layout = layouts.get(chord.GetChordSymbolContainer), label = chord.GraphicalLabel;
-      if (!layout || stackedLabels.has(label)) continue;
+      const frame = frames.get(chord.GetChordSymbolContainer);
+      if ((!layout && !frame) || stackedLabels.has(label) || drawnFrames.has(label)) continue;
       const rules = entry.parentMeasure.parentSourceMeasure.Rules;
-      const measured = { layout, rules, offsets: [] as number[][] };
-      stackedLabels.set(label, measured);
+      const measured: MeasuredHarmonyRows | undefined = layout && { layout, rules, offsets: [], textWidth: 0 };
+      const diagram = frame && { image: engraveHarmonyFrame(frame, rules.DefaultColorMusic, rules.PageBackgroundColor, interactive), y: 0, inset: 0 };
+      if (measured) stackedLabels.set(label, measured);
+      if (diagram) drawnFrames.set(label, diagram);
       const measure = label.setLabelPositionAndShapeBorders;
       label.setLabelPositionAndShapeBorders = function() {
         measure.call(this);
-        const font = this.Label;
-        const widthOf = (text: string) => text ? font.fontHeight * rules.TextMeasurer.computeTextWidthToHeightRatio(text, font.font, font.fontStyle, font.fontFamily) : 0;
-        const widths = Array<number>(layout.columns).fill(0);
-        for (const row of layout.rows) for (const cell of row) if (!cell.separator)
-          widths[cell.column] = Math.max(widths[cell.column]!, widthOf(cell.indent) + widthOf(cell.text));
-        const widest = Math.max(...widths), gap = layout.arrangement === 'horizontal' ? widthOf(' / ') : rules.ChordSymbolXSpacing;
-        let left = 0;
-        const starts = widths.map(width => {
-          if (layout.arrangement === 'vertical') return (widest - width) / 2;
-          const start = left; left += width + gap; return start;
-        });
-        const oldWidth = Math.max(...this.TextLines.map(line => line.width));
-        measured.offsets = layout.rows.map((row, i) => {
-          const offsets = row.map(cell => starts[cell.column]! + (cell.separator ? widths[cell.column]! : widthOf(cell.indent)));
-          const line = this.TextLines[i]!;
-          line.xOffset = offsets[0] ?? (layout.arrangement === 'diagonal' ? starts[layout.rows[i + 1]![0]!.column]! : 0);
-          if (row.length) line.width = offsets.at(-1)! + widthOf(row.at(-1)!.text) - line.xOffset;
-          return offsets;
-        });
-        const delta = Math.max(...this.TextLines.map(line => line.xOffset + line.width)) - oldWidth;
-        this.PositionAndShape.BorderRight += delta;
-        this.PositionAndShape.BorderMarginRight += delta;
+        if (measured) measureHarmonyRows(this, measured);
+        if (!diagram) return;
+        const box = this.PositionAndShape, { image } = diagram;
+        const gap = this.Label.text === '\u200b' ? 0 : .25;
+        if (chord.GetChordSymbolContainer.Placement !== 1) {
+          box.BorderMarginTop -= image.height + gap; box.BorderTop -= image.height + gap; diagram.y = box.BorderTop;
+        } else {
+          diagram.y = box.BorderBottom + gap; box.BorderMarginBottom += image.height + gap; box.BorderBottom += image.height + gap;
+        }
+        const extra = Math.max(0, image.width - diagram.inset - (box.BorderRight - box.BorderLeft));
+        box.BorderMarginLeft -= diagram.inset; box.BorderLeft -= diagram.inset;
+        box.BorderMarginRight += extra; box.BorderRight += extra;
       };
       label.setLabelPositionAndShapeBorders(); chord.PositionAndShape.calculateBoundingBox();
     }
@@ -114,9 +143,17 @@ export function withHarmonyLabels(library: typeof import('opensheetmusicdisplay'
 /** Dividers belong to the same measured native label and selectable SVG group as its chord rows. */
 export function installHarmonyDividers(drawer: MusicSheetDrawer, library: typeof import('opensheetmusicdisplay')) {
   const draw = drawer.drawLabel;
-  const native = drawer as unknown as { drawLine(start: PointF2D, end: PointF2D, color: string, width: number): Node };
+  const native = drawer as unknown as { applyScreenTransformation(point: PointF2D): PointF2D; drawLine(start: PointF2D, end: PointF2D, color: string, width: number): Node };
   drawer.drawLabel = function(label, layer) {
     const group = draw.call(this, label, layer), measured = stackedLabels.get(label);
+    const frame = drawnFrames.get(label);
+    if (group && frame) {
+      const box = label.PositionAndShape, { image } = frame;
+      const origin = native.applyScreenTransformation(new library.PointF2D(box.AbsolutePosition.x + box.BorderLeft, box.AbsolutePosition.y + frame.y));
+      const scale = this.calculatePixelDistance(image.scale);
+      image.group.setAttribute('transform', `translate(${origin.x - image.originX * scale} ${origin.y - image.originY * scale}) scale(${scale})`);
+      group.appendChild(image.group);
+    }
     if (!group || !measured) return group;
     const { layout, rules, offsets } = measured;
     if (layout.arrangement === 'horizontal' && layout.columns > 1) {
@@ -135,19 +172,26 @@ export function installHarmonyDividers(drawer: MusicSheetDrawer, library: typeof
     const alignment = label.Label.textAlignment;
     const above = alignment === library.TextAlignmentEnum.LeftBottom || alignment === library.TextAlignmentEnum.CenterBottom || alignment === library.TextAlignmentEnum.RightBottom;
     const start = box.AbsolutePosition.y - (above ? Math.ceil(height * library.unitInPixels * (.2 + count)) / library.unitInPixels : 0) + height;
-    const left = box.AbsolutePosition.x + box.BorderLeft;
+    const left = box.AbsolutePosition.x + box.BorderLeft + (frame?.inset ?? 0);
     for (const [i, row] of layout.rows.entries()) {
       if (row.length) continue;
       const y = start + i * (height + rules.SpacingBetweenTextLines / library.unitInPixels) - height * .3;
-      const width = box.BorderRight - box.BorderLeft;
       const x = left + label.TextLines[i]!.xOffset;
       const first = layout.arrangement === 'vertical' ? new library.PointF2D(left, y) : new library.PointF2D(x - rules.ChordSymbolXSpacing, y + height * .3);
-      const last = layout.arrangement === 'vertical' ? new library.PointF2D(left + width, y) : new library.PointF2D(x, y - height * .3);
+      const last = layout.arrangement === 'vertical' ? new library.PointF2D(left + measured.textWidth, y) : new library.PointF2D(x, y - height * .3);
       group.appendChild(native.drawLine(first, last, label.ColorXML || label.Label.colorDefault || rules.DefaultColorChordSymbol, .08));
     }
     return group;
   };
   return () => { drawer.drawLabel = draw; };
+}
+
+function setFrameInset(chord: GraphicalChordSymbolContainer, inset: number) {
+  const label = chord.GraphicalLabel, frame = drawnFrames.get(label);
+  if (!frame || frame.inset === inset) return;
+  frame.inset = inset;
+  label.setLabelPositionAndShapeBorders();
+  chord.PositionAndShape.calculateBoundingBox();
 }
 
 /** Feed the measured label width to VexFlow's per-note spacing before OSMD fits measures into systems. */
@@ -159,6 +203,7 @@ export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixel
   const noteAt = (entry: GraphicalStaffEntry) => (entry.graphicalVoiceEntries.find(voice => !(voice as VexFlowVoiceEntry).parentVoiceEntry?.IsGrace) as VexFlowVoiceEntry | undefined)?.vfStaveNote;
   for (const column of engine.GraphicSheet.MeasureList) for (const measure of column) {
     for (const entry of measure?.staffEntries ?? []) {
+      for (const chord of entry.graphicalChordContainers) setFrameInset(chord, 0);
       const note = noteAt(entry);
       if (!entry.graphicalChordContainers.length || !note || seen.has(note)) continue;
       seen.add(note);
@@ -172,6 +217,21 @@ export function installHarmonySpacing(engine: OpenSheetMusicDisplay, unitInPixel
     }
   }
   const calculator = engine.GraphicSheet.GetCalculator as unknown as HarmonyCalculator, width = calculator.calculateMeasureWidthFromStaffEntries;
+  const position = calculator.calculateChordSymbolsXPositions;
+  calculator.calculateChordSymbolsXPositions = function(measure, index, system) {
+    position.call(this, measure, index, system);
+    // OSMD has assigned the staff width and beat positions. Reserve the final frame span in its skyline.
+    const right = measure.ParentStaffLine.PositionAndShape.BorderRight;
+    for (const entry of measure.staffEntries) for (const chord of entry.graphicalChordContainers) {
+      const label = chord.GraphicalLabel, frame = drawnFrames.get(label);
+      if (!frame) continue;
+      const box = chord.PositionAndShape, text = label.PositionAndShape;
+      const left = box.Parent.AbsolutePosition.x + box.RelativePosition.x + text.RelativePosition.x + text.BorderLeft + frame.inset;
+      const inset = Math.max(0, Math.min(left, left + frame.image.width - right));
+      setFrameInset(chord, inset);
+    }
+  };
+  restore.push(() => { calculator.calculateChordSymbolsXPositions = position; });
   const layout = calculator.calculateMeasureXLayout;
   calculator.calculateMeasureXLayout = function(measures) {
     const multiplier = rules.VoiceSpacingMultiplierVexflow;
