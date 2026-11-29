@@ -204,7 +204,8 @@ for (const [name, operation] of Object.entries(operations)) {
 test("compressed JSON expansion is bounded before parsing a paid receipt", { timeout: 5000 }, async (t) => {
   for (const name of ["sunoapi receipt", "suno platform receipt", "mureka receipt", "lalal receipt"] as const) {
     const operation = operations[name];
-    const bytes = Buffer.from(JSON.stringify({ padding: "x".repeat(65536) }));
+    const limit = name === "mureka receipt" ? 1024 * 1024 : 64 * 1024;
+    const bytes = Buffer.from(JSON.stringify({ padding: "x".repeat(limit) }));
     const wire = gzipSync(bytes);
     const h = await loopbackResponse(t, wire, operation.mime, {
       "Content-Encoding": "gzip", "Content-Length": String(wire.length),

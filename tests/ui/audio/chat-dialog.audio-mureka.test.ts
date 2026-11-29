@@ -3,7 +3,8 @@ import test from "node:test";
 import { readInlineHelp } from "../support/inline-help.js";
 
 import { murekaPlugin, MUREKA_MUSIC_MODELS } from "../../../src/plugins/builtins/mureka.js";
-import { createDialogHarness } from "../support/chat-dialog.test-harness.js";
+import { audioParameterGroups } from "../../../src/plugins/builtins/parameter-panel.js";
+import { commandCalls, createDialogHarness } from "../support/chat-dialog.test-harness.js";
 import { audioCommands, audioState, job, toggle } from "../support/chat-dialog.audio-test-helpers.js";
 
 test("Mureka uses the named API-key workflow and provider-owned model suggestions", async () => {
@@ -87,6 +88,68 @@ test("Mureka lyrics-to-song jobs retain their Plugin operation and translated au
     const card = harness.document.querySelector<HTMLElement>("[data-audio-job-id]")!;
     assert.match(card.textContent!, /按歌词生成歌曲.*Mureka studio.*Mureka.*mureka-9\.5/s);
     assert.equal(card.querySelectorAll("audio").length, 1);
+    assert.deepEqual(harness.errors, []);
+  } finally { harness.close(); }
+});
+
+test("Mureka's parameter form applies the prompt limit for the selected music mode", async () => {
+  const connection = {
+    id: "mureka-studio", name: "Mureka studio", provider: "mureka" as const,
+    enabled: true, apiKeyConfigured: true, modelId: "mureka-9.5",
+  };
+  const state = audioState([connection]);
+  state.openSettingsOnLoad = false;
+  const groups = audioParameterGroups({ services: [{ ...connection, pluginId: murekaPlugin.id }],
+    hasJobs: false, identity: () => connection.id }).map((group) => ({ ...group,
+    tools: group.tools.map((tool) => ({ ...tool, description: tool.description.slice(0, 512) })) }));
+  state.sessionToolCatalog = { sessionId: state.activeSessionId, loadedAt: "2026-12-02T00:00:00.000Z",
+    modelToolsSupported: false, truncated: false, groups, issues: [] };
+  const harness = await createDialogHarness(state, undefined, { toolCatalogResponse: async (snapshot) => ({
+    ...snapshot, sessionToolCatalog: { ...state.sessionToolCatalog!, sessionId: snapshot.activeSessionId },
+  }) });
+  try {
+    harness.click("#sessionInspectorScope");
+    harness.click("#toolsTab");
+    harness.click('.tool-group[data-connection-id="mureka-studio"] > summary');
+    const entry = '[data-tool-key$=":builtin_mureka_generate_music"]';
+    harness.click(entry + " > summary");
+    harness.click(entry + " .audio-open-panel");
+    const mode = '.audio-parameter-dialog select[data-variant=""]';
+    const prompt = '[name=".variant.prompt"]';
+    const run = '.audio-parameter-dialog button[type="submit"]';
+
+    harness.input(prompt, "🎵".repeat(2001));
+    harness.click(run);
+    assert.equal(commandCalls(harness).length, 0);
+    assert.equal(harness.document.querySelector<HTMLTextAreaElement>(prompt)!.validity.customError, true);
+
+    harness.select(mode, "1");
+    harness.input(prompt, "🎵".repeat(1025));
+    harness.click(run);
+    assert.equal(commandCalls(harness).length, 0);
+    assert.equal(harness.document.querySelector<HTMLTextAreaElement>(prompt)!.validity.customError, true);
+
+    harness.input(prompt, "🎵".repeat(1024));
+    harness.click(run);
+    await harness.settle();
+
+    harness.click(entry + " .audio-open-panel");
+    harness.select(mode, "0");
+    harness.input(prompt, "🎵".repeat(2000));
+    harness.click(run);
+    await harness.settle();
+
+    const commands = commandCalls(harness).map((call) => call.body as {
+      toolName: string; arguments: { connectionId: string; instrumental: boolean; prompt: string };
+    });
+    assert.equal(commands.length, 2);
+    for (const [index, instrumental, maximum] of [[0, true, 1024], [1, false, 2000]] as const) {
+      const command = commands[index]!;
+      assert.equal(command.toolName, "builtin_mureka_generate_music");
+      assert.equal(command.arguments.connectionId, connection.id);
+      assert.equal(command.arguments.instrumental, instrumental);
+      assert.equal(command.arguments.prompt, "🎵".repeat(maximum));
+    }
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });

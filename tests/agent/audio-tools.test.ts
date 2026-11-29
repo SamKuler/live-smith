@@ -110,13 +110,12 @@ test("third-party Suno music declares its prompt limit and does not silently dis
   assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, prompt: "a".repeat(3001), instrumental: false }));
 });
 
-test("Mureka exposes bounded prompt, lyric-writing and lyrics-to-song tools", () => {
+test("Mureka exposes description, lyric-writing and lyrics-to-song tools without explicit duration", () => {
   const services = choices([{ id: "mureka-studio", name: "Mureka studio", provider: "mureka" as const }]);
   const tools = pluginTools(services);
   const music = localTool(tools, "generate_music")!;
   const schema = JSON.stringify(music.function.parameters);
   assert.match(schema, /mureka-studio/);
-  assert.match(schema, /1024/);
   assert.doesNotMatch(schema, /durationSeconds|options/);
   assert.ok(!localTool(tools, "generate_sound_effect"));
   assert.ok(localTool(tools, "generate_lyrics"));
@@ -125,7 +124,6 @@ test("Mureka exposes bounded prompt, lyric-writing and lyrics-to-song tools", ()
     connectionId: services[0]!.id, prompt: "Ambient piano", instrumental: false,
   };
   assert.equal(parseForService(services[0]!, "generate_music", args).kind, "generate_music");
-  assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, prompt: "🎵".repeat(1025) }));
   assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, durationSeconds: 30 }));
 });
 

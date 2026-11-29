@@ -11,7 +11,8 @@ import { MAX_AUDIO_ASSET_BYTES } from "../contracts.js";
 import { readAudioResponseBytes } from "../response-bytes.js";
 
 const API_BASE = "https://api.mureka.ai";
-const MAX_JSON_BYTES = 64 * 1024;
+// Song results include full lyrics with per-word timing metadata.
+const MAX_JSON_BYTES = 1024 * 1024;
 const MAX_REQUEST_JSON_NODES = 4096;
 const JSON_TIMEOUT_MS = 120_000;
 const MEDIA_TIMEOUT_MS = 10 * 60_000;

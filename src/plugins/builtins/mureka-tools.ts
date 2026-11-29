@@ -2,7 +2,7 @@ import type { AudioToolRequest } from "../../agent/audio-tool-parser.js";
 import type { BuiltInIntegrationConnectionChoice } from "./contracts.js";
 import {
   MUREKA_LYRICS_CHARACTERS, MUREKA_LYRICS_PROMPT_CHARACTERS,
-  MUREKA_MUSIC_PROMPT_CHARACTERS, MUREKA_VOCAL_GENDERS,
+  MUREKA_LYRICS_SONG_PROMPT_CHARACTERS, MUREKA_VOCAL_GENDERS,
   isMurekaVocalGender, validMurekaText,
 } from "../../audio-services/mureka/mureka-rules.js";
 import type { ModelFunctionTool } from "../../model/provider.js";
@@ -46,7 +46,7 @@ export function murekaExtensionTools(
           properties: {
             connectionId: connection,
             lyrics: { type: "string", minLength: 1, maxLength: MUREKA_LYRICS_CHARACTERS },
-            prompt: { type: "string", minLength: 1, maxLength: MUREKA_MUSIC_PROMPT_CHARACTERS },
+            prompt: { type: "string", minLength: 1, maxLength: MUREKA_LYRICS_SONG_PROMPT_CHARACTERS },
             gender: { type: "string", enum: [...MUREKA_VOCAL_GENDERS] },
           },
           required: ["connectionId", "lyrics"],
@@ -81,7 +81,7 @@ export function parseMurekaExtensionTool(
     kind: "generate_song_from_lyrics",
     connectionId: value.connectionId,
     lyrics: text(value.lyrics, MUREKA_LYRICS_CHARACTERS),
-    ...(value.prompt === undefined ? {} : { prompt: text(value.prompt, MUREKA_MUSIC_PROMPT_CHARACTERS) }),
+    ...(value.prompt === undefined ? {} : { prompt: text(value.prompt, MUREKA_LYRICS_SONG_PROMPT_CHARACTERS) }),
     ...(value.gender === undefined ? {} : { gender: value.gender }),
   };
 }

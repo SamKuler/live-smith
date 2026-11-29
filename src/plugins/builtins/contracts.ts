@@ -12,6 +12,7 @@ import type {
   MusicServiceQueryResult,
   AudioCredentialRefreshHandler,
 } from "../../audio-services/contracts.js";
+import type { MusicPromptLimits } from "../../audio-services/prompt.js";
 import type { AudioTextToolRequest, AudioToolRequest } from "../../agent/audio-tool-parser.js";
 import type { ModelFunctionTool } from "../../model/provider.js";
 import type { OpenProviderWebSocket } from "../../runtime/proxy-websocket.js";
@@ -44,13 +45,12 @@ export interface BuiltInIntegrationConnectionDescriptor {
   defaultModelId?: string;
 }
 
-export interface BuiltInAudioToolContract {
+export interface BuiltInAudioToolContract extends MusicPromptLimits {
   operations: readonly AudioOperation[];
   musicDuration?: { minimumSeconds: number; maximumSeconds: number };
   generationOutputCount: number;
   inlineGeneration?: boolean;
   outputCollection?: "explicit";
-  musicPromptCharacters: number;
   customMusic?: boolean;
   customMusicOptions?: readonly MusicGenerationOptionField[];
   requiredCustomMusicOptions?: readonly MusicGenerationOptionField[];

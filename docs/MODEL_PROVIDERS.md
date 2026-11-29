@@ -794,7 +794,7 @@ The connection exposes three tools:
 
 | Tool | Input and result | API route |
 | --- | --- | --- |
-| `generate_music` | A description of up to 1,024 Unicode code points; one vocal or instrumental result | [Prompt to song](https://platform.mureka.ai/docs/api/operations/post-v1-song-easy-generate.html) or [Generate instrumental](https://platform.mureka.ai/docs/api/operations/post-v1-instrumental-generate.html) |
+| `generate_music` | A description of up to 2,000 Unicode code points for a song or 1,024 for an instrumental; one rendered result | [Prompt to song](https://platform.mureka.ai/docs/api/operations/post-v1-song-easy-generate.html) or [Generate instrumental](https://platform.mureka.ai/docs/api/operations/post-v1-instrumental-generate.html) |
 | `generate_lyrics` | A brief of up to 8,000 code points; a generated title and editable lyrics | [Generate lyrics](https://platform.mureka.ai/docs/api/operations/post-v1-lyrics-generate.html) |
 | `generate_song_from_lyrics` | Literal lyrics of up to 5,000 code points, an optional style prompt of up to 1,024 code points, and optional male/female vocal gender; one rendered song | [Lyrics to song](https://platform.mureka.ai/docs/api/operations/post-v1-song-generate.html) |
 
@@ -815,6 +815,7 @@ An accepted task is persisted before polling the matching song or instrumental
 The documented preparing, queued, running, and streaming states remain pending;
 succeeded results bind one stable music role to the returned choice ID. Failed,
 timed-out, and cancelled task states are terminal.
+JSON responses can contain up to 1 MiB, including per-word lyric timestamps.
 Provider failure text is not returned to the model, Session history, or dialog.
 
 Completed HTTPS output URLs are temporary provider locators. Downloads accept

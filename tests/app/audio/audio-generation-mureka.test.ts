@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { Buffer } from "node:buffer";
 import * as fs from "node:fs/promises";
 import test from "node:test";
 
@@ -42,6 +41,7 @@ test("Mureka generation and Resume share the provider-neutral single-output job 
     apiKey, modelId: "mureka-9",
   });
 
+  const prompt = "🎵".repeat(2000);
   const calls: Array<{ url: string; method: string; authorization: string | null }> = [];
   let failDownload = true;
   let renewed = false;
@@ -51,7 +51,7 @@ test("Mureka generation and Resume share the provider-neutral single-output job 
     calls.push({ url, method, authorization: new Headers(init.headers).get("Authorization") });
     if (url === "https://api.mureka.ai/v1/song/easy-generate") {
       assert.deepEqual(JSON.parse(String(init.body)), {
-        model: "mureka-9", n: 1, prompt: "Nocturnal analog synthwave", stream: false,
+        model: "mureka-9", n: 1, prompt, stream: false,
       });
       return Response.json({ id: "task-one", status: "preparing", model: "mureka-9" });
     }
@@ -60,8 +60,6 @@ test("Mureka generation and Resume share the provider-neutral single-output job 
         index: 0, id: "track-a", url: `https://cdn.mureka.ai/first.wav${renewed ? "?renewed=1" : ""}`,
         lyrics_sections: lyricMetadata(),
       }] };
-      assert.ok(Buffer.byteLength(JSON.stringify(response), "utf8") < 64 * 1024,
-        "the official word-timestamp shape must remain within the accepted response byte limit");
       return Response.json(response);
     }
     assert.equal(new Headers(init.headers).has("Authorization"), false);
@@ -72,9 +70,15 @@ test("Mureka generation and Resume share the provider-neutral single-output job 
   const context = { storageDirectory: directory, sessionId: session.id,
     signal: new AbortController().signal, generationAdapter: adapter, wait: async () => {} };
 
-  const interrupted = await generateAudio(context, connectionId, {
-    operation: "generate_music", prompt: "Nocturnal analog synthwave", instrumental: false,
-  });
+  const request = { operation: "generate_music", prompt, instrumental: false } as const;
+  await assert.rejects(generateAudio(context, connectionId, { ...request, prompt: prompt + "🎵" }), /limit/);
+  await assert.rejects(generateAudio(context, connectionId, {
+    ...request, instrumental: true, prompt: "🎵".repeat(1025),
+  }), /limit/);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await listAudioJobs(directory, session.id), []);
+
+  const interrupted = await generateAudio(context, connectionId, request);
   assert.equal(interrupted.provider, "mureka");
   assert.equal(interrupted.remoteTaskId, "song:task-one");
   assert.equal(interrupted.status, "interrupted");

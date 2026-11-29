@@ -70,14 +70,15 @@ test("Mureka prompt-to-song submit captures the current official request contrac
   const { adapter, requests } = replay([receipt()]);
   assert.equal(adapter.provider, "mureka");
   assert.equal(adapter.cancel, undefined);
-  assert.deepEqual(await adapter.submit(MUSIC, signal()), { kind: "task", taskId: SONG_TASK });
+  const prompt = "🎵".repeat(2000);
+  assert.deepEqual(await adapter.submit({ ...MUSIC, prompt }, signal()), { kind: "task", taskId: SONG_TASK });
   assert.equal(requests.length, 1);
   assert.equal(requests[0]!.url, "https://api.mureka.ai/v1/song/easy-generate");
   assert.equal(requests[0]!.init.method, "POST");
   assert.deepEqual(Object.fromEntries(requests[0]!.headers), {
     accept: "application/json", authorization: `Bearer ${KEY}`, "content-type": "application/json",
   });
-  assert.deepEqual(requests[0]!.body, { model: "auto", n: 1, prompt: MUSIC.prompt, stream: false });
+  assert.deepEqual(requests[0]!.body, { model: "auto", n: 1, prompt, stream: false });
   assert.equal(requests[0]!.init.redirect, "error");
   assert.equal(requests[0]!.init.credentials, "omit");
   assert.equal(requests[0]!.init.referrerPolicy, "no-referrer");
@@ -85,10 +86,11 @@ test("Mureka prompt-to-song submit captures the current official request contrac
 
 test("Mureka lyrics-to-song uses literal lyrics and the dedicated official route", async () => {
   const { adapter, requests } = replay([receipt()]);
+  const prompt = "🎵".repeat(1024);
   assert.deepEqual(await adapter.submit({
     operation: "generate_song_from_lyrics",
     lyrics: "[Verse]\nCity lights in the rain",
-    prompt: "future garage",
+    prompt,
     gender: "female",
   }, signal()), { kind: "task", taskId: SONG_TASK });
   assert.equal(requests[0]!.url, "https://api.mureka.ai/v1/song/generate");
@@ -96,7 +98,7 @@ test("Mureka lyrics-to-song uses literal lyrics and the dedicated official route
     model: "auto",
     n: 1,
     lyrics: "[Verse]\nCity lights in the rain",
-    prompt: "future garage",
+    prompt,
     gender: "female",
     stream: false,
   });
@@ -158,14 +160,14 @@ test("Mureka lyric and lyrics-to-song validation rejects unsafe input before HTT
 
 test("Mureka instrumentals use their dedicated submit and resumable query routes", async () => {
   const { adapter, requests } = replay([receipt(), task("queued")], "mureka-9");
-  const request = { ...MUSIC, instrumental: true };
+  const request = { ...MUSIC, prompt: "🎵".repeat(1024), instrumental: true };
   assert.deepEqual(await adapter.submit(request, signal()), { kind: "task", taskId: INSTRUMENTAL_TASK });
   assert.deepEqual(await adapter.inspect!(INSTRUMENTAL_TASK, signal()), { status: "running" });
   assert.deepEqual(requests.map((entry) => [entry.init.method, entry.url]), [
     ["POST", "https://api.mureka.ai/v1/instrumental/generate"],
     ["GET", `https://api.mureka.ai/v1/instrumental/query/${TASK}`],
   ]);
-  assert.deepEqual(requests[0]!.body, { model: "mureka-9", n: 1, prompt: MUSIC.prompt, stream: false });
+  assert.deepEqual(requests[0]!.body, { model: "mureka-9", n: 1, prompt: request.prompt, stream: false });
   assert.equal(requests[1]!.body, undefined);
 });
 
@@ -185,7 +187,9 @@ test("unsupported generation parameters and invalid model credentials fail befor
   const { adapter, requests } = replay([]);
   for (const request of [
     null, { ...MUSIC, operation: "generate_sound_effect", durationSeconds: 3, loop: false },
-    { ...MUSIC, prompt: "" }, { ...MUSIC, prompt: "   " }, { ...MUSIC, prompt: "🎵".repeat(1025) },
+    { ...MUSIC, prompt: "" }, { ...MUSIC, prompt: "   " },
+    { ...MUSIC, prompt: "🎵".repeat(2001) },
+    { ...MUSIC, prompt: "🎵".repeat(1025), instrumental: true },
     { ...MUSIC, instrumental: "false" }, { ...MUSIC, durationSeconds: 30 },
     { ...MUSIC, options: { mode: "custom" } },
   ]) await safeFailure(adapter.submit(request as AudioGenerationRequest, signal()));
@@ -235,6 +239,56 @@ test("a single output does not require the optional provider choice index", asyn
   assert.deepEqual(await adapter.inspect!(SONG_TASK, signal()), { status: "completed", outputs: [
     { key: "song_a", role: "music", url: SONG_URL },
   ] });
+});
+
+test("completed songs retain their audio when full lyric timestamps exceed 64 KiB", async () => {
+  const words = "星光 晚风 城市 心跳 故事 远方 天空 云海 回声 梦想".split(" ");
+  const lines = Array.from({ length: 120 }, (_, index) => ({
+    start: index * 2500, end: (index + 1) * 2500, text: words.join(" "),
+    words: words.map((text, word) => ({
+      start: index * 2500 + word * 250, end: index * 2500 + (word + 1) * 250, text,
+    })),
+  }));
+  const taskId = "audit_task";
+  const outputUrl = "https://example.com/audio.mp3";
+  const result = {
+    id: taskId, model: "mureka-9.5", status: "succeeded",
+    choices: [{ id: "audit_song", url: outputUrl, duration: 300_000,
+      lyrics_sections: [{ section_type: "verse", start: 0, end: 300_000, lines }] }],
+  };
+  const body = JSON.stringify(result);
+  assert.ok(Buffer.byteLength(body) > 64 * 1024);
+  for (const declaredLength of [false, true]) {
+    const { adapter, requests } = replay([
+      new Response(body, { headers: {
+        "Content-Type": "application/json",
+        ...(declaredLength ? { "Content-Length": String(Buffer.byteLength(body)) } : {}),
+      } }),
+      audio(),
+    ]);
+    const status = await adapter.inspect!(`song:${taskId}`, signal());
+    assert.deepEqual(status, { status: "completed", outputs: [
+      { key: "audit_song", role: "music", url: outputUrl },
+    ] });
+    if (status.status !== "completed") assert.fail("expected a downloadable completed song");
+    assert.deepEqual(Buffer.from(await adapter.download!(status.outputs[0]!, signal())), BYTES);
+    assert.deepEqual(requests.map(({ init }) => init.method), ["GET", "GET"]);
+  }
+});
+
+test("Mureka enforces an inclusive 1 MiB boundary for declared and streamed JSON results", async () => {
+  const taskBody = JSON.stringify({ id: TASK, status: "queued" });
+  const bodyAtLimit = taskBody.padEnd(1024 * 1024);
+  for (const declaredLength of [false, true]) {
+    const responses = [bodyAtLimit, bodyAtLimit + " "].map((body) => new Response(body, { headers: {
+      "Content-Type": "application/json",
+      ...(declaredLength ? { "Content-Length": String(Buffer.byteLength(body)) } : {}),
+    } }));
+    const { adapter, requests } = replay(responses);
+    assert.deepEqual(await adapter.inspect!(SONG_TASK, signal()), { status: "running" });
+    await safeFailure(adapter.inspect!(SONG_TASK, signal()), /byte limit/u);
+    assert.equal(requests.length, 2);
+  }
 });
 
 test("task locators, echoed IDs, terminal shapes and output identities are strict", async () => {

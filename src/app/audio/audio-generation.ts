@@ -10,7 +10,7 @@ import {
   type GeneratedAudioOutput, type RemoteAudioStatus,
 } from "../../audio-services/contracts.js";
 import { isGeneratedAudioOutputRole } from "../../audio-services/audio-output.js";
-import { exceedsAudioPromptLimit } from "../../audio-services/prompt.js";
+import { exceedsAudioPromptLimit, musicPromptCharacterLimit } from "../../audio-services/prompt.js";
 import { AttachmentProcessingError } from "../../attachments/contracts.js";
 import { createHostAbortController, throwIfAborted, waitForPromiseWithSignal } from "../../runtime/host.js";
 import { audioAssetId, listAudioJobs, loadAudioJob, updateAudioJob } from "../../storage/audio-jobs.js";
@@ -41,7 +41,8 @@ export async function generateAudio(
     capability.requiredCustomMusicOptions?.some((field) => musicOptions[field] === undefined)) {
     throw new Error("This service requires another custom music parameter.");
   }
-  if (request.operation === "generate_music" && exceedsAudioPromptLimit(request.prompt, capability.musicPromptCharacters)) {
+  if (request.operation === "generate_music" &&
+    exceedsAudioPromptLimit(request.prompt, musicPromptCharacterLimit(capability, request.instrumental))) {
     throw new Error("The music prompt exceeds this service's supported limit.");
   }
   if (request.operation === "generate_music" && request.instrumental && settings.modelId &&

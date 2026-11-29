@@ -11,7 +11,7 @@ import {
   parseMurekaExtensionTool,
 } from "./mureka-tools.js";
 import {
-  MUREKA_INSTRUMENTAL_UNSUPPORTED_MODELS, MUREKA_MUSIC_PROMPT_CHARACTERS,
+  MUREKA_INSTRUMENTAL_UNSUPPORTED_MODELS, MUREKA_MUSIC_PROMPT_LIMITS,
   validateMurekaGenerationRequest,
 } from "../../audio-services/mureka/mureka-rules.js";
 import { createBuiltInAudioTools } from "./provider-tools.js";
@@ -21,7 +21,7 @@ export { DEFAULT_MUREKA_MUSIC_MODEL, MUREKA_MUSIC_MODELS };
 const audio: BuiltInAudioToolContract = {
   operations: ["generate_music", "generate_song_from_lyrics"],
   generationOutputCount: 1,
-  musicPromptCharacters: MUREKA_MUSIC_PROMPT_CHARACTERS,
+  ...MUREKA_MUSIC_PROMPT_LIMITS,
   instrumentalUnsupportedModelIds: MUREKA_INSTRUMENTAL_UNSUPPORTED_MODELS,
 };
 

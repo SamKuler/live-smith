@@ -10,7 +10,7 @@ import {
   SEPARATION_STEMS,
   type AudioOperation,
 } from "../../audio-services/contracts.js";
-import { exceedsAudioPromptLimit } from "../../audio-services/prompt.js";
+import { exceedsAudioPromptLimit, musicPromptCharacterLimit } from "../../audio-services/prompt.js";
 import type { ModelFunctionTool } from "../../model/provider.js";
 import type {
   BuiltInAudioToolContract,
@@ -146,7 +146,7 @@ export function validateBuiltInAudioToolRequest(
     throw new Error("Description exceeds 3000 characters.");
   }
   if (
-    exceedsAudioPromptLimit(request.prompt, audio.musicPromptCharacters) ||
+    exceedsAudioPromptLimit(request.prompt, musicPromptCharacterLimit(audio, request.instrumental)) ||
     (!audio.musicDuration && request.durationSeconds !== undefined)
   ) {
     throw new Error("This connection does not support those music generation parameters.");
@@ -164,6 +164,10 @@ export function validateBuiltInAudioToolRequest(
     if (fixed !== undefined && request.durationSeconds !== fixed) {
       throw new Error(`The selected music model always generates ${fixed} seconds.`);
     }
+  }
+  if (request.instrumental && service.modelId &&
+    audio.instrumentalUnsupportedModelIds?.includes(service.modelId)) {
+    throw new Error("The selected model does not support instrumental generation.");
   }
   if (
     !request.instrumental &&
@@ -288,7 +292,9 @@ function generationTool(
           prompt: {
             type: "string",
             minLength: music && audio.customMusic ? 0 : 1,
-            maxLength: music ? 5000 : 4100,
+            maxLength: music
+              ? Math.max(audio.musicPromptCharacters, audio.instrumentalMusicPromptCharacters ?? 0)
+              : 4100,
           },
           ...(music && audio.customMusic
             ? { options: musicOptionsSchemaFor(audio) }
@@ -307,39 +313,43 @@ function generationTool(
         required: music
           ? ["connectionId", "prompt", "instrumental"]
           : ["connectionId", "prompt", "durationSeconds", "loop"],
-        oneOf: services.flatMap((service) =>
-          (music && audio.customMusic ? [false, true] : [false]).map((custom) => ({
-            type: "object",
-            title: custom ? "Custom lyrics" : "Description",
-            additionalProperties: false,
-            properties: {
-              connectionId: { const: service.id },
-              prompt: {
-                type: "string",
-                title: custom ? "Lyrics" : "Description",
-                minLength: custom ? 0 : 1,
-                maxLength: music
-                  ? audio.customMusic && !custom
-                    ? 3000
-                    : audio.musicPromptCharacters
-                  : 4100,
+        oneOf: services.flatMap((service) => {
+          const instrumentals = music ? musicInstrumentalSchemas(audio, service) : [undefined];
+          return (music && audio.customMusic ? [false, true] : [false]).flatMap((custom) =>
+            instrumentals.map((instrumental) => ({
+              type: "object",
+              title: custom ? "Custom lyrics" : instrumentals.length === 1 ? "Description"
+                : instrumental?.const ? "Instrumental" : "Song",
+              additionalProperties: false,
+              properties: {
+                connectionId: { const: service.id },
+                prompt: {
+                  type: "string",
+                  title: custom ? "Lyrics" : "Description",
+                  minLength: custom ? 0 : 1,
+                  maxLength: music
+                    ? audio.customMusic && !custom
+                      ? Math.min(3000, musicPromptCharacterLimit(audio, instrumental?.const === true))
+                      : musicPromptCharacterLimit(audio, instrumental?.const === true)
+                    : 4100,
+                },
+                ...(custom ? { options: musicOptionsSchemaFor(audio) } : {}),
+                ...(!music || audio.musicDuration
+                  ? {
+                      durationSeconds: music
+                        ? musicDurationSchema(audio, service)
+                        : soundEffectDurationSchema,
+                    }
+                  : {}),
+                ...(music
+                  ? { instrumental }
+                  : { loop: { type: "boolean" } }),
               },
-              ...(custom ? { options: musicOptionsSchemaFor(audio) } : {}),
-              ...(!music || audio.musicDuration
-                ? {
-                    durationSeconds: music
-                      ? musicDurationSchema(audio, service)
-                      : soundEffectDurationSchema,
-                  }
-                : {}),
-              ...(music
-                ? { instrumental: musicInstrumentalSchema(audio, service) }
-                : { loop: { type: "boolean" } }),
-            },
-            required: music
-              ? ["connectionId", "prompt", "instrumental", ...(custom ? ["options"] : [])]
-              : ["connectionId", "prompt", "durationSeconds", "loop"],
-          }))),
+              required: music
+                ? ["connectionId", "prompt", "instrumental", ...(custom ? ["options"] : [])]
+                : ["connectionId", "prompt", "durationSeconds", "loop"],
+            })));
+        }),
       },
     },
   };
@@ -374,14 +384,19 @@ function musicDurationSchema(
   };
 }
 
-function musicInstrumentalSchema(
+function musicInstrumentalSchemas(
   audio: BuiltInAudioToolContract,
   service: BuiltInIntegrationConnectionChoice,
-) {
-  return service.modelId &&
-      audio.instrumentalOnlyModelIds?.includes(service.modelId)
-    ? { type: "boolean", const: true }
-    : { type: "boolean" };
+): Array<{ type: "boolean"; const?: boolean }> {
+  if (service.modelId && audio.instrumentalOnlyModelIds?.includes(service.modelId)) {
+    return [{ type: "boolean", const: true }];
+  }
+  if (service.modelId && audio.instrumentalUnsupportedModelIds?.includes(service.modelId)) {
+    return [{ type: "boolean", const: false }];
+  }
+  return audio.instrumentalMusicPromptCharacters === undefined
+    ? [{ type: "boolean" }]
+    : [{ type: "boolean", const: false }, { type: "boolean", const: true }];
 }
 
 function combinedMusicDurationSchema(
