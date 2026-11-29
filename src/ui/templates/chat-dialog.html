@@ -736,10 +736,17 @@
                     <select id="audioServiceProvider" name="audioServiceProvider" autocomplete="off" onchange="LiveSmithUI.handleAudioSettingsInput()" aria-describedby="audioServiceOperations"></select>
                     <span id="audioServiceOperations" class="field-hint"></span>
                   </div>
+                  <div class="field" id="audioServiceBaseUrlField" hidden>
+                    <div class="field-label-row">
+                      <label for="audioServiceBaseUrl" data-i18n="API base URL">API base URL</label>
+                      <button type="button" id="audioServiceBaseUrlHint" class="inline-help" aria-label="API base URL help" data-tooltip="Enter the service root or deployment prefix, such as https://example.com/music. Required to enable this connection." data-i18n-aria-label="API base URL help" data-i18n-data-tooltip="Enter the service root or deployment prefix, such as https://example.com/music. Required to enable this connection.">?</button>
+                    </div>
+                    <input id="audioServiceBaseUrl" name="audioBaseUrl" type="url" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" oninput="LiveSmithUI.handleAudioSettingsInput()" />
+                  </div>
                   <div class="field" id="audioServiceCallbackField" hidden>
                     <div class="field-label-row">
                       <label for="audioServiceCallback" data-i18n="Callback URL">Callback URL</label>
-                      <button type="button" id="audioServiceCallbackHint" class="inline-help" aria-label="Callback URL help" data-tooltip="Enter the HTTP or HTTPS callback URL required by SunoAPI.org." data-i18n-aria-label="Callback URL help" data-i18n-data-tooltip="Enter the HTTP or HTTPS callback URL required by SunoAPI.org.">?</button>
+                      <button type="button" id="audioServiceCallbackHint" class="inline-help" aria-label="Callback URL help" data-tooltip="Enter the HTTP or HTTPS callback URL required by the SunoAPI service." data-i18n-aria-label="Callback URL help" data-i18n-data-tooltip="Enter the HTTP or HTTPS callback URL required by the SunoAPI service.">?</button>
                     </div>
                     <input id="audioServiceCallback" name="audioCallbackUrl" type="url" inputmode="url" maxlength="2048" autocomplete="off" autocapitalize="none" spellcheck="false" oninput="LiveSmithUI.handleAudioSettingsInput()" aria-describedby="audioServiceCallbackRequirement" />
                     <span id="audioServiceCallbackRequirement" class="field-hint" data-i18n="Required when enabled · HTTP(S) URL">Required when enabled · HTTP(S) URL</span>

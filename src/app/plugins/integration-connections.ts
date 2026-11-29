@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import type { AudioOperation, AudioProvider } from "../../audio-services/contracts.js";
+import type { AudioJob, AudioOperation, AudioProvider } from "../../audio-services/contracts.js";
 import {
   builtInAudioPluginById,
 } from "../../plugins/builtins/index.js";
@@ -24,6 +24,7 @@ export interface RuntimeIntegrationConnection extends PluginIntegrationConnectio
   apiKey: string;
   modelId?: string;
   callbackUrl?: string;
+  baseUrl?: string;
   sunoSession?: Readonly<StoredSunoSession>;
 }
 
@@ -35,16 +36,26 @@ export function integrationConnectionSecret(connection: RuntimeIntegrationConnec
 export function integrationConnectionFingerprint(
   connection: RuntimeIntegrationConnection,
 ): string {
-  // Preserve the historical credential fingerprint so in-flight jobs remain
-  // recoverable across the settings migration.
+  // SunoAPI task IDs are local to an explicitly configured service.
+  // Other providers keep their persisted credential ownership format.
   const owner = connection.provider === "suno"
     ? connection.sunoSession?.accountId
     : connection.apiKey;
   if (!owner) throw new Error("Integration Connection credential owner is unavailable.");
-  return createHash("sha256")
-    .update(JSON.stringify([connection.provider, owner]))
-    .digest("hex");
+  const identity = [connection.provider, owner];
+  if (connection.provider === "sunoapi") {
+    if (!connection.baseUrl) throw new Error("The SunoAPI service base URL is unavailable.");
+    identity.push(connection.baseUrl);
+  }
+  return hashIntegrationIdentity(identity);
 }
+
+function hashIntegrationIdentity(identity: readonly string[]): string {
+  return createHash("sha256").update(JSON.stringify(identity)).digest("hex");
+}
+
+export const SUNOAPI_RESUME_CONNECTION_REQUIRED =
+  "Resume requires the SunoAPI service base URL and API key used to submit this job. For jobs saved before an address was recorded, use the audio already saved in this Session.";
 
 /** Private send snapshot; only credential-free choices may enter model tools. */
 export async function captureIntegrationConnections(
@@ -73,16 +84,15 @@ async function runtimeConnection(
   connection: PluginIntegrationConnection,
 ): Promise<RuntimeIntegrationConnection | undefined> {
   const plugin = requiredPlugin(connection);
+  const { baseUrl, callbackUrl, modelId } = connection.configuration;
+  if (plugin.connection.baseUrl && !baseUrl) return undefined;
   const runtime = {
     ...connection,
     provider: plugin.provider,
     apiKey: connection.secrets.apiKey ?? "",
-    ...(connection.configuration.modelId === undefined ? {} : {
-      modelId: connection.configuration.modelId,
-    }),
-    ...(connection.configuration.callbackUrl === undefined ? {} : {
-      callbackUrl: connection.configuration.callbackUrl,
-    }),
+    ...(modelId === undefined ? {} : { modelId }),
+    ...(callbackUrl === undefined ? {} : { callbackUrl }),
+    ...(baseUrl === undefined ? {} : { baseUrl }),
   };
   if (plugin.provider !== "suno") return runtime.apiKey ? runtime : undefined;
   const session = await new SunoSessions(storageDirectory).load(connection.id);
@@ -109,6 +119,7 @@ export async function resolveIntegrationConnection(
   connectionId: string,
   operation: AudioOperation,
   admittedConnections?: readonly RuntimeIntegrationConnection[],
+  resumingJob?: Pick<AudioJob, "provider" | "connectionFingerprint">,
 ): Promise<RuntimeIntegrationConnection> {
   if (!storageDirectory) {
     throw new Error("Integration Connections require private persistent storage.");
@@ -121,11 +132,23 @@ export async function resolveIntegrationConnection(
   const saved = settings.integrationConnections?.connections.find(
     (entry) => entry.id === connectionId,
   );
-  const connection = saved?.enabled && isPluginIntegrationConnection(saved) &&
-    builtInAudioPluginById(saved.pluginId)
-    ? await runtimeConnection(storageDirectory, saved)
+  const savedPluginConnection = saved && isPluginIntegrationConnection(saved) ? saved : undefined;
+  const plugin = savedPluginConnection && builtInAudioPluginById(savedPluginConnection.pluginId);
+  const sunoApiResume = resumingJob?.provider === "sunoapi" && plugin?.provider === "sunoapi";
+  const savedKey = savedPluginConnection?.secrets.apiKey;
+  // The historical fingerprint identifies an unbound job but cannot establish a service address.
+  if (sunoApiResume && savedKey &&
+      resumingJob.connectionFingerprint === hashIntegrationIdentity(["sunoapi", savedKey])) {
+    throw new Error("This SunoAPI job's original service address was never recorded. Recovery is limited to audio already saved in this Session.");
+  }
+  const connection = savedPluginConnection?.enabled && plugin
+    ? await runtimeConnection(storageDirectory, savedPluginConnection)
     : undefined;
   if (!connection) {
+    if (sunoApiResume) throw new Error(SUNOAPI_RESUME_CONNECTION_REQUIRED);
+    if (savedPluginConnection?.enabled && plugin?.connection.baseUrl && !savedPluginConnection.configuration.baseUrl) {
+      throw new Error("Enter the SunoAPI service base URL and API key in Settings → Extensions.");
+    }
     throw new Error("The selected Integration Connection is unavailable. Enable it in Settings → Extensions.");
   }
   if (admitted && (

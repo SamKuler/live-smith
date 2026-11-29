@@ -1,4 +1,5 @@
 import type { ChatBridgeCommandInput } from "../../app/chat/chat-bridge-http.js";
+import { normalizeSunoApiBaseUrl, SUNOAPI_BASE_URL_CREDENTIAL_ERROR, SUNOAPI_BASE_URL_ERROR, sunoApiBaseUrlContainsKey } from "../../audio-services/sunoapi/sunoapi-base-url.js";
 import type { AudioProvider } from "../../audio-services/contracts.js";
 import type { SunoAccountView } from "../../audio-services/suno/suno-session-contracts.js";
 import type { SunoModelCatalogView } from "../chat-state.js";
@@ -14,6 +15,8 @@ import { compareDecimalRevisions, sameJsonValue } from "./wire-contracts/primiti
 type EditorElements = {
   audioDraftStatus: HTMLElement;
   audioServiceApiKey: HTMLInputElement;
+  audioServiceBaseUrl: HTMLInputElement;
+  audioServiceBaseUrlField: HTMLElement;
   audioServiceCallback: HTMLInputElement;
   audioServiceCallbackField: HTMLElement;
   audioServiceConflict: HTMLElement;
@@ -139,8 +142,17 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
   }
 
   function audioConnectionFields(service: AudioConnectionEditorValue) {
-    const { id, name, provider, enabled, modelId, callbackUrl } = service;
-    return { id, name, provider, enabled, ...(modelId ? { modelId } : {}), ...(callbackUrl ? { callbackUrl } : {}) };
+    const { id, name, provider, enabled, modelId, callbackUrl, baseUrl } = service;
+    return { id, name, provider, enabled,
+      ...(modelId ? { modelId } : {}), ...(callbackUrl ? { callbackUrl } : {}), ...(baseUrl ? { baseUrl } : {}) };
+  }
+
+  function savedApiKeyApplies(service: AudioConnectionEditorValue, saved: AudioConnectionEditorValue | null): boolean {
+    return saved?.provider === service.provider && Boolean(saved.apiKeyConfigured) &&
+      (!audioServiceCapabilities[service.provider].baseUrl ||
+        (service.baseUrl === undefined
+          ? saved.baseUrl === undefined
+          : normalizeSunoApiBaseUrl(service.baseUrl, window.URL) === saved.baseUrl && saved.baseUrl !== undefined));
   }
 
   function discardUnchangedAudioDraft() {
@@ -231,16 +243,23 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       element("audioServiceEnabled").checked = false;
       element("audioServiceModel").value = "";
       element("audioServiceCallback").value = "";
+      element("audioServiceBaseUrl").value = "";
     }
     const modelId = element("audioServiceModel").value.trim();
     const callbackUrl = element("audioServiceCallback").value;
+    const baseUrl = element("audioServiceBaseUrl").value;
+    const previousBaseUrl = normalizeSunoApiBaseUrl((previous?.connection ?? saved)?.baseUrl, window.URL);
+    if (previousBaseUrl && previousBaseUrl !== normalizeSunoApiBaseUrl(baseUrl, window.URL)) {
+      element("audioServiceApiKey").value = "";
+    }
     const supported = audioServiceCapabilities[provider].tools;
     connectionState.drafts.set(connectionState.selectedId, {
       connection: {
         id: connectionState.selectedId, name: element("audioServiceName").value,
         provider, enabled: supported.length > 0 && element("audioServiceEnabled").checked,
         ...(audioServiceCapabilities[provider].modelConfigurable && modelId ? { modelId } : {}),
-        ...(audioServiceCapabilities[provider]?.callbackUrl && callbackUrl ? { callbackUrl } : {})
+        ...(audioServiceCapabilities[provider].callbackUrl && callbackUrl ? { callbackUrl } : {}),
+        ...(audioServiceCapabilities[provider].baseUrl && baseUrl ? { baseUrl } : {}),
       },
       baseConnection: previous ? previous.baseConnection : saved,
       expectedRevision: previous?.expectedRevision || connectionState.revision || "0",
@@ -271,8 +290,23 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       element("audioServiceName").focus();
       return false;
     }
-    if (connection.enabled && !sessionImport && !key.value &&
-      !(saved?.provider === connection.provider && saved.apiKeyConfigured)) {
+    const baseUrl = normalizeSunoApiBaseUrl(connection.baseUrl, window.URL);
+    if (!baseUrl && (connection.baseUrl !== undefined ||
+        connection.enabled && audioServiceCapabilities[connection.provider].baseUrl)) {
+      showStatus(t(SUNOAPI_BASE_URL_ERROR), true);
+      element("audioServiceBaseUrl").focus();
+      return false;
+    }
+    if (baseUrl) {
+      if (!clear && sunoApiBaseUrlContainsKey(baseUrl, key.value)) {
+        showStatus(t(SUNOAPI_BASE_URL_CREDENTIAL_ERROR), true);
+        element("audioServiceBaseUrl").focus();
+        return false;
+      }
+      connection.baseUrl = baseUrl;
+    }
+    const retainedKey = savedApiKeyApplies(connection, saved);
+    if (connection.enabled && !sessionImport && !key.value && !retainedKey) {
       showStatus(t("Enter an API key before enabling this connection."), true);
       key.focus();
       return false;
@@ -301,6 +335,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
         configuration: {
           ...(connection.modelId === undefined ? {} : { modelId: connection.modelId }),
           ...(connection.callbackUrl === undefined ? {} : { callbackUrl: connection.callbackUrl }),
+          ...(connection.baseUrl === undefined ? {} : { baseUrl: connection.baseUrl }),
         },
         ...(clear ? { secrets: { apiKey: "" } }
           : submittedKey ? { secrets: { apiKey: submittedKey } } : {}),
@@ -320,8 +355,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
           if (outcome.known && outcome.succeeded && current &&
             compareDecimalRevisions(connectionState.revision!, patch.expectedRevision) > 0 &&
             sameJsonValue(audioConnectionFields(current), connection) &&
-            current.apiKeyConfigured === (clear ? false : Boolean(patch.connection.secrets?.apiKey ||
-              saved?.provider === connection.provider && saved.apiKeyConfigured))) {
+            current.apiKeyConfigured === (!clear && (Boolean(patch.connection.secrets?.apiKey) || retainedKey))) {
             connectionState.drafts.delete(id);
             savedRevision = connectionState.revision!;
           }
@@ -415,7 +449,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
         ? { label: t("Ready"), status: "complete" }
         : { label: t("Needs attention"), status: "partial" };
     }
-    return configured.apiKeyConfigured
+    return configured.apiKeyConfigured && (!audioServiceCapabilities[value.provider].baseUrl || configured.baseUrl)
       ? { label: t("Ready"), status: "complete" }
       : { label: t("Needs setup"), status: "partial" };
   }
@@ -661,14 +695,18 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       }
       if (suggestedModels.length) modelInput.setAttribute("list", modelSuggestions.id);
       else modelInput.removeAttribute("list");
+      const baseUrl = element("audioServiceBaseUrl");
+      baseUrl.value = service.baseUrl ?? "";
+      baseUrl.required = audioServiceCapabilities[service.provider].baseUrl === true && service.enabled;
       const callback = element("audioServiceCallback");
       callback.value = service.callbackUrl || "";
       callback.required = audioServiceCapabilities[service.provider].callbackUrl === true && service.enabled;
       enabled.checked = supported.length > 0 && service.enabled;
-      for (const id of ["audioServiceName", "audioServiceProvider", "audioServiceModel", "audioServiceCallback", "audioServiceApiKey"] as const) {
+      for (const id of ["audioServiceName", "audioServiceProvider", "audioServiceModel", "audioServiceBaseUrl", "audioServiceCallback", "audioServiceApiKey"] as const) {
         element(id).disabled = busy || Boolean(draft?.conflict);
       }
       element("audioServiceModelField").hidden = !audioServiceCapabilities[service.provider].modelConfigurable;
+      element("audioServiceBaseUrlField").hidden = audioServiceCapabilities[service.provider].baseUrl !== true;
       element("audioServiceCallbackField").hidden = audioServiceCapabilities[service.provider].callbackUrl !== true;
       element("audioServiceEnabledField").hidden = !supported.length;
       const keyPanel = element("audioServiceKeyField");
@@ -741,7 +779,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       element("audioServiceOperations").hidden = false;
       const disclosureText = sessionImport
         ? t("Generation uses your Suno credits. Enable and save this connection to use it in chat; submissions are never retried automatically.") : service.provider === "sunoapi"
-          ? t("SunoAPI.org is a third-party API service with its own key and billing. It is not Suno's official API or a Suno website subscription. Your prompt is sent to SunoAPI.org.")
+          ? t("Your description and style are sent to the configured SunoAPI service, which uses its own API key and billing.")
           : service.provider === "suno-platform"
             ? t("Official Suno API connection. Create its key at platform.suno.com. Platform access and usage are separate from the Suno.com subscription Cookie connection.")
             : service.provider === "google-lyria"
@@ -752,7 +790,7 @@ export function createAudioConnectionEditor(options: AudioEditorOptions) {
       const disclosure = element("audioServiceDisclosure");
       disclosure.setAttribute("aria-label", t("Audio provider help"));
       disclosure.dataset.tooltip = disclosureText;
-      const keyConfigured = saved?.provider === service.provider && saved.apiKeyConfigured;
+      const keyConfigured = savedApiKeyApplies(service, saved);
       keyPanel.dataset.authState = keyConfigured ? "signed-in" : "signed-out";
       element("audioServiceKeyBadge").textContent = t(keyConfigured ? "Ready" : "Needs setup");
       element("audioServiceKeyStatus").textContent =

@@ -24,7 +24,7 @@ test("generated music, alternatives and sound effects show their bound service, 
   try {
     const players = Array.from(harness.document.querySelectorAll<HTMLAudioElement>("#audioJobs audio"));
     assert.equal(players.length, 3);
-    assert.match(harness.document.querySelector("#audioJobs")!.textContent!, /Music generation.*Third-party studio · Suno via SunoAPI.org \(third-party\) · V4_5ALL/s);
+    assert.match(harness.document.querySelector("#audioJobs")!.textContent!, /Music generation.*Third-party studio · SunoAPI · V4_5ALL/s);
     assert.match(harness.document.querySelector("#audioJobs")!.textContent!, /Sound effect generation/);
     assert.match(harness.document.querySelector('[data-audio-asset-id="generated-effect"]')!.getAttribute("aria-label")!, /Sound effect.*Rain/);
     assert.equal(harness.document.querySelector("[data-resume-audio-job]"), null);
@@ -40,7 +40,7 @@ test("generated music, alternatives and sound effects show their bound service, 
       connections: [integrationConnectionView(service)], revision: "3",
     }));
     await harness.settle();
-    assert.match(harness.document.querySelector("#audioJobs")!.textContent!, /audio-sunoapi · Suno via SunoAPI.org/);
+    assert.match(harness.document.querySelector("#audioJobs")!.textContent!, /audio-sunoapi · SunoAPI/);
     assert.deepEqual(Array.from(harness.document.querySelectorAll("#audioJobs audio")), players);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }

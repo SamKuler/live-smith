@@ -58,18 +58,18 @@ const operations = {
     bytes: Buffer.from(JSON.stringify({ code: 200, msg: "success", data: { taskId: TASK } })),
     mime: "application/json", expected: { kind: "task", taskId: TASK },
     run: (fetchImpl: typeof fetch, signal: AbortSignal) =>
-      createSunoApiAudioAdapter(KEY, { fetchImpl, callbackUrl: CALLBACK }).submit(MUSIC, signal),
+      createSunoApiAudioAdapter(KEY, { fetchImpl, baseUrl: "https://audio.example.com", callbackUrl: CALLBACK }).submit({ ...MUSIC, style: "Ambient" }, signal),
   },
   "sunoapi poll": {
     bytes: Buffer.from(JSON.stringify({ code: 200, msg: "success", data: { taskId: TASK, status: "PENDING" } })),
     mime: "application/json", expected: { status: "running" },
     run: (fetchImpl: typeof fetch, signal: AbortSignal) =>
-      createSunoApiAudioAdapter(KEY, { fetchImpl, callbackUrl: CALLBACK }).inspect!(TASK, signal),
+      createSunoApiAudioAdapter(KEY, { fetchImpl, baseUrl: "https://audio.example.com", callbackUrl: CALLBACK }).inspect!(TASK, signal),
   },
   "sunoapi download": {
     bytes: MP3, mime: "audio/mpeg", expected: MP3,
     run: (fetchImpl: typeof fetch, signal: AbortSignal) =>
-      createSunoApiAudioAdapter(KEY, { fetchImpl, callbackUrl: CALLBACK }).download!(SUNO_OUTPUT, signal),
+      createSunoApiAudioAdapter(KEY, { fetchImpl, baseUrl: "https://audio.example.com", callbackUrl: CALLBACK }).download!(SUNO_OUTPUT, signal),
   },
   "suno platform receipt": {
     bytes: Buffer.from(JSON.stringify({ id: TASK, status: "submitted" })),

@@ -1,3 +1,6 @@
+import {
+  SUNOAPI_BASE_URL_CREDENTIAL_ERROR, SUNOAPI_BASE_URL_ERROR, sunoApiBaseUrlContainsKey,
+} from "../audio-services/sunoapi/sunoapi-base-url.js";
 import { readStoredText, writeStoredJson } from "./sqlite.js";
 import { isInterfaceMode, type InterfaceMode } from "../model/interface-mode.js";
 import { normalizeMcpServerConfig, normalizeMcpServerSettings, type McpServerConfig } from "../model/mcp-server.js";
@@ -420,13 +423,23 @@ export async function saveGlobalSettings(
       } else {
         const previous = connections[index];
         const replacement = connectionPatch.connection;
+        if (isPluginIntegrationConnection(replacement)) {
+          const baseUrl = replacement.configuration.baseUrl;
+          if (replacement.enabled && builtInAudioPluginById(replacement.pluginId)?.connection.baseUrl && !baseUrl) {
+            throw new ProfileValidationError("integrationConnections", SUNOAPI_BASE_URL_ERROR);
+          }
+          if (baseUrl && sunoApiBaseUrlContainsKey(baseUrl, previous?.secrets.apiKey ?? "")) {
+            throw new ProfileValidationError("integrationConnections", SUNOAPI_BASE_URL_CREDENTIAL_ERROR);
+          }
+        }
         const sameIdentity = previous !== undefined && (
           isStandaloneMcpConnection(previous) && isStandaloneMcpConnection(replacement)
             ? isDeepStrictEqual(previous.mcp, replacement.mcp)
             : isPluginIntegrationConnection(previous) && isPluginIntegrationConnection(replacement) &&
               previous.pluginId === replacement.pluginId &&
               previous.configuration.serverId === replacement.configuration.serverId &&
-              previous.configuration.pluginDigest === replacement.configuration.pluginDigest
+              previous.configuration.pluginDigest === replacement.configuration.pluginDigest &&
+              previous.configuration.baseUrl === replacement.configuration.baseUrl
         );
         const secrets = replacement.secrets === undefined
           ? sameIdentity ? previous?.secrets ?? {} : {}

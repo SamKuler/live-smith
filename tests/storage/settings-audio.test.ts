@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
+import { availableIntegrationConnections, resolveIntegrationConnection } from "../../src/app/plugins/integration-connections.js";
 import { parseCommandInput, parseSendInput } from "../../src/app/chat/chat-bridge-http.js";
 import {
   LEGACY_AUDIO_SERVICE_ID,
@@ -135,7 +136,7 @@ test("schema v8 audioServices migrate losslessly to schema v10 Integration Conne
   assert.equal(Object.hasOwn(decoded, "audioServices"), false);
 });
 
-test("SunoAPI configuration persists without exposing secrets and enabling requires callback plus key", async () => {
+test("SunoAPI enabling requires a service base URL, callback and key", async () => {
   const { directory, file, save } = await fixture();
   await save(upsert());
   const suno = connection({
@@ -151,18 +152,22 @@ test("SunoAPI configuration persists without exposing secrets and enabling requi
     ...suno,
     enabled: true,
     secrets: { apiKey: "fixture-suno" },
+  } }), /SunoAPI service base URL/i);
+  const baseUrl = "https://api.example.com/music";
+  await assert.rejects(save({ action: "upsert", expectedRevision: "2", connection: {
+    ...suno, enabled: true, configuration: { baseUrl }, secrets: { apiKey: "fixture-suno" },
   } }), /callback/i);
   const callbackUrl = "https://hooks.example.com/%E9%9F%B3%E4%B9%90";
   await assert.rejects(save({ action: "upsert", expectedRevision: "2", connection: {
     ...suno,
     enabled: true,
-    configuration: { callbackUrl },
+    configuration: { baseUrl, callbackUrl },
   } }), /API key/);
   assert.equal(await readStoredText(directory, file), before);
   const saved = await save({ action: "upsert", expectedRevision: "2", connection: {
     ...suno,
     enabled: true,
-    configuration: { callbackUrl, modelId: "V4_5ALL" },
+    configuration: { baseUrl: "HTTPS://API.Example.com:443/music///", callbackUrl, modelId: "V4_5ALL" },
     secrets: { apiKey: "fixture-suno" },
   } });
   assert.equal(saved.integrationConnections?.lastChangeTouchesAudio, true);
@@ -170,12 +175,14 @@ test("SunoAPI configuration persists without exposing secrets and enabling requi
   const clone = cloneAgentSettings(saved);
   clone.integrationConnections!.connections[1]!.configuration!.callbackUrl = "https://other.example.com/hook";
   assert.equal(saved.integrationConnections!.connections[1]!.configuration!.callbackUrl, callbackUrl);
-  assert.equal(integrationConnectionsView(saved.integrationConnections).connections[1]!.configuration!.callbackUrl, callbackUrl);
+  assert.deepEqual(integrationConnectionsView(saved.integrationConnections).connections[1]!.configuration, {
+    baseUrl, callbackUrl, modelId: "V4_5ALL",
+  });
   assert.doesNotMatch(JSON.stringify(integrationConnectionsView(saved.integrationConnections)), /fixture-suno|"secrets"/);
   await assert.rejects(save({ action: "upsert", expectedRevision: "3", connection: {
     ...suno,
     enabled: true,
-    configuration: { callbackUrl: "https://hooks.example.com/%66ixture-suno" },
+    configuration: { baseUrl, callbackUrl: "https://hooks.example.com/%66ixture-suno" },
     secrets: { apiKey: "fixture-suno" },
   } }), (error: unknown) => {
     assert.ok(error instanceof Error);
@@ -185,7 +192,76 @@ test("SunoAPI configuration persists without exposing secrets and enabling requi
   });
 });
 
-test("Plugin connection descriptors own model and callback fields", () => {
+test("an addressless saved SunoAPI connection loads without making tools available", async () => {
+  const { directory, file, save } = await fixture();
+  const legacy = connection({ provider: "sunoapi", id: "legacy-suno", callbackUrl: "https://hooks.example.com/callback" });
+  await writeStoredBytes(directory, file, Buffer.from(JSON.stringify({
+    ...freshEmptyAgentSettings(), integrationConnections: { revision: "1", connections: [legacy] },
+  })));
+  assert.deepEqual((await loadAgentSettings(directory)).integrationConnections!.connections, [legacy]);
+  assert.deepEqual(await availableIntegrationConnections(directory), []);
+  await assert.rejects(resolveIntegrationConnection(directory, legacy.id, "generate_music"), /base URL and API key/);
+
+  const other = await save(upsert("1", { id: "other", name: "Other connection" }));
+  assert.deepEqual(other.integrationConnections!.connections[0], legacy);
+  assert.equal((await availableIntegrationConnections(directory)).length, 1);
+  const { secrets: _old, ...fields } = legacy;
+  const patch = { action: "upsert" as const, expectedRevision: "2", connection: fields };
+  const stored = await readStoredText(directory, file);
+  await assert.rejects(save(patch), /SunoAPI service base URL/);
+  const baseUrl = "https://api.example.com";
+  const configuration = { ...legacy.configuration, baseUrl };
+  await assert.rejects(save({ ...patch, connection: { ...fields, configuration } }), /API key/);
+  assert.equal(await readStoredText(directory, file), stored);
+  await save({ ...patch, connection: { ...fields, configuration, secrets: { apiKey: "fixture-new-address" } } });
+  const runtime = await resolveIntegrationConnection(directory, legacy.id, "generate_music");
+  assert.equal(runtime.baseUrl, baseUrl);
+  assert.equal(runtime.apiKey, "fixture-new-address");
+});
+
+test("SunoAPI save retains credentials only for the same canonical address", async () => {
+  const { directory, save } = await fixture();
+  const original = connection({
+    provider: "sunoapi", callbackUrl: "https://hooks.example.com/callback", apiKey: "fixture-original",
+  });
+  const { secrets, ...fields } = original;
+  const patch = (expectedRevision: string, baseUrl: string, enabled = true) => ({
+    action: "upsert" as const, expectedRevision, connection: {
+      ...fields, enabled, configuration: { ...fields.configuration, baseUrl },
+    },
+  });
+  const canonical = "https://api.example.com/music";
+  const first = patch("0", canonical);
+  await save({ ...first, connection: { ...first.connection, secrets } });
+  await save(patch("1", "https://API.example.com:443/music/"));
+  assert.equal((await resolveIntegrationConnection(directory, original.id, "generate_music")).apiKey, "fixture-original");
+  await assert.rejects(save(patch("2", "https://api.example.com/other")), /API key/);
+
+  // Use the old key in the address while rotating or discarding it.
+  const credentialAddress = "https://api.example.com/other/%66IXTURE-original";
+  const changingKey = patch("2", credentialAddress);
+  for (const replacement of [
+    { ...changingKey, connection: { ...changingKey.connection, secrets: { apiKey: "fixture-new-key" } } },
+    patch("2", credentialAddress, false),
+  ]) {
+    await assert.rejects(save(replacement), (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(error.message, /API base URL without API credentials/);
+      assert.doesNotMatch(error.message, /fixture-original|fixture-new-key/i);
+      return true;
+    });
+  }
+  const afterRejected = await loadAgentSettings(directory);
+  assert.equal(afterRejected.integrationConnections!.revision, "2");
+  assert.equal(integrationConnectionsView(afterRejected.integrationConnections).connections[0]!.configuration!.baseUrl, canonical);
+  assert.equal((await resolveIntegrationConnection(directory, original.id, "generate_music")).apiKey, "fixture-original");
+
+  const disabled = await save(patch("2", "https://api.example.com/other", false));
+  assert.deepEqual(disabled.integrationConnections?.connections[0]?.secrets, {});
+  await assert.rejects(save(patch("3", "https://api.example.com/other")), /API key/);
+});
+
+test("Plugin connection descriptors own model, callback and base URL fields", () => {
   const platform = connection({
     id: "suno-platform",
     name: "Official Suno",
@@ -200,6 +276,10 @@ test("Plugin connection descriptors own model and callback fields", () => {
   assert.throws(() => normalizeIntegrationConnection({
     ...platform,
     configuration: { callbackUrl: "https://example.test/hook" },
+  }), /unsupported configuration/u);
+  assert.throws(() => normalizeIntegrationConnection({
+    ...platform,
+    configuration: { baseUrl: "https://api.example.com" },
   }), /unsupported configuration/u);
   const command = {
     kind: "save_global_settings",

@@ -96,17 +96,18 @@ test("music and sound-effect requests validate operation-specific options and ne
   }
 });
 
-test("third-party Suno music declares its prompt limit and does not silently discard a duration", () => {
-  const services = choices([{ id: "suno-third-party", name: "Suno via SunoAPI.org", provider: "sunoapi" as const }]);
+test("SunoAPI requires separate descriptions and styles and rejects duration", () => {
+  const services = choices([{ id: "suno-third-party", name: "SunoAPI", provider: "sunoapi" as const }]);
   const tools = pluginTools(services);
   const music = localTool(tools, "generate_music")!;
-  assert.match(music.function.description, /sunoapi/);
+  assert.match(music.function.description, /SunoAPI/);
   assert.match(JSON.stringify(music.function.parameters), /3000/);
   assert.doesNotMatch(JSON.stringify(music.function.parameters), /durationSeconds/);
   assert.ok(!localTool(tools, "generate_sound_effect"));
-  const args = { connectionId: services[0]!.id, prompt: "Ambient piano", instrumental: true };
+  const args = { connectionId: services[0]!.id, prompt: "Ambient piano", style: "Lo-fi", instrumental: true };
   assert.equal(parseForService(services[0]!, "generate_music", args).kind, "generate_music");
   assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, durationSeconds: 10 }));
+  assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, style: undefined }));
   assert.throws(() => parseForService(services[0]!, "generate_music", { ...args, prompt: "a".repeat(3001), instrumental: false }));
 });
 

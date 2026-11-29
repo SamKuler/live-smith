@@ -149,7 +149,7 @@ for (const provider of ["lalal", "sunoapi"] as const) {
     await updateAudioJob(h.storage, h.session.id, first.id, { outputAssets: [] });
     await h.change({ apiKey: "synthetic-replacement" });
     const before = h.calls.length;
-    await assert.rejects(resumeAudioJob(h.context, first.id), /different service connection/);
+    await assert.rejects(resumeAudioJob(h.context, first.id), provider === "sunoapi" ? /service base URL and API key/ : /different service connection/);
     assert.equal(h.calls.length, before);
   });
 

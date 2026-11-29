@@ -7,18 +7,21 @@ import type {
 } from "../../../src/plugins/integration-connections.js";
 import { commandCalls, createDialogHarness, stateFixture } from "./chat-dialog.test-harness.js";
 
-export const service: AudioServiceConnectionView = {
+type AudioConnectionFixtureView = AudioServiceConnectionView & { baseUrl?: string };
+
+export const service: AudioConnectionFixtureView = {
   id: "audio-work", name: "Work separation", provider: "lalal", enabled: true, apiKeyConfigured: true,
 };
-export const musicService: AudioServiceConnectionView = {
+export const musicService: AudioConnectionFixtureView = {
   id: "audio-music", name: "Music studio", provider: "elevenlabs", enabled: true, apiKeyConfigured: true, modelId: "music_v2",
 };
-export const sunoService: AudioServiceConnectionView = {
+export const sunoService = {
   id: "audio-sunoapi", name: "Third-party studio", provider: "sunoapi", enabled: true,
   apiKeyConfigured: true, callbackUrl: "https://hooks.example.com/music", modelId: "V4_5ALL",
-};
+  baseUrl: "https://audio.example.com/music",
+} satisfies AudioConnectionFixtureView;
 export function integrationConnectionView(
-  connection: AudioServiceConnectionView,
+  connection: AudioConnectionFixtureView,
 ): PluginIntegrationConnectionView {
   return {
     id: connection.id,
@@ -28,6 +31,7 @@ export function integrationConnectionView(
     configuration: {
       ...(connection.modelId === undefined ? {} : { modelId: connection.modelId }),
       ...(connection.callbackUrl === undefined ? {} : { callbackUrl: connection.callbackUrl }),
+      ...(connection.baseUrl === undefined ? {} : { baseUrl: connection.baseUrl }),
     },
     configuredSecrets: connection.apiKeyConfigured ? ["apiKey"] : [],
   };

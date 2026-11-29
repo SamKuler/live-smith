@@ -1,4 +1,5 @@
 import { isMcpOAuthConfiguration } from "../../../plugins/mcp/oauth-contract.js";
+import { normalizeSunoApiBaseUrl } from "../../../audio-services/sunoapi/sunoapi-base-url.js";
 import { AUDIO_STEM_ROLES, isGeneratedStemRole } from "../../../audio-services/audio-output.js";
 import { isArtifactVersion } from "../../../agent/artifact-contracts.js";
 import type { AudioAsset, AudioJobView } from "../../../audio-services/contracts.js";
@@ -108,7 +109,7 @@ export function createPluginValidators({ isPluginConfigView, isPluginParameterPa
             connection.configuredSecrets.every((name) => typeof name === "string" &&
               /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(name));
         }
-        if (connection.oauth !== undefined || !hasOnlyWireKeys(connection.configuration, ["modelId", "callbackUrl"]) ||
+        if (connection.oauth !== undefined || !hasOnlyWireKeys(connection.configuration, ["modelId", "callbackUrl", "baseUrl"]) ||
             connection.configuredSecrets.length > 1 ||
             !connection.configuredSecrets.every((name) => name === "apiKey")) return false;
         const descriptor = audioConnectionDescriptorsByPluginId[connection.pluginId]!;
@@ -118,6 +119,8 @@ export function createPluginValidators({ isPluginConfigView, isPluginParameterPa
           (Object.hasOwn(configuration, "callbackUrl")
             ? descriptor.callbackUrl === true && isAudioServiceCallbackUrl(configuration.callbackUrl)
             : descriptor.callbackUrl !== true || !connection.enabled) &&
+          (!Object.hasOwn(configuration, "baseUrl") ||
+            descriptor.baseUrl === true && normalizeSunoApiBaseUrl(configuration.baseUrl, window.URL) !== undefined) &&
           (!connection.enabled || descriptor.tools.length > 0) &&
           (!connection.enabled || connection.configuredSecrets.includes("apiKey") || usesImportedSession(descriptor));
       }) &&

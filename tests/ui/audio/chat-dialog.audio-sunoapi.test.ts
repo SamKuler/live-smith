@@ -3,35 +3,41 @@ import test from "node:test";
 import { readInlineHelp } from "../support/inline-help.js";
 import { isAudioServiceCallbackUrl } from "../../../src/model/profile.js";
 import { builtInAudioPluginId } from "../../../src/plugins/builtins/index.js";
-import { migrateAudioServiceConnection } from "../../../src/plugins/integration-connections.js";
+import { integrationConnectionFixture } from "../../app/plugins/support/integration-connection-test-helpers.js";
 import { chatDialogStateForWire, serializeChatStateForHtml } from "../../../src/ui/chat-state.js";
-import { createDialogHarness } from "../support/chat-dialog.test-harness.js";
+import { audioParameterGroups } from "../../../src/plugins/builtins/parameter-panel.js";
+import { commandCalls, createDialogHarness } from "../support/chat-dialog.test-harness.js";
 import { audioCommands, audioState, broadcast, integrationConnectionView, job,
   musicService, service, sunoService, toggle, selectAudioService } from "../support/chat-dialog.audio-test-helpers.js";
 
-test("Add SunoAPI requires a user callback to enable, keeps other services, and round-trips redacted configuration", async () => {
+test("Add SunoAPI requires a service address and callback to enable, keeps other services, and round-trips redacted configuration", async () => {
   const state = audioState([service, musicService]);
   const harness = await createDialogHarness(state);
   try {
+    assert.equal(harness.document.querySelector<HTMLElement>("#audioServiceBaseUrlField")!.hidden, true);
     assert.equal(harness.document.querySelector<HTMLElement>("#audioServiceCallbackField")!.hidden, true);
     harness.click("#addAudioServiceButton");
     harness.input("#audioServiceName", "My SunoAPI");
     harness.select("#audioServiceProvider", "sunoapi");
     assert.equal(harness.document.querySelector<HTMLOptionElement>('#audioServiceProvider option[value="sunoapi"]')!.disabled, false);
     assert.equal(harness.document.querySelector<HTMLElement>("#audioServiceCallbackField")!.hidden, false);
+    const baseUrl = harness.document.querySelector<HTMLInputElement>("#audioServiceBaseUrl")!;
+    assert.equal(baseUrl.closest<HTMLElement>(".field")!.hidden, false);
+    assert.equal(baseUrl.value, "");
+    assert.equal(baseUrl.placeholder, "");
     const callback = harness.document.querySelector<HTMLInputElement>("#audioServiceCallback")!;
     assert.equal(callback.value, "");
     assert.equal(callback.placeholder, "");
     const disclosure = harness.document.querySelector<HTMLButtonElement>("#audioServiceDisclosure")!;
     assert.equal(disclosure.getAttribute("aria-label"), "Audio provider help");
-    assert.match(readInlineHelp(disclosure), /third-party API service/);
+    assert.match(readInlineHelp(disclosure), /configured SunoAPI service/);
     assert.equal(
       harness.document.querySelector("#audioServiceProvider")!.getAttribute("aria-describedby"),
       "audioServiceOperations",
     );
     const callbackHelp = harness.document.querySelector<HTMLButtonElement>("#audioServiceCallbackHint")!;
     assert.equal(callbackHelp.getAttribute("aria-label"), "Callback URL help");
-    assert.match(readInlineHelp(callbackHelp), /HTTP or HTTPS callback URL.*SunoAPI\.org/);
+    assert.match(readInlineHelp(callbackHelp), /HTTP or HTTPS callback URL.*SunoAPI service/);
     const requirement = harness.document.getElementById(callback.getAttribute("aria-describedby") ?? "");
     assert.ok(requirement && !requirement.closest("[hidden]"));
     assert.match(requirement.textContent ?? "", /required when enabled.*HTTP\(S\) URL/i);
@@ -41,12 +47,18 @@ test("Add SunoAPI requires a user callback to enable, keeps other services, and 
       .map((option) => option.value), ["V6", "V6_WILD", "V6_MINI", "V5_5", "V5", "V4_5PLUS", "V4_5ALL", "V4_5", "V4"]);
     harness.input("#audioServiceApiKey", "fixture-suno-ui");
     toggle(harness, true);
+    assert.equal(baseUrl.required, true);
     assert.equal(callback.required, true);
     harness.click("#saveAudioServiceButton");
     await harness.settle();
     assert.equal(audioCommands(harness).length, 0);
+    assert.equal(harness.document.activeElement?.id, baseUrl.id);
+    harness.input("#audioServiceBaseUrl", "https://AUDIO.example.com/music/");
+    harness.click("#saveAudioServiceButton");
+    await harness.settle();
+    assert.equal(audioCommands(harness).length, 0);
     assert.equal(harness.document.activeElement?.id, callback.id);
-    harness.input("#audioServiceCallback", sunoService.callbackUrl!);
+    harness.input("#audioServiceCallback", sunoService.callbackUrl);
     harness.holdNextCommand();
     harness.click("#saveAudioServiceButton");
     assert.equal(harness.document.querySelector<HTMLInputElement>("#audioServiceApiKey")!.value, "");
@@ -60,7 +72,7 @@ test("Add SunoAPI requires a user callback to enable, keeps other services, and 
       name: "My SunoAPI",
       pluginId: builtInAudioPluginId("sunoapi"),
       enabled: true,
-      configuration: { callbackUrl: sunoService.callbackUrl },
+      configuration: { callbackUrl: sunoService.callbackUrl, baseUrl: sunoService.baseUrl },
       secrets: { apiKey: "fixture-suno-ui" },
     });
     assert.equal(harness.document.querySelector<HTMLButtonElement>("#saveAudioServiceButton")!.disabled, true);
@@ -70,12 +82,14 @@ test("Add SunoAPI requires a user callback to enable, keeps other services, and 
     assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
     selectAudioService(harness, patch.connection.id);
     assert.equal(callback.value, sunoService.callbackUrl);
+    assert.equal(baseUrl.value, sunoService.baseUrl);
     harness.input("#audioServiceModel", "V4_5ALL");
     harness.click("#saveAudioServiceButton");
     await harness.settle();
     const updated = audioCommands(harness).at(-1)!.integrationConnections;
     if (updated.action !== "upsert") throw new Error("Expected upsert");
     assert.equal(updated.connection.configuration.callbackUrl, sunoService.callbackUrl);
+    assert.equal(updated.connection.configuration.baseUrl, sunoService.baseUrl);
     assert.equal(updated.connection.configuration.modelId, "V4_5ALL");
     assert.equal(Object.hasOwn(updated.connection, "secrets"), false);
 
@@ -83,7 +97,7 @@ test("Add SunoAPI requires a user callback to enable, keeps other services, and 
     projection.settings.integrationConnections = {
       revision: "1",
       connections: [service, musicService, sunoService].map((entry) =>
-        migrateAudioServiceConnection({
+        integrationConnectionFixture({
           id: entry.id,
           name: entry.name,
           provider: entry.provider,
@@ -91,10 +105,12 @@ test("Add SunoAPI requires a user callback to enable, keeps other services, and 
           apiKey: "fixture-private-suno",
           ...(entry.modelId === undefined ? {} : { modelId: entry.modelId }),
           ...(entry.callbackUrl === undefined ? {} : { callbackUrl: entry.callbackUrl }),
+          ...(entry.baseUrl === undefined ? {} : { baseUrl: entry.baseUrl }),
         })),
     };
     const wire = chatDialogStateForWire(projection);
     assert.equal(wire.integrationConnections!.connections[2]!.configuration.callbackUrl, sunoService.callbackUrl);
+    assert.equal(wire.integrationConnections!.connections[2]!.configuration.baseUrl, sunoService.baseUrl);
     assert.equal(Object.hasOwn(wire.settings, "integrationConnections"), false);
     assert.doesNotMatch(serializeChatStateForHtml(projection), /fixture-private-suno|fixture-suno-ui/);
     assert.deepEqual(harness.errors, []);
@@ -129,7 +145,8 @@ test("disabled SunoAPI may omit callback; provider changes clear callback, model
     assert.equal(Object.hasOwn(disabled.connection.configuration, "callbackUrl"), false);
     assert.equal(disabled.connection.enabled, false);
     assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
-    harness.input("#audioServiceCallback", sunoService.callbackUrl!);
+    harness.input("#audioServiceBaseUrl", sunoService.baseUrl);
+    harness.input("#audioServiceCallback", sunoService.callbackUrl);
     toggle(harness, true);
     harness.click("#saveAudioServiceButton");
     await harness.settle();
@@ -137,6 +154,85 @@ test("disabled SunoAPI may omit callback; provider changes clear callback, model
     assert.equal(harness.document.activeElement?.id, "audioServiceApiKey");
     selectAudioService(harness, musicService.id);
     assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.deepEqual(harness.errors, []);
+  } finally { harness.close(); }
+});
+
+test("an enabled legacy connection can fill its address and requires a key for that address", async () => {
+  const { baseUrl, ...legacy } = sunoService;
+  const harness = await createDialogHarness(audioState([legacy, musicService]));
+  const base = "#audioServiceBaseUrl";
+  const save = "#saveAudioServiceButton";
+  try {
+    assert.match(harness.document.querySelector('[data-audio-service-id="audio-sunoapi"]')!.textContent!, /Needs setup/);
+    assert.equal(harness.document.querySelector<HTMLInputElement>(base)!.value, "");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    harness.input("#audioServiceName", "Legacy SunoAPI");
+    harness.click(save);
+    assert.equal(harness.document.activeElement?.id, "audioServiceBaseUrl");
+    for (const invalid of ["http://remote.example.com", "https://audio.example.com/api/v1/generate", "https://audio.example.com/?q=value"]) {
+      harness.input(base, invalid);
+      harness.click(save);
+      assert.equal(harness.document.activeElement?.id, "audioServiceBaseUrl");
+    }
+    harness.input(base, baseUrl);
+    harness.click(save);
+    assert.equal(harness.document.activeElement?.id, "audioServiceApiKey");
+    assert.equal(audioCommands(harness).length, 0);
+    harness.input("#audioServiceApiKey", "fixture-new-address");
+    harness.click(save);
+    await harness.settle();
+    const patch = audioCommands(harness)[0]!.integrationConnections;
+    if (patch.action !== "upsert") assert.fail("Expected an upsert");
+    assert.equal(patch.connection.configuration.baseUrl, baseUrl);
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+    assert.deepEqual(harness.errors, []);
+  } finally { harness.close(); }
+});
+
+test("address edits scope the key, discard cleanly and can save a disabled address without a key", async () => {
+  const harness = await createDialogHarness(audioState([sunoService]));
+  const base = "#audioServiceBaseUrl";
+  const key = "#audioServiceApiKey";
+  const save = "#saveAudioServiceButton";
+  const moved = "https://audio.example.com/other";
+  try {
+    harness.input(base, "https://AUDIO.example.com:443/music/");
+    harness.click(save);
+    await harness.settle();
+    const equivalent = audioCommands(harness)[0]!.integrationConnections;
+    if (equivalent.action !== "upsert") assert.fail("Expected an upsert");
+    assert.equal(equivalent.connection.configuration.baseUrl, sunoService.baseUrl);
+    assert.equal(equivalent.connection.secrets, undefined);
+    assert.equal(harness.document.querySelector<HTMLButtonElement>(save)!.disabled, true);
+
+    harness.input(key, "fixture-staged-original");
+    harness.input(base, moved);
+    assert.equal(harness.document.querySelector<HTMLInputElement>(key)!.value, "");
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+    harness.click("#reloadAudioServiceButton");
+    assert.equal(harness.document.querySelector<HTMLInputElement>(base)!.value, sunoService.baseUrl);
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "API key configured");
+
+    harness.input(base, moved);
+    harness.click(save);
+    assert.equal(harness.document.activeElement?.id, "audioServiceApiKey");
+    assert.equal(audioCommands(harness).length, 1);
+    toggle(harness, false);
+    harness.click(save);
+    await harness.settle();
+    const disabled = audioCommands(harness)[1]!.integrationConnections;
+    if (disabled.action !== "upsert") assert.fail("Expected an upsert");
+    assert.equal(disabled.connection.enabled, false);
+    assert.equal(disabled.connection.configuration.baseUrl, moved);
+    assert.equal(disabled.connection.secrets, undefined);
+    assert.equal(harness.document.querySelector<HTMLButtonElement>(save)!.disabled, true);
+    assert.equal(harness.document.querySelector("#audioServiceKeyStatus")!.textContent, "No API key configured");
+
+    toggle(harness, true);
+    harness.click(save);
+    assert.equal(audioCommands(harness).length, 2);
+    assert.equal(harness.document.activeElement?.id, "audioServiceApiKey");
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });
@@ -216,6 +312,8 @@ test("audio wire projections reject callback and model fields without their prov
     await harness.settle();
     for (const invalid of [{ ...service, modelId: "unused" }, { ...musicService, modelId: "m".repeat(129) },
       ...[service, musicService].map((value) => ({ ...value, callbackUrl: sunoService.callbackUrl })),
+      { ...musicService, baseUrl: sunoService.baseUrl },
+      { ...sunoService, baseUrl: "http://remote.example.com/music" },
       sunoWithoutCallback, { ...sunoService, callbackUrl: "https://127.1/callback#fragment" }]) {
       const invalidView = integrationConnectionView(invalid);
       harness.emitServerEvent(broadcast(state, { revision: "2", connections: [invalidView] }));
@@ -276,6 +374,67 @@ test("SunoAPI music job snapshots enforce operation, output roles and asset owne
     harness.releaseHeldSend();
     await harness.settle();
     assert.equal(harness.document.querySelectorAll("#audioJobs audio").length, 2);
+    assert.deepEqual(harness.errors, []);
+  } finally { harness.close(); }
+});
+
+test("SunoAPI parameter forms require a separate style and enforce their connection model's code-point limit", async () => {
+  const connections = [
+    { ...sunoService, id: "suno-v4", name: "Suno V4", modelId: "V4" },
+    { ...sunoService, id: "suno-v6", name: "Suno V6", modelId: "V6" },
+  ];
+  const state = audioState(connections);
+  state.openSettingsOnLoad = false;
+  const groups = audioParameterGroups({
+    services: connections.map(({ id, name, provider, modelId }) => ({ id, name, provider, modelId, pluginId: builtInAudioPluginId(provider) })),
+    hasJobs: false, identity: id => id,
+  }).map(group => ({ ...group, tools: group.tools.map(tool => ({ ...tool, description: tool.description.slice(0, 512) })) }));
+  state.sessionToolCatalog = { sessionId: state.activeSessionId, loadedAt: "2026-12-02T00:00:00.000Z",
+    modelToolsSupported: false, truncated: false, groups, issues: [] };
+  const harness = await createDialogHarness(state, undefined, { toolCatalogResponse: async snapshot => ({
+    ...snapshot, sessionToolCatalog: { ...state.sessionToolCatalog!, sessionId: snapshot.activeSessionId },
+  }) });
+  try {
+    harness.click("#sessionInspectorScope");
+    harness.click("#toolsTab");
+    for (const [index, connection] of connections.entries()) {
+      const maximum = connection.modelId === "V4" ? 200 : 1000;
+      const group = `.tool-group[data-connection-id="${connection.id}"]`;
+      const entry = group + ' [data-tool-key$=":builtin_sunoapi_generate_music"]';
+      const style = '.audio-parameter-dialog [name="style"]';
+      const prompt = '.audio-parameter-dialog textarea[name="prompt"]';
+      const run = '.audio-parameter-dialog button[type="submit"]';
+      harness.click(group + " > summary");
+      harness.click(entry + " > summary");
+      harness.click(entry + " .audio-open-panel");
+      const description = "An original piano piece\nPlay softly throughout.";
+      harness.input(prompt, " \t\n\u00a0");
+      harness.input(style, "Ambient");
+      harness.click(run);
+      assert.equal(commandCalls(harness).length, index);
+      assert.equal(harness.document.querySelector<HTMLTextAreaElement>(prompt)!.validity.customError, true);
+      harness.input(prompt, description);
+      harness.input(style, " \u00a0");
+      harness.click(run);
+      assert.equal(commandCalls(harness).length, index);
+      assert.equal(harness.document.querySelector<HTMLInputElement>(style)!.validity.customError, true);
+      harness.input(style, "🎵".repeat(maximum + 1));
+      harness.click(run);
+      assert.equal(commandCalls(harness).length, index);
+      assert.equal(harness.document.querySelector<HTMLInputElement>(style)!.validity.customError, true);
+      const acceptedStyle = connection.modelId === "V4" ? "🎵".repeat(maximum) : "\n" + "🎵".repeat(maximum - 1);
+      harness.input(style, acceptedStyle);
+      harness.click(run);
+      await harness.settle();
+      const command = commandCalls(harness).at(-1)!.body as {
+        toolName: string; arguments: { connectionId: string; prompt: string; style: string; instrumental: boolean };
+      };
+      assert.equal(command.toolName, "builtin_sunoapi_generate_music");
+      assert.equal(command.arguments.connectionId, connection.id);
+      assert.equal(command.arguments.prompt, description);
+      assert.equal(command.arguments.style, acceptedStyle);
+    }
+    assert.equal(commandCalls(harness).length, 2);
     assert.deepEqual(harness.errors, []);
   } finally { harness.close(); }
 });

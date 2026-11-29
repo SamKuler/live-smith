@@ -1,3 +1,5 @@
+import { URL } from "node:url";
+import { normalizeSunoApiBaseUrl, SUNOAPI_BASE_URL_CREDENTIAL_ERROR, SUNOAPI_BASE_URL_ERROR, sunoApiBaseUrlContainsKey } from "../audio-services/sunoapi/sunoapi-base-url.js";
 import { isMcpOAuthConfiguration, hasAuthorizationHeader, type McpOAuthConfiguration } from "./mcp/oauth-contract.js";
 import { isAudioServiceCallbackUrl, ProfileValidationError } from "../model/profile.js";
 import { isAudioServiceModelId } from "../audio-services/model-id.js";
@@ -181,6 +183,7 @@ export function normalizePluginIntegrationConnection(value: unknown): PluginInte
   const allowedConfiguration = new Set<string>([
     ...(plugin.connection.modelConfigurable ? ["modelId"] : []),
     ...(plugin.connection.callbackUrl ? ["callbackUrl"] : []),
+    ...(plugin.connection.baseUrl ? ["baseUrl"] : []),
   ]);
   if (Object.keys(configuration).some((key) => !allowedConfiguration.has(key))) {
     throw invalid("This Plugin connection contains unsupported configuration fields.");
@@ -199,9 +202,15 @@ export function normalizePluginIntegrationConnection(value: unknown): PluginInte
   const callbackUrl = configuration.callbackUrl;
   if (callbackUrl !== undefined && !isAudioServiceCallbackUrl(callbackUrl) ||
       plugin.connection.callbackUrl && record.enabled && callbackUrl === undefined) {
-    throw invalid("SunoAPI.org requires an HTTP or HTTPS callback URL to enable: at most 2048 characters, valid encoding, and no embedded credentials, fragment, or whitespace.");
+    throw invalid("SunoAPI requires an HTTP or HTTPS callback URL to enable: at most 2048 characters, valid encoding, and no embedded credentials, fragment, or whitespace.");
   }
   const apiKey = secrets.apiKey ?? "";
+  if (configuration.baseUrl !== undefined) {
+    const baseUrl = normalizeSunoApiBaseUrl(configuration.baseUrl, URL);
+    if (!baseUrl) throw invalid(SUNOAPI_BASE_URL_ERROR);
+    if (sunoApiBaseUrlContainsKey(baseUrl, apiKey)) throw invalid(SUNOAPI_BASE_URL_CREDENTIAL_ERROR);
+    configuration.baseUrl = baseUrl;
+  }
   if (callbackUrl !== undefined && apiKey &&
       decodeURIComponent(callbackUrl).toLowerCase().includes(apiKey.toLowerCase())) {
     throw invalid("The callback URL must not contain API credentials.");
@@ -272,7 +281,7 @@ export function normalizeLegacyAudioServiceConnection(value: unknown): AudioServ
   if (Object.hasOwn(record, "callbackUrl") &&
       (!definition.connection.callbackUrl || !isAudioServiceCallbackUrl(record.callbackUrl)) ||
       definition.connection.callbackUrl && record.enabled && !Object.hasOwn(record, "callbackUrl")) {
-    throw legacyInvalid("SunoAPI.org requires an HTTP or HTTPS callback URL to enable: at most 2048 characters, valid encoding, and no embedded credentials, fragment, or whitespace. Other providers do not support a callback URL.");
+    throw legacyInvalid("SunoAPI requires an HTTP or HTTPS callback URL to enable: at most 2048 characters, valid encoding, and no embedded credentials, fragment, or whitespace. Other providers do not support a callback URL.");
   }
   if (typeof record.callbackUrl === "string" && record.apiKey &&
       decodeURIComponent(record.callbackUrl).toLowerCase().includes(record.apiKey.toLowerCase())) {

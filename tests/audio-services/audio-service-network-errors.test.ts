@@ -39,7 +39,7 @@ const cases: readonly HttpCase[] = [
   { name: "LALAL submission", invoke: (fetchImpl, signal) => createLalalHttp(KEY, fetchImpl).post("split/multistem/", "{}", signal) },
   { name: "Mureka generation", invoke: (fetchImpl, signal) => createMurekaHttp(KEY, fetchImpl).submit("prompt-song", { prompt: "Piano" }, signal) },
   { name: "Suno Platform generation", invoke: (fetchImpl, signal) => createSunoPlatformHttp(KEY, fetchImpl).submit({ description: "Piano" }, signal) },
-  { name: "SunoAPI generation", invoke: (fetchImpl, signal) => createSunoApiHttp(KEY, fetchImpl).post({ prompt: "Piano" }, signal) },
+  { name: "SunoAPI generation", invoke: (fetchImpl, signal) => createSunoApiHttp(KEY, "https://audio.example.com", fetchImpl).post({ prompt: "Piano" }, signal) },
   { name: "Google Lyria generation", invoke: (fetchImpl, signal) => createGoogleLyriaAudioAdapter(KEY, { fetchImpl }).submit({
     operation: "generate_music", prompt: "Piano", instrumental: true,
   }, signal) },

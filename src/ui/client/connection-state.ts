@@ -17,6 +17,7 @@ export interface AudioConnectionEditorValue {
   apiKeyConfigured?: boolean;
   modelId?: string;
   callbackUrl?: string;
+  baseUrl?: string;
 }
 
 export interface AudioConnectionDraft {
@@ -42,6 +43,7 @@ export function connectionForAudioEditor(
     apiKeyConfigured: connection.configuredSecrets.includes("apiKey"),
     ...(connection.configuration.modelId === undefined ? {} : { modelId: connection.configuration.modelId }),
     ...(connection.configuration.callbackUrl === undefined ? {} : { callbackUrl: connection.configuration.callbackUrl }),
+    ...(connection.configuration.baseUrl === undefined ? {} : { baseUrl: connection.configuration.baseUrl }),
   };
 }
 

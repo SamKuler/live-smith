@@ -1,7 +1,7 @@
 import { type InterfaceMode } from "./interface-mode.js";
 export { isInterfaceMode, type InterfaceMode } from "./interface-mode.js";
 import { validateHeaderValue } from "node:http";
-import { isIP } from "node:net";
+import { isLoopbackHostname } from "./loopback-hostname.js";
 import { URL, URLSearchParams } from "node:url";
 
 import { defaultSessionTabs, type SessionShortcutId } from "./session-tabs.js";
@@ -1325,21 +1325,6 @@ function normalizeNetworkProxyUrl(value: string, required: boolean): string {
     );
   }
   return `${parsed.protocol.toLocaleLowerCase()}//${parsed.host.toLocaleLowerCase()}`;
-}
-
-function isLoopbackHostname(hostname: string): boolean {
-  const normalized = hostname.toLocaleLowerCase();
-  if (normalized === "localhost" || normalized.endsWith(".localhost")) {
-    return true;
-  }
-  if (isIP(normalized) === 4) return normalized.startsWith("127.");
-
-  const unbracketed = normalized.startsWith("[") && normalized.endsWith("]")
-    ? normalized.slice(1, -1)
-    : normalized;
-  if (isIP(unbracketed) !== 6) return false;
-  return unbracketed === "::1" ||
-    /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/i.test(unbracketed);
 }
 
 function apiKeyValue(value: unknown, baseUrl: string, field = "apiKey"): string {

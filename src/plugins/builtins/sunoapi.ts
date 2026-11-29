@@ -1,39 +1,47 @@
 import type { BuiltInAudioPluginDefinition, BuiltInAudioToolContract } from "./contracts.js";
+import { createSunoApiAudioAdapter } from "../../audio-services/sunoapi/sunoapi.js";
 import {
-  createSunoApiAudioAdapter,
   DEFAULT_SUNOAPI_MUSIC_MODEL,
   SUNOAPI_MUSIC_MODELS,
-} from "../../audio-services/sunoapi/sunoapi.js";
-import { createBuiltInAudioTools } from "./provider-tools.js";
+  SUNOAPI_PROMPT_CHARACTERS,
+  validateSunoApiGenerationRequest,
+} from "../../audio-services/sunoapi/sunoapi-rules.js";
+import { sunoApiTools } from "./sunoapi-tools.js";
 
 export { DEFAULT_SUNOAPI_MUSIC_MODEL, SUNOAPI_MUSIC_MODELS };
 
 const audio: BuiltInAudioToolContract = {
   operations: ["generate_music"],
   generationOutputCount: 2,
-  musicPromptCharacters: 3000,
+  musicPromptCharacters: SUNOAPI_PROMPT_CHARACTERS,
 };
 
 export const sunoApiPlugin: BuiltInAudioPluginDefinition = {
   id: "live-smith.sunoapi",
   version: "1",
-  description: "Generate music through SunoAPI.org.",
+  description: "Generate music through a configured SunoAPI service.",
   provider: "sunoapi",
   connection: {
-    label: "Suno via SunoAPI.org (third-party)",
+    label: "SunoAPI",
     authentication: "api-key",
     callbackUrl: true,
+    baseUrl: true,
     modelIds: SUNOAPI_MUSIC_MODELS,
     defaultModelId: DEFAULT_SUNOAPI_MUSIC_MODEL,
     modelConfigurable: true,
   },
   audio,
-  tools: createBuiltInAudioTools(audio),
+  tools: sunoApiTools,
+  validateGenerationRequest(connection, request) {
+    validateSunoApiGenerationRequest(request, connection.modelId);
+  },
   createGenerationAdapter(connection, runtime) {
-    if (!connection.callbackUrl) throw new Error("SunoAPI.org callback configuration is unavailable.");
+    if (!connection.baseUrl) throw new Error("The SunoAPI service base URL is unavailable.");
+    if (!connection.callbackUrl) throw new Error("SunoAPI callback configuration is unavailable.");
     return createSunoApiAudioAdapter(connection.apiKey, {
       fetchImpl: runtime.fetchImpl,
       callbackUrl: connection.callbackUrl,
+      baseUrl: connection.baseUrl,
       ...(connection.modelId ? { modelId: connection.modelId } : {}),
     });
   },

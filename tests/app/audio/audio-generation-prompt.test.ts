@@ -27,7 +27,7 @@ for (const provider of ["sunoapi", "elevenlabs"] as const) {
       } } });
     };
     const adapter = provider === "sunoapi"
-      ? createSunoApiAudioAdapter(h.connection.apiKey, { fetchImpl, callbackUrl: h.connection.callbackUrl! })
+      ? createSunoApiAudioAdapter(h.connection.apiKey, { fetchImpl, baseUrl: h.connection.baseUrl!, callbackUrl: h.connection.callbackUrl! })
       : createElevenLabsAudioAdapter(h.connection.apiKey, { fetchImpl });
     // Keep the real submit/inspect mapping and supply a small valid fixture download.
     if (provider === "sunoapi") adapter.download = async () => mp3Bytes();
@@ -36,19 +36,22 @@ for (const provider of ["sunoapi", "elevenlabs"] as const) {
       requestId: "request", attachmentRefs: [], target: {}, signal: h.context.signal,
       onProgress() {}, onAssets() {}, processing: { generationAdapter: adapter },
     } });
-    const args = { connectionId: h.connection.id, prompt, instrumental: true };
+    const style = provider === "sunoapi" ? { style: "Ambient piano" } : {};
+    const args = { connectionId: h.connection.id, prompt, instrumental: true, ...style };
     const toolName = builtInAudioToolName(
       builtInAudioPlugin(h.connection.provider),
       "generate_music",
     );
     const schema = tools.tools.find((tool) => tool.function.name === toolName)!.function.parameters!;
-    const branches = schema.oneOf as Array<{ properties: { prompt: { maxLength: number } } }>;
-    assert.equal(Array.from(prompt).length, branches[0]!.properties.prompt.maxLength);
+    const branches = schema.oneOf as Array<{ properties: { prompt: { maxLength: number } } }> | undefined;
+    const properties = branches?.[0]?.properties ?? schema.properties as { prompt: { maxLength: number } };
+    assert.equal(Array.from(prompt).length, properties.prompt.maxLength);
     const result = await tools.execute({ id: "generate", name: toolName, arguments: JSON.stringify(args) });
     assert.equal(result.failed, undefined);
     assert.equal(JSON.parse(result.content).status, "completed");
     assert.equal(posts.length, 1);
     assert.equal(posts[0]!.prompt, prompt);
+    if (provider === "sunoapi") assert.equal(posts[0]!.style, style.style);
 
     const tooLong = { ...args, prompt: prompt + "𝄞" };
     const rejected = await tools.execute({ id: "too-long", name: toolName, arguments: JSON.stringify(tooLong) });
@@ -60,7 +63,7 @@ for (const provider of ["sunoapi", "elevenlabs"] as const) {
       provider: h.connection.provider,
       ...(h.connection.modelId === undefined ? {} : { modelId: h.connection.modelId }),
     }]));
-    const request = { operation: "generate_music" as const, prompt: tooLong.prompt, instrumental: true };
+    const request = { operation: "generate_music" as const, prompt: tooLong.prompt, instrumental: true, ...style };
     await assert.rejects(generateAudio({ ...h.context, generationAdapter: adapter }, h.connection.id, request), /limit/);
     await assert.rejects(adapter.submit(request, h.context.signal), /characters/);
     assert.equal(posts.length, 1, "over-limit prompts must not issue a paid request");

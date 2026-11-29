@@ -4,7 +4,6 @@ import * as fs from "node:fs/promises";
 
 import {
   SEPARATION_STEMS, type AudioGenerationAdapter, type AudioServiceAdapter,
-  type AudioServiceConnection,
 } from "../../../src/audio-services/contracts.js";
 import { createHostAbortController } from "../../../src/runtime/host.js";
 import { listAudioJobs } from "../../../src/storage/audio-jobs.js";
@@ -21,31 +20,34 @@ import { builtInAudioPlugin } from "../../../src/plugins/builtins/index.js";
 import {
   runtimeIntegrationConnectionFixture,
   saveIntegrationConnection,
+  type AudioConnectionFixture,
 } from "./support/integration-connection-test-helpers.js";
 
-const owner: AudioServiceConnection = {
+const owner: AudioConnectionFixture = {
   id: "chosen", name: "Original account", provider: "elevenlabs", enabled: true,
   apiKey: "fixture-admission-owner-a",
 };
-const suno: AudioServiceConnection = {
+const suno: AudioConnectionFixture = {
   ...owner, provider: "sunoapi", modelId: "V4_5ALL", callbackUrl: "https://hooks.example.com/original",
+  baseUrl: "https://api.example.com/music",
 };
-const splitter: AudioServiceConnection = { ...owner, provider: "lalal" };
+const splitter: AudioConnectionFixture = { ...owner, provider: "lalal" };
 const toolName = (
-  connection: AudioServiceConnection,
+  connection: AudioConnectionFixture,
   operation: string,
 ) => builtInAudioToolName(builtInAudioPlugin(connection.provider), operation);
-const musicCall = (connection: AudioServiceConnection = owner) => ({
+const musicCall = (connection: AudioConnectionFixture = owner) => ({
   id: "generate",
   name: toolName(connection, "generate_music"),
-  arguments: JSON.stringify({ connectionId: connection.id, prompt: "Piano", instrumental: true }),
+  arguments: JSON.stringify({ connectionId: connection.id, prompt: "Piano", instrumental: true,
+    ...(connection.provider === "sunoapi" ? { style: "Ambient" } : {}) }),
 });
 
 async function harness(t: TestContext, connection = owner) {
   const storage = await fs.mkdtemp("/private/tmp/live-smith-audio-admission-");
   t.after(() => fs.rm(storage, { recursive: true, force: true }));
   const session = await createSession(storage, sessionInput);
-  const save = async (value: AudioServiceConnection) => {
+  const save = async (value: AudioConnectionFixture) => {
     const settings = await loadAgentSettings(storage);
     await saveIntegrationConnection(
       storage,
@@ -86,7 +88,7 @@ async function harness(t: TestContext, connection = owner) {
   return { storage, session, save, remove, input, generationAdapter, adapter, calls };
 }
 
-const driftCases: { name: string; initial?: AudioServiceConnection; replacement?: AudioServiceConnection }[] = [
+const driftCases: { name: string; initial?: AudioConnectionFixture; replacement?: AudioConnectionFixture }[] = [
   { name: "account key", replacement: { ...owner, apiKey: "fixture-admission-owner-b" } },
   { name: "connection label", replacement: { ...owner, name: "Replacement account" } },
   { name: "provider", replacement: { ...suno, apiKey: "fixture-admission-third-party" } },
@@ -97,6 +99,7 @@ const driftCases: { name: string; initial?: AudioServiceConnection; replacement?
   { name: "model override changed", initial: { ...owner, modelId: "music_v1" }, replacement: { ...owner, modelId: "music_v2" } },
   { name: "model override removed", initial: { ...owner, modelId: "music_v1" }, replacement: owner },
   { name: "callback", initial: suno, replacement: { ...suno, callbackUrl: "https://hooks.example.com/replacement" } },
+  { name: "service base URL", initial: suno, replacement: { ...suno, baseUrl: "https://api.example.com/other" } },
 ];
 
 for (const scenario of driftCases) {
@@ -112,7 +115,7 @@ for (const scenario of driftCases) {
     assert.ok(declared);
     const properties = declared.function.parameters?.properties as Record<string, unknown>;
     assert.deepEqual(properties.connectionId, { type: "string", enum: [owner.id] });
-    assert.match(declared.function.description, new RegExp((scenario.initial ?? owner).provider));
+    assert.match(declared.function.description, new RegExp((scenario.initial ?? owner).provider, "i"));
     if (scenario.replacement) await h.save(scenario.replacement);
     else await h.remove();
     const result = await tools.execute(musicCall(admitted));
@@ -120,7 +123,7 @@ for (const scenario of driftCases) {
     assert.equal(result.failed, true);
     assert.equal(result.stop, true);
     assert.deepEqual(await listAudioJobs(h.storage, h.session.id), []);
-    assert.doesNotMatch(JSON.stringify({ tools: tools.tools, result }), /fixture-admission-|hooks\.example\.com/);
+    assert.doesNotMatch(JSON.stringify({ tools: tools.tools, result }), /fixture-admission-|hooks\.example\.com|api\.example\.com/);
   });
 }
 
@@ -164,7 +167,7 @@ test("resolver errors do not expose admitted or replacement connection details",
   await assert.rejects(resolveIntegrationConnection(h.storage, suno.id, "generate_music", admitted), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.match(error.message, /changed after this request was admitted/);
-    assert.doesNotMatch(String(error), /fixture-admission-|hooks\.example\.com/);
+    assert.doesNotMatch(String(error), /fixture-admission-|hooks\.example\.com|api\.example\.com/);
     return true;
   });
   await assert.rejects(resolveIntegrationConnection(undefined, suno.id, "generate_music", admitted), /private persistent storage/);

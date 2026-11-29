@@ -8,16 +8,16 @@ import { createHostAbortController, resolveFetchImplementation, waitForPromiseWi
 import { MAX_AUDIO_ASSET_BYTES } from "../contracts.js";
 import { readAudioResponseBytes } from "../response-bytes.js";
 
-const API_BASE = "https://api.sunoapi.org/api/v1/generate";
+import { normalizeSunoApiBaseUrl, SUNOAPI_BASE_URL_CREDENTIAL_ERROR, SUNOAPI_BASE_URL_ERROR, sunoApiBaseUrlContainsKey } from "./sunoapi-base-url.js";
 const MAX_JSON_BYTES = 64 * 1024;
 const JSON_REQUEST_TIMEOUT_MS = 120_000;
 const MEDIA_REQUEST_TIMEOUT_MS = 10 * 60_000;
 const SUBMIT_STOP_GRACE_MS = 3_000;
 class SunoApiError extends Error {}
 
-export function createSunoApiHttp(apiKey: string, injected?: typeof fetch) {
+export function createSunoApiHttp(apiKey: string, baseUrl: string, injected?: typeof fetch) {
   const fail = (message: string): Error => {
-    const error = new SunoApiError(`SunoAPI.org third-party audio service: ${message}`);
+    const error = new SunoApiError(`SunoAPI audio service: ${message}`);
     if (typeof apiKey === "string" && apiKey.length) {
       error.message = error.message.split(apiKey).join("[REDACTED]");
       if (error.stack) error.stack = error.stack.split(apiKey).join("[REDACTED]");
@@ -27,6 +27,10 @@ export function createSunoApiHttp(apiKey: string, injected?: typeof fetch) {
   if (typeof apiKey !== "string" || !/^[\x21-\x7e]{1,4096}$/u.test(apiKey)) {
     throw fail("a valid saved API key is required.");
   }
+  const normalizedBaseUrl = normalizeSunoApiBaseUrl(baseUrl, URL);
+  if (!normalizedBaseUrl) throw fail(SUNOAPI_BASE_URL_ERROR);
+  if (sunoApiBaseUrlContainsKey(normalizedBaseUrl, apiKey)) throw fail(SUNOAPI_BASE_URL_CREDENTIAL_ERROR);
+  const generateUrl = `${normalizedBaseUrl}/api/v1/generate`;
   const active = (signal: AbortSignal): void => {
     if (!signal.aborted) return;
     const error = fail("request cancelled; the remote task may still complete.");
@@ -123,7 +127,7 @@ export function createSunoApiHttp(apiKey: string, injected?: typeof fetch) {
   };
   const json = async (signal: AbortSignal, body?: Record<string, unknown>, taskId?: string): Promise<Record<string, unknown>> => {
     const submit = body !== undefined;
-    const bytes = await request(submit ? API_BASE : `${API_BASE}/record-info?taskId=${encodeURIComponent(identifier(taskId))}`, {
+    const bytes = await request(submit ? generateUrl : `${generateUrl}/record-info?taskId=${encodeURIComponent(identifier(taskId))}`, {
       method: submit ? "POST" : "GET",
       headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json", ...(submit ? { "Content-Type": "application/json" } : {}) },
       ...(submit ? { body: JSON.stringify(body) } : {}),

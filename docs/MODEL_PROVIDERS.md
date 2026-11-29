@@ -854,44 +854,44 @@ failures, and Stop require explicit user action before another submission.
 
 ### Suno through a third-party API
 
-**Suno via SunoAPI.org (third-party)** uses a separate SunoAPI.org API key and
-that service's [published generation protocol](https://docs.sunoapi.org/suno-api/generate-music).
-An enabled connection also requires a user-owned callback URL accepted by that
-provider, including when the desktop client retrieves results by polling.
-Supply a callback endpoint you control; hosting and reachability remain the
-endpoint owner's responsibility. HTTP and HTTPS callbacks may contain a
+**SunoAPI** uses the [published generation protocol](https://docs.sunoapi.org/suno-api/generate-music)
+at the service address you configure in Settings → Extensions. Enter the API
+base URL, the API key for that address, and a callback URL accepted by the
+service. The base URL is the service root or deployment prefix, for example
+`https://example.com/music`. Live Smith appends `/api/v1/generate` to submit and
+`/api/v1/generate/record-info` to poll. Remote addresses use HTTPS. A loopback
+address may use HTTP. Put the API key in its dedicated field. If you change
+the API base URL, enter the key for the new address before enabling the
+connection.
+
+Use a callback endpoint you control. HTTP and HTTPS callbacks may contain a
 provider-required query token, custom port, IP literal, or local hostname.
-Malformed URLs, fragments, embedded credentials, whitespace, and values that
-reflect the API key are rejected. Live Smith never contacts the callback URL.
+The provider calls this endpoint and Live Smith polls for results.
 
-The connection exposes prompt-based `generate_music` in non-custom mode, with an
-instrumental flag and up to 3,000 prompt characters. The integration defaults to
-`V6`; a saved supported model ID can select another published version. The model
-field lists the adapter's supported IDs and also accepts typed input, which is
-validated against that same list.
-Explicit duration, custom lyric mode, covers and extensions are not part of this
-operation. Returned task IDs are persisted before polling. One or two final
-tracks are saved as music results; Resume queries the original task. The first
+The `generate_music` tool takes a description of up to 3,000 Unicode code
+points, a separate style, and an instrumental flag. The style limit is 200
+code points for `V4` and 1,000 for the other supported models. The model
+field defaults to `V6` and lists the adapter's supported IDs. The tool uses
+the protocol's non-custom generation mode.
+
+Live Smith saves the remote task ID before polling. Resume queries that task
+using the base URL and key used for submission. For older jobs saved before
+a base URL was recorded, the audio already saved in the Session remains
+available. One or two final tracks are saved as music results. The first
 completed response binds each result role to its remote track ID. Resume
-rejects changed track identities while allowing reordered
-responses and refreshed download URLs. The published protocol has no
-cancellation operation, so Stop ends the local wait without claiming a refund
-or remote cancellation.
+requires those same identities and accepts refreshed download URLs and a
+different result order. Stop ends the local wait. The provider may continue
+processing the task.
 
-Downloads accept the HTTP or HTTPS URL returned by the authenticated task result,
-including signed queries, custom ports, IP addresses, and changing CDN hosts.
-They never carry the API key, Cookie, referrer, or browser credentials and never
-follow redirects. Malformed, embedded-credential, credential-reflecting, non-HTTP,
-and fragment-bearing URLs are rejected.
-
-SunoAPI.org requires its own API key. The Suno.com website connection below uses
-a separately imported account session.
+Live Smith downloads the audio URL returned in the task result without the
+API key, Cookie, referrer, or browser credentials. Downloads use HTTP or
+HTTPS and reject redirects.
 
 ### Suno.com website sign-in
 
 **Suno.com subscription (experimental)** uses a `suno.com` account through
-manual session Cookie import. It operates independently of Suno Platform and
-SunoAPI.org and works with the user's chosen browser.
+manual session Cookie import. It operates independently of the Suno Platform and
+SunoAPI connections and works with the user's chosen browser.
 On macOS and Windows, the website action opens `https://suno.com/create` using
 the system default browser and its existing login state. Google login and
 sign-in verification remain there, under the user's control. Generation

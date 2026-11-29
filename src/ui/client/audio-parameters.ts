@@ -220,7 +220,8 @@ export function createAudioParameterPanels(deps: Dependencies): AudioParameterPa
         control = node("select");
         choices(schema)!.forEach((value, index) => { const option = node("option", "", () => label(String(value))); option.value = String(index); control.append(option); });
         control.value = String(choices(schema)!.indexOf(draft.value as Scalar));
-      } else if (schema.type === "string" && schema.pattern === undefined && (schema.maxLength === undefined || Number(schema.maxLength) > 256)) {
+      } else if (schema.type === "string" &&
+        (Number(schema.maxLength) > 256 || schema.maxLength === undefined && schema.pattern === undefined)) {
         control = node("textarea"); control.rows = Number(schema.maxLength) >= 3000 ? 8 : 3; control.value = String(draft.value); row.classList.add("audio-parameter-wide");
       } else {
         control = node("input"); control.type = schema.type === "boolean" ? "checkbox" : ["number", "integer"].includes(String(schema.type)) ? "number" : "text";

@@ -39,7 +39,7 @@ export type AudioToolRequest =
   | AudioTextToolRequest
   | { kind: "upload_music"; connectionId: string; source: AudioProcessingSource; rightsConfirmed: true }
   | { kind: "separate_stems"; connectionId: string; source: AudioProcessingSource; stems: SeparationStem[] }
-  | { kind: "generate_music"; connectionId: string; prompt: string; durationSeconds?: number; instrumental: boolean; options?: MusicGenerationOptions }
+  | { kind: "generate_music"; connectionId: string; prompt: string; style?: string; durationSeconds?: number; instrumental: boolean; options?: MusicGenerationOptions }
   | { kind: "generate_song_from_lyrics"; connectionId: string; lyrics: string; prompt?: string; gender?: "female" | "male" }
   | { kind: "generate_sound_effect"; connectionId: string; prompt: string; durationSeconds: number; loop: boolean }
   | { kind: "listen_to_audio_asset"; assetRef: string }

@@ -799,7 +799,7 @@ cancels the current operation.
 | Google Lyria | [Gemini API music generation](MODEL_PROVIDERS.md#google-lyria-through-the-gemini-api) |
 | Mureka | [Official API](MODEL_PROVIDERS.md#mureka-official-api) |
 | Suno Platform | [Official API](MODEL_PROVIDERS.md#suno-platform-official-api) |
-| SunoAPI.org | [Third-party service](MODEL_PROVIDERS.md#suno-through-a-third-party-api) |
+| SunoAPI | [Configured API service](MODEL_PROVIDERS.md#suno-through-a-third-party-api) |
 | Suno.com | [Experimental website account connection](MODEL_PROVIDERS.md#sunocom-website-sign-in) |
 | LALAL.AI | [Stem separation](MODEL_PROVIDERS.md#stem-separation) |
 

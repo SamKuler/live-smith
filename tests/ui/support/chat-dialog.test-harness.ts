@@ -1682,7 +1682,8 @@ async function createDialogHarness(
                       ? Boolean(previous.mcp) && JSON.stringify(previous.mcp) === JSON.stringify(fields.mcp)
                       : previous.pluginId === fields.pluginId &&
                         previous.configuration?.serverId === fields.configuration.serverId &&
-                        previous.configuration?.pluginDigest === fields.configuration.pluginDigest);
+                        previous.configuration?.pluginDigest === fields.configuration.pluginDigest &&
+                        previous.configuration?.baseUrl === fields.configuration.baseUrl);
                     const service = {
                       ...fields,
                       configuredSecrets: secrets === undefined

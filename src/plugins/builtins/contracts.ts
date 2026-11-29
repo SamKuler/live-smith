@@ -40,6 +40,7 @@ export interface BuiltInIntegrationConnectionDescriptor {
   label: string;
   authentication: "api-key" | "suno-session";
   callbackUrl?: true;
+  baseUrl?: true;
   modelConfigurable?: boolean;
   modelIds?: readonly string[];
   defaultModelId?: string;
@@ -69,6 +70,7 @@ export interface BuiltInAudioConnectionRuntime {
   apiKey: string;
   modelId?: string;
   callbackUrl?: string;
+  baseUrl?: string;
   sunoSession?: Readonly<StoredSunoSession>;
 }
 

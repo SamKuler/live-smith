@@ -92,7 +92,7 @@ export type RemasterVariation = typeof REMASTER_VARIATIONS[number];
 
 export type AudioGenerationRequest =
   | { operation: "extract_music_stems"; clipId: string }
-  | { operation: "generate_music"; prompt: string; durationSeconds?: number; instrumental: boolean; options?: MusicGenerationOptions }
+  | { operation: "generate_music"; prompt: string; style?: string; durationSeconds?: number; instrumental: boolean; options?: MusicGenerationOptions }
   | { operation: "generate_song_from_lyrics"; lyrics: string; prompt?: string; gender?: "female" | "male" }
   | { operation: "extend_music"; clipId: string; startSeconds: number; prompt: string; instrumental: boolean; options?: MusicGenerationOptions }
   | { operation: "get_whole_song"; clipId: string }
@@ -248,7 +248,7 @@ export interface AudioJob {
   modelId?: string;
   /** Optional user-authored display title; never lyrics or provider diagnostics. */
   title?: string;
-  /** Credential owner fingerprint; Suno binds the verified account, not its rotating Cookie. */
+  /** Credential owner fingerprint, scoped to the configured service for SunoAPI. Suno.com uses the verified account. */
   connectionFingerprint: string;
   operation: AudioOperation;
   stems: SeparationStem[];

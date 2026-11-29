@@ -51,6 +51,6 @@ test("provider choices name official Platform, website subscription and third-pa
       .map((option) => [option.value, option.textContent]);
     assert.ok(options.some(([id, label]) => id === "suno-platform" && label === "Suno Platform (official API)"));
     assert.ok(options.some(([id, label]) => id === "suno" && label === "Suno.com subscription (experimental)"));
-    assert.ok(options.some(([id, label]) => id === "sunoapi" && /third-party/.test(label!)));
+    assert.ok(options.some(([id, label]) => id === "sunoapi" && label === "SunoAPI"));
   } finally { harness.close(); }
 });

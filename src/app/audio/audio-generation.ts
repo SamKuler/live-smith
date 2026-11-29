@@ -16,7 +16,10 @@ import { createHostAbortController, throwIfAborted, waitForPromiseWithSignal } f
 import { audioAssetId, listAudioJobs, loadAudioJob, updateAudioJob } from "../../storage/audio-jobs.js";
 import { assertAudioOutputCapacity, saveAudioAsset } from "../../storage/audio-assets.js";
 import { createSessionAudioJob, acquireAudioJob, boundedAudioMessage, deletedAudioOutputIds, reconcileLocalAudioJob, safeAudioFailure } from "./audio-job-runtime.js";
-import { integrationConnectionFingerprint, integrationConnectionSecret, resolveIntegrationConnection, type RuntimeIntegrationConnection } from "../plugins/integration-connections.js";
+import {
+  integrationConnectionFingerprint, integrationConnectionSecret, resolveIntegrationConnection,
+  SUNOAPI_RESUME_CONNECTION_REQUIRED, type RuntimeIntegrationConnection,
+} from "../plugins/integration-connections.js";
 import type { AudioProcessingContext } from "./audio-processing.js";
 import { audioMessage as m } from "./audio-messages.js";
 import { builtInAudioPlugin } from "../../plugins/builtins/index.js";
@@ -124,8 +127,9 @@ export async function retrieveMusic(
 
 export async function resumeAudioGeneration(context: AudioProcessingContext, job: AudioJob): Promise<AudioJob> {
   if (audioJobRemoteSettled(job)) return job;
-  const settings = await resolveIntegrationConnection(context.storageDirectory, job.serviceId, job.operation);
+  const settings = await resolveIntegrationConnection(context.storageDirectory, job.serviceId, job.operation, undefined, job);
   if (settings.provider !== job.provider || integrationConnectionFingerprint(settings) !== job.connectionFingerprint) {
+    if (job.provider === "sunoapi") throw new Error(SUNOAPI_RESUME_CONNECTION_REQUIRED);
     throw new Error("This audio job belongs to a different service connection. Restore that connection to retrieve it.");
   }
   const { modelId: _currentModel, ...connection } = settings;

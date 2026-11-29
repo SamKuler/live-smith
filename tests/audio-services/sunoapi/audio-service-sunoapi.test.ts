@@ -13,14 +13,15 @@ import { createHostAbortController } from "../../../src/runtime/host.js";
 const KEY = "fixture-sunoapi-key-only";
 const TASK = "task_024a";
 const CALLBACK = "https://callbacks.example.org/music";
-const BASE = "https://api.sunoapi.org/api/v1/generate";
+const BASE_URL = "https://audio.example.com/music";
+const BASE = `${BASE_URL}/api/v1/generate`;
 const CDN = "https://file.aiquickdraw.com/s/";
-const MUSIC: AudioGenerationRequest = { operation: "generate_music", prompt: "Warm piano ambience", instrumental: true };
+const MUSIC: AudioGenerationRequest = { operation: "generate_music", prompt: "Warm piano ambience", style: "Ambient piano", instrumental: true };
 const OUTPUT: RemoteAudioOutput = { key: "audio_a", role: "music", url: `${CDN}audio_a.mp3` };
 const BYTES = Buffer.from("synthetic audio bytes, inspected separately by the asset owner");
 type Step = Response | (() => Response | Promise<Response>);
 
-function replay(steps: Step[] = [], options: { modelId?: string; callbackUrl?: string } = {}) {
+function replay(steps: Step[] = [], options: { modelId?: string; callbackUrl?: string; baseUrl?: string } = {}) {
   const requests: Array<{ url: string; init: RequestInit; headers: Headers; body: unknown }> = [];
   const fetchImpl = (async (input, init = {}) => {
     requests.push({ url: String(input), init, headers: new Headers(init.headers),
@@ -29,7 +30,7 @@ function replay(steps: Step[] = [], options: { modelId?: string; callbackUrl?: s
     assert.ok(step, "unexpected extra request or retry");
     return typeof step === "function" ? step() : step;
   }) as typeof fetch;
-  return { adapter: createSunoApiAudioAdapter(KEY, { callbackUrl: CALLBACK, ...options, fetchImpl }), requests };
+  return { adapter: createSunoApiAudioAdapter(KEY, { baseUrl: BASE_URL, callbackUrl: CALLBACK, ...options, fetchImpl }), requests };
 }
 function signal() { return createHostAbortController().signal; }
 function json(value: unknown, headers: Record<string, string> = {}) {
@@ -47,7 +48,7 @@ function status(state = "SUCCESS", tracks: unknown[] = [track()], overrides: Rec
   return json({ code: 200, msg: "success", data: { taskId: TASK, status: state,
     response: { taskId: TASK, sunoData: tracks }, errorCode: null, errorMessage: null, ...overrides } });
 }
-async function safeFailure(operation: Promise<unknown>, pattern = /SunoAPI\.org/u, key = KEY): Promise<Error> {
+async function safeFailure(operation: Promise<unknown>, pattern = /SunoAPI/u, key = KEY): Promise<Error> {
   let captured: Error | undefined;
   await assert.rejects(operation, (error: unknown) => {
     assert.ok(error instanceof Error);
@@ -90,10 +91,58 @@ test("non-custom submit captures the exact third-party contract and current defa
   assert.deepEqual(Object.fromEntries(request.headers), {
     accept: "application/json", authorization: `Bearer ${KEY}`, "content-type": "application/json",
   });
-  assert.deepEqual(request.body, { customMode: false, instrumental: true, model: "V6", callBackUrl: CALLBACK, prompt: MUSIC.prompt });
+  assert.deepEqual(request.body, { customMode: false, instrumental: true, model: "V6", callBackUrl: CALLBACK, prompt: MUSIC.prompt, style: MUSIC.style });
   assert.equal(request.init.redirect, "error");
   assert.equal(request.init.credentials, "omit");
   assert.equal(request.init.referrerPolicy, "no-referrer");
+});
+
+test("submit and poll use the configured service root and deployment prefix", async () => {
+  for (const [baseUrl, normalized] of [
+    ["HTTPS://AUDIO.EXAMPLE.COM:443/music///", BASE_URL],
+    ["https://another.example.com", "https://another.example.com"],
+    ["http://127.1:8080/team/", "http://127.0.0.1:8080/team"],
+    ["http://[::1]:8080", "http://[::1]:8080"],
+  ] as const) {
+    const { adapter, requests } = replay([receipt(), status(), audio()], { baseUrl });
+    await adapter.submit(MUSIC, signal());
+    const result = await adapter.inspect!(TASK, signal());
+    if (result.status !== "completed") assert.fail("Expected completed task");
+    await adapter.download!(result.outputs[0]!, signal());
+    assert.deepEqual(requests.map(({ url }) => url), [
+      `${normalized}/api/v1/generate`, `${normalized}/api/v1/generate/record-info?taskId=${TASK}`, OUTPUT.url,
+    ]);
+    assert.deepEqual(requests.map(({ headers }) => headers.get("Authorization")), [`Bearer ${KEY}`, `Bearer ${KEY}`, null]);
+  }
+});
+
+test("invalid or credential-bearing base URLs fail before requests", () => {
+  const requests: string[] = [];
+  const fetchImpl: typeof fetch = async input => { requests.push(String(input)); return receipt(); };
+  for (const baseUrl of [
+    undefined, "", "https:///example.com/path", "ftp://example.com/path", "http://api.example.com",
+    "http://192.168.1.1", "http://127.0.0.1.example.com", "https://user:password@example.com", "https://@example.com",
+    "https://example.com/path?", "https://example.com/path#", "https://example.com/%", "https://example.com/%ED%A0%80",
+    "https://example.com/%00", "https://example.com/%5Crun", `https://example.com/${KEY}`,
+    "https://example.com/team/api/v1/generate", "https://example.com/api/v1/generate/record-info/",
+  ]) {
+    assert.throws(() => createSunoApiAudioAdapter(KEY, { baseUrl: baseUrl as string, callbackUrl: CALLBACK, fetchImpl }),
+      (error: unknown) => error instanceof Error && /base URL/i.test(error.message) && !error.message.includes(KEY));
+  }
+  assert.equal(requests.length, 0);
+});
+
+test("style limits count Unicode code points for the selected model", async () => {
+  for (const [modelId, maximum] of [["V4", 200], ["V6", 1000]] as const) {
+    const { adapter, requests } = replay([receipt()], { modelId });
+    const style = "𝄞".repeat(maximum);
+    await adapter.submit({ ...MUSIC, style }, signal());
+    assert.equal((requests[0]!.body as { style: string }).style, style);
+    for (const badStyle of ["", " ", style + "𝄞", "bad\0style"]) {
+      await safeFailure(adapter.submit({ ...MUSIC, style: badStyle }, signal()), /music style/);
+    }
+    assert.equal(requests.length, 1);
+  }
 });
 
 test("every published model and both instrumental flags use the same request schema", async () => {
@@ -101,7 +150,7 @@ test("every published model and both instrumental flags use the same request sch
     for (const instrumental of [true, false]) {
       const { adapter, requests } = replay([receipt()], { modelId });
       await adapter.submit({ ...MUSIC, instrumental }, signal());
-      assert.deepEqual(requests[0]!.body, { customMode: false, instrumental, model: modelId, callBackUrl: CALLBACK, prompt: MUSIC.prompt });
+      assert.deepEqual(requests[0]!.body, { customMode: false, instrumental, model: modelId, callBackUrl: CALLBACK, prompt: MUSIC.prompt, style: MUSIC.style });
     }
   }
 });
@@ -121,10 +170,10 @@ test("invalid credentials, model IDs and callbacks fail before any request", () 
   let requests = 0;
   const fetchImpl = (async () => { requests++; return receipt(); }) as typeof fetch;
   for (const apiKey of ["", " key", "key\r\nx-header:secret", "x".repeat(4097)]) {
-    assert.throws(() => createSunoApiAudioAdapter(apiKey, { callbackUrl: CALLBACK, fetchImpl }));
+    assert.throws(() => createSunoApiAudioAdapter(apiKey, { baseUrl: BASE_URL, callbackUrl: CALLBACK, fetchImpl }));
   }
   for (const modelId of ["", "V3_5", "v5", "V5 ", KEY]) {
-    assert.throws(() => createSunoApiAudioAdapter(KEY, { callbackUrl: CALLBACK, modelId, fetchImpl }), /model/u);
+    assert.throws(() => createSunoApiAudioAdapter(KEY, { baseUrl: BASE_URL, callbackUrl: CALLBACK, modelId, fetchImpl }), /model/u);
   }
   for (const callbackUrl of [undefined, null, "", "not a url", "ftp://callbacks.example.org/music",
     "https://user:password@callbacks.example.org/music", "https://@callbacks.example.org/music",
@@ -132,7 +181,7 @@ test("invalid credentials, model IDs and callbacks fail before any request", () 
     "https://callbacks.example.org/music#fragment", "https://callbacks.example.org/music#", "https://callbacks.example.org/a%zz",
     "https://callbacks.example.org/a%b", "https://callbacks.example.org/a b", "https://callbacks.example.org/a\\b",
     "https://callbacks.example.org/a%0db", `https://callbacks.example.org/${KEY}`,
-  ]) assert.throws(() => createSunoApiAudioAdapter(KEY, { callbackUrl: callbackUrl as string, fetchImpl }), /callback/u);
+  ]) assert.throws(() => createSunoApiAudioAdapter(KEY, { baseUrl: BASE_URL, callbackUrl: callbackUrl as string, fetchImpl }), /callback/u);
   assert.equal(requests, 0);
 });
 
@@ -180,7 +229,7 @@ test("validated failure enums retain diagnostic context without raw errors or re
   for (const state of ["CREATE_TASK_FAILED", "GENERATE_AUDIO_FAILED", "CALLBACK_EXCEPTION", "SENSITIVE_WORD_ERROR"]) {
     const { adapter, requests } = replay([status(state, [], { response: null, errorCode: 500, errorMessage: `raw-secret ${KEY}` })]);
     const value = await adapter.inspect!(TASK, signal());
-    assert.deepEqual(value, { status: "failed", message: `SunoAPI.org third-party audio service: task reported ${state}.` });
+    assert.deepEqual(value, { status: "failed", message: `SunoAPI audio service: task reported ${state}.` });
     assert.doesNotMatch(JSON.stringify(value), /raw-secret|fixture-sunoapi-key-only/u);
     assert.equal(requests.length, 1);
   }
@@ -360,7 +409,7 @@ test("Fetch throws and late rejects are sanitized without retrying", async () =>
     assert.equal(requests.length, 1);
   }
   const key = "200";
-  const adapter = createSunoApiAudioAdapter(key, { callbackUrl: CALLBACK, fetchImpl: async () => json({ code: 200, msg: "success", data: { taskId: "task200" } }) });
+  const adapter = createSunoApiAudioAdapter(key, { baseUrl: BASE_URL, callbackUrl: CALLBACK, fetchImpl: async () => json({ code: 200, msg: "success", data: { taskId: "task200" } }) });
   await safeFailure(adapter.submit(MUSIC, signal()), /identifier/u, key);
 });
 

@@ -1,6 +1,6 @@
 import * as fs from "node:fs/promises";
 import type { TestContext } from "node:test";
-import type { AudioGenerationAdapter, AudioServiceAdapter, AudioServiceConnection, RemoteAudioOutput } from "../../../../src/audio-services/contracts.js";
+import type { AudioGenerationAdapter, AudioServiceAdapter, RemoteAudioOutput } from "../../../../src/audio-services/contracts.js";
 import { createHostAbortController } from "../../../../src/runtime/host.js";
 import { createSession } from "../../../../src/storage/sessions.js";
 import { loadAgentSettings, saveGlobalSettings } from "../../../../src/storage/settings.js";
@@ -10,14 +10,15 @@ import { separateAudioStems, type AudioProcessingContext } from "../../../../src
 import {
   integrationConnectionUpsert,
   saveIntegrationConnection,
+  type AudioConnectionFixture,
 } from "../../plugins/support/integration-connection-test-helpers.js";
 
 export async function audioRecoveryHarness(t: TestContext, provider: "lalal" | "elevenlabs" | "sunoapi") {
   const storage = await fs.mkdtemp("/private/tmp/live-smith-audio-recovery-");
   t.after(() => fs.rm(storage, { recursive: true, force: true }));
   const session = await createSession(storage, { title: "Recovery", projectKey: "fixture", scope: { kind: "selection", identity: "selection", label: "Audio" } });
-  const connection: AudioServiceConnection = { id: "fixture-connection", name: "Fixture", provider, enabled: true,
-    apiKey: "synthetic-audio-owner", ...(provider === "sunoapi" ? { callbackUrl: "https://hooks.example.com/audio" } : {}) };
+  const connection: AudioConnectionFixture = { id: "fixture-connection", name: "Fixture", provider, enabled: true,
+    apiKey: "synthetic-audio-owner", ...(provider === "sunoapi" ? { baseUrl: "https://audio.example.com/music", callbackUrl: "https://hooks.example.com/audio" } : {}) };
   await saveIntegrationConnection(storage, "0", connection);
   const calls: string[] = [];
   const mode = { invalidFirst: false, offline: false };
@@ -45,8 +46,9 @@ export async function audioRecoveryHarness(t: TestContext, provider: "lalal" | "
     signal: createHostAbortController().signal, generationAdapter, adapter };
   const source = async () => ({ bytes: waveBytes(), label: "Source", origin: { kind: "attachment" as const } });
   const run = () => provider === "lalal" ? separateAudioStems(context, connection.id, ["vocals"], source) :
-    generateAudio(context, connection.id, { operation: "generate_music", prompt: "Synthetic test", instrumental: true });
-  const change = async (patch: Partial<AudioServiceConnection> | "remove") => {
+    generateAudio(context, connection.id, { operation: "generate_music", prompt: "Synthetic test", instrumental: true,
+      ...(provider === "sunoapi" ? { style: "Piano" } : {}) });
+  const change = async (patch: Partial<AudioConnectionFixture> | "remove") => {
     const settings = (await loadAgentSettings(storage)).integrationConnections!;
     await saveGlobalSettings(storage, { integrationConnections: patch === "remove"
       ? { action: "remove", expectedRevision: settings.revision, connectionId: connection.id }

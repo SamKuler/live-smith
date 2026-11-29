@@ -905,8 +905,8 @@ src/
       First-party Suno Platform API-key generation, task polling, and bounded
       credential-free media collection through api.suno.com.
     sunoapi/
-      Explicit third-party SunoAPI.org submission, polling, and provider-returned
-      media downloads; no Suno Platform or website-subscription credentials.
+      SunoAPI submission and polling at the user-configured base URL, with
+      credential-free provider media downloads.
     suno/
       Experimental Suno.com account-bound generation, custom parameters,
       extension/whole-song requests, bounded catalog/library reads, short-lived

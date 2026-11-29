@@ -1,31 +1,20 @@
 import type { AudioGenerationAdapter, RemoteAudioOutput } from "../contracts.js";
 import { createSunoApiHttp } from "./sunoapi-http.js";
-import { exceedsAudioPromptLimit } from "../prompt.js";
+import {
+  DEFAULT_SUNOAPI_MUSIC_MODEL,
+  SUNOAPI_MUSIC_MODELS,
+  validateSunoApiGenerationRequest,
+} from "./sunoapi-rules.js";
 
 const RUNNING = ["PENDING", "TEXT_SUCCESS", "FIRST_SUCCESS"];
 const FAILED = ["CREATE_TASK_FAILED", "GENERATE_AUDIO_FAILED", "CALLBACK_EXCEPTION", "SENSITIVE_WORD_ERROR"];
 
-export const SUNOAPI_MUSIC_MODELS = [
-  "V6",
-  "V6_WILD",
-  "V6_MINI",
-  "V5_5",
-  "V5",
-  "V4_5PLUS",
-  "V4_5ALL",
-  "V4_5",
-  "V4",
-] as const;
-export const DEFAULT_SUNOAPI_MUSIC_MODEL = "V6";
-
-/** Third-party contract, not Suno's official or subscription API:
- * https://docs.sunoapi.org/suno-api/suno-api.json
- */
+// Generation request contract: https://docs.sunoapi.org/suno-api/generate-music
 export function createSunoApiAudioAdapter(
   apiKey: string,
-  options: { callbackUrl: string; modelId?: string | undefined; fetchImpl?: typeof fetch | undefined },
+  options: { baseUrl: string; callbackUrl: string; modelId?: string | undefined; fetchImpl?: typeof fetch | undefined },
 ): AudioGenerationAdapter {
-  const http = createSunoApiHttp(apiKey, options?.fetchImpl);
+  const http = createSunoApiHttp(apiKey, options?.baseUrl, options?.fetchImpl);
   const callbackUrl = http.callbackUrl(options?.callbackUrl);
   const model = options?.modelId ?? DEFAULT_SUNOAPI_MUSIC_MODEL;
   if (!SUNOAPI_MUSIC_MODELS.includes(model as (typeof SUNOAPI_MUSIC_MODELS)[number])) {
@@ -35,15 +24,10 @@ export function createSunoApiAudioAdapter(
     provider: "sunoapi",
     async submit(request, signal) {
       http.active(signal);
-      if (!request || request.operation !== "generate_music") throw http.fail("only music generation is supported.");
-      if (request.options !== undefined) throw http.fail("custom music options are not supported by this adapter.");
-      if (request.durationSeconds !== undefined) throw http.fail("duration is not supported in non-custom music mode.");
-      if (typeof request.instrumental !== "boolean") throw http.fail("instrumental must be a boolean.");
-      if (typeof request.prompt !== "string" || !request.prompt.trim()) throw http.fail("a non-empty prompt is required.");
-      if (exceedsAudioPromptLimit(request.prompt, 3000)) throw http.fail("music prompt exceeds 3000 characters.");
+      validateSunoApiGenerationRequest(request, model, http.fail);
       const value = await http.post({
         customMode: false, instrumental: request.instrumental, model,
-        callBackUrl: callbackUrl, prompt: request.prompt,
+        callBackUrl: callbackUrl, prompt: request.prompt, style: request.style,
       }, signal);
       // Even during Stop, only a complete, validated paid receipt can escape.
       return { kind: "task", taskId: http.identifier(value.taskId) };
