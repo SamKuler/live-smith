@@ -74,10 +74,15 @@ test('grace, chords, explicit stems and opaque leaf payloads travel with the sam
     '<forward id="f"><duration>12</duration><voice>alto</voice><staff>1</staff></forward>'+back(2)+note('b',2,'tenor',1,'<stem>down</stem>','G'));
   const editor=await createScoreEditor(score), before=await midi(score), result=await editor.apply(parseScoreEdits([swap('0','2',[1],['alto','tenor'])]),0);
   assert.deepEqual(views(result.document).map(n=>[n.id,n.voice]),[['g','tenor'],['a','tenor'],['ch','tenor'],['b','alto']]);assert.deepEqual(await midi(result.document),before);
-  const xml=parseMusicXml(result.document.xml);assert.equal(childText(xml.getElementById('dir')!,'voice'),'tenor');assert.equal(childText(xml.getElementById('f')!,'voice'),'tenor');
-  assert.equal(child(xml.getElementById('dir')!,'voice')!.getElementsByTagNameNS('urn:opaque','data')[0]!.textContent,'foreign');
+  const xml=parseMusicXml(result.document.xml), direction=xml.getElementById('dir')!, voice=child(direction,'voice')!;
+  assert.equal(childText(direction,'voice'),'tenor');assert.equal(childText(xml.getElementById('f')!,'voice'),'tenor');
+  assert.equal(voice.firstChild!.nodeType,4);assert.equal(voice.firstChild!.nodeValue,'tenor');
+  assert.equal(voice.childNodes[1]!.nodeType,8);assert.equal(voice.childNodes[1]!.nodeValue,'voice');
+  assert.equal(voice.getElementsByTagNameNS('urn:opaque','data')[0]!.textContent,'foreign');
   assert.equal(childText(xml.getElementById('a')!,'stem'),'up');assert.equal(childText(xml.getElementById('b')!,'stem'),'down');
-  const round=await editor.apply(parseScoreEdits([swap('0','2',[1],['alto','tenor'])]),1);assert.deepEqual(views(round.document),views(score));const old=parseMusicXml(score.xml);child(old.getElementById('dir')!,'voice')!.replaceChild(old.createTextNode('alto'),child(old.getElementById('dir')!,'voice')!.firstChild!);assert.equal(parseMusicXml(round.document.xml).toString(),old.toString());
+  const round=await editor.apply(parseScoreEdits([swap('0','2',[1],['alto','tenor'])]),1);
+  assert.deepEqual(views(round.document),views(score));
+  assert.equal(parseMusicXml(round.document.xml).toString(),parseMusicXml(score.xml).toString());
 });
 
 test('a grace borrowing from outside the range rejects with no donor reassignment',async()=>{

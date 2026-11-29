@@ -421,14 +421,17 @@ test("MCP invalidation during discovery cannot repopulate the cache with obsolet
     id: "changing-catalog", name: "Changing catalog", enabled: true, mcp: { type: "streamable-http", url: upstream.url },
     secrets: { Authorization: "Bearer fixture" }, artifactInputApproved: false, artifactOutputApproved: false,
   } } });
-  const pending = h.client.listTools();
+  const pending = h.client.request({ method: "tools/list" });
   await entered;
   generation = 1;
   invalidateGlobalState(h.directory, { source: Symbol("configuration"), target: "all" });
+  const current = await h.client.listTools();
   release();
-  assert((await pending).tools.some(tool => tool.description?.includes("Generation 0")));
-  assert((await h.client.listTools()).tools.some(tool => tool.description?.includes("Generation 1")));
-  await h.client.listTools();
+  await pending;
+  for (const { tools } of [current, await h.client.listTools()]) {
+    assert(tools.some(tool => tool.description?.includes("Generation 1")));
+    assert(!tools.some(tool => tool.description?.includes("Generation 0")));
+  }
   assert.equal(discoveries, 2);
 });
 
