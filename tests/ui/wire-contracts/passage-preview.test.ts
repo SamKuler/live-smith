@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isScorePassagePreview } from '../../../src/ui/client/wire-contracts/passage-preview.js';
+import { isPassageNotationPreview, isScorePassagePreview } from '../../../src/ui/client/wire-contracts/passage-preview.js';
 import { isMaterialLibraryRequest } from '../../../src/app/session/material-library-contracts.js';
 import { isMaterialLibraryResponse } from '../../../src/ui/client/wire-contracts/material-library.js';
 import { scorePassagePreview } from '../../../src/score/passage-preview.js';
@@ -36,4 +36,12 @@ test('preview string bounds count Unicode code points and reject names beyond th
   assert.equal(isScorePassagePreview(preview),true);
   assert.equal(isScorePassagePreview({...preview,parts:preview.parts.map(part=>({...part,name:part.name+'x'}))}),false);
   assert.equal(isScorePassagePreview({...preview,events:preview.events.map(event=>({...event,voice:event.voice+'x'}))}),false);
+});
+
+test('notation requests distinguish display XML from numeric events and enforce the UTF-8 limit',()=>{
+  const id=`material_${'a'.repeat(64)}_snapshot`, req={sessionId:'chat',id,action:'passage-preview',view:'notation'};
+  assert.ok(isMaterialLibraryRequest(req));assert.equal(isMaterialLibraryRequest({...req,view:'source'}),false);
+  const xml=captureScorePassage(importScoreDocument(passagePreviewXml),['h'],'h').notation()!;
+  const body={view:'notation',xml};assert.ok(isPassageNotationPreview(body));assert.ok(!isScorePassagePreview(body));
+  assert.ok(!isPassageNotationPreview({...body,original:'private'}));assert.ok(!isPassageNotationPreview({...body,xml:'谱'.repeat(45000)}));
 });

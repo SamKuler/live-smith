@@ -728,11 +728,15 @@ export async function createScoreWindowState(options: {
       const authority = trustedAuthority(assertConnection);
       try { value = cloneJsonValue(value); } catch { return Promise.reject(invalid()); }
       if (method === 'passage_preview') return (async () => {
-        const input = record(value, ['draftId','expectedRevision','id'], ['sourceId']);
-        const check = () => { throwIfAborted(preparation.signal); authority(); selected(input); };
-        await tail; await ensureOwner(); check();
+        const input = record(value, ['draftId','expectedRevision','id'], ['sourceId','view']);
+        if(input.view!==undefined && input.view!=='piano-roll' && input.view!=='notation') throw invalid();
         if (!isSafeStorageId(input.id) || input.sourceId !== undefined && !isSafeStorageId(input.sourceId)) throw invalid();
-        const passagePreview = await readPassagePreview(storageDirectory,input.id,preparation.signal);
+        const check = () => {
+          throwIfAborted(preparation.signal); authority(); selected(input);
+          if (typeof input.sourceId==='string') editor.leaf(input.sourceId);
+        };
+        await tail; await ensureOwner(); check();
+        const passagePreview = await readPassagePreview(storageDirectory,input.id,preparation.signal,input.view);
         await ensureOwner(); check();
         return { draftId: summary.id, expectedRevision: Number(input.expectedRevision), id: input.id, passagePreview };
       })();

@@ -5,7 +5,8 @@ import type { ScoreEventLane } from './types.js';
 export interface OverwriteSpan { start: Fraction; end: Fraction }
 export type OverwriteInterval = ScoreEventLane & OverwriteSpan;
 
-function survivingSpans(original: OverwriteSpan, cuts: readonly OverwriteSpan[]): OverwriteSpan[] {
+/** Subtract spans sorted by onset, retaining exact uncovered intervals. */
+export function survivingSpans(original: OverwriteSpan, cuts: readonly OverwriteSpan[]): OverwriteSpan[] {
   const kept: OverwriteSpan[] = [];
   let cursor = original.start;
   for (const cut of cuts) {

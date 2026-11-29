@@ -390,7 +390,7 @@
 .tool-score-editor .score-workspace { height: auto; grid-template-rows: auto auto auto auto; }
 .tool-score-editor .score-workspace-body { min-height: 22rem; max-height: 70dvh; }
 .tool-score-editor .score-properties-dock { --score-dock-max-height: min(18rem, 40dvh); }
-.tool-score-editor .score-canvas-scroll { max-height: 36rem; }
+.tool-score-editor .score-workspace-body .score-canvas-scroll { max-height: 36rem; }
 @media (max-width: 600px) {
   .score-document-bar h1 { flex-basis: 100%; }
   .score-document-bar .score-file-controls { margin-inline-start: 0; }

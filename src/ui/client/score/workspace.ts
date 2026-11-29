@@ -1,5 +1,5 @@
 import { createPassagePreview } from './passage-preview.js';
-import type { ScorePassagePreview } from '../../../score/passage-preview.js';
+import type { PassagePreviewMode, PassagePreviewContent } from '../../../score/passage-preview.js';
 import { createVoiceExchangeProperties } from './voice-exchange-properties.js';
 import type { ScoreVoiceExchange } from '../../../score/types.js';
 import { scoreMeasureChoices } from './property-fields.js';
@@ -139,7 +139,7 @@ export interface ScoreWorkspaceActions {
   passages?: ScorePasteActions & {
     save(selection: ScoreClipboardSelection, label: string): Promise<void>;
     sources(selection: ScoreClipboardSelection): Promise<SourceSelection[]>;
-    preview(id: string, revision: number): Promise<ScorePassagePreview>;
+    preview(id: string, revision: number,view:PassagePreviewMode): Promise<PassagePreviewContent>;
     list(query: string, offset: number, revision: number, selectedId?: string): Promise<Awaited<ReturnType<typeof import('../../../app/score/passage-library.js').listPassages>>>;
   };
   sourceView?(id: string | undefined, revision: number, pitchView?: ScorePitchView, layoutId?: string): Promise<ScoreWorkspaceState>;
@@ -2903,7 +2903,7 @@ export function createScoreWorkspace(options: {
     previous.hidden = next.hidden = true;
     const status = document.createElement('output'); status.setAttribute('role','status');
     const resultField = field('Passages',results); resultField.className = 'score-passage-results';
-    form.append(field('Search passages',search),resultField,previous,next,status,retry,preview,insert,cueButton,cancel);
+    form.append(field('Search passages',search),resultField,previous,next,status,retry,insert,cueButton,cancel,preview);
     let intent = { query: '', offset: 0, previous: [] as number[] };
     let catalog: { intent: typeof intent; page: Awaited<ReturnType<typeof api.list>> } | undefined;
     const clearPreview = () => { passagePreview?.dispose(); passagePreview=undefined; preview.replaceChildren(); };
@@ -2950,7 +2950,7 @@ export function createScoreWorkspace(options: {
       clearPreview();
       if (current() && results.value) {
         const id = results.value;
-        passagePreview=createPassagePreview({id:`score-passage-${id}`,read:async () => api.preview(id,revision)});
+        passagePreview=createPassagePreview({id:`score-passage-${id}`,read:async (_signal,mode) => api.preview(id,revision,mode)});
         preview.append(passagePreview.element);
       }
       cueButton.disabled = insert.disabled = !results.value || catalog?.intent !== intent;

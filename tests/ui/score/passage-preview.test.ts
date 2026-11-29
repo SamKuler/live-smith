@@ -4,7 +4,7 @@ import { createScoreOwnerEditor } from '../../../src/score/editor.js';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { projectFromLeaf } from '../../../src/score/project.js';
 import { scoreWorkspaceState } from '../../../src/score/workspace-state.js';
-import { scorePassagePreview, type ScorePassagePreview } from '../../../src/score/passage-preview.js';
+import { scorePassagePreview, type PassagePreviewContent, type PassagePreviewMode } from '../../../src/score/passage-preview.js';
 import { captureScorePassage } from '../../../src/score/clipboard-fragment.js';
 import { passagePreviewXml } from '../../score/support/passage-preview.js';
 import { scoreWorkspaceHarness } from './support/workspace.js';
@@ -20,7 +20,7 @@ const entry=(id:string)=>({id,label:'Same phrase',sourceName:id,sourceLabel:'Pro
 async function setup(t:test.TestContext, project=false) {
   const owner=project?projectFromLeaf(leaf):leaf,editor=await createScoreOwnerEditor(owner);
   let entries=[entry('a'),entry('b')], failList=false;
-  const reads:{id:string;revision:number;reply:ReturnType<typeof Promise.withResolvers<ScorePassagePreview>>}[]=[], lists:{query:string;offset:number}[]=[];
+  const reads:{id:string;revision:number;mode:PassagePreviewMode;reply:ReturnType<typeof Promise.withResolvers<PassagePreviewContent>>}[]=[], lists:{query:string;offset:number}[]=[];
   const snapshot=()=>scoreWorkspaceState(editor);
   const actions:ScoreWorkspaceActions={
     async edit(edits,revision){await editor.apply(edits,revision);return snapshot();},
@@ -29,7 +29,7 @@ async function setup(t:test.TestContext, project=false) {
     passages:{
       async save(){}, async sources(){return [];},
       async list(query,offset,_revision,selectedId){lists.push({query,offset}); if(failList)throw Error('List read failed'); const all=entries.filter(e=>!query||e.label.includes(query)||e.sourceName.includes(query));return {entries:all.slice(offset,offset+1),total:all.length,offset,...(selectedId && entries.find(e=>e.id===selectedId)?{selected:entries.find(e=>e.id===selectedId)!}:{})};},
-      preview(id,revision){const reply=Promise.withResolvers<ScorePassagePreview>();reads.push({id,revision,reply});return reply.promise;},
+      preview(id,revision,mode){const reply=Promise.withResolvers<PassagePreviewContent>();reads.push({id,revision,mode,reply});return reply.promise;},
       async inspect(){throw Error('Paste was not requested');},async paste(){throw Error('Paste was not requested');},
     },
   };
@@ -176,4 +176,33 @@ test('a still valid selection moved outside its page remains an actual selectabl
   h.setEntries([entry('x'),entry('a'),entry('b')]);h.view.invalidatePassages();await until(()=>h.lists.length===3);await new Promise(r=>setTimeout(r,10));
   assert.equal(results.value,'b');assert.ok([...results.options].some(option=>option.value==='b'&&option.selected));
   assert.equal(h.control('Insert passage').disabled,false);assert.equal(h.reads.length,1);
+});
+
+test('switching back or cancelling while notation loads retires that read and keeps the exact paste selection',async t=>{
+  const h=await setup(t),results=await h.open(); h.select(results,'a');await h.expand();
+  h.reads[0]!.reply.resolve({...preview,notationAvailable:true});await until(()=>!!h.view.element.querySelector('[name="passage-preview-mode"]'));
+  const mode=h.view.element.querySelector<HTMLSelectElement>('[name="passage-preview-mode"]')!;
+  h.select(mode,'notation');await until(()=>h.reads.length===2);assert.equal(h.reads[1]!.mode,'notation');
+  h.select(mode,'piano-roll'); mode.focus();h.reads[1]!.reply.resolve({view:'notation',xml:'<retired/>'});await new Promise(r=>setTimeout(r,0));
+  assert.ok(h.view.element.querySelector('.piano-roll-note'));assert.equal(h.dom.window.document.activeElement,mode);
+  assert.equal(results.value,'a');assert.equal(h.view.element.querySelector('.score-passage-content .score-canvas-scroll'),null);
+  h.select(mode,'notation');await until(()=>h.reads.length===3);h.control('Cancel').click();h.reads[2]!.reply.reject(Error('late'));
+  await new Promise(r=>setTimeout(r,0));assert.equal(h.view.element.querySelector('.score-passage-preview'),null);
+  assert.equal(h.editor.documentView().revision,0);
+});
+
+test('a filtered pickup with an external time anchor uses its original roll and offers notation for independent parts',async t=>{
+  const h=await setup(t),result=await h.open();h.select(result,'a');await h.expand();
+  const ids=['part-1','part-2'];
+  const xml='<score-partwise><part-list>'+ids.map(id=>`<score-part id="${id}"><part-name>${id}</part-name></score-part>`).join('')+'</part-list>'+
+    ids.map((id,i)=>`<part id="${id}"><measure number="0" implicit="yes"><attributes><divisions>1</divisions></attributes><note id="a${i}"><pitch><step>C</step><octave>4</octave></pitch><duration>${i?4:1}</duration></note></measure><measure number="1"><note id="b${i}"><pitch><step>E</step><octave>4</octave></pitch><duration>4</duration></note></measure></part>`).join('')+'</score-partwise>';
+  h.reads[0]!.reply.resolve({...preview,notationAvailable:true});
+  await until(()=>!!h.view.element.querySelector('[name="passage-preview-mode"]'));
+  const part=h.view.element.querySelector<HTMLSelectElement>('[name="passage-preview-part"]')!, mode=h.view.element.querySelector<HTMLSelectElement>('[name="passage-preview-mode"]')!;
+  h.select(part,'part-1');h.select(mode,'notation');await until(()=>h.reads.length===2);
+  h.reads[1]!.reply.resolve({view:'notation',xml});await until(()=>mode.value==='piano-roll');
+  assert.equal(mode.options[1]!.disabled,true);assert.equal(part.value,'part-1');
+  assert.ok(h.view.element.querySelector('.piano-roll-note'));assert.equal(h.view.element.querySelector('.score-passage-content .score-canvas-scroll'),null);
+  h.select(part,'');assert.equal(mode.options[1]!.disabled,false);
+  assert.equal(h.editor.documentView().revision,0);assert.equal(result.value,'a');
 });

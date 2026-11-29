@@ -1,3 +1,4 @@
+import { capturePassageNotation } from './passage-notation.js';
 import Fraction from 'fraction.js';
 import { measureTimeline } from './measure-timeline.js';
 import { XMLSerializer, type Element } from '@xmldom/xmldom';
@@ -33,17 +34,17 @@ export function selectScoreClipboard(document: ScoreDocument, noteIds: readonly 
 
 /** Capture only selected logical events and the source data they consume. */
 export function captureScoreClipboardFragment(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
-  return captureSelection(selectScoreClipboard(document, noteIds, anchorNoteId), noteIds, anchorNoteId);
+  return captureSelection(selectScoreClipboard(document, noteIds, anchorNoteId), noteIds, anchorNoteId).fragment;
 }
 
 export function captureScorePassage(document: ScoreDocument, noteIds: readonly string[], anchorNoteId: string) {
   const selected = selectScoreClipboard(document, noteIds, anchorNoteId);
-  const fragment = captureSelection(selected, noteIds, anchorNoteId);
+  const { fragment, notation } = captureSelection(selected, noteIds, anchorNoteId);
   const explicit = new Set(noteIds);
   const identity = [...selected.selection.selected].sort().map(id => [id, selected.index.notes.get(id)!.view.kind === 'rest' && !explicit.has(id)]);
   const parts = new Set(selected.selection.events.map(notes => notes[0]!.view.partId));
   const sourceTitle = scoreSourceTitle(selected.index.view.title, selected.index.view.parts.filter(part => parts.has(part.id)));
-  return { text: encodeScoreClipboard(fragment).text, identity, sourceTitle };
+  return { text: encodeScoreClipboard(fragment).text, identity, sourceTitle, notation };
 }
 
 function captureSelection({ source, xml, index, selection, bound }: ReturnType<typeof selectScoreClipboard>, noteIds: readonly string[], anchorNoteId: string) {
@@ -186,7 +187,11 @@ function captureSelection({ source, xml, index, selection, bound }: ReturnType<t
   });
   const anchorClone = prepared.noteCopies.get(anchorNoteId)!;
   const fixedRelations = prepared.fixedRelations.map(relation => ({ endpoints: relation.endpoints.map(id => prepared.noteCopies.get(id)!.getAttribute('id')!), fixed: relation.fixed.map(value => ({ at: (value.rightBoundary?clock.rightBoundary(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!):clock.at(clock.measureMap.get(JSON.stringify([value.partId,value.measureIndex]))!,value.at)).sub(anchor).toFraction(), xml: serializer.serializeToString(value.element) })) }));
-  return { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations };
+  return { fragment: { version: 1 as const, anchor: anchorClone.getAttribute('id')!, parts, lanes, events, groups, fixedRelations },
+    notation: () => {
+      try { return capturePassageNotation(index, clock, prepared, partIds, parts); }
+      catch(error) { if(error instanceof ScoreError) return undefined; throw error; }
+    } };
 }
 
 export type ScoreClipboardFragment = ReturnType<typeof captureScoreClipboardFragment>;

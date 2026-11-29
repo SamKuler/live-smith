@@ -6,7 +6,7 @@ import type { UiMessage } from '../../i18n/ui-message.js';
 import type { UiLocale } from '../../i18n/languages.js';
 import { createNewScoreForm } from './score/new-score-form.js';
 import { createScoreTemplateBrowser, showScoreTemplateParts } from './score/score-template-browser.js';
-import { isScorePassagePreview } from './wire-contracts/passage-preview.js';
+import { isScorePassagePreview, isPassageNotationPreview } from './wire-contracts/passage-preview.js';
 import { createScoreWorkspace } from './score/workspace.js';
 import { createScoreCanvas } from './score/canvas.js';
 import { createScoreActionMenu } from './score/action-menu.js';
@@ -336,9 +336,9 @@ function apply(next: ScoreWindowSnapshot) {
         async edit(edits, expectedRevision, pitchView,layoutId) { return mutate('edit', { draftId: next.draft.id, expectedRevision, edits, pitchView,...(layoutId?{layoutId}:{}) }); },
         async history(direction, expectedRevision) { return mutate('history', { draftId: snapshot!.draft.id, expectedRevision, direction }); },
         passages: {
-          async preview(id,expectedRevision) {
-            const result = await request('passage_preview',{draftId:next.draft.id,expectedRevision,id});
-            if (result.id !== id || result.draftId !== next.draft.id || result.expectedRevision !== expectedRevision || !isScorePassagePreview(result.passagePreview)) throw new Error(t('Passage preview is unavailable. Try again.'));
+          async preview(id,expectedRevision,view) {
+            const result = await request('passage_preview',{draftId:next.draft.id,expectedRevision,id,view});
+            if (Object.keys(result).length!==4 || result.id !== id || result.draftId !== next.draft.id || result.expectedRevision !== expectedRevision || !(view==='notation' ? isPassageNotationPreview(result.passagePreview) : isScorePassagePreview(result.passagePreview))) throw new Error(t('Passage preview is unavailable. Try again.'));
             return result.passagePreview;
           },
           async save({revision:expectedRevision,...selection}, label) {

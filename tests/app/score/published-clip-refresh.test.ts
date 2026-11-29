@@ -109,7 +109,13 @@ test('published pitch readback retains attack, voice and resolved review history
   const {favoriteId}=await h.call('passage_save',{...source,label:'Read-back phrase',noteIds:['attack','tail'],anchorNoteId:'attack'});
   const beforePreview=await read();
   const {passagePreview}=await h.window.trustedOperate('passage_preview',{...h.params(),id:favoriteId});
+  assert.ok('events' in passagePreview);
   assert.deepEqual(passagePreview.events.map(note=>[note.pitch,note.voice,note.duration]),[[62,'2',2]]);
+  const {passagePreview:notation}=await h.window.trustedOperate('passage_preview',{...h.params(),id:favoriteId,view:'notation'});
+  assert.ok('xml' in notation);
+  const written=inspectScoreDocument({xml:notation.xml}).notes;
+  const selected=inspectScoreDocument(leaf).notes.filter(note=>['attack','tail'].includes(note.id));
+  assert.deepEqual(written.map(note=>[note.pitch,note.voice,note.at,note.duration]),selected.map(note=>[note.pitch,note.voice,note.at,note.duration]));
   assert.deepEqual(await read(),beforePreview);
   assert.deepEqual(await readScoreOriginal(h.dir,h.session.id,h.params().draftId),original);
   assert.deepEqual(h.writes,writes);

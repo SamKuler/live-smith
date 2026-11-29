@@ -20,14 +20,16 @@ import type { createSavedScorePreview } from '../../../src/ui/client/score/previ
 import { readNativeScoreDiffNote } from '../../../src/score/note-version-diff.js';
 import { projectFromLeaf, scoreLayoutView, scoreOwnerView } from '../../../src/score/project.js';
 import { createScoreEditor, createScoreOwnerEditor } from '../../../src/score/editor.js';
-import { prepareScoreClipboard } from '../../../src/score/clipboard-fragment.js';
+import type { createPassagePreview } from '../../../src/ui/client/score/passage-preview.js';
+import { scorePassagePreview } from '../../../src/score/passage-preview.js';
+import { captureScorePassage, prepareScoreClipboard } from '../../../src/score/clipboard-fragment.js';
 import type { createScoreWorkspace } from '../../../src/ui/client/score/workspace.js';
 import type { ScoreCanvasSelection } from '../../../src/ui/client/score/workspace.js';
 import { annotatedScore } from '../../score/support/musicxml.js';
 import { installNotationDom } from '../tools/support/notation-dom.js';
 import { workspaceWire } from './support/workspace-wire.js';
 
-const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export * as TestLib from 'opensheetmusicdisplay'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
+const bundle = (await build({ stdin: { contents: `export * from './src/ui/client/score/passage-preview.ts'; export * from './src/ui/client/score/canvas.ts'; export * from './src/ui/client/score/workspace.ts'; export * from './src/ui/client/score/preview.ts'; export * as TestLib from 'opensheetmusicdisplay'; export { OpenSheetMusicDisplay as TestEngine, VexFlowMeasure as TestMeasure } from 'opensheetmusicdisplay';`, resolveDir: resolve('.') }, bundle: true, platform: 'browser', format: 'iife', globalName: 'ScoreCanvas', write: false,
   plugins: [{ name: 'observe-real-score-engraver', setup(build) {
     build.onResolve({ filter: /^opensheetmusicdisplay$/ }, () => ({ path: 'score-engine', namespace: 'controlled-score' }));
     build.onLoad({ filter: /.*/, namespace: 'controlled-score' }, () => ({ contents: `
@@ -72,7 +74,7 @@ function harness(t: test.TestContext, options: ScoreCanvasOptions = {}, gate?: P
   let notifyLoad!: () => void, resize!: () => void, frame = 0;
   const frames = new Map<number, FrameRequestCallback>();
   const started = new Promise<void>(resolve => { notifyLoad = resolve; });
-  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createSavedScorePreview: typeof createSavedScorePreview; createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestLib: typeof import('opensheetmusicdisplay'); TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
+  const globals = dom.window as unknown as { scoreEngines: OpenSheetMusicDisplay[]; scoreLoads: number; scoreRenders: number; scoreLoadGate?: Promise<void>; scoreLoadStarted(): void; scoreRenderStarting?(): void; scoreFailDraw?: boolean; scoreDrawState?: { drawer: { drawSheet: unknown }; drawSheet: unknown; drawables: { value: { draw: unknown }; draw: unknown }[] }; ScoreCanvas: { createPassagePreview:typeof createPassagePreview; createSavedScorePreview: typeof createSavedScorePreview; createScoreCanvas: typeof createScoreCanvas; createScoreWorkspace: typeof createScoreWorkspace; TestEngine: typeof OpenSheetMusicDisplay; TestLib: typeof import('opensheetmusicdisplay'); TestMeasure: typeof import('opensheetmusicdisplay').VexFlowMeasure } };
   globals.scoreEngines = []; globals.scoreLoads = 0; globals.scoreRenders = 0;
   if (gate) globals.scoreLoadGate = gate;
   globals.scoreLoadStarted = notifyLoad;
@@ -2949,4 +2951,85 @@ for (const hidden of [[true,false], [false,true], [true,true], [false,false]] as
   await h.canvas.update({...document,xml:document.xml.replaceAll(' print-object="no"','')}, []);
   assert.deepEqual(lines(), following, 'Visibility leaves subsequent pitch geometry unchanged');
   assert.equal(h.canvas.unresolvedNotes().length,0);
+});
+
+test('closing passage notation during an OSMD load leaves the roll selection and focused control intact', async t=>{
+  const gate=Promise.withResolvers<void>(),h=harness(t,{},gate.promise);
+  const capture=captureScorePassage(chord(),['lower','middle'],'lower'),xml=capture.notation()!;
+  const preview=h.globals.ScoreCanvas.createPassagePreview({id:'passage',async read(_signal,mode){
+    return mode==='notation' ? {view:mode,xml} : {...scorePassagePreview(capture.text),notationAvailable:true};
+  }});
+  h.beforeClose(()=>preview.dispose());h.dom.window.document.body.append(preview.element);preview.element.open=true;
+  const select=()=>preview.element.querySelector<HTMLSelectElement>('[name="passage-preview-mode"]');
+  for(let i=0;i<50&&!select();i++) await new Promise(r=>setTimeout(r,10));
+  const mode=select()!;mode.value='notation';mode.dispatchEvent(new h.dom.window.Event('change'));await h.started;
+  mode.value='piano-roll'; mode.dispatchEvent(new h.dom.window.Event('change'));mode.focus();
+  gate.resolve();await new Promise(r=>setTimeout(r,15));
+  assert.equal(h.globals.scoreRenders,0);assert.equal(h.dom.window.document.activeElement,mode);
+  assert.equal(preview.element.querySelector('.score-canvas-scroll'),null);
+  mode.value='notation';mode.dispatchEvent(new h.dom.window.Event('change'));
+  for(let i=0;i<100&&!preview.element.querySelector('.score-canvas svg');i++)await new Promise(r=>setTimeout(r,10));
+  const heads=preview.element.querySelectorAll('[data-note-id]');
+  assert.equal(heads.length,2);assert.equal(preview.element.querySelector('[data-note-id][role="button"]'),null);
+  assert.deepEqual(h.selections,[]);
+});
+
+test('passage flags and hidden heads retain the native engraving through the shared disclosure',async t=>{
+  const h=harness(t), marks='<?live-smith-beaming flag?><?private-test route?>';
+  const doc=score(['a','b','c','d'].map((id,i)=>note(id,'C',{type:'eighth',duration:2,hidden:i===1,extra:marks})).join(''));
+  const saved=captureScorePassage(doc,['a','b','c','d'],'a'),xml=saved.notation()!,numeric=scorePassagePreview(saved.text);
+  assert.equal(numeric.events.length,4);
+  const display=parseMusicXml(xml,true);
+  const instructions=Array.from(display.getElementsByTagName('note')).flatMap(n=>Array.from(n.childNodes).filter(c=>c.nodeType===7).map(c=>[c.nodeName,c.nodeValue]));
+  assert.deepEqual(instructions,Array.from({length:4},()=>['live-smith-beaming','flag']));
+  const preview=h.globals.ScoreCanvas.createPassagePreview({id:'flags',async read(_s,mode){return mode==='notation'?{view:mode,xml}:{...numeric,notationAvailable:true};}});
+  h.beforeClose(()=>preview.dispose()); h.dom.window.document.body.append(preview.element);preview.element.open=true;
+  const select=()=>preview.element.querySelector<HTMLSelectElement>('[name="passage-preview-mode"]');
+  for(let i=0;i<50&&!select();i++)await new Promise(r=>setTimeout(r,10));
+  select()!.value='notation';select()!.dispatchEvent(new h.dom.window.Event('change'));
+  for(let i=0;i<100&&!preview.element.querySelector('svg');i++)await new Promise(r=>setTimeout(r,10));
+  const svg=preview.element.querySelector('.score-canvas svg');assert.ok(svg);
+  assert.equal(svg.querySelectorAll('.vf-beam').length,0);
+  assert.deepEqual(Array.from(h.notes(),n=>n.sourceNote.isVisible()),[true,false,true,true]);
+  assert.equal(h.notes().filter(n=>n.sourceNote.isVisible()&&n.getFlagSVG()).length,3);
+  assert.equal(preview.element.querySelector('.score-passage-content button'),null);
+});
+
+test('discrete implicit eighths retain time gaps without visible or accessible rest glyphs',async t=>{
+  const h=harness(t,{preserveGaps:true}),doc=score(['a','b','c','d'].map(id=>note(id,'C',{duration:2,type:'eighth'})).join(''));
+  const saved=captureScorePassage(doc,['a','d'],'a'),xml=saved.notation()!;
+  assert.equal(parseMusicXml(xml,true).getElementsByTagName('rest').length,0);
+  await h.canvas.update({xml,revision:0},[]);
+  assert.equal(h.canvas.element.querySelectorAll('.vf-beam').length,0);
+  assert.equal(h.notes().filter(n=>n.sourceNote.isVisible()&&n.getFlagSVG()).length,2);
+  const spacers=h.notes().filter(n=>n.sourceNote.isRest());assert.equal(spacers.length,1);
+  assert.equal(spacers[0]!.sourceNote.PrintObject,false);
+  const group=spacers[0]!.getSVGGElement();assert.equal(group.getAttribute('aria-hidden'),'true');assert.equal(group.getAttribute('visibility'),'hidden');
+  assert.equal(h.canvas.element.querySelectorAll('[data-note-id]').length,2);
+});
+
+test('a continuous voice keeps its own engraving when its events change staff',async t=>{
+  const h=harness(t),steps=['C','D','E','F'];
+  const eighth=(step:string,i:number,staff:number,extra='')=>note('n'+i,step,{staff,duration:2,type:'eighth',extra});
+  const regular=steps.map((s,i)=>eighth(s,i,i%2+1));
+  const realRest='<note id="n1"><rest/><duration>2</duration><voice>1</voice><type>eighth</type><staff>2</staff></note>';
+  const examples=[regular.join(''),[regular[0],realRest,regular[2],regular[3]].join(''),
+    regular.map((n,i)=>i===1?n.replace('<note ','<note print-object="no" '):n).join(''),
+    steps.map((s,i)=>eighth(s,i,i%2+1,'<beam>'+['begin','continue','continue','end'][i]+'</beam>')).join('')];
+  const draw=async(xml:string,gaps:boolean)=>{
+    const canvas=h.globals.ScoreCanvas.createScoreCanvas(undefined,{preserveGaps:gaps});
+    h.dom.window.document.body.append(canvas.element);Object.defineProperty(canvas.element,'clientWidth',{value:960});
+    try{await canvas.update({xml,revision:0},[]);const svg=canvas.element.querySelector('svg')!;
+      return [svg.querySelectorAll('.vf-beam').length,svg.querySelectorAll('.vf-flag').length,svg.querySelectorAll('[data-note-id]').length];
+    }finally{canvas.dispose();}
+  };
+  for(const [i,body] of examples.entries()){
+    const source=score(body),saved=captureScorePassage(source,['n0','n1','n2','n3'],'n0'),sealed=saved.notation()!;
+    const original=await draw(source.xml,false),ordinary=await draw(sealed,false);
+    assert.deepEqual(ordinary,original); if(i===0) assert.deepEqual(ordinary,[1,2,4]);
+    assert.deepEqual(await draw(sealed,true),ordinary);
+    const prepared=prepareScoreEngraving(sealed,false,true);
+    assert.equal(parseMusicXml(prepared.xml,true).getElementsByTagName('rest').length,parseMusicXml(sealed,true).getElementsByTagName('rest').length);
+    assert.equal(scorePassagePreview(saved.text).events.length,4);
+  }
 });

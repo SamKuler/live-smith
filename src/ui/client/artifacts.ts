@@ -473,8 +473,8 @@ function createArtifactLibraryView(deps: Dependencies) {
     actions.append(remove);
     body.replaceChildren(actions, actionStatus);
     if (entry.kind === "passage") {
-      materialPassagePreview = createPassagePreview({ id: `library-passage-${entry.id}`, async read(signal) {
-        const result = await libraryRequest({action:'passage-preview',sessionId:owner,id:entry.id},signal);
+      materialPassagePreview = createPassagePreview({ id: `library-passage-${entry.id}`, async read(signal,view) {
+        const result = await libraryRequest({action:'passage-preview',sessionId:owner,id:entry.id,view},signal);
         if (!('passagePreview' in result) || result.id !== entry.id) throw new Error(t('This Library item is unavailable.'));
         return result.passagePreview;
       } });

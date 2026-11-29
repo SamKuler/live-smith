@@ -1,6 +1,8 @@
 import { cloneScoreMaterial, readScoreArtifact, isScoreArtifact, readRetainedScoreMaterial, retainScoreMaterial, scoreArtifactSummary, type ScoreArtifact, type ScoreArtifactSummary } from './score-artifacts.js';
 import { serializeScoreDocument } from './score-content.js';
 import { captureScorePassage } from '../score/clipboard-fragment.js';
+import { PASSAGE_NOTATION_BYTES } from '../score/passage-preview-limits.js';
+import { validatePassageNotation } from '../score/passage-notation.js';
 import { parseScoreClipboard } from '../score/clipboard-validation.js';
 import { ScoreError } from '../score/types.js';
 import { projectSource, type ScoreOwnerDocument } from '../score/project.js';
@@ -63,7 +65,7 @@ export interface MaterialPage { entries: MaterialSummary[]; total: number; offse
 interface PassageSummary { sourceName: string; eventCount: number; laneCount: number }
 interface PassageOwner { kind: 'draft' | 'artifact'; id: string }
 type PassageIdentity = { sourceSessionId: string; sourceArtifactId: string; ownerKind: PassageOwner['kind']; documentRevision: number; sourceId?: string; selectionKey: string };
-type PassageRecord = PassageIdentity & { kind: 'passage'; passage: PassageSummary; content: MaterialContentIdentity };
+type PassageRecord = PassageIdentity & { kind: 'passage'; passage: PassageSummary; content: MaterialContentIdentity; notation?: MaterialContentIdentity & {version: 1} };
 type MaterialRecord = MaterialBase & { sourceSessionId: string; sourceArtifactId: string } & (
   | PassageRecord
   | { kind: "score"; artifact: ScoreArtifact }
@@ -84,7 +86,7 @@ function sourceKey(sessionId: string, ref: MaterialArtifactRef): string {
 function root(key: string): string { return `${MATERIAL_LIBRARY_ROOT}/${key}`; }
 function keys(key: string) {
   const entry = root(key);
-  return { meta: `${entry}/item.json`, content: `${entry}/content`, original: `${entry}/original`, presets: `${entry}/presets` };
+  return { meta: `${entry}/item.json`, notation: `${entry}/notation.xml`, content: `${entry}/content`, original: `${entry}/original`, presets: `${entry}/presets` };
 }
 
 function keyForId(id: string): string {
@@ -171,7 +173,7 @@ export async function saveLibraryPassage(directory: string, input: {
     if (document.revision !== expectedRevision) throw new ScoreError('revision-conflict', 'The score revision changed. Reload before editing.');
     const leaf = document.version === 3 && sourceId ? projectSource(document, sourceId).document : !sourceId && document.version !== 3 ? document : undefined;
     if (!leaf) throw new ScoreError('invalid-edit', 'Choose a score source to edit.');
-    const { text, identity, sourceTitle } = captureScorePassage(leaf, input.noteIds, input.anchorNoteId);
+    const { text, identity, sourceTitle, notation } = captureScorePassage(leaf, input.noteIds, input.anchorNoteId);
     const sourceFields = { sourceSessionId: sessionId, sourceArtifactId: owner.id, ownerKind: owner.kind, documentRevision: expectedRevision,
       ...(sourceId ? { sourceId } : {}), selectionKey: materialIdentity([
         'artifact' in source ? source.artifact.sha256 : serializeScoreDocument(document).sha256,
@@ -180,6 +182,8 @@ export async function saveLibraryPassage(directory: string, input: {
     const key = passageKey(sourceFields), previous = await readRecord(directory, key);
     if (previous) { await readLibraryPassage(directory, previous.id, signal); check(); return summarize(previous); }
     const fragment = parseScoreClipboard(text);
+    const display = notation();
+    const displayBytes = display && Buffer.from(display);
     const bytes = Buffer.from(text), paths = keys(key);
     const version = 'artifact' in source ? source.artifact.version.number : 1;
     const caption = (value: string) => value.replace(/[\u0000-\u001f\u007f]/gu,' ').trim().slice(0,120);
@@ -187,11 +191,13 @@ export async function saveLibraryPassage(directory: string, input: {
     const ownerTitle = document.version === 3 ? document.title : 'artifact' in source ? source.artifact.label : source.summary.title;
     const sourceLabel = [...new Set([sourceName, caption(ownerTitle), caption(session.title)].filter(Boolean))].join(' · ');
     const entry: MaterialRecord = { ...sourceFields, kind: 'passage', id: createStorageId(`material_${key}`), label, version, savedAt: new Date().toISOString(),
+      ...(displayBytes ? {notation:{version:1 as const, byteLength:displayBytes.length,sha256:createHash('sha256').update(displayBytes).digest('hex')}} : {}),
       passage: { sourceName, eventCount: fragment.events.length, laneCount: fragment.lanes.length }, content: { byteLength: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') },
       origin: { sessionId, artifactId: owner.id, version, createdAt: 'artifact' in source ? source.artifact.createdAt : source.summary.updatedAt, sourceLabel } };
     await publishMaterialOwner(directory, paths.meta, entry, async () => {
       await removeStoredTree(directory, root(key), check);
       await writeStoredBytes(directory, paths.content, bytes, { storage: 'file', createOnly: true, assertCurrent: check });
+      if (displayBytes) await writeStoredBytes(directory, paths.notation, displayBytes, { storage:'file', createOnly:true, assertCurrent:check });
     }, () => removeStoredTree(directory, root(key)), check);
     return summarize(entry);
   });
@@ -200,10 +206,30 @@ export async function saveLibraryPassage(directory: string, input: {
 export async function readLibraryPassage(directory: string, id: string, signal: AbortSignal, sourceSessionId?: string) {
   const record = await requireRecord(directory, id);
   if (record.kind !== 'passage' || sourceSessionId !== undefined && record.sourceSessionId !== sourceSessionId) throw new MaterialLibraryError();
-  const path = keys(keyForId(id)).content;
-  if (!matchesMaterialContent(await storedEntry(directory, path), record.content)) throw new MaterialLibraryError();
+  return readPassageContent(directory,id,signal,record.content,'content');
+}
+
+function validNotation(ref: PassageRecord['notation']) {
+  return ref?.version === 1 && Number.isSafeInteger(ref.byteLength) && ref.byteLength > 0 && ref.byteLength <= PASSAGE_NOTATION_BYTES && /^[a-f0-9]{64}$/u.test(ref.sha256);
+}
+
+export async function readLibraryPassageView(directory:string,id:string,signal:AbortSignal,view:'piano-roll'|'notation') {
+  const record=await requireRecord(directory,id);
+  if(record.kind!=='passage') throw new MaterialLibraryError();
+  if(view==='notation') {
+    if(!validNotation(record.notation)) throw new MaterialLibraryError();
+    const xml=await readPassageContent(directory,id,signal,record.notation!,'notation');
+    if(!validatePassageNotation(xml)) throw new MaterialLibraryError();
+    return {view,xml} as const;
+  }
+  return {view,text:await readPassageContent(directory,id,signal,record.content,'content'),notationAvailable:validNotation(record.notation)} as const;
+}
+
+async function readPassageContent(directory:string,id:string,signal:AbortSignal,content:MaterialContentIdentity,kind:'content'|'notation') {
+  const path = keys(keyForId(id))[kind];
+  if (!matchesMaterialContent(await storedEntry(directory, path), content)) throw new MaterialLibraryError();
   const bytes = await readStoredBytes(directory, path);
-  if (bytes.length !== record.content.byteLength || createHash('sha256').update(bytes).digest('hex') !== record.content.sha256) throw new MaterialLibraryError();
+  if (bytes.length !== content.byteLength || createHash('sha256').update(bytes).digest('hex') !== content.sha256) throw new MaterialLibraryError();
   await requireRecord(directory, id);
   throwIfAborted(signal);
   return bytes.toString('utf8');

@@ -5,7 +5,12 @@ import { rational } from './rhythm-time.js';
 import { child, childElements, childText } from './xml.js';
 import { midiUnpitchedKey } from './playback-instruments.js';
 
+export type PassagePreviewMode = 'piano-roll' | 'notation';
+export interface PassageNotationPreview { view:'notation'; xml:string }
+export type PassagePreviewContent = ScorePassagePreview | PassageNotationPreview;
+
 export interface ScorePassagePreview {
+  notationAvailable?: true;
   durationBeats: number;
   parts: { id: string; name: string }[];
   events: {

@@ -95,8 +95,10 @@ test("the Material Library bridge enforces active chat writes and streams exact 
       assert.equal((await post({...previewRequest,sessionId:sourceId})).status,409);
       assert.equal((await post({...previewRequest,id:midiFavorite.favoriteId})).status,404);
       assert.equal((await post({...previewRequest,target:{}})).status,400);
+      assert.equal((await post({...previewRequest,view:'source'})).status,400);
+      assert.equal((await post({...previewRequest,view:'notation',sessionId:sourceId})).status,409);
       const preview=await (await post(previewRequest)).json();
-      assert.ok(isMaterialLibraryResponse(preview) && 'passagePreview' in preview);
+      assert.ok(isMaterialLibraryResponse(preview) && 'passagePreview' in preview && 'events' in preview.passagePreview);
       assert.equal(preview.id,passage.id);
       assert.deepEqual(preview.passagePreview.events.map(n=>[n.kind,n.pitch,n.startTime,n.duration]),[['rest',undefined,0,1],['pitched',58,1,2.5],['unpitched',42,1,1]]);
       assert.equal(await readLibraryPassage(h.storage,passage.id,h.signal),passageText);
@@ -106,7 +108,11 @@ test("the Material Library bridge enforces active chat writes and streams exact 
         const saved=await saveLibraryPassage(h.storage,{sessionId:sourceId,projectKey:source.projectKey,owner:{kind:'draft',id:draftId},expectedRevision:0,label:'Drum '+index,noteIds:['h'],anchorNoteId:'h',signal:h.signal,assertCurrent(){}});
         const original=await readLibraryPassage(h.storage,saved.id,h.signal);
         const response=await (await post({...previewRequest,id:saved.id})).json();
-        assert.ok(isMaterialLibraryResponse(response) && 'passagePreview' in response);
+        assert.ok(isMaterialLibraryResponse(response) && 'passagePreview' in response && 'events' in response.passagePreview);
+        assert.equal(response.passagePreview.notationAvailable,true);
+        const display=await (await post({...previewRequest,id:saved.id,view:'notation'})).json();
+        assert.ok(isMaterialLibraryResponse(display) && 'passagePreview' in display && 'xml' in display.passagePreview);
+        assert.equal(display.passagePreview.view,'notation');
         const event=response.passagePreview.events[0]!;
         assert.equal(event.pitch,index===0?undefined:42);
         assert.equal(event.instrument,index===0?'Hi-hat':index===1?undefined:name.slice(0,4095)+'…');

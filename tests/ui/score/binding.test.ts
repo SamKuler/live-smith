@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { captureScorePassage } from '../../../src/score/clipboard-fragment.js';
 import { importScoreDocument } from '../../../src/score/document.js';
 import { createScoreEditor } from '../../../src/score/editor.js';
 import { indexMusicXml } from '../../../src/score/index.js';
@@ -53,4 +54,30 @@ test('a clef authored inside an imported chord keeps its leader and members in e
   assert.deepEqual(['root','third'].map(id => [after.notes.get(id)!.chordLeaderId, after.notes.get(id)!.view.at]), [['root','0'],['root','0']]);
   assert.deepEqual(after.view.declarations, prepared.renderIndex.declarations);
   assert.deepEqual(await exportScoreMidi({ ...result.document, xml: prepared.xml }), await exportScoreMidi(original));
+});
+
+test('passage beam spacers occupy only silence in the native voice and preserve every real event position',()=>{
+  const note=(id:string,staff:number,voice='line',pitch='C',size='',cue='')=>`<note id="${id}">${cue}<pitch><step>${pitch}</step><octave>4</octave></pitch><duration>1</duration><voice>${voice}</voice><type${size}>eighth</type><staff>${staff}</staff></note>`;
+  const upper=['a','b','c','d'].map(id=>note(id,1)).join('');
+  const lower=(voice:string)=>'<backup><duration>4</duration></backup>'+['x','y','z','w'].map(id=>note(id,2,voice,'G')).join('');
+  const sparse=['a','d'], allLower=['x','y','z','w'];
+  function check(music:string,ids:string[],rests:[number,string,string][]) {
+    const native=importScoreDocument('<score-partwise><part-list><score-part id="P"><part-name>Keys</part-name></score-part></part-list><part id="P"><measure number="1"><attributes><divisions>2</divisions><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'+music+'</measure></part></score-partwise>');
+    const xml=captureScorePassage(native,ids,ids[0]!).notation()!;
+    const prepared=prepareScoreEngraving(xml,false,true), rendered=indexMusicXml(parseMusicXml(prepared.xml,true));
+    const written=prepared.canonical.notes;
+    for(const [id,note] of written) {
+      const result=rendered.notes.get(id)!.view;
+      assert.deepEqual([result.at,result.duration,result.staff,prepared.voices.get(result.partId)!.get(Number(result.voice))],[note.view.at,note.view.duration,note.view.staff,note.view.voice]);
+    }
+    assert.deepEqual([...rendered.notes].filter(([id])=>!written.has(id)).map(([,n])=>[n.view.kind,n.view.staff,n.view.at,n.view.duration,n.element.getAttribute('print-object')]).sort(),
+      rests.map(([staff,start,duration])=>['rest',staff,start,duration,'no']).sort());
+  }
+  check(upper+lower('second'),[...sparse,...allLower],[[1,'1/2','1']]);
+  check(upper+lower('line'),[...sparse,...allLower],[]);
+  check(upper+lower('line'),[...sparse,'x','w'],[[1,'1/2','1'],[2,'1/2','1']]);
+  // Only the first half of the graphical gap is empty; the lower staff owns the second half.
+  check(note('a',1)+'<forward><duration>1</duration></forward>'+note('x',2)+note('d',1),['a','x','d'],[[1,'1/2','1/2']]);
+  // A cue-sized ordinary note and a measured cue use different temporary rendering voice IDs.
+  check(note('a',1,'line','C',' size="cue"')+note('x',2,'line','G','','<cue/>')+note('c',1),['a','x','c'],[]);
 });

@@ -1,8 +1,8 @@
-import { scorePassagePreview } from '../../score/passage-preview.js';
+import { scorePassagePreview, type PassagePreviewMode } from '../../score/passage-preview.js';
 import type { Schema } from '@cfworker/json-schema';
 import { MAX_SEARCH_QUERY_LENGTH } from '../session/search-contracts.js';
 import { MAX_SCORE_EDIT_COMMANDS, SCORE_PASTE_TARGET_SCHEMA } from '../../score/commands.js';
-import { listLibraryMaterials, requireLibrarySession, readLibraryPassage, inspectLibraryMaterial, MaterialLibraryError, type MaterialSummary } from '../../storage/material-library.js';
+import { listLibraryMaterials, requireLibrarySession, readLibraryPassageView, inspectLibraryMaterial, MaterialLibraryError, type MaterialSummary } from '../../storage/material-library.js';
 import { throwIfAborted } from '../../runtime/host.js';
 
 const id: Schema = { type: 'string', minLength: 1 };
@@ -63,6 +63,10 @@ export async function listPassages(directory: string, input: PassageAccess & { q
   return { offset: page.offset, total: page.total, entries, ...(selected ? { selected } : {}) };
 }
 
-export async function readPassagePreview(directory: string, id: string, signal: AbortSignal) {
-  return scorePassagePreview(await readLibraryPassage(directory, id, signal));
+export async function readPassagePreview(directory: string, id: string, signal: AbortSignal, view:PassagePreviewMode = 'piano-roll') {
+  const content=await readLibraryPassageView(directory,id,signal,view);
+  if (content.view==='notation') return content;
+  const preview=scorePassagePreview(content.text);
+  if(content.notationAvailable) preview.notationAvailable=true;
+  return preview;
 }

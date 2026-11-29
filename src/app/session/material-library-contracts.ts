@@ -5,7 +5,8 @@ import { MAX_SEARCH_QUERY_LENGTH } from "./search-contracts.js";
 
 export type MaterialLibraryRequest = { sessionId: string } & (
   | { action: "list"; offset: number; query?: string; kind?: MaterialKind }
-  | { action: "inspect" | "passage-preview" | "use" | "remove"; id: string }
+  | { action: "inspect" | "use" | "remove"; id: string }
+  | { action: "passage-preview"; id:string; view?: import('../../score/passage-preview.js').PassagePreviewMode }
   | { action: "favorite" | "status"; artifact: MaterialArtifactRef }
 );
 
@@ -22,6 +23,8 @@ export function isMaterialLibraryRequest(value: unknown): value is MaterialLibra
   if (input.action === "favorite" || input.action === "status") {
     return Object.keys(input).length === 3 && isArtifactRef(input.artifact) && input.artifact.kind !== "device-parameters";
   }
-  return (input.action === "inspect" || input.action === "passage-preview" || input.action === "use" || input.action === "remove") &&
+  if(input.action==='passage-preview') return Object.keys(input).every(k=>['action','sessionId','id','view'].includes(k)) && isSafeStorageId(input.id) &&
+    (input.view===undefined || input.view==='piano-roll' || input.view==='notation');
+  return (input.action === "inspect" || input.action === "use" || input.action === "remove") &&
     Object.keys(input).length === 3 && isSafeStorageId(input.id);
 }

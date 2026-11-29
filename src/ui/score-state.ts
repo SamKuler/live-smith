@@ -32,7 +32,7 @@ export interface ScorePassagePreviewReply {
   draftId: string;
   expectedRevision: number;
   id: string;
-  passagePreview: import('../score/passage-preview.js').ScorePassagePreview;
+  passagePreview: import('../score/passage-preview.js').PassagePreviewContent;
 }
 
 export interface ScoreWindowCommandResult extends ScoreWindowSnapshot {

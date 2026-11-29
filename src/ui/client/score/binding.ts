@@ -1,3 +1,4 @@
+import { separatePassageBeamGaps } from './passage-beam-gaps.js';
 import { clefSpacingAnchors } from './clef-anchors.js';
 import { lyricExtensions, lyricVerse } from '../../../score/lyric-relations.js';
 import { lyricAddressKey, type LyricAddress } from './lyric-engraving.js';
@@ -54,7 +55,7 @@ export interface ScoreEngravingSource {
 export interface ScoreHeadBinding { sourceNote: Note; note: ScoreNote; fragmentOffset: string; sharedAt: string; graphical: VexFlowGraphicalNote; element: SVGElement }
 
 /** Normalize MusicXML's string voices only in the engraver's disposable XML copy. */
-export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngravingSource {
+export function prepareScoreEngraving(xml: string, expandRests=false, preserveGaps=false): ScoreEngravingSource {
   const nativeDocument = parseMusicXml(xml, true), canonical = indexMusicXml(nativeDocument), index = canonical.view, timeline = measureTimeline(canonical);
   const document = nativeDocument.cloneNode(true) as typeof nativeDocument, working = indexMusicXml(document);
   const lyricSpans = lyricExtensions(canonical).spans;
@@ -343,14 +344,13 @@ export function prepareScoreEngraving(xml: string, expandRests=false): ScoreEngr
       }
     }
   }
-  materializeSilentBars(rendered);
+  if(!preserveGaps) materializeSilentBars(rendered);
   const spacingIndex = indexMusicXml(document);
   const clefVisibility = new Map(spacingIndex.declarations.flatMap(({ element, view }) =>
     view.kind === 'clef' && !view.additional ? [[JSON.stringify([view.partId, view.staff, view.measureIndex, view.offset]), element.getAttribute('print-object') !== 'no'] as const] : []));
-  addScoreSpacingAnchors(document, spacingIndex, [
-    ...clefSpacingAnchors(spacingIndex),
-    ...harmonySpacingAnchors(spacingIndex),
-  ]);
+  const anchors=[...clefSpacingAnchors(spacingIndex),...harmonySpacingAnchors(spacingIndex)];
+  addScoreSpacingAnchors(document, spacingIndex, anchors);
+  if(preserveGaps) separatePassageBeamGaps(anchors.length ? indexMusicXml(document) : spacingIndex, voices);
   const documentInfo = readScoreDocumentInfo(nativeDocument.documentElement!);
   return { canonical, documentInfo, lyricStops, restRanges, index, beamMarks, crossStaffBeams, ordinaryCueSizeVoices, entryGrid, tuplets:[...brackets.values()].map(group=>group.view), xml: serializeMusicXml(document), voices, renderIndex, rehearsalMarks, fragments, intervals, barlines, leftRepeats, repeatColumns, measureNumbers, measureColumns, timeSignatures, clefVisibility, internalTimeColumns, sliced, separateNumbers, timeline };
 }
@@ -366,10 +366,17 @@ const key = (value: Signature, rest: boolean, pitch: readonly (string | number)[
 function collect<T>(map: Map<string, T[]>, id: string, value: T) { const entries = map.get(id) ?? []; entries.push(value); map.set(id, entries); }
 
 /** Bind only a bijection. OSMD drops XML IDs and can merge or reparent source events. */
-export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEngravingSource, container: HTMLElement, pitchClass: typeof Pitch): {
+export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEngravingSource, container: HTMLElement, pitchClass: typeof Pitch, preserveGaps = false): {
   bindings: ScoreHeadBinding[]; unresolved: ScoreNote[];
 } {
   const canonical = new Map<string, ScoreNote[]>(), rendered = new Map<string, Note[]>(), unpitched = new Set<string>(), otherKinds = new Set<string>();
+  // TAB numbers and unmapped drum heads have no editable notehead binding. The
+  // read-only passage still requires a drawn event for each selected time slot.
+  const passageSlots = preserveGaps ? new Map<string,number>() : undefined;
+  function countSlot(signature:Signature, rest:boolean, delta:number) {
+    const id=JSON.stringify([bucket(signature),rest]);
+    passageSlots!.set(id,(passageSlots!.get(id) ?? 0)+delta);
+  }
   const starts = new Map(source.renderIndex.parts.map(part => [part.id, part.measures.map(measure => measure.at)]));
   const folded=new Set<number>();
   for (const range of source.restRanges) if (renderer.GraphicSheet.MeasureList[range.start]?.some(measure=>measure?.isMultiRestMeasure())) {
@@ -379,6 +386,10 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
     if (note.kind==='rest' && folded.has(note.measureIndex)) continue;
     const signature: Signature = { part: note.partId, measure: note.measureIndex, staff: note.staff, voice: note.voice,
       at: new Fraction(note.at).sub(starts.get(note.partId)![note.measureIndex]!).toFraction(), grace: note.grace, cue: note.cue, duration: note.grace ? null : note.duration };
+    if (passageSlots) {
+      const owner=source.fragments.get(note.id)?.note.id ?? note.id;
+      if(source.canonical.notes.get(owner)?.element.getAttribute('print-object')!=='no') countSlot(signature,note.kind==='rest',1);
+    }
     if (note.kind === 'unpitched') unpitched.add(bucket(signature));
     if (!note.percussion) otherKinds.add(bucket(signature));
     const pitch = note.percussion ? ['instrument',note.percussion.instrumentId] : note.pitch ? [note.pitch.step, note.pitch.octave, note.pitch.alter ?? 0] : null;
@@ -394,6 +405,15 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
       if (originalVoice === undefined || note.ParentVoiceEntry.GraceAfterMainNote) continue;
       const signature: Signature = { part, measure: note.SourceMeasure.measureListIndex, staff: note.ParentStaff.Id, voice: originalVoice,
         at: fraction(note.ParentVoiceEntry.Timestamp), grace: !!note.IsGraceNote, cue: writtenCueClass(source,note), duration: note.IsGraceNote ? null : fraction(note.Length) };
+      if(passageSlots && !note.isVisible() && note.isRest()) {
+        const graphical=renderer.EngravingRules.GNote(note) as VexFlowGraphicalNote | undefined;
+        const group=graphical?.parentVoiceEntry.notes.every(head=>!head.sourceNote.isVisible()) ? graphical.getSVGGElement() : undefined;
+        group?.setAttribute('aria-hidden','true'); group?.setAttribute('visibility','hidden');
+      }
+      if(passageSlots && note.isVisible()) {
+        const graphical=renderer.EngravingRules.GNote(note) as VexFlowGraphicalNote|undefined;
+        if(container.contains(graphical?.getSVGGElement() ?? null)) countSlot(signature,note.isRest(),-1);
+      }
       // OSMD retains explicit instrument references but also represents unpitched display positions as Pitch.
       // The reference identifies a drum head only in a bucket containing exclusively mapped percussion.
       if (unpitched.has(bucket(signature))) {
@@ -404,6 +424,7 @@ export function bindScoreHeads(renderer: OpenSheetMusicDisplay, source: ScoreEng
       const pitch = note.Pitch ? [pitchClass.getNoteEnumString(note.Pitch.FundamentalNote), note.Pitch.Octave + pitchClass.OctaveXmlDifference, note.Pitch.AccidentalHalfTones] : null;
       collect(rendered, key(signature, note.isRest(), pitch), note);
     }
+  if(passageSlots && [...passageSlots.values()].some(count=>count!==0)) throw new Error('Incomplete passage engraving');
   const candidates: ScoreHeadBinding[] = [];
   for (const [signature, notes] of canonical) {
     const sources = rendered.get(signature);

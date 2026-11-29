@@ -20,6 +20,7 @@ import type { ScoreCanvas, ScoreCanvasSelection, ScoreCanvasDecoration, ScoreCan
 import { watchScoreFocus } from './focus-ownership.js';
 
 export interface ScoreCanvasOptions extends ScoreCanvasInteractions {
+  preserveGaps?: boolean;
   onFallback?(notes: readonly ScoreNote[]): void;
 }
 type BeamNote = VexFlowGraphicalNote['vfnote'][0] & { beam?: { isCrossStaff?: boolean; getNotes(): VexFlowGraphicalNote['vfnote'][0][] } };
@@ -204,7 +205,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
   }
   function installBindings(library: typeof import('opensheetmusicdisplay')) {
     restorePaint(); paintOwners.clear(); cancelInteraction();
-    const result = bindScoreHeads(renderer!, source!, canvas, library.Pitch); bindings = result.bindings; unresolved = result.unresolved;
+    const result = bindScoreHeads(renderer!, source!, canvas, library.Pitch, options.preserveGaps); bindings = result.bindings; unresolved = result.unresolved;
     const order = new Map(source!.index.notes.map((note, index) => [note.id, index])); bindings.sort((left, right) => order.get(left.note.id)! - order.get(right.note.id)! || new Fraction(left.fragmentOffset).compare(right.fragmentOffset));
     const byVex = new Map<VexFlowGraphicalNote['vfnote'][0], string[]>();
     const byHead = new Map<VexFlowGraphicalNote['vfnote'][0], Map<number, string>>();
@@ -528,6 +529,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         paginated = pageView;
         canvas.classList.toggle('score-page-view',pageView);
         const settings = { backend: 'svg', autoResize: false, autoBeam: true, disableCursor: true, drawingParameters: 'compacttight',
+          ...(options.preserveGaps ? {fillEmptyMeasuresWithWholeRest:0} : {}),
           drawTitle: false, drawSubtitle: false, drawComposer: false, drawLyricist: false, drawPartNames: true,
           drawPartAbbreviations: true, drawMeasureNumbers: true, pageFormat: 'Endless', defaultColorMusic: color('--color-text'),
           colorStemsLikeNoteheads: true, defaultFontFamily: theme.fontFamily, ...(pageView ? pageEngravingOptions : {}) } as const;
@@ -541,7 +543,7 @@ export function createScoreCanvas(onSelect?: (selection: ScoreCanvasSelection) =
         engine.EngravingRules.TabRhythmRendered = true; engine.EngravingRules.TabBeamsRendered = true;
         engine.EngravingRules.AutoBeamTabs = true; engine.EngravingRules.TupletNumbersInTabs = true; engine.EngravingRules.TabTimeSignatureRendered = true;
         if (reload) {
-          source = prepareScoreEngraving(current.xml,expandedRests);
+          source = prepareScoreEngraving(current.xml,expandedRests,options.preserveGaps);
           await engine.load(source.xml);
           if (disposed) { engine.clear(); engine.dispose(); return; }
           if (ticket !== generation) return;

@@ -1,4 +1,5 @@
-import type { ScorePassagePreview } from '../../../score/passage-preview.js';
+import { PASSAGE_NOTATION_BYTES } from '../../../score/passage-preview-limits.js';
+import type { PassageNotationPreview, ScorePassagePreview } from '../../../score/passage-preview.js';
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 // Clipboard JSON Schema string limits count Unicode code points.
@@ -13,7 +14,7 @@ const finite = (value: unknown): value is number => typeof value === 'number' &&
 const only = (value: Record<string, unknown>, keys: string[]) => Object.keys(value).every(key => keys.includes(key));
 
 export function isScorePassagePreview(value: unknown): value is ScorePassagePreview {
-  if (!object(value) || !only(value, ['durationBeats','parts','events']) || !finite(value.durationBeats) || value.durationBeats <= 0 || value.durationBeats > 300000 ||
+  if (!object(value) || !only(value, ['durationBeats','parts','events','notationAvailable']) || (value.notationAvailable!==undefined && value.notationAvailable!==true) || !finite(value.durationBeats) || value.durationBeats <= 0 || value.durationBeats > 300000 ||
     !Array.isArray(value.parts) || !value.parts.length || value.parts.length > 4096 ||
     !Array.isArray(value.events) || !value.events.length || value.events.length > 4096) return false;
   const parts = new Set<string>(), events = new Set<string>();
@@ -37,4 +38,8 @@ export function isScorePassagePreview(value: unknown): value is ScorePassagePrev
     events.add(event.id); used.add(event.partId);
   }
   return used.size === parts.size;
+}
+
+export function isPassageNotationPreview(value:unknown):value is PassageNotationPreview {
+  return object(value) && only(value,['view','xml']) && value.view==='notation' && typeof value.xml==='string' && value.xml.length>0 && value.xml.length<=PASSAGE_NOTATION_BYTES && new Blob([value.xml]).size<=PASSAGE_NOTATION_BYTES;
 }

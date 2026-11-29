@@ -38,7 +38,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
   const ownedReads: string[] = [];
   const waveforms: string[] = [];
   let available = [...initial];
-  let previewReader: (id:string)=>Promise<unknown> = async () => { throw new Error('Unavailable'); };
+  let previewReader: (id:string,view?:'piano-roll'|'notation')=>Promise<unknown> = async () => { throw new Error('Unavailable'); };
   let owned = [saved];
   const original = h.window.fetch;
   const reply = (value: unknown) => ({ ok: true, json: async () => value });
@@ -78,7 +78,7 @@ async function setup(initial: MaterialSummary[] = [], language: "en" | "zh-CN" =
         if (!entry) return { ok: false, status: 404, json: async () => ({ error: "This Library item is unavailable." }) };
         return reply({ ...base, detail: { entry, ...(entry.kind === "midi" ? { midi: midiPreview } : entry.kind === "tool" ? { presets: [{ name: "Wide voicings" }] } : {}) } });
       }
-      case "passage-preview": return reply({...base,id:input.id,passagePreview:await previewReader(input.id)});
+      case "passage-preview": return reply({...base,id:input.id,passagePreview:await previewReader(input.id,input.view)});
       case "use": {
         const artifact = input.id === toolMaterial.id ? copiedTool : copiedMidi;
         owned = [...owned, artifact];
@@ -790,4 +790,21 @@ test('an invalidation during unchanged IME composition leaves the admitted chat 
     held.release();search.dispatchEvent(new h.window.CompositionEvent('compositionend',{bubbles:true}));
     await waitButton('Remove from Library');assert.equal(detail().querySelector('h2')?.textContent,passageA.label);
   }finally{held.release();h.close();}
+});
+
+test('a delayed notation reply cannot replace another Library passage or steal its search focus',async()=>{
+  const view=await setup([passageA,passageB]),{h,click,waitButton,requests,detail}=view;
+  const pending=Promise.withResolvers<unknown>();
+  view.setPreviewReader(async(id,mode)=>mode==='notation'?pending.promise:{...previewData(id===passageA.id?60:69),notationAvailable:true});
+  try {
+    await waitButton('Save to Library');click('Material Library');await waitButton('Remove from Library');
+    h.click('.score-passage-preview summary');await waitForCondition(()=>!!detail().querySelector('[name="passage-preview-mode"]'),'passage modes');
+    h.select('[name="passage-preview-mode"]','notation');await waitForCondition(()=>requests.some(r=>r.action==='passage-preview'&&r.view==='notation'),'notation request');
+    h.click('[aria-label="Phrase B · v1"]');await waitButton('Remove from Library');h.click('.score-passage-preview summary');
+    await waitForCondition(()=>!!detail().querySelector('.piano-roll-note[data-pitch="69"]'),'next passage');
+    const search=h.document.querySelector<HTMLInputElement>('#artifactSearch')!;search.focus();
+    pending.resolve({view:'notation',xml:'<retired/>'});await h.settle();
+    assert.equal(h.document.activeElement,search);assert.equal(detail().querySelector('.score-passage-content .score-canvas-scroll'),null);
+    assert.ok(detail().querySelector('.piano-roll-note[data-pitch="69"]'));
+  } finally {pending.resolve(undefined);h.close();}
 });

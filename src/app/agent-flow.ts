@@ -2991,7 +2991,7 @@ export async function createAgentRuntime(
             ...("presets" in detail ? { presets: detail.presets.map(({ name }) => ({ name })) } : {}) } };
         }
         case "passage-preview": {
-          const passagePreview = await readPassagePreview(directory, input.id, signal);
+          const passagePreview = await readPassagePreview(directory, input.id, signal, input.view);
           await authorize();
           return { sessionId, id: input.id, passagePreview };
         }

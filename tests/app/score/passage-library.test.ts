@@ -58,6 +58,7 @@ test('a saved selection crosses Sessions, survives removal of its source and bec
   const initial = editor.snapshot().workspace;
   const previewRequest = {draftId:'destination',expectedRevision:0,id};
   const preview = await editor.trustedOperate('passage_preview',previewRequest);
+  assert.ok('events' in preview.passagePreview);
   assert.deepEqual(preview.passagePreview.events.map(n=>[n.pitch,n.startTime,n.duration]),[[60,0,1]]);
   assert.deepEqual(editor.snapshot().workspace,initial);
   const retainedText = await readLibraryPassage(directory,id,signal);
@@ -142,13 +143,15 @@ test('a rejected publication releases its media and an uncertain commit recovers
   const note = inspectScoreDocument(document).notes.find(n=>n.midiPitch===60)!;
   const signal = createHostAbortController().signal;
   const input = { sessionId, projectKey:'set',owner:{kind:'draft' as const,id:'clip'},expectedRevision:0,noteIds:[note.id],anchorNoteId:note.id,label:'Motif',signal,assertCurrent(){} };
-  let failure:'write'|'commit'|undefined='write';
+  let failure:'notation'|'write'|'commit'|undefined='notation';
   const restore = interceptStoredWrites(t,{
-    beforeWrite(write) { if (failure==='write' && write.key.endsWith('/item.json')) throw new Error('disk failure'); },
+    beforeWrite(write) { if(failure==='notation' && write.key.endsWith('/notation.xml')) throw new Error('notation write failed'); if (failure==='write' && write.key.endsWith('/item.json')) throw new Error('disk failure'); },
     afterCommit(writes) { if (failure==='commit' && writes.some(write=>write.key.endsWith('/item.json'))) { failure=undefined; throw new Error('receipt lost'); } },
   });
   try {
     await assert.rejects(saveLibraryPassage(directory,input));
+    assert.deepEqual(await listStoredEntries(directory,MATERIAL_LIBRARY_ROOT),[]);
+    failure='write'; await assert.rejects(saveLibraryPassage(directory,input));
     assert.deepEqual(await listStoredEntries(directory,MATERIAL_LIBRARY_ROOT),[]);
     failure='commit';
     await assert.rejects(saveLibraryPassage(directory,input),StorageCommitOutcomeUnknownError);
@@ -195,6 +198,7 @@ test('a renamed native project source supplies a tied drum passage to an indepen
   const listed = (await to.state.trustedOperate('passage_list',{...at,query:'Held cymbal',offset:0})).passagePage!;
   assert.deepEqual(listed.entries.map(e=>[e.id,e.sourceName,e.eventCount,e.sourceLabel]),[[id,'Studio kit',1,'Studio kit · Rehearsal · Rhythm']]);
   const preview=(await to.state.trustedOperate('passage_preview',{...at,id})).passagePreview;
+  assert.ok('events' in preview);
   const before = (await readScoreDraft(directory,to.sessionId,'draft')).document;
   const pasted = await to.state.trustedOperate('passage_paste',{...at,id,target:cursor});
   assert.equal(pasted.workspace.document.revision,1);
@@ -236,6 +240,7 @@ test('relative preview events match pasted fractional chord, tie and percussion 
   const state=await createScoreWindowState({storageDirectory:directory,sessionId:session.id,projectKey:'set',source:{kind:'draft',id:'destination'}});t.after(()=>state.close());
   const request={draftId:'destination',expectedRevision:0,id:saved.id};
   const preview=(await state.trustedOperate('passage_preview',request)).passagePreview;
+  assert.ok('events' in preview);
   const captured=await readLibraryPassage(directory,saved.id,signal),fragment=parseScoreClipboard(captured);
   const lanes=fragment.lanes.map(lane=>({lane:lane.id,to:{partId:fragment.parts.find(p=>p.id===lane.part)!.name==='Kit'?'D':'K',voice:'1',staff:1}}));
   const pasted=await state.trustedOperate('passage_paste',{...request,target:{partId:'K',measureIndex:0,offset:'1',voice:'1',staff:1},lanes});
